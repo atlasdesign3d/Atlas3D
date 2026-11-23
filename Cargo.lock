@@ -93,7 +93,7 @@ checksum = "175571dd1d178ced59193a6fc02dde1b972eb0bc56c892cde9beeceac5bf0f6b"
 
 [[package]]
 name = "atlas-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "glam",
  "serde",
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "atlas3d"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "atlas-core",
  "eframe",

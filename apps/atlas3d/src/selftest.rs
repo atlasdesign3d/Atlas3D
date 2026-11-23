@@ -42,6 +42,43 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.insert_key();
                     app.set_frame(20.0);
                 }
+                "rig" => {
+                    app.scene.cursor = atlas_core::glam::Vec3::new(3.5, 0.0, 0.0);
+                    app.add_armature();
+                    let aid = app.active().unwrap();
+                    app.toggle_edit();
+                    app.extrude_bone();
+                    app.set_object_mode();
+                    app.toggle_pose();
+                    if let Some(a) = app.scene.get_mut(aid).and_then(|o| o.armature_mut()) {
+                        a.bones[1].rot = atlas_core::glam::Vec3::new(0.0, 0.0, 35.0);
+                    }
+                    app.pose_sel = [1].into_iter().collect();
+                    app.active_bone = Some(1);
+                    app.add_ik();
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    app.scene.cursor = atlas_core::glam::Vec3::ZERO;
+                    app.frame_all();
+                }
+                "shape" => {
+                    let id = app.active().unwrap();
+                    app.add_shape_key();
+                    if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                        for v in m.verts.iter_mut() {
+                            if v.z > 0.0 {
+                                v.z += 1.0;
+                            }
+                        }
+                    }
+                    app.add_shape_key();
+                    if let Some(o) = app.scene.get_mut(id) {
+                        if let Some(k) = o.shape_keys.keys.first_mut() {
+                            k.value = 0.5;
+                        }
+                    }
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    app.frame_selected();
+                }
                 "palette" => app.ui_state.palette = Some("ext".into()),
                 "add" => app.ui_state.add_menu_at = Some(egui::pos2(500.0, 300.0)),
                 "render" => app.start_render(false),

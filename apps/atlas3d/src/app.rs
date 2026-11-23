@@ -3,6 +3,7 @@
 use crate::camera::{Eye, ViewCam};
 use crate::render::{RenderMesh, Renderer, Shading};
 use crate::tr;
+use crate::ui_rig::hash_rig_state;
 use crate::viewport::{XKind, Xform};
 use atlas_core::anim::Interp;
 use atlas_core::glam::{Mat4, Vec3};
@@ -24,6 +25,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum Mode {
     Object,
     Edit,
+    Pose,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -133,6 +135,10 @@ pub struct App {
     pub selection: Vec<ObjId>,
     pub edit_sel: HashSet<u32>,
     pub face_mode: bool,
+    /// Selected bones in Pose Mode (indices into the armature).
+    pub pose_sel: HashSet<usize>,
+    /// Active bone (Pose Mode, or armature Edit Mode).
+    pub active_bone: Option<usize>,
     pub view: ViewCam,
     pub camera_view: bool,
     pub shading: Shading,
@@ -182,6 +188,8 @@ impl App {
             selection: Vec::new(),
             edit_sel: HashSet::new(),
             face_mode: false,
+            pose_sel: HashSet::new(),
+            active_bone: None,
             view,
             camera_view: false,
             shading: Shading::Solid,
@@ -281,13 +289,26 @@ impl App {
         self.last_snapshot = self.scene.clone();
         self.selection.retain(|id| self.scene.get(*id).is_some());
         if self.mode == Mode::Edit {
-            match self.active_object().and_then(|o| o.mesh()) {
-                Some(m) => {
-                    let n = m.verts.len() as u32;
-                    self.edit_sel.retain(|&v| v < n);
+            if self.active_object().is_some_and(|o| o.armature().is_some()) {
+                let n = self.active_object().and_then(|o| o.armature()).map(|a| a.bones.len()).unwrap_or(0);
+                self.edit_sel.retain(|&v| (v as usize) < n);
+            } else {
+                match self.active_object().and_then(|o| o.mesh()) {
+                    Some(m) => {
+                        let n = m.verts.len() as u32;
+                        self.edit_sel.retain(|&v| v < n);
+                    }
+                    None => self.mode = Mode::Object,
                 }
-                None => self.mode = Mode::Object,
             }
+        } else if self.mode == Mode::Pose && !self.active_object().is_some_and(|o| o.armature().is_some()) {
+            self.mode = Mode::Object;
+        }
+        // Bone indices may have shifted: clamp them to the armature.
+        let n = self.active_object().and_then(|o| o.armature()).map(|a| a.bones.len()).unwrap_or(0);
+        self.pose_sel.retain(|&b| b < n);
+        if self.active_bone.is_some_and(|b| b >= n) {
+            self.active_bone = None;
         }
         let what = if undo { tr("Undo") } else { tr("Redo") };
         self.toast(format!("{what}: {}", tr(&label)));
@@ -306,15 +327,47 @@ impl App {
         }
     }
 
-    /// Evaluated mesh (modifiers applied) and its GPU-ready triangles.
+    /// Evaluated mesh (shapes, skinning, modifiers) and its GPU triangles.
     pub fn eval(&mut self, id: ObjId) -> Option<(Arc<Mesh>, Arc<RenderMesh>)> {
         let o = self.scene.get(id)?;
         let ObjKind::Mesh(m) = &o.kind else { return None };
+        let rigged = o.skin.is_some() || !o.shape_keys.is_empty();
         let mut h = std::collections::hash_map::DefaultHasher::new();
         m.ptr().hash(&mut h);
         format!("{:?}", o.modifiers).hash(&mut h);
-        if o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) {
+        if o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) || rigged {
             self.frame.to_bits().hash(&mut h);
+        }
+        if rigged {
+            // Poses and shape values animate: hash the rig state numerically
+            // (no Debug strings: weight tables can be huge).
+            hash_rig_state(&mut h, o);
+            if let Some(skin) = &o.skin {
+                for m in [self.scene.world_matrix(id), self.scene.world_matrix(skin.armature)] {
+                    for c in m.to_cols_array() {
+                        c.to_bits().hash(&mut h);
+                    }
+                }
+                if let Some(a) = self.scene.get(skin.armature).and_then(|a| a.armature()) {
+                    for b in &a.bones {
+                        b.name.hash(&mut h);
+                        for v in [b.head, b.tail, b.loc, b.rot, b.scale] {
+                            for c in v.to_array() {
+                                c.to_bits().hash(&mut h);
+                            }
+                        }
+                        b.parent.hash(&mut h);
+                    }
+                    for c in &a.ik {
+                        c.tip.hash(&mut h);
+                        for x in c.target.to_array() {
+                            x.to_bits().hash(&mut h);
+                        }
+                        c.chain_len.hash(&mut h);
+                        c.enabled.hash(&mut h);
+                    }
+                }
+            }
         }
         let key = h.finish();
         if let Some(e) = self.eval.get(&id) {
@@ -322,7 +375,7 @@ impl App {
                 return Some((e.mesh.clone(), e.render.clone()));
             }
         }
-        let mesh = Arc::new(if o.modifiers.is_empty() { m.get().clone() } else { o.evaluated_mesh(self.frame).unwrap() });
+        let mesh = Arc::new(self.scene.evaluated(id, self.frame).unwrap());
         let render = Arc::new(RenderMesh::build(&mesh));
         self.eval.insert(id, EvalEntry { key, mesh: mesh.clone(), render: render.clone() });
         Some((mesh, render))
@@ -355,6 +408,8 @@ impl App {
         self.mode = Mode::Object;
         self.selection.clear();
         self.edit_sel.clear();
+        self.pose_sel.clear();
+        self.active_bone = None;
         self.eval.clear();
         self.xform = None;
         self.file = file;
@@ -518,7 +573,8 @@ impl App {
             .iter()
             .filter_map(|&id| {
                 let o = self.scene.get(id)?;
-                Some((o.name.clone(), o.evaluated_mesh(frame)?, self.scene.world_matrix(id), o.material.clone()))
+                // Full evaluation: what you see (posed, shaped) is what you get.
+                Some((o.name.clone(), self.scene.evaluated(id, frame)?, self.scene.world_matrix(id), o.material.clone()))
             })
             .collect();
         let data: Vec<u8> = match ext {
@@ -623,9 +679,9 @@ impl App {
 
     pub fn set_object_mode(&mut self) {
         if self.mode == Mode::Edit {
-            self.mode = Mode::Object;
             self.edit_cache = None;
         }
+        self.mode = Mode::Object;
     }
 
     pub fn toggle_edit(&mut self) {
@@ -634,8 +690,15 @@ impl App {
             return;
         }
         let Some(id) = self.active() else { return };
+        if let Some(a) = self.scene.get(id).and_then(|o| o.armature()) {
+            self.edit_sel = (0..a.bones.len() as u32).collect();
+            self.active_bone = None;
+            self.selection = vec![id];
+            self.mode = Mode::Edit;
+            return;
+        }
         let Some(m) = self.scene.get(id).and_then(|o| o.mesh()) else {
-            self.toast(tr("Only meshes can be edited"));
+            self.toast(tr("Only meshes and armatures can be edited"));
             return;
         };
         self.edit_sel = (0..m.verts.len() as u32).collect();
@@ -807,6 +870,10 @@ impl App {
 
     pub fn delete(&mut self) {
         if self.mode == Mode::Edit {
+            if self.active_object().is_some_and(|o| o.armature().is_some()) {
+                self.delete_bones();
+                return;
+            }
             let face = self.face_mode;
             self.edit_op("Delete", |m, sel| {
                 if face {
@@ -971,6 +1038,10 @@ impl App {
     }
 
     pub fn clear_transform(&mut self, what: u8) {
+        if self.mode == Mode::Pose {
+            self.clear_bone_transform(what);
+            return;
+        }
         self.for_selected_meshes(|o| match what {
             0 => o.location = Vec3::ZERO,
             1 => o.rotation = Vec3::ZERO,
@@ -981,8 +1052,14 @@ impl App {
 
     /// World-space positions of what is selected (object origins or vertices).
     pub fn selected_points(&self) -> Vec<Vec3> {
+        if self.mode == Mode::Pose {
+            return self.bone_pose_points();
+        }
         if self.mode == Mode::Edit {
             let Some(id) = self.active() else { return vec![] };
+            if self.scene.get(id).is_some_and(|o| o.armature().is_some()) {
+                return self.bone_edit_points(id);
+            }
             let w = self.scene.world_matrix(id);
             let Some(m) = self.scene.get(id).and_then(|o| o.mesh()) else { return vec![] };
             self.edit_sel.iter().filter_map(|&v| m.verts.get(v as usize)).map(|p| w.transform_point3(*p)).collect()
@@ -1028,6 +1105,10 @@ impl App {
     // ------------------------------------------------------------ animation
 
     pub fn insert_key(&mut self) {
+        if self.mode == Mode::Pose {
+            self.insert_bone_key();
+            return;
+        }
         let f = self.frame.round();
         let interp = self.interp;
         let mut n = 0;

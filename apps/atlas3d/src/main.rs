@@ -8,6 +8,7 @@ mod panels;
 mod render;
 mod selftest;
 mod theme;
+mod ui_rig;
 mod viewport;
 
 use std::sync::OnceLock;
@@ -66,6 +67,7 @@ mod tests {
             include_str!("actions.rs"),
             include_str!("app.rs"),
             include_str!("panels.rs"),
+            include_str!("ui_rig.rs"),
             include_str!("viewport.rs"),
         ] {
             keys.extend(literals(src));
@@ -94,6 +96,7 @@ mod tests {
                         (Act::InsertKey, Act::Inset),
                         (Act::ViewFront, Act::VertexMode),
                         (Act::ViewRight, Act::FaceMode),
+                        (Act::Extrude, Act::ExtrudeBone),
                     ];
                     assert!(
                         pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),

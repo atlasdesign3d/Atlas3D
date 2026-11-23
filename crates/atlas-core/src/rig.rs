@@ -256,15 +256,15 @@ impl Armature {
 
     fn globals_from_locals(&self, locals: &[Mat4]) -> Vec<Mat4> {
         let mut out = vec![Mat4::IDENTITY; self.bones.len()];
-        for i in 0..self.bones.len() {
-            // Bones usually come parents-first, but don't rely on it.
-            out[i] = self.global_recursive(i, locals, &mut vec![false; self.bones.len()]);
+        // Bones usually come parents-first, but don't rely on it.
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = self.global_from(i, locals);
         }
         out
     }
 
-    fn global_recursive(&self, idx: usize, locals: &[Mat4], done: &mut [bool]) -> Mat4 {
-        // Iterative: walk up to the root, then multiply down.
+    fn global_from(&self, idx: usize, locals: &[Mat4]) -> Mat4 {
+        // Walk up to the root, then multiply down.
         let mut chain = Vec::new();
         let mut cur = Some(idx);
         let mut guard = 0;
@@ -276,7 +276,6 @@ impl Armature {
                 break;
             }
         }
-        let _ = done;
         let mut m = Mat4::IDENTITY;
         for i in chain.into_iter().rev() {
             m *= locals[i];
@@ -547,9 +546,8 @@ impl ShapeKeyData {
             if k.value.abs() < 1e-6 {
                 continue;
             }
-            let n = verts.len().min(k.delta.len());
-            for i in 0..n {
-                verts[i] += k.delta[i] * k.value;
+            for (v, d) in verts.iter_mut().zip(&k.delta) {
+                *v += *d * k.value;
             }
         }
     }

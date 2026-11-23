@@ -68,6 +68,14 @@ pub enum Act {
     AddLight(LightKind),
     AddCamera,
     AddEmpty,
+    AddArmature,
+    TogglePose,
+    AddBone,
+    ExtrudeBone,
+    ParentBone,
+    ParentArmature,
+    AddIk,
+    AddShapeKey,
     FrameSelected,
     FrameAll,
     ViewFront,
@@ -132,7 +140,8 @@ impl Act {
             RecalcNormals, AddMenu,
         ];
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
-        v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty]);
+        v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddArmature]);
+        v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey]);
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
             ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
@@ -208,6 +217,14 @@ impl Act {
             AddLight(LightKind::Spot) => "Spot Light",
             AddCamera => "Camera",
             AddEmpty => "Empty",
+            AddArmature => "Armature",
+            TogglePose => "Toggle Pose Mode",
+            AddBone => "Add Bone",
+            ExtrudeBone => "Extrude Bone",
+            ParentBone => "Parent Bone to Active",
+            ParentArmature => "Parent to Armature (Automatic Weights)",
+            AddIk => "Add IK Constraint",
+            AddShapeKey => "Add Shape Key",
             FrameSelected => "Frame Selected",
             FrameAll => "Frame All",
             ViewFront => "Front View",
@@ -278,6 +295,12 @@ impl Act {
             AddLight(_) => "💡",
             AddCamera | SetActiveCamera | ViewCamera => "🎥",
             AddEmpty => "✚",
+            AddArmature | TogglePose => "🦴",
+            AddBone => "➕",
+            ExtrudeBone => "⇧",
+            ParentBone | ParentArmature => "»",
+            AddIk => "🎯",
+            AddShapeKey => "◉",
             FrameSelected | FrameAll => "⛶",
             InsertKey => "◆",
             DeleteKey => "◇",
@@ -331,6 +354,8 @@ impl Act {
             Scale => sc(NONE, Key::S),
             ToolSelect => sc(NONE, Key::W),
             ToggleEdit => sc(NONE, Key::Tab),
+            TogglePose => sc(CTRL, Key::Tab),
+            ExtrudeBone => sc(NONE, Key::E),
             VertexMode => sc(NONE, Key::Num1),
             FaceMode => sc(NONE, Key::Num3),
             Extrude => sc(NONE, Key::E),
@@ -402,28 +427,69 @@ impl Act {
     pub fn enabled(self, app: &App) -> bool {
         use Act::*;
         let edit = app.mode == Mode::Edit;
+        let pose = app.mode == Mode::Pose;
         let has_sel = !app.selection.is_empty();
         let edit_sel = edit && !app.edit_sel.is_empty();
+        let arm_edit = edit && app.active_object().is_some_and(|o| o.armature().is_some());
+        let mesh_edit = edit && !arm_edit;
+        let bone_sel = pose && (!app.pose_sel.is_empty() || app.active_bone.is_some());
         match self {
             Undo => app.history.can_undo(),
             Redo => app.history.can_redo(),
-            Duplicate | Hide | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat | ApplyModifiers
-            | ClearLocation | ClearRotation | ClearScale | CursorToSelected | SelectionToCursor | ClearParent
-            | InsertKey | DeleteKey | ClearAnimation => {
-                if matches!(self, CursorToSelected | SelectionToCursor) && edit {
+            Duplicate | Hide | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat | ApplyModifiers | ClearParent | ClearAnimation => {
+                !edit && !pose && has_sel
+            }
+            ClearLocation | ClearRotation | ClearScale | InsertKey | DeleteKey => {
+                (pose && bone_sel) || (!edit && !pose && has_sel)
+            }
+            CursorToSelected => {
+                if edit {
                     edit_sel
+                } else if pose {
+                    bone_sel
                 } else {
-                    !edit && has_sel
+                    has_sel
                 }
             }
-            Delete | Grab | Rotate | Scale => if edit { edit_sel } else { has_sel },
-            Join | Parent => !edit && app.selection.len() >= 2,
-            SetActiveCamera => !edit && app.active_object().is_some_and(|o| matches!(o.kind, atlas_core::scene::ObjKind::Camera(_))),
-            ToggleEdit => edit || app.active_object().is_some_and(|o| o.mesh().is_some()),
-            VertexMode | FaceMode | SelectLinked | MergeByDistance | RecalcNormals => edit,
-            Extrude | Inset | MergeCenter | Fill | FlipNormals | Subdivide => edit_sel || (edit && self == Subdivide),
+            SelectionToCursor => {
+                if pose {
+                    false
+                } else if edit {
+                    edit_sel
+                } else {
+                    has_sel
+                }
+            }
+            Delete => if edit { edit_sel } else if pose { false } else { has_sel },
+            Grab | Rotate | Scale => {
+                if edit {
+                    edit_sel
+                } else if pose {
+                    bone_sel
+                } else {
+                    has_sel
+                }
+            }
+            Join | Parent => !edit && !pose && app.selection.len() >= 2,
+            SetActiveCamera => !edit && !pose && app.active_object().is_some_and(|o| matches!(o.kind, atlas_core::scene::ObjKind::Camera(_))),
+            ToggleEdit => edit || pose || app.active_object().is_some_and(|o| o.mesh().is_some() || o.armature().is_some()),
+            TogglePose => pose || app.active_object().is_some_and(|o| o.armature().is_some()),
+            VertexMode | FaceMode | SelectLinked | MergeByDistance | RecalcNormals => mesh_edit,
+            Extrude | Inset | MergeCenter | Fill | FlipNormals | Subdivide => {
+                (mesh_edit && edit_sel) || (mesh_edit && self == Subdivide)
+            }
+            AddBone => arm_edit,
+            ExtrudeBone => arm_edit && !app.edit_sel.is_empty(),
+            ParentBone => arm_edit && app.active_bone.is_some() && app.edit_sel.len() >= 2,
+            ParentArmature => {
+                !edit && !pose && app.selection.len() >= 2 && app.active_object().is_some_and(|o| o.armature().is_some())
+            }
+            AddIk => {
+                (pose && app.active_bone.is_some()) || (arm_edit && app.edit_sel.len() == 1)
+            }
+            AddShapeKey => app.active_object().is_some_and(|o| o.mesh().is_some()),
             ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
-            AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddMenu => true,
+            AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddArmature | AddMenu => true,
             _ => true,
         }
     }
@@ -432,9 +498,12 @@ impl Act {
     pub fn shortcut_active(self, app: &App) -> bool {
         use Act::*;
         let edit = app.mode == Mode::Edit;
+        let arm_edit = edit && app.active_object().is_some_and(|o| o.armature().is_some());
         match self {
             InsertKey | ViewFront | ViewRight => !edit,
-            Inset | VertexMode | FaceMode | MergeCenter | Fill | Extrude | RecalcNormals => edit,
+            Extrude => edit && !arm_edit,
+            ExtrudeBone => arm_edit,
+            Inset | VertexMode | FaceMode | MergeCenter | Fill | RecalcNormals => edit && !arm_edit,
             SelectInvert => true,
             _ => true,
         }
@@ -513,6 +582,14 @@ impl Act {
             AddLight(k) => app.add_light(k),
             AddCamera => app.add_camera(),
             AddEmpty => app.add_empty(),
+            AddArmature => app.add_armature(),
+            TogglePose => app.toggle_pose(),
+            AddBone => app.add_bone(),
+            ExtrudeBone => app.extrude_bone(),
+            ParentBone => app.parent_bone_to_active(),
+            ParentArmature => app.parent_selection_to_armature(),
+            AddIk => app.add_ik(),
+            AddShapeKey => app.add_shape_key(),
             FrameSelected => app.frame_selected(),
             FrameAll => app.frame_all(),
             ViewFront => app.set_view(-90.0, 0.0),

@@ -30,9 +30,14 @@ pub enum Handle {
     Center(XKind),
 }
 
+#[derive(Clone)]
 pub enum XTargets {
     Objects(Vec<(ObjId, Mat4)>),
     Verts { id: ObjId, world: Mat4, idx: Vec<u32>, start: Vec<Vec3> },
+    /// Posed bones: armature, bone indices, start (loc, quat, scale).
+    Bones { arm: ObjId, bones: Vec<usize>, start: Vec<(Vec3, Quat, Vec3)> },
+    /// Rest-pose bones in Edit Mode (starts for all bones, edited + descendants).
+    EditBones { id: ObjId, heads: Vec<Vec3>, tails: Vec<Vec3>, targets: Vec<usize> },
 }
 
 pub struct Xform {
@@ -83,7 +88,32 @@ impl App {
         if self.last_eye.is_none() {
             return;
         }
-        let targets = if self.mode == Mode::Edit {
+        let targets = if self.mode == Mode::Pose {
+            let Some(arm) = self.active_armature_id() else { return };
+            let Some(a) = self.scene.get(arm).and_then(|o| o.armature()).cloned() else { return };
+            let bones = self.pose_targets();
+            if bones.is_empty() {
+                return;
+            }
+            let start = bones.iter().map(|&b| (a.bones[b].loc, a.bones[b].quat(), a.bones[b].scale)).collect();
+            XTargets::Bones { arm, bones, start }
+        } else if self.mode == Mode::Edit && self.active_armature_id().is_some() {
+            let arm = self.active_armature_id().unwrap();
+            let Some(a) = self.scene.get(arm).and_then(|o| o.armature()).cloned() else { return };
+            let sel: Vec<usize> = self.edit_sel.iter().map(|&v| v as usize).filter(|&b| b < a.bones.len()).collect();
+            if sel.is_empty() {
+                return;
+            }
+            let mut targets = sel.clone();
+            for b in &sel {
+                targets.extend(a.descendants(*b));
+            }
+            targets.sort_unstable();
+            targets.dedup();
+            let heads = a.bones.iter().map(|b| b.head).collect();
+            let tails = a.bones.iter().map(|b| b.tail).collect();
+            XTargets::EditBones { id: arm, heads, tails, targets }
+        } else if self.mode == Mode::Edit {
             let Some(id) = self.active() else { return };
             let world = self.scene.world_matrix(id);
             let Some(m) = self.scene.get(id).and_then(|o| o.mesh()) else { return };
@@ -208,21 +238,27 @@ impl App {
                 Mat4::from_translation(p) * Mat4::from_scale(s) * Mat4::from_translation(-p)
             }
         };
-        match &x.targets {
+        // Owned copy: the bone paths need `&mut self`.
+        let (kind, targets) = (x.kind, x.targets.clone());
+        match targets {
             XTargets::Objects(list) => {
-                let list = list.clone();
                 for (id, start) in list {
                     self.scene.set_world_matrix(id, d * start);
                 }
             }
             XTargets::Verts { id, world, idx, start } => {
                 let inv = world.inverse();
-                let (id, idx, start) = (*id, idx.clone(), start.clone());
                 if let Some(m) = self.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
                     for (i, s) in idx.iter().zip(&start) {
                         m.verts[*i as usize] = inv.transform_point3(d.transform_point3(*s));
                     }
                 }
+            }
+            XTargets::Bones { arm, bones, start } => {
+                self.pose_bones(kind, arm, &bones, &start, d);
+            }
+            XTargets::EditBones { id, heads, tails, targets } => {
+                self.edit_bones_apply(id, &heads, &tails, &targets, d);
             }
         }
     }
@@ -244,14 +280,23 @@ impl App {
         if self.pending_label.is_none() {
             self.label(label);
         }
-        if self.auto_key && self.mode == Mode::Object {
-            if let XTargets::Objects(list) = &x.targets {
-                let ids: Vec<ObjId> = list.iter().map(|(id, _)| *id).collect();
-                for id in ids {
-                    self.key_property(id, &atlas_core::scene::KEY_LOC);
-                    self.key_property(id, &atlas_core::scene::KEY_ROT);
-                    self.key_property(id, &atlas_core::scene::KEY_SCALE);
+        if self.auto_key {
+            match (&x.targets, self.mode) {
+                (XTargets::Objects(list), Mode::Object) => {
+                    let ids: Vec<ObjId> = list.iter().map(|(id, _)| *id).collect();
+                    for id in ids {
+                        self.key_property(id, &atlas_core::scene::KEY_LOC);
+                        self.key_property(id, &atlas_core::scene::KEY_ROT);
+                        self.key_property(id, &atlas_core::scene::KEY_SCALE);
+                    }
                 }
+                (XTargets::Bones { arm, bones, .. }, Mode::Pose) => {
+                    let (arm, bones) = (*arm, bones.clone());
+                    for b in bones {
+                        self.key_bone(arm, b);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -367,13 +412,21 @@ impl App {
     fn pick_object(&mut self, eye: &Eye, m: Vec2) -> Option<ObjId> {
         let (o, d) = eye.ray(m);
         let mut best: Option<(f32, ObjId)> = None;
-        let ids: Vec<(ObjId, bool)> = self.scene.objects.iter().filter(|o| o.visible && !o.locked).map(|o| (o.id, o.mesh().is_some())).collect();
-        for (id, is_mesh) in ids {
+        let ids: Vec<(ObjId, u8)> = self
+            .scene
+            .objects
+            .iter()
+            .filter(|o| o.visible && !o.locked)
+            .map(|o| (o.id, if o.mesh().is_some() { 0 } else if o.armature().is_some() { 1 } else { 2 }))
+            .collect();
+        for (id, tag) in ids {
             let w = self.scene.world_matrix(id);
-            let t = if is_mesh {
+            let t = if tag == 0 {
                 let Some((mesh, _)) = self.eval(id) else { continue };
                 let inv = w.inverse();
                 mesh.raycast(inv.transform_point3(o), inv.transform_vector3(d)).map(|h| h.0)
+            } else if tag == 1 {
+                self.pick_bone_depth(eye, m, id, false).map(|b| b.1)
             } else {
                 let pos = w.w_axis.truncate();
                 let lim = if self.prefs.touch { 26.0 } else { 16.0 };
@@ -425,8 +478,45 @@ impl App {
 
     fn box_select(&mut self, eye: &Eye, r: Rect, mode: i8) {
         let inside = |p: Vec3| eye.project(p).is_some_and(|s| r.contains(p2(s)));
+        if self.mode == Mode::Pose {
+            let Some(id) = self.active_armature_id() else { return };
+            let ends = self.bone_world_endpoints(id, false).unwrap_or_default();
+            let hits: Vec<usize> = ends.iter().enumerate().filter(|(_, e)| inside(e.0) || inside(e.1)).map(|(i, _)| i).collect();
+            if mode == 0 {
+                self.pose_sel.clear();
+            }
+            for h in &hits {
+                if mode < 0 {
+                    self.pose_sel.remove(h);
+                } else {
+                    self.pose_sel.insert(*h);
+                }
+            }
+            if let Some(last) = hits.iter().max() {
+                self.active_bone = Some(*last);
+            }
+            return;
+        }
         if self.mode == Mode::Edit {
             let Some(id) = self.active() else { return };
+            if self.scene.get(id).is_some_and(|o| o.armature().is_some()) {
+                let ends = self.bone_world_endpoints(id, true).unwrap_or_default();
+                let hits: Vec<u32> = ends.iter().enumerate().filter(|(_, e)| inside(e.0) || inside(e.1)).map(|(i, _)| i as u32).collect();
+                if mode == 0 {
+                    self.edit_sel.clear();
+                }
+                for h in &hits {
+                    if mode < 0 {
+                        self.edit_sel.remove(h);
+                    } else {
+                        self.edit_sel.insert(*h);
+                    }
+                }
+                if let Some(last) = hits.iter().max() {
+                    self.active_bone = Some(*last as usize);
+                }
+                return;
+            }
             let w = self.scene.world_matrix(id);
             let Some(mesh) = self.scene.get(id).and_then(|o| o.mesh()) else { return };
             let hits: Vec<u32> = (0..mesh.verts.len() as u32).filter(|&i| inside(w.transform_point3(mesh.verts[i as usize]))).collect();
@@ -613,6 +703,9 @@ impl App {
                         }
                     }
                 }
+                ObjKind::Armature(_) => {
+                    // Bones draw in rig_batches() below (on top of meshes).
+                }
             }
         }
         let world = self.scene.world.clone();
@@ -628,6 +721,7 @@ impl App {
             }
         }
         if !for_render {
+            batches.extend(self.rig_batches());
             // 3D cursor.
             let c = self.scene.cursor;
             let k = eye.units_per_px(c) * 12.0;
@@ -832,7 +926,44 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         if resp.clicked() && !mods.alt {
             if let Some(m) = mouse {
-                if app.mode == Mode::Edit {
+                if app.mode == Mode::Pose {
+                    match app.active_armature_id().and_then(|aid| app.pick_bone(&eye, m, aid, false)) {
+                        Some(b) => {
+                            if mods.shift {
+                                if !app.pose_sel.remove(&b) {
+                                    app.pose_sel.insert(b);
+                                }
+                            } else {
+                                app.pose_sel = [b].into_iter().collect();
+                            }
+                            app.active_bone = Some(b);
+                        }
+                        None if !mods.shift => {
+                            app.pose_sel.clear();
+                            app.active_bone = None;
+                        }
+                        None => {}
+                    }
+                } else if app.mode == Mode::Edit && app.active_armature_id().is_some() {
+                    match app.active_armature_id().and_then(|aid| app.pick_bone(&eye, m, aid, true)) {
+                        Some(b) => {
+                            let b = b as u32;
+                            if mods.shift {
+                                if !app.edit_sel.remove(&b) {
+                                    app.edit_sel.insert(b);
+                                }
+                            } else {
+                                app.edit_sel = [b].into_iter().collect();
+                            }
+                            app.active_bone = Some(b as usize);
+                        }
+                        None if !mods.shift => {
+                            app.edit_sel.clear();
+                            app.active_bone = None;
+                        }
+                        None => {}
+                    }
+                } else if app.mode == Mode::Edit {
                     match app.pick_edit(&eye, m) {
                         Some(vs) => {
                             if mods.shift {
@@ -864,8 +995,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if resp.secondary_clicked() {
             app.ui_state.ctx_menu_at = pointer;
         }
-        if resp.double_clicked() && app.mode == Mode::Object && app.active_object().is_some_and(|o| o.mesh().is_some()) && app.pick_object(&eye, mouse.unwrap_or_default()).is_some() {
-            app.toggle_edit();
+        if resp.double_clicked() && app.mode == Mode::Object && app.pick_object(&eye, mouse.unwrap_or_default()).is_some() {
+            if app.active_object().is_some_and(|o| o.mesh().is_some()) {
+                app.toggle_edit();
+            } else if app.active_object().is_some_and(|o| o.armature().is_some()) {
+                app.toggle_pose();
+            }
         }
     }
 
@@ -950,7 +1085,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         tr("User Perspective")
     };
     let obj_name = app.active_object().map(|o| o.name.clone()).unwrap_or_default();
-    let mode_name = if app.mode == Mode::Edit { format!(" · {}", tr("Edit Mode")) } else { String::new() };
+    let mode_name = if app.mode == Mode::Edit {
+        format!(" · {}", tr("Edit Mode"))
+    } else if app.mode == Mode::Pose {
+        format!(" · {}", tr("Pose Mode"))
+    } else {
+        String::new()
+    };
     painter.text(
         rect.min + egui::vec2(10.0, 8.0),
         egui::Align2::LEFT_TOP,
@@ -997,7 +1138,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
                 ui.set_min_width(200.0);
                 use crate::actions::Act::*;
-                let list: &[crate::actions::Act] = if app.mode == Mode::Edit {
+                let arm_edit = app.mode == Mode::Edit && app.active_armature_id().is_some();
+                let list: &[crate::actions::Act] = if app.mode == Mode::Pose {
+                    &[Grab, Rotate, Scale, InsertKey, DeleteKey, AddIk, ClearLocation, ClearRotation, ClearScale, TogglePose]
+                } else if arm_edit {
+                    &[Grab, Rotate, Scale, AddBone, ExtrudeBone, ParentBone, Delete, ToggleEdit]
+                } else if app.mode == Mode::Edit {
                     &[Grab, Rotate, Scale, Extrude, Inset, Subdivide, MergeCenter, Fill, FlipNormals, Delete, SelectAll, SelectLinked, ToggleEdit]
                 } else {
                     &[Grab, Rotate, Scale, Duplicate, Delete, InsertKey, ShadeSmooth, ShadeFlat, ApplyTransform, OriginToGeometry, Parent, ClearParent, ToggleEdit, AddMenu]

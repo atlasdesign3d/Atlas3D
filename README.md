@@ -27,6 +27,7 @@ Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 | Modifiers | Subdivision Surface (Catmull-Clark), Mirror, Array, Solidify, Smooth, Displace, Wave (animated), Twist, Triangulate — reorder, toggle, apply |
 | Materials | Base color, opacity, metallic, roughness, emission, toon; one-click presets |
 | Animation | Keyframes for location / rotation / scale / color / light power / camera FOV, auto keying, 7 interpolations, timeline with draggable keys, playback |
+| Rigging | Armatures and bones (add, extrude, parent), Pose Mode with bone keyframes, automatic skin weights, IK chains (CCD), animatable shape keys |
 | Render | PNG image or PNG sequence from the scene camera, supersampled, transparent background option |
 | Files | `.atlas` scenes (JSON), import OBJ / STL / PLY / glTF / GLB, export GLB / OBJ / STL, drag-and-drop, recent files, auto-save + recover |
 | UX | Welcome screen, command search, keyboard shortcut list, undo/redo with names, confirm before losing work, touch mode, interface size, dark/light theme |
@@ -43,7 +44,7 @@ Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 
 ## Not ported yet from the Unity version
 
-Rigging/bones and pose mode, IK, shape keys, physics, particles (FxCustom/.pcf),
-textures and UV editor, sculpting, curves/text objects, NLA, video/audio, and the
-Prisma3D / Source MDL / Blockbench / FBX / .blend importers. Android packaging
-is not set up yet (the renderer already targets GLES 3).
+Physics, particles (FxCustom/.pcf), textures and UV editor, sculpting,
+curves/text objects, NLA, video/audio, and the Prisma3D / Source MDL /
+Blockbench / FBX / .blend importers. Android packaging is not set up yet
+(the renderer already targets GLES 3).
