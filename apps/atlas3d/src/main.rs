@@ -10,6 +10,7 @@ mod sculpt_tool;
 mod selftest;
 mod textures;
 mod theme;
+mod ui_fx;
 mod ui_uv;
 mod viewport;
 
@@ -69,6 +70,7 @@ mod tests {
             include_str!("actions.rs"),
             include_str!("app.rs"),
             include_str!("panels.rs"),
+            include_str!("ui_fx.rs"),
             include_str!("viewport.rs"),
             include_str!("ui_uv.rs"),
             include_str!("sculpt_tool.rs"),
@@ -80,6 +82,10 @@ mod tests {
         keys.extend(atlas_core::primitives::Primitive::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::modifiers::ModKind::TEMPLATES.iter().map(|t| t.0.to_string()));
         keys.extend(atlas_core::anim::Interp::ALL.iter().map(|i| i.name().to_string()));
+        keys.extend(atlas_core::particles::FxPreset::MENU.iter().map(|p| p.name().to_string()));
+        keys.extend(atlas_core::physics::BodyKind::ALL.iter().map(|b| b.name().to_string()));
+        keys.extend(atlas_core::particles::ParticleTex::ALL.iter().map(|t| t.name().to_string()));
+        keys.extend(["Down", "Up", "Emitter"].iter().map(|s| s.to_string()));
         keys.extend(atlas_core::sculpt::Brush::ALL.iter().map(|b| b.name().to_string()));
         keys.extend(atlas_core::sculpt::Brush::ALL.iter().map(|b| b.tip().to_string()));
         keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));

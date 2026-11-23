@@ -356,6 +356,83 @@ vertices removed§vértices eliminados
 verts§vértices
 🖱 Click: select vertex/face · Shift: add · G/R/S: move/rotate/scale · E: extrude · Tab: back to Object Mode§🖱 Clic: seleccionar vértice/cara · Mayús: añadir · G/R/S: mover/rotar/escalar · E: extruir · Tab: volver a Modo Objeto
 🖱 Click: select · Drag empty space: box select · Middle drag / Alt+drag: orbit · Wheel: zoom · Shift+A: add · F3: search§🖱 Clic: seleccionar · Arrastrar en vacío: selección con caja · Botón central / Alt+arrastrar: girar · Rueda: zoom · Mayús+A: añadir · F3: buscar
+Active§Activo
+Add Effect§Añadir efecto
+Amount§Cantidad
+Another random look§Otro aspecto aleatorio
+Bake Physics to Keyframes§Pasar la física a claves
+Bake Physics§Pasar física a claves
+Baked§Horneados
+Bodies collide with the floor§Los cuerpos chocan con el suelo
+Bounciness§Rebote
+Bubbles§Burbujas
+Bubble§Burbuja
+Burst§Ráfaga
+Confetti§Confeti
+Custom emitter§Emisor personalizado
+Custom§Personalizado
+Dot§Punto
+Down§Abajo
+Drag§Rozamiento
+Dust§Polvo
+Effect added: move it like any object§Efecto añadido: muévelo como cualquier objeto
+Effect§Efecto
+Emitter§Emisor
+End color§Color final
+Explosion§Explosión
+Fade in/out§Fundido inicial/final
+Falls and collides; bake it to keyframes§Cae y choca; pásalo a claves
+Fire§Fuego
+Friction§Fricción
+Glow (additive)§Brillo (aditivo)
+Gravity lives in the Scene tab; baking is under Animation.§La gravedad está en la pestaña Escena; el horneado está en Animación.
+Gravity strength§Fuerza de la gravedad
+Gravity§Gravedad
+Ground plane (z = 0)§Plano del suelo (z = 0)
+Grow (end size ×)§Crecimiento (tamaño final ×)
+Import SFM Particles (.pcf)…§Importar partículas SFM (.pcf)…
+Laser§Láser
+Lifetime§Duración
+Magic§Magia
+Mark objects Active or Passive in their Physics section, then bake.§Marca objetos como Activos o Pasivos en su sección Física y hornea.
+Mass§Masa
+Max particles§Máximo de partículas
+Move, rotate and scale it like any object; what you see scrubbing is what renders.§Muévelo, gíralo y escálalo como cualquier objeto; lo que ves al moverte es lo que sale en el render.
+New variation§Otra variación
+Nothing falls: give an object physics with Active first§Nada cae: primero dale física Activa a un objeto
+One shot§Una vez
+Passive§Pasivo
+Physics and gravity§Física y gravedad
+Physics§Física
+Puff§Humo
+Rain§Lluvia
+Rate (per second)§Cantidad (por segundo)
+Ring§Anillo
+SFM (.pcf)§SFM (.pcf)
+SFM particles imported§Partículas SFM importadas
+SFM particles§Partículas SFM
+SFM systems§Sistemas SFM
+Simulate from this frame to the end; undo removes it§Simula desde este fotograma hasta el final; Deshacer lo quita
+Smoke§Humo
+Snow§Nieve
+Sparks§Chispas
+Spawn radius§Radio de salida
+Spread§Apertura
+Sprite§Partícula
+Square§Cuadrado
+Start color§Color inicial
+Start here§Empezar aquí
+Start on the current frame§Empezar en el fotograma actual
+Star§Estrella
+Stays fixed, but others collide with it§Queda fijo, pero otros chocan con él
+Streak§Chispa
+Stretch along motion§Estiramiento en movimiento
+Style§Estilo
+The simulation ignores it§La simulación lo ignora
+This .pcf emits no particles§Este .pcf no emite partículas
+Up§Arriba
+Your own settings below§Tus propios ajustes abajo
+systems§sistemas
 Box UV Unwrap§Desplegado UV en caja
 Choose image…§Elegir imagen…
 Clear Sculpt Mask§Borrar máscara de esculpido

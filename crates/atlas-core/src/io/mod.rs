@@ -6,6 +6,7 @@ pub mod blockbench;
 pub mod fbx;
 pub mod gltf;
 pub mod obj;
+pub mod pcf;
 pub mod ply;
 pub mod prisma;
 pub mod source_mdl;
@@ -68,8 +69,8 @@ pub(crate) fn files_below(dir: &std::path::Path, max: usize) -> Vec<std::path::P
     out
 }
 
-pub const IMPORT_EXTS: [&str; 15] =
-    ["obj", "stl", "ply", "gltf", "glb", "atlas", "bbmodel", "json", "fbx", "mdl", "gma", "blend", "prisma", "proj", "pobject"];
+pub const IMPORT_EXTS: [&str; 16] =
+    ["obj", "stl", "ply", "gltf", "glb", "atlas", "bbmodel", "json", "fbx", "mdl", "gma", "blend", "prisma", "proj", "pobject", "pcf"];
 
 /// Read any supported model file.
 pub fn import_path(path: &std::path::Path) -> Result<Vec<Imported>, String> {
