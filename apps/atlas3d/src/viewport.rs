@@ -745,7 +745,7 @@ impl App {
             xray: self.xray && !for_render,
             grid: self.show_grid && !for_render && !self.camera_view,
             outline: !for_render,
-            grid_scale: 10.0_f32.powf(((self.view.target.truncate().length() + self.view.dist) / 30.0).max(1.0).log10().ceil()),
+            grid_scale: 10.0_f32.powf(((self.view.target.length() + self.view.dist) / 30.0).max(1.0).log10().ceil()),
         }
     }
 }

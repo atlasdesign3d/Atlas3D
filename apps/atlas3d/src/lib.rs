@@ -80,6 +80,15 @@ mod tests {
     }
 
     #[test]
+    fn old_preferences_keep_default_touch_button_size() {
+        let old_preferences = serde_json::json!({"ui_scale": 1.25, "first_run_done": true});
+        let preferences: crate::app::Prefs = serde_json::from_value(old_preferences).unwrap();
+        assert_eq!(preferences.touch_button_size, 48.0);
+        assert_eq!(preferences.ui_scale, 1.25);
+        assert!(preferences.first_run_done);
+    }
+
+    #[test]
     fn every_ui_text_is_translated() {
         let mut keys: Vec<String> = Vec::new();
         for src in [

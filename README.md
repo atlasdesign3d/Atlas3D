@@ -61,3 +61,9 @@ is needed.
 
 Rigging/bones and pose mode, IK, shape keys, physics, particles (FxCustom/.pcf),
 curves/text objects and NLA.
+
+## License
+
+The ATLAS 3D Rust source code is licensed under the [GNU General Public
+License, version 3](LICENSE). Third-party materials retain their own licenses
+and notices.
