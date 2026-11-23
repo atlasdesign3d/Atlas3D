@@ -1135,6 +1135,41 @@ mod tests {
     }
 
     #[test]
+    fn one_way_force_matches_unity_sign_rule() {
+        // Same nonzero sign on both bounds: the average becomes gravity.
+        // Straddling zero, or touching it, leaves gravity alone.
+        for (min, max, biased) in [
+            ([50.0, 0.0, 0.0], [150.0, 0.0, 0.0], true),
+            ([-50.0, 0.0, 0.0], [50.0, 0.0, 0.0], false),
+            ([-100.0, 0.0, 0.0], [0.0, 0.0, 0.0], false),
+        ] {
+            let mut b = Build::test_file();
+            let at = b.els.len();
+            b.els.push(TEl {
+                typ: "op".to_string(),
+                name: String::new(),
+                attrs: vec![
+                    ("functionName".to_string(), BV::Str("random force".to_string())),
+                    ("min force".to_string(), BV::V3(min)),
+                    ("max force".to_string(), BV::V3(max)),
+                ],
+            });
+            let ops = b.els[1].attrs.iter_mut().find(|(k, _)| k == "operators").unwrap();
+            if let BV::Arr(_, l) = &mut ops.1 {
+                l.push(BV::Elem(at));
+            }
+            let (list, _) = load_bytes(&b.bytes()).unwrap();
+            // The test file's Movement Basic already sets gravity z.
+            let biased_now = list[0].gravity[0].abs() > 1e-6;
+            assert_eq!(biased_now, biased, "min={min:?} max={max:?}");
+            if biased {
+                assert!((list[0].gravity[0] - 100.0 * INCH).abs() < 1e-6);
+                assert!(list[0].noise > 0.0);
+            }
+        }
+    }
+
+    #[test]
     fn child_systems_join_their_group() {
         let mut b = Build::test_file();
         // A child definition referenced by the top one.

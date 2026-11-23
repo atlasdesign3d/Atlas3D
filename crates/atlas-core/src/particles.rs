@@ -1123,5 +1123,20 @@ mod tests {
         e.amount = 2.0;
         let (_, p) = &resolve_systems(&e)[0];
         assert_eq!(p.rate, 110.0);
+        // Preset caps do not grow (Unity parity); bursts never vanish.
+        let mut e = Emitter::with_preset("explosion", 1, 1);
+        e.amount = 0.05;
+        let (_, p) = &resolve_systems(&e)[0];
+        assert_eq!((p.burst, p.burst2), (7, 3));
+        assert_eq!(p.max_particles, 600);
+        // Only .pcf caps grow with the amount.
+        let mut e = Emitter::with_preset(PRESET_PCF, 1, 1);
+        e.amount = 2.0;
+        e.systems = vec![EmitterSystem { name: "s".to_string(), params: EmitterParams { burst: 10, max_particles: 500, ..EmitterParams::default() } }];
+        let (_, p) = &resolve_systems(&e)[0];
+        assert_eq!((p.burst, p.max_particles), (20, 1000));
+        e.amount = 0.05;
+        let (_, p) = &resolve_systems(&e)[0];
+        assert_eq!((p.burst, p.max_particles), (1, 500));
     }
 }
