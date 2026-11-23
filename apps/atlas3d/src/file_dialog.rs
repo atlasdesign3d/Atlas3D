@@ -189,6 +189,13 @@ impl FileBrowser {
         if roots.is_empty() {
             roots.push((tr("App files").to_string(), std::path::PathBuf::from(".")));
         }
+        // Canonicalize once so the containment check in `go_to` compares
+        // like with like (`/data/user/0` vs `/data/data`, symlinks, …).
+        for (_, dir) in &mut roots {
+            if let Ok(c) = std::fs::canonicalize(&dir) {
+                *dir = c;
+            }
+        }
         let dir = roots[0].1.clone();
         let file_name = kind.suggested().unwrap_or("").to_string();
         let mut b = Self { kind, roots, root_idx: 0, dir, file_name, selected: None, entries: Vec::new(), error: None };
@@ -223,8 +230,14 @@ impl FileBrowser {
     }
 
     fn go_to(&mut self, dir: std::path::PathBuf) {
-        self.dir = dir;
-        self.refresh();
+        // Stay inside app storage even if a directory is a symlink
+        // pointing elsewhere.
+        let canonical = std::fs::canonicalize(&dir).unwrap_or(dir);
+        let inside = self.roots.iter().any(|(_, r)| canonical.starts_with(r));
+        if inside {
+            self.dir = canonical;
+            self.refresh();
+        }
     }
 
     /// Draws the window; returns a result once the user picks or cancels.

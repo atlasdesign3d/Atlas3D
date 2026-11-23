@@ -30,7 +30,12 @@ fn android_main(app: android_activity::AndroidApp) {
         log::error!("panic: {info}");
     }));
 
-    let internal = app.internal_data_path().unwrap_or_else(|| PathBuf::from("."));
+    // Practically infallible on a real device; if it ever fails, say so
+    // loudly instead of silently writing into a read-only directory.
+    let internal = app.internal_data_path().unwrap_or_else(|| {
+        log::error!("internal_data_path() is missing; falling back to the current directory");
+        PathBuf::from(".")
+    });
     let _ = std::fs::create_dir_all(&internal);
     let _ = INTERNAL_DIR.set(internal.clone());
     let external = app.external_data_path();
