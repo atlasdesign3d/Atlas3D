@@ -2,6 +2,7 @@
 //! It has no GUI dependencies so it can be tested on its own.
 
 pub mod anim;
+pub mod curve;
 pub mod history;
 pub mod i18n;
 pub mod io;
