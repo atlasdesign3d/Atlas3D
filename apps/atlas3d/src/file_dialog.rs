@@ -80,6 +80,7 @@ pub fn request_save_render(app: &mut App) {
 #[derive(Clone)]
 pub enum BrowserKind {
     OpenScene,
+    Texture { object: atlas_core::scene::ObjId, tag: &'static str },
     SaveScene { suggested: String },
     Import,
     Export { ext: String, suggested: String },
@@ -93,6 +94,7 @@ impl BrowserKind {
         use crate::tr;
         match self {
             BrowserKind::OpenScene => tr("Open scene").into(),
+            BrowserKind::Texture { .. } => tr("Choose image…").into(),
             BrowserKind::SaveScene { .. } => tr("Save scene").into(),
             BrowserKind::Import => tr("Import model").into(),
             BrowserKind::Export { .. } => tr("Export model").into(),
@@ -119,6 +121,7 @@ impl BrowserKind {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         match self {
             BrowserKind::OpenScene => ext.eq_ignore_ascii_case("atlas"),
+            BrowserKind::Texture { .. } => ["png", "jpg", "jpeg"].iter().any(|e| ext.eq_ignore_ascii_case(e)),
             BrowserKind::Import => atlas_core::io::IMPORT_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)),
             _ => true,
         }
@@ -139,6 +142,18 @@ impl BrowserKind {
         }
         match self {
             BrowserKind::OpenScene => app.load_path(path),
+            BrowserKind::Texture { object, tag } => {
+                if let Some(object) = app.scene.get_mut(*object) {
+                    let slot = match *tag {
+                        "base" => &mut object.material.base_tex,
+                        "normal" => &mut object.material.normal_tex,
+                        _ => &mut object.material.emit_tex,
+                    };
+                    if crate::textures::TextureCache::load_slot(slot, &path).is_some() {
+                        app.label("Material");
+                    }
+                }
+            }
             BrowserKind::SaveScene { .. } => app.save_to(path),
             BrowserKind::Import => app.import_path(&path),
             BrowserKind::Export { ext, .. } => app.export_to(ext, path),
@@ -402,4 +417,9 @@ pub fn poll_browser(app: &mut App, ctx: &eframe::egui::Context) {
             kind.apply(app, path);
         }
     }
+}
+
+#[cfg(target_os = "android")]
+pub fn request_texture(app: &mut App, object: atlas_core::scene::ObjId, tag: &'static str) {
+    app.file_browser = Some(FileBrowser::new(BrowserKind::Texture { object, tag }));
 }

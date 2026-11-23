@@ -417,7 +417,12 @@ pub fn material_textures_ui(app: &mut App, ui: &mut egui::Ui, m: &mut Material) 
             }
             if slot.empty() {
                 if ui.button(tr("Choose image…")).on_hover_text(tip).clicked() {
+                    #[cfg(not(target_os = "android"))]
                     crate::textures::TextureCache::pick_file(slot);
+                    #[cfg(target_os = "android")]
+                    if let Some(id) = app.active() {
+                        crate::file_dialog::request_texture(app, id, tag);
+                    }
                 }
             } else {
                 ui.label(slot.display_name()).on_hover_text(slot.path.clone());

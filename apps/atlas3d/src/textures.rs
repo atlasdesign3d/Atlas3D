@@ -85,9 +85,14 @@ impl TextureCache {
 
     /// Fill a slot from a user-picked image file (embedded when small).
     /// Returns the decoded pixels for immediate display.
+    #[cfg(not(target_os = "android"))]
     pub fn pick_file(slot: &mut TextureSlot) -> Option<TexImage> {
         let p = rfd::FileDialog::new().add_filter(crate::tr("Images"), &["png", "jpg", "jpeg"]).pick_file()?;
-        let bytes = std::fs::read(&p).ok()?;
+        Self::load_slot(slot, &p)
+    }
+
+    pub fn load_slot(slot: &mut TextureSlot, p: &Path) -> Option<TexImage> {
+        let bytes = std::fs::read(p).ok()?;
         let img = image::load_from_memory(&bytes).ok().map(decode)?;
         let name = p.to_string_lossy().to_string();
         let mime = atlas_core::texture::mime_for_path(&name).to_string();
