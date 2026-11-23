@@ -1,6 +1,7 @@
 //! File formats. Files are Y-up (OBJ, glTF, PLY, STL as most tools write
 //! them); the scene is Z-up like Blender, so we convert on the way in/out.
 
+pub mod gif;
 pub mod blend;
 pub mod blockbench;
 pub mod fbx;

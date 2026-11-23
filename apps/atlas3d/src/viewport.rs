@@ -558,6 +558,7 @@ impl App {
         let mut items = Vec::new();
         let mut batches = Vec::new();
         let mut lights = Vec::new();
+        let mut quads = Vec::new();
         let mut extras = Batch::lines();
         let mut particles = Vec::new();
         for id in ids {
@@ -600,7 +601,7 @@ impl App {
                         (None, None, None)
                     };
                     items.push(DrawItem {
-                        mesh: rm,
+                        mesh: rm.clone(),
                         model: w,
                         color,
                         metallic: o.material.metallic,
@@ -613,6 +614,12 @@ impl App {
                         selected: if edit { 0 } else { selected },
                         wire: None,
                     });
+                    if o.video.is_some() {
+                        let quad = self.eval(id).and_then(|(mesh, _)| self.video_quad(id, rm, &mesh));
+                        if let Some(q) = quad {
+                            quads.push(q);
+                        }
+                    }
                 }
                 ObjKind::Light(l) => {
                     let pos = w.w_axis.truncate();
@@ -723,6 +730,7 @@ impl App {
             proj: eye.proj,
             cam_pos: eye.pos,
             items,
+            quads,
             tint,
             batches,
             particles,
@@ -737,7 +745,7 @@ impl App {
             xray: self.xray && !for_render,
             grid: self.show_grid && !for_render && !self.camera_view,
             outline: !for_render,
-            ortho: eye.ortho,
+            grid_scale: 10.0_f32.powf(((self.view.target.truncate().length() + self.view.dist) / 30.0).max(1.0).log10().ceil()),
         }
     }
 }
@@ -830,44 +838,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     } else if app.mode == Mode::Sculpt {
         crate::sculpt_tool::viewport_input(app, ui, &ctx, rect, &resp, &eye, size);
     } else {
-        // ------------------------------------------------------ navigation
-        let drag = resp.drag_delta();
-        if resp.dragged() && drag != egui::Vec2::ZERO {
-            let d = Vec2::new(drag.x, drag.y);
-            if resp.dragged_by(egui::PointerButton::Middle) {
-                leave_camera_view(app);
-                if mods.shift {
-                    app.view.pan(d, size.y);
-                } else if mods.ctrl || mods.command {
-                    app.view.zoom(1.0 + d.y * 0.01);
-                } else {
-                    app.view.orbit(d);
-                }
-            } else if resp.dragged_by(egui::PointerButton::Secondary) {
-                leave_camera_view(app);
-                app.view.pan(d, size.y);
-            } else if resp.dragged_by(egui::PointerButton::Primary) && (mods.alt || app.prefs.touch) && app.box_sel.is_none() {
-                leave_camera_view(app);
-                app.view.orbit(d);
-            }
-        }
-        if hovered {
-            let (scroll, zoom, multi) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta(), i.multi_touch()));
-            if scroll != 0.0 {
-                leave_camera_view(app);
-                app.view.zoom((1.0 - scroll * 0.0015).clamp(0.5, 1.5));
-            }
-            if zoom != 1.0 {
-                leave_camera_view(app);
-                app.view.zoom(1.0 / zoom);
-            }
-            if let Some(mt) = multi {
-                if mt.num_touches >= 2 {
-                    app.view.pan(Vec2::new(mt.translation_delta.x, mt.translation_delta.y), size.y);
-                }
-            }
-        }
-
         // ------------------------------------------------------ gizmo / select
         let mouse = pointer.map(v2);
         app.gizmo_hover = if hovered && !primary_down { mouse.and_then(|m| app.hit_gizmo(&eye, m)) } else { app.gizmo_hover };
@@ -885,6 +855,46 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             } else if !app.prefs.touch {
                 app.box_sel = Some(p2(start));
             }
+        }
+        if app.xform.is_none() {
+            // ------------------------------------------------------ navigation
+            let drag = resp.drag_delta();
+            if resp.dragged() && drag != egui::Vec2::ZERO {
+                let d = Vec2::new(drag.x, drag.y);
+                if resp.dragged_by(egui::PointerButton::Middle) {
+                    leave_camera_view(app);
+                    if mods.shift {
+                        app.view.pan(d, size.y);
+                    } else if mods.ctrl || mods.command {
+                        app.view.zoom(1.0 + d.y * 0.01);
+                    } else {
+                        app.view.orbit(d);
+                    }
+                } else if resp.dragged_by(egui::PointerButton::Secondary) {
+                    leave_camera_view(app);
+                    app.view.pan(d, size.y);
+                } else if resp.dragged_by(egui::PointerButton::Primary) && (mods.alt || app.prefs.touch) && app.box_sel.is_none() {
+                    leave_camera_view(app);
+                    app.view.orbit(d);
+                }
+            }
+            if hovered {
+                let (scroll, zoom, multi) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta(), i.multi_touch()));
+                if scroll != 0.0 {
+                    leave_camera_view(app);
+                    app.view.zoom((1.0 - scroll * 0.0015).clamp(0.5, 1.5));
+                }
+                if zoom != 1.0 {
+                    leave_camera_view(app);
+                    app.view.zoom(1.0 / zoom);
+                }
+                if let Some(mt) = multi {
+                    if mt.num_touches >= 2 {
+                        app.view.pan(Vec2::new(mt.translation_delta.x, mt.translation_delta.y), size.y);
+                    }
+                }
+            }
+
         }
         if let Some(start) = app.box_sel {
             if let Some(m) = pointer {

@@ -24,7 +24,9 @@ eframe = { version = "0.37", default-features = false, features = ["glow", "defa
 egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 egui_glow = "0.37"
 glow = "0.17"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+
+rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "mp3", "vorbis"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # Same desktop feature set as before (kept out of Android builds).
@@ -55,7 +57,7 @@ theme = "@android:style/Theme.Black.NoTitleBar.Fullscreen"
 icon = "@mipmap/ic_launcher"
 
 [package.metadata.android.sdk]
-min_sdk_version = 23
+min_sdk_version = 26
 target_sdk_version = 35
 
 # Landscape only (both rotations via sensor, no portrait): a 3D editor

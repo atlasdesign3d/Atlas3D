@@ -74,6 +74,15 @@ pub fn request_save_render(app: &mut App) {
 
 // ------------------------------------------------------------ Android
 
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy)]
+pub enum MediaFile {
+    Sound,
+    Video,
+    Gif,
+    Mp4,
+}
+
 /// What the in-app browser was opened for; decides the filter, the
 /// confirm button and which [`App`] continuation runs on a pick.
 #[cfg(target_os = "android")]
@@ -84,6 +93,7 @@ pub enum BrowserKind {
     SaveScene { suggested: String },
     Import,
     ImportPcf,
+    Media { file: MediaFile, suggested: Option<String> },
     Export { ext: String, suggested: String },
     FramesDir,
     SavePng { suggested: String },
@@ -95,6 +105,12 @@ impl BrowserKind {
         use crate::tr;
         match self {
             BrowserKind::OpenScene => tr("Open scene").into(),
+            BrowserKind::Media { file, .. } => match file {
+                MediaFile::Sound => tr("Audio"),
+                MediaFile::Video => tr("Videos and images"),
+                MediaFile::Gif => tr("Render Animation as GIF…"),
+                MediaFile::Mp4 => tr("Render Animation as MP4…"),
+            }.into(),
             BrowserKind::Texture { .. } => tr("Choose image…").into(),
             BrowserKind::SaveScene { .. } => tr("Save scene").into(),
             BrowserKind::Import => tr("Import model").into(),
@@ -108,6 +124,7 @@ impl BrowserKind {
     /// Suggested file name for the save modes.
     fn suggested(&self) -> Option<&str> {
         match self {
+            BrowserKind::Media { suggested, .. } => suggested.as_deref(),
             BrowserKind::SaveScene { suggested } | BrowserKind::Export { suggested, .. } | BrowserKind::SavePng { suggested } => Some(suggested),
             _ => None,
         }
@@ -125,6 +142,15 @@ impl BrowserKind {
             BrowserKind::OpenScene => ext.eq_ignore_ascii_case("atlas"),
             BrowserKind::Texture { .. } => ["png", "jpg", "jpeg"].iter().any(|e| ext.eq_ignore_ascii_case(e)),
             BrowserKind::ImportPcf => ext.eq_ignore_ascii_case("pcf"),
+            BrowserKind::Media { file, .. } => {
+                let extensions: &[&str] = match file {
+                    MediaFile::Sound => &atlas_core::audio::AUDIO_EXTS,
+                    MediaFile::Video => &["png", "jpg", "jpeg", "gif", "mp4", "mov", "webm", "mkv", "avi"],
+                    MediaFile::Gif => &["gif"],
+                    MediaFile::Mp4 => &["mp4"],
+                };
+                extensions.iter().any(|candidate| ext.eq_ignore_ascii_case(candidate))
+            }
             BrowserKind::Import => atlas_core::io::IMPORT_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)),
             _ => true,
         }
@@ -160,6 +186,12 @@ impl BrowserKind {
             BrowserKind::SaveScene { .. } => app.save_to(path),
             BrowserKind::Import => app.import_path(&path),
             BrowserKind::ImportPcf => app.import_pcf(&path),
+            BrowserKind::Media { file, .. } => match file {
+                MediaFile::Sound => app.add_sound_from_path(path),
+                MediaFile::Video => app.add_video_from_path(path),
+                MediaFile::Gif => app.render_gif_to(path),
+                MediaFile::Mp4 => app.render_mp4_to(path),
+            },
             BrowserKind::Export { ext, .. } => app.export_to(ext, path),
             BrowserKind::FramesDir => app.begin_render(true, Some(path)),
             BrowserKind::SavePng { .. } => app.save_render_to(path),
@@ -431,4 +463,15 @@ pub fn request_texture(app: &mut App, object: atlas_core::scene::ObjId, tag: &'s
 #[cfg(target_os = "android")]
 pub fn request_import_pcf(app: &mut App) {
     app.file_browser = Some(FileBrowser::new(BrowserKind::ImportPcf));
+}
+
+#[cfg(target_os = "android")]
+pub fn request_media(app: &mut App, file: MediaFile) {
+    let extension = match file {
+        MediaFile::Gif => Some("gif"),
+        MediaFile::Mp4 => Some("mp4"),
+        _ => None,
+    };
+    let suggested = extension.map(|ext| format!("{}.{ext}", app.export_stem()));
+    app.file_browser = Some(FileBrowser::new(BrowserKind::Media { file, suggested }));
 }

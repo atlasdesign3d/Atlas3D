@@ -83,6 +83,7 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
     let panel_id = egui::Id::unique("mobile_panel");
     let mut panel = ctx.data(|data| data.get_temp::<MobilePanel>(panel_id));
     egui::Panel::top("mobile_top").show(ui, |ui| {
+        ui.spacing_mut().interact_size.y = app.prefs.touch_button_size;
         egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.menu_button(RichText::new("ATLAS 3D").strong().color(ACCENT), |ui| {
@@ -109,12 +110,18 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
             });
         });
     });
-    if app.prefs.show_toolbar {
+    if panel == Some(MobilePanel::Timeline) {
+        let height = (ctx.content_rect().height() * 0.36).clamp(88.0, 156.0);
+        egui::Panel::bottom("mobile_timeline").resizable(false).exact_size(height).show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = app.prefs.touch_button_size.min(40.0);
+            timeline_contents(app, ui, true);
+        });
+    } else if app.prefs.show_toolbar {
         touch_toolbar(app, ui);
     }
     egui::CentralPanel::no_frame().show(ui, |ui| crate::viewport::show(app, ui));
 
-    if let Some(current) = panel {
+    if let Some(current @ (MobilePanel::Objects | MobilePanel::Properties)) = panel {
         let rect = ctx.content_rect();
         let title = match current {
             MobilePanel::Objects => tr("Scene Objects"),
@@ -122,7 +129,7 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
             MobilePanel::Timeline => tr("Timeline"),
         };
         let mut open = true;
-        let width = if current == MobilePanel::Timeline { rect.width() * 0.82 } else { rect.width() * 0.46 };
+        let width = rect.width() * 0.46;
         egui::Window::new(title)
             .id(egui::Id::unique("mobile_panel_window"))
             .open(&mut open)
@@ -135,7 +142,7 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
                     egui::ScrollArea::vertical().show(ui, |ui| outliner(app, ui));
                 }
                 MobilePanel::Properties => properties(app, ui),
-                MobilePanel::Timeline => timeline_contents(app, ui, true),
+                MobilePanel::Timeline => unreachable!(),
             });
         if !open {
             panel = None;
@@ -162,7 +169,7 @@ fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
         ui.label(RichText::new(tr("Light")).weak());
         menu_acts(ui, app, &[Act::AddLight(LightKind::Point), Act::AddLight(LightKind::Sun), Act::AddLight(LightKind::Spot)]);
         ui.separator();
-        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty]);
+        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty, Act::AddVideoPlane]);
         ui.separator();
         ui.menu_button(format!("◎  {}", tr("Effect")), |ui| {
             for p in FxPreset::MENU {
@@ -265,13 +272,14 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
             ui.menu_button(tr("Animation"), |ui| {
                 menu_acts(ui, app, &[Act::InsertKey, Act::DeleteKey, Act::ClearAnimation]);
                 ui.separator();
+                menu_acts(ui, app, &[Act::AddSound, Act::Sounds]);
                 menu_acts(ui, app, &[Act::BakePhysics]);
                 ui.separator();
                 menu_acts(ui, app, &[Act::PlayPause, Act::JumpStart, Act::JumpEnd, Act::PrevKey, Act::NextKey]);
                 ui.separator();
                 ui.checkbox(&mut app.auto_key, format!("⏺ {}", tr("Auto Keying")));
             });
-            ui.menu_button(tr("Render"), |ui| menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation]));
+            ui.menu_button(tr("Render"), |ui| menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation, Act::RenderGif, Act::RenderMp4]));
             ui.menu_button(tr("Help"), |ui| menu_acts(ui, app, &[Act::Shortcuts, Act::Welcome, Act::About]));
 
         });
@@ -397,6 +405,8 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
 /// A labeled action strip leaves the width of a landscape phone for the scene.
 fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::bottom("touch_toolbar").resizable(false).show(ui, |ui| {
+        let button_size = app.prefs.touch_button_size;
+        ui.spacing_mut().interact_size.y = button_size;
         egui::ScrollArea::horizontal().id_salt("touch_actions").show(ui, |ui| {
             ui.horizontal(|ui| {
                 if app.mode == Mode::Sculpt {
@@ -413,7 +423,7 @@ fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
                 ] {
                     let text = format!("{icon}  {}", tr(name));
                     if ui.add(egui::Button::selectable(app.tool == tool, text)
-                        .min_size(egui::vec2(88.0, 48.0))).clicked() {
+                        .min_size(egui::vec2(88.0, button_size))).clicked() {
                         app.tool = tool;
                     }
                 }
@@ -1104,7 +1114,16 @@ fn render_props(app: &mut App, ui: &mut egui::Ui) {
     if ui.add_enabled(!busy, egui::Button::new(format!("🎞 {}", tr("Render Animation…")))).on_hover_text("Ctrl+F12").clicked() {
         app.start_render(true);
     }
+    ui.horizontal(|ui| {
+        if ui.add_enabled(!busy, egui::Button::new("🎞 GIF")).on_hover_text(tr("Render Animation as GIF…")).clicked() {
+            app.start_render_gif();
+        }
+        if ui.add_enabled(!busy, egui::Button::new("🎥 MP4")).on_hover_text(tr("Render Animation as MP4…")).clicked() {
+            app.start_render_mp4();
+        }
+    });
     ui.label(RichText::new(tr("Animations are saved as numbered PNG images (frame_0001.png…).")).weak());
+    ui.label(RichText::new(tr("GIF loops without sound; MP4 needs ffmpeg installed.")).weak());
 }
 
 // ------------------------------------------------------------------ timeline
@@ -1164,6 +1183,12 @@ fn timeline_contents(app: &mut App, ui: &mut egui::Ui, scroll: bool) {
             })
             .response
             .on_hover_text(tr("How new keyframes blend into the next one"));
+            ui.separator();
+            let n = app.scene.sounds.len();
+            let snd = if n == 0 { "♪".to_string() } else { format!("♪ {n}") };
+            if ui.button(RichText::new(snd).size(15.0)).on_hover_text(tr("Sounds…")).clicked() {
+                app.ui_state.sounds_open = true;
+            }
         });
     };
     if scroll {
@@ -1171,14 +1196,32 @@ fn timeline_contents(app: &mut App, ui: &mut egui::Ui, scroll: bool) {
     } else {
         controls(ui);
     }
-    track_area(app, ui);
+    track_area(app, ui, scroll);
 }
 
-fn track_area(app: &mut App, ui: &mut egui::Ui) {
-    let rect = ui.available_rect_before_wrap().shrink2(egui::vec2(4.0, 2.0));
-    if rect.height() < 20.0 {
+fn track_area(app: &mut App, ui: &mut egui::Ui, compact: bool) {
+    // Rows: summary + each selected object.
+    let rows: Vec<(String, Vec<f32>, Option<ObjId>)> = {
+        let mut v = vec![(tr("Summary").to_string(), app.key_frames(), None)];
+        for id in app.selection.iter().take(6) {
+            if let Some(o) = app.scene.get(*id) {
+                if !o.action.is_empty() {
+                    v.push((o.name.clone(), o.action.key_frames(), Some(*id)));
+                }
+            }
+        }
+        v
+    };
+    let row_h = 16.0;
+    // A bottom panel shrink-wraps its content, so the track asks for the
+    // room its rows need (key rows + one row per sound).
+    let avail = ui.available_rect_before_wrap();
+    let need = 28.0 + (rows.len() + app.scene.sounds.len()) as f32 * row_h;
+    let h = if compact { avail.height() - 8.0 } else { need.max(avail.height() - 8.0).min(280.0) };
+    if h < 20.0 {
         return;
     }
+    let rect = egui::Rect::from_min_size(avail.min + egui::vec2(4.0, 2.0), egui::vec2((avail.width() - 8.0).max(20.0), (h - 4.0).max(8.0)));
     let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
@@ -1197,19 +1240,6 @@ fn track_area(app: &mut App, ui: &mut egui::Ui) {
         }
         f += step;
     }
-    // Rows: summary + each selected object.
-    let rows: Vec<(String, Vec<f32>, Option<ObjId>)> = {
-        let mut v = vec![(tr("Summary").to_string(), app.key_frames(), None)];
-        for id in app.selection.iter().take(6) {
-            if let Some(o) = app.scene.get(*id) {
-                if !o.action.is_empty() {
-                    v.push((o.name.clone(), o.action.key_frames(), Some(*id)));
-                }
-            }
-        }
-        v
-    };
-    let row_h = 16.0;
     let mouse = ui.ctx().pointer_latest_pos();
     let mut hovered_key: Option<(f32, Option<ObjId>)> = None;
     for (ri, (name, keys, id)) in rows.iter().enumerate() {
@@ -1234,6 +1264,29 @@ fn track_area(app: &mut App, ui: &mut egui::Ui) {
                 egui::Stroke::new(1.0, Color32::BLACK),
             ));
         }
+    }
+    // Sound bars: one row per timeline sound (Unity's audio bars).
+    let snd_col = Color32::from_rgb(90, 180, 120);
+    for (si, clip) in app.scene.sounds.iter().enumerate() {
+        let y = rect.min.y + 24.0 + (rows.len() + si) as f32 * row_h;
+        if y > rect.max.y - 4.0 {
+            break;
+        }
+        let x0 = x_of(clip.start as f32).clamp(rect.min.x + 8.0, rect.max.x - 8.0);
+        let (x1, known) = match app.audio.duration(clip) {
+            Some(d) => (x_of(clip.end_frame(app.scene.fps, d) as f32).clamp(rect.min.x + 8.0, rect.max.x - 8.0), true),
+            None => (rect.max.x - 8.0, false),
+        };
+        let bar = egui::Rect::from_min_max(egui::pos2(x0, y - 6.0), egui::pos2(x1.max(x0 + 4.0), y + 6.0));
+        painter.rect_filled(bar, 3.0, if known { snd_col.gamma_multiply(0.55) } else { snd_col.gamma_multiply(0.25) });
+        painter.rect_stroke(bar, 3.0, egui::Stroke::new(1.0, snd_col), egui::StrokeKind::Outside);
+        painter.text(
+            egui::pos2((x0 + 5.0).min(rect.max.x - 40.0), y),
+            egui::Align2::LEFT_CENTER,
+            format!("♪ {}", clip.short_name()),
+            egui::FontId::proportional(10.0),
+            Color32::WHITE,
+        );
     }
     // Playhead.
     let px = x_of(app.frame);
@@ -1300,7 +1353,13 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
                 }
                 if let Some(job) = &app.render_job {
                     ui.spinner();
-                    let txt = if job.anim { format!("{} {} / {}", tr("Rendering frame"), job.frame, app.scene.frame_end) } else { tr("Rendering…").into() };
+                    let txt = if job.encoding.is_some() {
+                        tr("Joining the video and the sound…").to_string()
+                    } else if job.anim {
+                        format!("{} {} / {}", tr("Rendering frame"), job.frame, app.scene.frame_end)
+                    } else {
+                        tr("Rendering…").into()
+                    };
                     ui.label(txt);
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1433,6 +1492,10 @@ fn windows(app: &mut App, ctx: &egui::Context) {
         app.ui_state.render_view = open;
     }
 
+    if app.ui_state.sounds_open {
+        sounds_window(app, ctx);
+    }
+
     if let Some(c) = &app.ui_state.confirm {
         let what = match c {
             Confirm::Quit => tr("Quit"),
@@ -1481,6 +1544,60 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+fn sounds_window(app: &mut App, ctx: &egui::Context) {
+    let mut open = true;
+    let mut remove = None;
+    let mut changed = false;
+    egui::Window::new(format!("♪ {}", tr("Sounds"))).open(&mut open).default_size([460.0, 300.0]).show(ctx, |ui| {
+        act_button(ui, app, Act::AddSound, false);
+        ui.separator();
+        if app.scene.sounds.is_empty() {
+            ui.label(RichText::new(tr("No sounds yet: add one to hear it with the animation.")).weak());
+        }
+        let cur = app.frame.round() as i32;
+        for (i, clip) in app.scene.sounds.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("♪ {}", clip.short_name())).strong());
+                if let Some(d) = app.audio.duration(clip) {
+                    ui.label(RichText::new(format!("{d:.1} s")).weak());
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(format!("🗑 {}", tr("Remove"))).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            });
+            ui.label(RichText::new(clip.file.clone()).weak().size(11.0));
+            ui.horizontal(|ui| {
+                ui.label(tr("Start frame"));
+                if ui.add(egui::DragValue::new(&mut clip.start)).changed() {
+                    changed = true;
+                }
+                if ui.button(tr("Use current frame")).on_hover_text(format!("{} ({cur})", tr("Start the sound on this frame"))).clicked() {
+                    clip.start = cur;
+                    changed = true;
+                }
+            });
+            if ui.add(egui::Slider::new(&mut clip.volume, 0.0..=1.0).text(tr("Volume"))).changed() {
+                clip.volume = clip.volume.clamp(0.0, 1.0);
+                changed = true;
+            }
+            ui.separator();
+        }
+        ui.label(RichText::new(tr("Sounds play while the animation plays.")).weak());
+        if !app.audio.has_device() {
+            ui.label(RichText::new(tr("No audio device: sounds stay silent.")).weak());
+        }
+    });
+    if changed {
+        app.label("Edit Sound");
+    }
+    if let Some(i) = remove {
+        app.remove_sound(i);
+    }
+    app.ui_state.sounds_open = open;
+}
+
 fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
     egui::Grid::new("prefs").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label(tr("Language"));
@@ -1499,6 +1616,11 @@ fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
             app.prefs.ui_scale = s;
         }
         ui.end_row();
+        if app.prefs.touch || cfg!(target_os = "android") {
+            ui.label(tr("Touch button size"));
+            ui.add(egui::Slider::new(&mut app.prefs.touch_button_size, 40.0..=64.0).suffix(" pt"));
+            ui.end_row();
+        }
         ui.label(tr("Theme"));
         ui.horizontal(|ui| {
             ui.selectable_value(&mut app.prefs.dark, true, format!("☾ {}", tr("Dark")));

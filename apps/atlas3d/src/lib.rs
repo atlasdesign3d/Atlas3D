@@ -9,6 +9,7 @@ mod android;
 mod app;
 mod camera;
 mod file_dialog;
+mod media;
 mod panels;
 mod platform;
 mod render;
