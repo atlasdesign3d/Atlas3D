@@ -47,3 +47,9 @@ Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 Rigging/bones and pose mode, IK, shape keys, physics, particles (FxCustom/.pcf),
 curves/text objects, NLA, video/audio.
 Android packaging is not set up yet (the renderer already targets GLES 3).
+
+## License
+
+The ATLAS 3D Rust source code is licensed under the [GNU General Public
+License, version 3](LICENSE). Third-party materials retain their own licenses
+and notices.
