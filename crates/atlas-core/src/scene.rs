@@ -610,6 +610,29 @@ mod tests {
     }
 
     #[test]
+    fn generated_meshes_export() {
+        // What export writes: evaluated meshes through the OBJ writer.
+        let mut s = Scene::startup();
+        s.add(Object::new(0, "Curve", ObjKind::Curve(crate::curve::CurveData::circle())));
+        s.add(Object::new(0, "Text", ObjKind::Text(TextData { text: "Ag".into(), ..Default::default() })));
+        let world: Vec<(String, Mesh)> = s
+            .objects
+            .iter()
+            .filter(|o| o.has_surface())
+            .map(|o| {
+                let mut m = o.evaluated_mesh(1.0).unwrap();
+                m.transform(s.world_matrix(o.id));
+                (o.name.clone(), m)
+            })
+            .collect();
+        assert_eq!(world.len(), 3);
+        let back = crate::io::obj::read(&crate::io::obj::write(&world), "scene").unwrap();
+        let tris: usize = back.iter().map(|i| i.mesh.tri_count()).sum();
+        let want: usize = world.iter().map(|(_, m)| m.tri_count()).sum();
+        assert_eq!(tris, want);
+    }
+
+    #[test]
     fn edit_points_cover_meshes_and_curves() {
         let mut s = Scene::startup();
         let curve = s.add(Object::new(0, "Curve", ObjKind::Curve(crate::curve::CurveData::bezier())));
