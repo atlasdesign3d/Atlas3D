@@ -2,9 +2,11 @@
 //! them); the scene is Z-up like Blender, so we convert on the way in/out.
 
 pub mod blockbench;
+pub mod fbx;
 pub mod gltf;
 pub mod obj;
 pub mod ply;
+pub mod source_mdl;
 pub mod stl;
 
 use crate::mesh::Mesh;
@@ -61,7 +63,7 @@ pub(crate) fn files_below(dir: &std::path::Path, max: usize) -> Vec<std::path::P
     out
 }
 
-pub const IMPORT_EXTS: [&str; 8] = ["obj", "stl", "ply", "gltf", "glb", "atlas", "bbmodel", "json"];
+pub const IMPORT_EXTS: [&str; 11] = ["obj", "stl", "ply", "gltf", "glb", "atlas", "bbmodel", "json", "fbx", "mdl", "gma"];
 
 /// Read any supported model file.
 pub fn import_path(path: &std::path::Path) -> Result<Vec<Imported>, String> {
@@ -74,6 +76,8 @@ pub fn import_path(path: &std::path::Path) -> Result<Vec<Imported>, String> {
         "ply" => ply::read(&bytes).map(|m| vec![Imported { name, mesh: m, matrix: Mat4::IDENTITY, color: None }]),
         "gltf" | "glb" => gltf::read(&bytes, path.parent()),
         "bbmodel" | "json" => blockbench::read(&bytes, path.parent(), &name),
+        "fbx" => fbx::read(&bytes, path.parent(), &name),
+        "mdl" | "gma" => source_mdl::read(&bytes, path.parent(), &name),
         _ => Err(format!("unsupported format: .{ext}")),
     }?;
     if out.is_empty() {
