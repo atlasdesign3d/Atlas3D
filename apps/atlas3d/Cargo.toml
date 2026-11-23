@@ -28,12 +28,12 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # Same desktop feature set as before (kept out of Android builds).
-eframe = { version = "0.37", features = ["wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["wayland", "x11"] }
 # Native file dialogs (no Android backend; see `src/file_dialog.rs`).
 rfd = "0.18"
 
 [target.'cfg(target_os = "android")'.dependencies]
-eframe = { version = "0.37", features = ["android-native-activity"] }
+eframe = { version = "0.37", default-features = false, features = ["android-native-activity"] }
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.15"
 log = "0.4"
@@ -46,8 +46,13 @@ package = "com.atlasdesign3d.atlas3d"
 apk_name = "atlas3d"
 build_targets = ["aarch64-linux-android", "armv7-linux-androideabi"]
 resources = "res"
+# Debug builds carry huge debug symbols; strip the .so files copied into the APK.
+strip = "strip"
 
 [package.metadata.android.application]
 label = "ATLAS 3D"
 theme = "@android:style/Theme.Black.NoTitleBar.Fullscreen"
 icon = "@mipmap/ic_launcher"
+
+[package.metadata.android.sdk]
+target_sdk_version = 35

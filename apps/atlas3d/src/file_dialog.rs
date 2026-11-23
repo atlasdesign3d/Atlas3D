@@ -215,7 +215,7 @@ impl FileBrowser {
                     }
                     entries.push(Entry { name, path, is_dir });
                 }
-                entries.sort_by(|a, b| (!a.is_dir, a.name.to_lowercase()).cmp(&(!b.is_dir, b.name.to_lowercase())));
+                entries.sort_by_key(|a| (!a.is_dir, a.name.to_lowercase()));
             }
             Err(_) => self.error = Some(tr("Cannot read this folder").into()),
         }
@@ -271,7 +271,7 @@ impl FileBrowser {
             let mut nav_to = None;
             egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
                 for (label, path, is_dir, sel) in rows {
-                    let r = ui.add_sized([ui.available_width(), 40.0], egui::SelectableLabel::new(sel, label));
+                    let r = ui.add_sized([ui.available_width(), 40.0], egui::Button::selectable(sel, label));
                     if r.clicked() {
                         if is_dir {
                             nav_to = Some(path);

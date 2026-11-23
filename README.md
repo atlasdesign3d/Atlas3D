@@ -21,7 +21,7 @@ Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 ```bash
 cargo install cargo-apk --version 0.10   # once
 export ANDROID_HOME=$HOME/Android/Sdk ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358
-cargo apk build -p atlas3d               # debug-signed APK at target/debug/apk/atlas3d.apk
+cargo apk build --lib -p atlas3d        # debug-signed APK at target/debug/apk/atlas3d.apk
 ```
 
 Needs the Android SDK (a platform + build-tools), NDK 28, and the

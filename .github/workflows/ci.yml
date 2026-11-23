@@ -69,7 +69,7 @@ jobs:
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          cargo apk build -p atlas3d
+          cargo apk build --lib -p atlas3d
       - name: Release signing config (only with repo secrets)
         if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         env:
@@ -87,7 +87,7 @@ jobs:
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
-          cargo apk build --release -p atlas3d
+          cargo apk build --release --lib -p atlas3d
       - uses: actions/upload-artifact@v4
         with:
           name: ATLAS3D-Android
