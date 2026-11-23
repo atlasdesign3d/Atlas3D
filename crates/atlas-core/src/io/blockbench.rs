@@ -87,7 +87,7 @@ fn vec4(v: Option<&Value>) -> Option<[f64; 4]> {
     if a.len() < 4 {
         return None;
     }
-    Some([num(a.get(0), 0.0), num(a.get(1), 0.0), num(a.get(2), 0.0), num(a.get(3), 0.0)])
+    Some([num(a.first(), 0.0), num(a.get(1), 0.0), num(a.get(2), 0.0), num(a.get(3), 0.0)])
 }
 
 fn str_of<'a>(d: &'a serde_json::Map<String, Value>, k: &str) -> &'a str {
@@ -168,7 +168,7 @@ fn read_bbmodel(
                         for (k, v) in us {
                             if let Some(l) = v.as_array() {
                                 if l.len() >= 2 {
-                                    uv.insert(k.clone(), [num(l.get(0), 0.0), num(l.get(1), 0.0)]);
+                                    uv.insert(k.clone(), [num(l.first(), 0.0), num(l.get(1), 0.0)]);
                                 }
                             }
                         }
@@ -202,7 +202,7 @@ fn read_bbmodel(
             if box_uv {
                 if let Some(off) = e.get("uv_offset").and_then(|v| v.as_array()) {
                     if off.len() >= 2 {
-                        box_uv_faces(&mut el, num(off.get(0), 0.0), num(off.get(1), 0.0), false);
+                        box_uv_faces(&mut el, num(off.first(), 0.0), num(off.get(1), 0.0), false);
                     }
                 }
             }
@@ -324,7 +324,7 @@ fn read_bedrock(
         .and_then(|a| a.first())
         .and_then(|v| v.as_object());
     if geo.is_none() {
-        geo = root.iter().find_map(|(k, v)| k.starts_with("geometry.").then(|| v).and_then(|v| v.as_object()));
+        geo = root.iter().find_map(|(k, v)| k.starts_with("geometry.").then_some(v).and_then(|v| v.as_object()));
     }
     let Some(geo) = geo else { return Err("the .json is not a Minecraft geometry".into()) };
     let desc = geo.get("description").and_then(|v| v.as_object());
@@ -380,7 +380,7 @@ fn read_bedrock(
             let cm = c.get("mirror").and_then(|v| v.as_bool()).unwrap_or(mirror);
             match c.get("uv") {
                 Some(Value::Array(a)) if a.len() >= 2 => {
-                    box_uv_faces(&mut el, num(a.get(0), 0.0), num(a.get(1), 0.0), cm);
+                    box_uv_faces(&mut el, num(a.first(), 0.0), num(a.get(1), 0.0), cm);
                 }
                 Some(Value::Object(m)) => {
                     for (key, fkv) in m {
@@ -389,7 +389,7 @@ fn read_bedrock(
                         if a.len() < 2 || b.len() < 2 {
                             continue;
                         }
-                        let (u0, v0) = (num(a.get(0), 0.0), num(a.get(1), 0.0));
+                        let (u0, v0) = (num(a.first(), 0.0), num(a.get(1), 0.0));
                         let dir = match key.as_str() {
                             "east" => "west",
                             "west" => "east",
@@ -397,7 +397,7 @@ fn read_bedrock(
                         };
                         el.faces.push(Face {
                             dir: dir.to_string(),
-                            uv: Some([u0, v0, u0 + num(b.get(0), 0.0), v0 + num(b.get(1), 0.0)]),
+                            uv: Some([u0, v0, u0 + num(b.first(), 0.0), v0 + num(b.get(1), 0.0)]),
                             texture: 0,
                             rot: 0,
                         });
@@ -523,7 +523,7 @@ fn tex_uv_size(textures: &[Texture], uv_size: [f64; 2], t: i64) -> [f64; 2] {
 fn build(name: &str, groups: &mut Vec<Group>, elements: &[Element], textures: &[Texture], uv_size: [f64; 2]) -> Result<Vec<Imported>, String> {
     let mut elem_group: Vec<usize> = elements.iter().map(|e| e.group).collect();
     let mut root_group = None;
-    if elem_group.iter().any(|&g| g == usize::MAX) {
+    if elem_group.contains(&usize::MAX) {
         // A root group holds the cubes outside any group.
         for g in groups.iter_mut() {
             g.parent = g.parent.map(|p| p + 1);
