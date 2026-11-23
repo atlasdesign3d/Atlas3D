@@ -49,8 +49,14 @@ impl TextureSlot {
         if bytes.len() > EMBED_LIMIT {
             return false;
         }
-        self.embedded = Some(Embedded { mime: mime.to_string(), b64: base64_encode(bytes) });
+        self.embed_force(bytes, mime);
         true
+    }
+
+    /// Embed without a size check. Importers use this: dropped bytes would
+    /// silently lose the texture, and the source file has no other home.
+    pub fn embed_force(&mut self, bytes: &[u8], mime: &str) {
+        self.embedded = Some(Embedded { mime: mime.to_string(), b64: base64_encode(bytes) });
     }
 
     /// Short file name for labels (`path` or the embedded image).
