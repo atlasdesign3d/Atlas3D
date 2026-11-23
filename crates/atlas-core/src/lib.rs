@@ -8,6 +8,7 @@ pub mod io;
 pub mod mesh;
 pub mod modifiers;
 pub mod primitives;
+pub mod rig;
 pub mod scene;
 
 pub use glam;
