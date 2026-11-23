@@ -44,6 +44,33 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                 }
                 "palette" => app.ui_state.palette = Some("ext".into()),
                 "add" => app.ui_state.add_menu_at = Some(egui::pos2(500.0, 300.0)),
+                "curve" => {
+                    app.add_curve(atlas_core::curve::CurvePreset::Bezier);
+                    let id = app.active().unwrap();
+                    let o = app.scene.get_mut(id).unwrap();
+                    o.location = atlas_core::glam::Vec3::new(-2.5, 0.0, 1.0);
+                    o.material.base_color = [0.2, 0.6, 1.0, 1.0];
+                    app.add_curve(atlas_core::curve::CurvePreset::Circle);
+                    let id = app.active().unwrap();
+                    app.scene.get_mut(id).unwrap().location = atlas_core::glam::Vec3::new(2.5, 0.0, 1.0);
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                }
+                "curveedit" => {
+                    app.add_curve(atlas_core::curve::CurvePreset::Bezier);
+                    app.toggle_edit();
+                    app.edit_sel = [1, 2].into_iter().collect();
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                }
+                "text" => {
+                    app.add_text();
+                    let id = app.active().unwrap();
+                    let o = app.scene.get_mut(id).unwrap();
+                    if let atlas_core::scene::ObjKind::Text(t) = &mut o.kind {
+                        t.text = "Atlas 3D".into();
+                    }
+                    o.material.base_color = [1.0, 0.8, 0.2, 1.0];
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                }
                 "render" => app.start_render(false),
                 "touch" => app.prefs.touch = true,
                 _ => {}

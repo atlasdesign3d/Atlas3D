@@ -356,3 +356,33 @@ vertices removed§vértices eliminados
 verts§vértices
 🖱 Click: select vertex/face · Shift: add · G/R/S: move/rotate/scale · E: extrude · Tab: back to Object Mode§🖱 Clic: seleccionar vértice/cara · Mayús: añadir · G/R/S: mover/rotar/escalar · E: extruir · Tab: volver a Modo Objeto
 🖱 Click: select · Drag empty space: box select · Middle drag / Alt+drag: orbit · Wheel: zoom · Shift+A: add · F3: search§🖱 Clic: seleccionar · Arrastrar en vacío: selección con caja · Botón central / Alt+arrastrar: girar · Rueda: zoom · Mayús+A: añadir · F3: buscar
+A curve needs at least two points§Una curva necesita al menos dos puntos
+Add Curve Point§Añadir punto de curva
+Bezier Curve§Curva Bezier
+Characters not in the font§Caracteres que no están en la fuente
+Circle Curve§Curva circular
+Closed§Cerrada
+Convert to Mesh§Convertir a malla
+Converted to mesh§Convertido a malla
+Curve§Curva
+Depth§Profundidad
+Edit the points in Edit Mode (Tab): select them and move with the gizmo or G.§Edita los puntos en modo Edición (Tab): selecciónalos y muévelos con el manipulador o G.
+Edit this point§Editar este punto
+Loop back to the first point§Vuelve al primer punto
+Materials work on mesh, curve and text objects.§Los materiales funcionan en objetos de malla, curva y texto.
+Modifiers work on mesh, curve and text objects.§Los modificadores funcionan en objetos de malla, curva y texto.
+Only meshes and curves can be edited§Solo se pueden editar las mallas y las curvas
+Path§Trayectoria
+Points§Puntos
+Radius§Radio
+Remove Curve Point§Quitar punto de curva
+Resolution§Resolución
+Segments between points§Segmentos entre puntos
+Sides§Lados
+Straight§Recta
+Taper ends§Puntas finas
+Text§Texto
+The text faces the front view; change what it says here.§El texto mira hacia la vista frontal; cambia lo que dice aquí.
+Thin ends, like a tail§Extremos finos, como una cola
+Type§Tipo
+Type here…§Escribe aquí…

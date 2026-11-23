@@ -3,8 +3,9 @@
 //! always findable in more than one way.
 
 use crate::app::{App, Mode, Tool};
+use atlas_core::curve::CurvePreset;
 use atlas_core::primitives::Primitive;
-use atlas_core::scene::LightKind;
+use atlas_core::scene::{LightKind, ObjKind};
 use eframe::egui::{Key, Modifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +66,11 @@ pub enum Act {
     RecalcNormals,
     AddMenu,
     AddPrim(Primitive),
+    AddCurve(CurvePreset),
+    AddText,
+    ConvertToMesh,
+    CurveAddPoint,
+    CurveRemovePoint,
     AddLight(LightKind),
     AddCamera,
     AddEmpty,
@@ -132,6 +138,8 @@ impl Act {
             RecalcNormals, AddMenu,
         ];
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
+        v.extend(CurvePreset::ALL.iter().map(|p| AddCurve(*p)));
+        v.extend([AddText, ConvertToMesh, CurveAddPoint, CurveRemovePoint]);
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty]);
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
@@ -203,6 +211,11 @@ impl Act {
             RecalcNormals => "Recalculate Normals",
             AddMenu => "Add…",
             AddPrim(p) => p.name(),
+            AddCurve(p) => p.name(),
+            AddText => "Text",
+            ConvertToMesh => "Convert to Mesh",
+            CurveAddPoint => "Add Curve Point",
+            CurveRemovePoint => "Remove Curve Point",
             AddLight(LightKind::Point) => "Point Light",
             AddLight(LightKind::Sun) => "Sun",
             AddLight(LightKind::Spot) => "Spot Light",
@@ -275,6 +288,11 @@ impl Act {
             FlipNormals | RecalcNormals => "⇅",
             AddMenu => "➕",
             AddPrim(p) => p.icon(),
+            AddCurve(_) => "∿",
+            AddText => "¶",
+            ConvertToMesh => "▲",
+            CurveAddPoint => "➕",
+            CurveRemovePoint => "−",
             AddLight(_) => "💡",
             AddCamera | SetActiveCamera | ViewCamera => "🎥",
             AddEmpty => "✚",
@@ -404,6 +422,9 @@ impl Act {
         let edit = app.mode == Mode::Edit;
         let has_sel = !app.selection.is_empty();
         let edit_sel = edit && !app.edit_sel.is_empty();
+        let active_mesh = app.active_object().is_some_and(|o| o.mesh().is_some());
+        let active_curve = app.active_object().is_some_and(|o| matches!(o.kind, ObjKind::Curve(_)));
+        let active_generated = app.active_object().is_some_and(|o| matches!(o.kind, ObjKind::Curve(_) | ObjKind::Text(_)));
         match self {
             Undo => app.history.can_undo(),
             Redo => app.history.can_redo(),
@@ -418,12 +439,15 @@ impl Act {
             }
             Delete | Grab | Rotate | Scale => if edit { edit_sel } else { has_sel },
             Join | Parent => !edit && app.selection.len() >= 2,
-            SetActiveCamera => !edit && app.active_object().is_some_and(|o| matches!(o.kind, atlas_core::scene::ObjKind::Camera(_))),
-            ToggleEdit => edit || app.active_object().is_some_and(|o| o.mesh().is_some()),
-            VertexMode | FaceMode | SelectLinked | MergeByDistance | RecalcNormals => edit,
-            Extrude | Inset | MergeCenter | Fill | FlipNormals | Subdivide => edit_sel || (edit && self == Subdivide),
+            SetActiveCamera => !edit && app.active_object().is_some_and(|o| matches!(o.kind, ObjKind::Camera(_))),
+            ToggleEdit => edit || app.active_object().is_some_and(|o| o.edit_len().is_some()),
+            VertexMode | FaceMode | SelectLinked | MergeByDistance | RecalcNormals => edit && active_mesh,
+            Extrude | Inset | MergeCenter | Fill | FlipNormals | Subdivide => active_mesh && (edit_sel || (edit && self == Subdivide)),
+            ConvertToMesh => !edit && active_generated,
+            CurveAddPoint => active_curve,
+            CurveRemovePoint => active_curve && app.active_object().is_some_and(|o| matches!(&o.kind, ObjKind::Curve(c) if c.points.len() > 2)),
             ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
-            AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddMenu => true,
+            AddPrim(_) | AddCurve(_) | AddText | AddLight(_) | AddCamera | AddEmpty | AddMenu => true,
             _ => true,
         }
     }
@@ -510,6 +534,11 @@ impl Act {
             RecalcNormals => app.recalc_normals(),
             AddMenu => app.ui_state.add_menu_at = ctx.pointer_latest_pos().or(Some(ctx.content_rect().center())),
             AddPrim(p) => app.add_primitive(p),
+            AddCurve(p) => app.add_curve(p),
+            AddText => app.add_text(),
+            ConvertToMesh => app.convert_to_mesh(),
+            CurveAddPoint => app.curve_add_point(),
+            CurveRemovePoint => app.curve_remove_point(),
             AddLight(k) => app.add_light(k),
             AddCamera => app.add_camera(),
             AddEmpty => app.add_empty(),

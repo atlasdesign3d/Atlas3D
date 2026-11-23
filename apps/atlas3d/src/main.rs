@@ -8,6 +8,7 @@ mod panels;
 mod render;
 mod selftest;
 mod theme;
+mod ui_curve;
 mod viewport;
 
 use std::sync::OnceLock;
@@ -66,11 +67,13 @@ mod tests {
             include_str!("actions.rs"),
             include_str!("app.rs"),
             include_str!("panels.rs"),
+            include_str!("ui_curve.rs"),
             include_str!("viewport.rs"),
         ] {
             keys.extend(literals(src));
         }
         keys.extend(crate::actions::Act::all().iter().map(|a| a.label().to_string()));
+        keys.extend(atlas_core::curve::CurvePreset::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::primitives::Primitive::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::modifiers::ModKind::TEMPLATES.iter().map(|t| t.0.to_string()));
         keys.extend(atlas_core::anim::Interp::ALL.iter().map(|i| i.name().to_string()));

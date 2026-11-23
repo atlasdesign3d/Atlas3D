@@ -21,7 +21,7 @@ Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 | Area | Features |
 |---|---|
 | Viewport | Orbit / pan / zoom (mouse, trackpad, touch), navigation gizmo with clickable axes and zoom/pan/camera buttons, front/right/top views, ortho, camera view with render frame, grid, 3D cursor, Wireframe / Solid / Material Preview, X-Ray, orange selection outline |
-| Objects | Cube, plane, grid, circle, UV/ico sphere, cylinder, cone, torus, point/sun/spot lights, camera, empty; select (click, Shift, box), duplicate, delete, hide, join, parent, apply transform, origin to geometry, smooth/flat shading, 3D cursor snapping |
+| Objects | Cube, plane, grid, circle, UV/ico sphere, cylinder, cone, torus, Bezier/path/circle curves, 3D text, point/sun/spot lights, camera, empty; select (click, Shift, box), duplicate, delete, hide, join, parent, apply transform, origin to geometry, smooth/flat shading, 3D cursor snapping, convert to mesh |
 | Transform | Move / Rotate / Scale gizmo, Blender-style G/R/S with X/Y/Z axis lock, typed values, Ctrl snapping, Esc/right-click cancel |
 | Edit Mode | Vertex / face select, extrude (along normal), inset, subdivide, merge (center / by distance), fill, flip/recalculate normals, delete, select linked, add shapes into a mesh |
 | Modifiers | Subdivision Surface (Catmull-Clark), Mirror, Array, Solidify, Smooth, Displace, Wave (animated), Twist, Triangulate — reorder, toggle, apply |
@@ -44,6 +44,6 @@ Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 ## Not ported yet from the Unity version
 
 Rigging/bones and pose mode, IK, shape keys, physics, particles (FxCustom/.pcf),
-textures and UV editor, sculpting, curves/text objects, NLA, video/audio, and the
+textures and UV editor, sculpting, NLA, video/audio, and the
 Prisma3D / Source MDL / Blockbench / FBX / .blend importers. Android packaging
 is not set up yet (the renderer already targets GLES 3).
