@@ -1293,7 +1293,7 @@ impl<'a> BlendFile<'a> {
             let oname = self.id_name(&ob);
             for mut bm in self.mesh_data(me_bi, &m, &ob, Some(bi)) {
                 bm.name = if bm.name.is_empty() { if oname.is_empty() { name.to_string() } else { oname.clone() } } else { format!("{oname}{}", bm.name) };
-                out.push(Imported { name: std::mem::take(&mut bm.name), mesh: std::mem::take(&mut bm.mesh), matrix: bm.matrix, color: Some(bm.color) });
+                out.push(Imported { name: std::mem::take(&mut bm.name), mesh: std::mem::take(&mut bm.mesh), matrix: bm.matrix, color: Some(bm.color), material: None });
             }
         }
         if out.is_empty() {

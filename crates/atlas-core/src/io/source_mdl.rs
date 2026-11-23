@@ -693,7 +693,7 @@ fn scene_to_imported(scene: &MdlScene) -> Result<Vec<Imported>, String> {
             let mat = &scene.mats[part.mat];
             let name =
                 if multi { format!("{} [{}]", mesh.name, mat.name) } else if mesh.name.is_empty() { "Mesh".into() } else { mesh.name.clone() };
-            out.push(Imported { name, mesh: m, matrix: Mat4::IDENTITY, color: Some(mat.color) });
+            out.push(Imported { name, mesh: m, matrix: Mat4::IDENTITY, color: Some(mat.color), material: None });
         }
     }
     if out.is_empty() {

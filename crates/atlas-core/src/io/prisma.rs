@@ -1471,14 +1471,14 @@ fn scene_to_imported(scene: &PrismaScene) -> Result<Vec<Imported>, String> {
             if sm.faces.is_empty() {
                 continue;
             }
-            let m = Mesh { verts: sm.verts.clone(), faces: sm.faces.clone(), smooth: true };
+            let m = Mesh { verts: sm.verts.clone(), faces: sm.faces.clone(), smooth: true, ..Mesh::default() };
             let (name, color) = match sm.mat.and_then(|i| scene.mats.get(i)) {
                 Some(mat) if multi => (format!("{} [{}]", mesh.name, mat.name), Some(mat.color)),
                 Some(mat) => (mesh.name.clone(), Some(mat.color)),
                 None if multi => (format!("{} [?]", mesh.name), None),
                 None => (mesh.name.clone(), None),
             };
-            out.push(Imported { name, mesh: m, matrix: mesh.matrix, color });
+            out.push(Imported { name, mesh: m, matrix: mesh.matrix, color, material: None });
         }
     }
     if out.is_empty() {

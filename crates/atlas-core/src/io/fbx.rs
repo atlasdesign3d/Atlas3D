@@ -1307,7 +1307,7 @@ fn scene_to_imported(scene: &Scene, name: &str) -> Result<Vec<Imported>, String>
             } else {
                 m.name.clone()
             };
-            out.push(Imported { name: obj_name, mesh, matrix, color });
+            out.push(Imported { name: obj_name, mesh, matrix, color, material: None });
         }
     }
     if out.is_empty() {

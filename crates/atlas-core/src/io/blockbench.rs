@@ -662,7 +662,7 @@ fn build(name: &str, groups: &mut Vec<Group>, elements: &[Element], textures: &[
         }
         mesh.merge_by_distance(1e-6);
         let gname = if Some(gi) == root_group || groups[gi].name.is_empty() { name.to_string() } else { groups[gi].name.clone() };
-        out.push(Imported { name: gname, mesh, matrix: m, color: Some([1.0, 1.0, 1.0, 1.0]) });
+        out.push(Imported { name: gname, mesh, matrix: m, color: Some([1.0, 1.0, 1.0, 1.0]), material: None });
     }
     if out.is_empty() {
         return Err("the Minecraft model has no faces with a texture".into());
