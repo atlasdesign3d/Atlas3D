@@ -35,7 +35,7 @@ pub fn curve_props(app: &mut App, ui: &mut egui::Ui, id: ObjId, data: &CurveData
         ui.checkbox(&mut c2.closed, "");
         ui.end_row();
         ui.label(tr("Taper ends")).on_hover_text(tr("Thin ends, like a tail"));
-        ui.checkbox(&mut c2.taper, "");
+        ui.add_enabled(!c2.closed, egui::Checkbox::new(&mut c2.taper, ""));
         ui.end_row();
     });
     if c2 != *data {

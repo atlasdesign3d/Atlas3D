@@ -15,7 +15,10 @@ use std::f32::consts::TAU;
 /// How the tube passes through the control points.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CurveKind {
-    /// Smooth Catmull-Rom spline through every point.
+    /// Smooth curve through every point. Named after the "Bezier Curve"
+    /// preset (and Blender's smooth splines); implemented as a Catmull-Rom
+    /// spline like the Unity version, since it passes exactly through the
+    /// control points with no handles to manage.
     #[default]
     Bezier,
     /// Straight segments between the points.
