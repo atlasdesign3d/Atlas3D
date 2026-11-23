@@ -21,7 +21,8 @@ pub fn default_touch() -> bool {
     cfg!(target_os = "android")
 }
 
-/// …with a larger interface than on desktop.
+/// …with a larger interface than on desktop (1.5× cropped panels on a
+/// 1080p phone, so 1.25× it is).
 pub fn default_ui_scale() -> f32 {
-    if cfg!(target_os = "android") { 1.5 } else { 1.0 }
+    if cfg!(target_os = "android") { 1.25 } else { 1.0 }
 }

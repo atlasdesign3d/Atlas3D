@@ -13,7 +13,7 @@ use atlas_core::primitives::Primitive;
 use atlas_core::scene::*;
 use eframe::egui::{self, Color32, RichText};
 
-const ACCENT: Color32 = Color32::from_rgb(71, 114, 179);
+use crate::theme::ACCENT;
 const KEYED: Color32 = Color32::from_rgb(222, 190, 40);
 
 /// Button for a command: icon + translated label + shortcut, greyed if it
@@ -214,11 +214,16 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
 // ------------------------------------------------------------------ toolbar
 
 fn toolbar(app: &mut App, ui: &mut egui::Ui) {
+    let screen = ui.ctx().content_rect();
+    if app.prefs.touch && screen.width() > screen.height() && screen.width() <= 1100.0 {
+        touch_toolbar(app, ui);
+        return;
+    }
     let labels = app.prefs.toolbar_labels;
     egui::Panel::left("toolbar").resizable(false).exact_size(if labels { 178.0 } else { 52.0 }).show(ui, |ui| {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(4.0);
-            let big = egui::vec2(ui.available_width(), if app.prefs.touch { 40.0 } else { 30.0 });
+            let big = egui::vec2(ui.available_width(), if app.prefs.touch { 48.0 } else { 30.0 });
             let tool_btn = |ui: &mut egui::Ui, app: &mut App, t: Tool, icon: &str, name: &str, key: &str| {
                 let text = if labels { format!("{icon}  {}", tr(name)) } else { icon.to_string() };
                 let r = ui.add_sized(big, egui::Button::selectable(app.tool == t, RichText::new(text).size(15.0)));
@@ -260,6 +265,40 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
             if ui.small_button(t).on_hover_text(tr("Show or hide button names")).clicked() {
                 app.prefs.toolbar_labels = !labels;
             }
+        });
+    });
+}
+
+/// A labeled action strip leaves the width of a landscape phone for the scene.
+fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
+    egui::Panel::bottom("touch_toolbar").resizable(false).show(ui, |ui| {
+        egui::ScrollArea::horizontal().id_salt("touch_actions").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (tool, icon, name) in [
+                    (Tool::Select, "⬚", "Select Box"),
+                    (Tool::Move, "✥", "Move"),
+                    (Tool::Rotate, "⟳", "Rotate"),
+                    (Tool::Scale, "⇲", "Scale"),
+                ] {
+                    let text = format!("{icon}  {}", tr(name));
+                    if ui.add(egui::Button::selectable(app.tool == tool, text)
+                        .min_size(egui::vec2(88.0, 48.0))).clicked() {
+                        app.tool = tool;
+                    }
+                }
+                ui.separator();
+                ui.menu_button(format!("➕  {}", tr("Add")), |ui| add_menu_items(ui, app));
+                let acts: &[Act] = if app.mode == Mode::Edit {
+                    &[Act::Extrude, Act::Inset, Act::Subdivide, Act::MergeCenter,
+                      Act::Fill, Act::FlipNormals, Act::Delete, Act::ToggleEdit]
+                } else {
+                    &[Act::Duplicate, Act::Delete, Act::InsertKey, Act::ShadeSmooth,
+                      Act::ToggleEdit, Act::RenderImage]
+                };
+                for action in acts {
+                    act_button(ui, app, *action, false);
+                }
+            });
         });
     });
 }
