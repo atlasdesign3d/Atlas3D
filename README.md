@@ -28,7 +28,7 @@ Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 | Materials | Base color, opacity, metallic, roughness, emission, toon; one-click presets |
 | Animation | Keyframes for location / rotation / scale / color / light power / camera FOV, auto keying, 7 interpolations, timeline with draggable keys, playback |
 | Render | PNG image or PNG sequence from the scene camera, supersampled, transparent background option |
-| Files | `.atlas` scenes (JSON), import OBJ / STL / PLY / glTF / GLB, export GLB / OBJ / STL, drag-and-drop, recent files, auto-save + recover |
+| Files | `.atlas` scenes (JSON), import OBJ / STL / PLY / glTF / GLB / FBX / Blender / Prisma3D / Source MDL / Blockbench, export GLB / OBJ / STL, drag-and-drop, recent files, auto-save + recover |
 | UX | Welcome screen, command search, keyboard shortcut list, undo/redo with names, confirm before losing work, touch mode, interface size, dark/light theme |
 
 ## Layout
@@ -44,6 +44,5 @@ Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 ## Not ported yet from the Unity version
 
 Rigging/bones and pose mode, IK, shape keys, physics, particles (FxCustom/.pcf),
-textures and UV editor, sculpting, curves/text objects, NLA, video/audio, and the
-Prisma3D / Source MDL / Blockbench / FBX / .blend importers. Android packaging
-is not set up yet (the renderer already targets GLES 3).
+textures and UV editor, sculpting, curves/text objects, NLA, video/audio.
+Android packaging is not set up yet (the renderer already targets GLES 3).
