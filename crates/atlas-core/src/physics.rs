@@ -80,8 +80,10 @@ impl Body {
 }
 
 /// Pick a collider from a mesh: balls for ball-like meshes (their vertices
-/// sit on a sphere), boxes otherwise. Returns the collider in local space
-/// plus the mesh-space center it is offset by.
+/// sit on a sphere), boxes otherwise. Cylinders and cones become boxes
+/// (Unity used capsules; boxes are close enough for a tiny solver).
+/// Returns the collider in local space plus the mesh-space center it is
+/// offset by.
 pub fn collider_for(mesh: &Mesh, scale: Vec3) -> (Collider, Vec3) {
     let (lo, hi) = mesh.bounds().unwrap_or((Vec3::splat(-0.5), Vec3::splat(0.5)));
     let center = (lo + hi) * 0.5;
@@ -203,16 +205,15 @@ fn contact_velocity(bodies: &[Body], a: usize, b: Option<usize>, point: Vec3, di
 fn solve_contact(bodies: &mut [Body], c: &mut Contact) {
     // Normal impulse, but only while the surfaces approach: later solver
     // iterations must never pull a separating contact back (that would eat
-    // every bounce).
+    // every bounce). Friction refines every iteration instead.
     let (vn, denom_n) = contact_velocity(bodies, c.a, c.b, c.point, c.normal);
-    if vn >= 0.0 || denom_n <= 1e-9 {
-        return;
+    if vn < 0.0 && denom_n > 1e-9 {
+        // Restitution only for real impacts.
+        let e = if vn < -REST_THRESHOLD { c.bounce } else { 0.0 };
+        let d_jn = (-(1.0 + e) * vn / denom_n).max(0.0);
+        c.acc_n += d_jn;
+        apply(bodies, c.a, c.b, c.point, c.normal * d_jn);
     }
-    // Restitution only for real impacts.
-    let e = if vn < -REST_THRESHOLD { c.bounce } else { 0.0 };
-    let d_jn = (-(1.0 + e) * vn / denom_n).max(0.0);
-    c.acc_n += d_jn;
-    apply(bodies, c.a, c.b, c.point, c.normal * d_jn);
     // Friction, clamped to mu * accumulated normal impulse (Coulomb).
     let (vt_n, _) = contact_velocity(bodies, c.a, c.b, c.point, c.normal);
     let dv = body_point_velocity(&bodies[c.a], c.point) - c.b.map(|b| body_point_velocity(&bodies[b], c.point)).unwrap_or(Vec3::ZERO);
@@ -242,15 +243,15 @@ fn apply(bodies: &mut [Body], a: usize, b: Option<usize>, point: Vec3, j: Vec3) 
 fn collide(bodies: &[Body], ground: bool) -> Vec<Contact> {
     let mut out = Vec::new();
     for (i, a) in bodies.iter().enumerate() {
-        if !a.active {
-            continue;
-        }
-        if ground {
+        if a.active && ground {
             push_ground(a, i, &mut out);
         }
-        // Every body in the list takes part (active or passive): all pairs collide.
+        // Every pair with at least one active body collides, whatever the
+        // scene order (a passive floor usually comes before what falls).
         for (j, b) in bodies.iter().enumerate().skip(i + 1) {
-            push_pair(a, b, i, j, &mut out);
+            if a.active || b.active {
+                push_pair(a, b, i, j, &mut out);
+            }
         }
     }
     out
@@ -520,11 +521,15 @@ mod tests {
         }
     }
 
-    fn run(mut bodies: Vec<Body>, secs: f32) -> Vec<Body> {
+    fn run(bodies: Vec<Body>, secs: f32) -> Vec<Body> {
+        run_ground(bodies, secs, true)
+    }
+
+    fn run_ground(mut bodies: Vec<Body>, secs: f32, ground: bool) -> Vec<Body> {
         let dt = 1.0 / (24.0 * SUBSTEPS as f32);
         let n = (secs / dt).round() as usize;
         for _ in 0..n {
-            step(&mut bodies, Vec3::new(0.0, 0.0, -9.81), true, dt);
+            step(&mut bodies, Vec3::new(0.0, 0.0, -9.81), ground, dt);
         }
         bodies
     }
@@ -581,15 +586,57 @@ mod tests {
         floor.active = false;
         floor.inv_mass = 0.0;
         floor.inv_inertia = Vec3::ZERO;
-        floor.pos = Vec3::ZERO;
         if let Collider::Box { half } = &mut floor.collider {
             *half = Vec3::new(5.0, 5.0, 0.5);
         }
         floor.pos = Vec3::new(0.0, 0.0, -0.5); // top face at z = 0
         let top = box_body();
-        let bodies = run(vec![floor, top], 3.0);
+        // No ground plane: only the passive box can hold the top one up.
+        let bodies = run_ground(vec![floor, top], 3.0, false);
         let z = bodies[1].pos.z;
         assert!((z - 1.0).abs() < 0.1, "stacked box z = {z}");
+    }
+
+    #[test]
+    fn active_lands_on_passive_whatever_the_order() {
+        // A raised platform: the ground plane cannot mask a missed pair,
+        // and the passive body comes first (the natural scene order).
+        let mut platform = box_body();
+        platform.id = 10;
+        platform.active = false;
+        platform.inv_mass = 0.0;
+        platform.inv_inertia = Vec3::ZERO;
+        if let Collider::Box { half } = &mut platform.collider {
+            *half = Vec3::new(4.0, 4.0, 0.5);
+        }
+        platform.pos = Vec3::new(0.0, 0.0, 1.5); // top face at z = 2
+        let mut top = box_body();
+        top.pos = Vec3::new(0.5, 0.0, 5.0);
+        for bodies in [vec![platform.clone(), top.clone()], vec![top, platform]] {
+            let bodies = run(bodies, 3.0);
+            let z = bodies.iter().find(|b| b.active).unwrap().pos.z;
+            assert!((z - 3.0).abs() < 0.15, "box on platform z = {z}");
+        }
+    }
+
+    #[test]
+    fn friction_stops_sliding() {
+        let mut sliding = box_body();
+        sliding.pos = Vec3::new(0.0, 0.0, 1.0);
+        sliding.vel = Vec3::new(5.0, 0.0, 0.0);
+        sliding.friction = 1.0;
+        sliding.bounce = 0.0;
+        let bodies = run(vec![sliding], 3.0);
+        assert!(bodies[0].vel.length() < 0.5, "still sliding: {}", bodies[0].vel.length());
+        assert!((bodies[0].pos.z - 1.0).abs() < 0.1, "left the ground: z = {}", bodies[0].pos.z);
+        // Without friction it keeps going (minus a hair of air damping).
+        let mut slick = box_body();
+        slick.pos = Vec3::new(0.0, 0.0, 1.0);
+        slick.vel = Vec3::new(5.0, 0.0, 0.0);
+        slick.friction = 0.0;
+        slick.bounce = 0.0;
+        let bodies = run(vec![slick], 3.0);
+        assert!(bodies[0].vel.x > 4.0, "frictionless box slowed: {}", bodies[0].vel.x);
     }
 
     #[test]

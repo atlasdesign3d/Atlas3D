@@ -558,6 +558,17 @@ fn clamp01(v: f32) -> f32 {
     v.clamp(0.0, 1.0)
 }
 
+/// Like Unity's `Math.Sign`: -1, 0 or 1.
+fn sign(v: f32) -> i8 {
+    if v > 0.0 {
+        1
+    } else if v < 0.0 {
+        -1
+    } else {
+        0
+    }
+}
+
 /// Source (inches, Z-up) -> scene (metres, Z-up).
 fn to_scene(v: [f32; 3]) -> [f32; 3] {
     [v[0] * INCH, v[1] * INCH, v[2] * INCH]
@@ -646,6 +657,9 @@ fn convert(els: &[El], def: &El) -> Option<PcfFx> {
                 let (s0, s1) = (fnum(e.attrs.get("random_speed_min"), 0.0), fnum(e.attrs.get("random_speed_max"), 0.0));
                 fx.speed_min += s0.min(s1) * INCH;
                 fx.speed_max += s0.max(s1) * INCH;
+                if s0.max(s1) > 0.0 {
+                    fx.radial = true;
+                }
             }
             "Position Modify Offset Random" => {
                 let (a, b) = (v3(e.attrs.get("offset min"), [0.0; 3]), v3(e.attrs.get("offset max"), [0.0; 3]));
@@ -730,7 +744,7 @@ fn convert(els: &[El], def: &El) -> Option<PcfFx> {
                 fx.noise = fx.noise.max(mag * INCH * 0.15);
                 // A force that only pushes one way acts like extra gravity.
                 for (k, (x, y)) in a.iter().zip(b.iter()).enumerate() {
-                    if *x != 0.0 && (x > &0.0) == (y > &0.0) {
+                    if *x != 0.0 && sign(*x) == sign(*y) {
                         let mut g = [0.0; 3];
                         g[k] = (x + y) * 0.5;
                         let gu = to_scene(g);

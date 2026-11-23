@@ -309,6 +309,7 @@ pub fn emitter_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
 fn custom_params(ui: &mut egui::Ui, p: &mut EmitterParams) {
     ui.heading(tr("Custom emitter"));
     ui.add(egui::Slider::new(&mut p.rate, 0.0..=500.0).text(tr("Rate (per second)")));
+    ui.add(egui::Slider::new(&mut p.max_particles, 50..=8000).text(tr("Max particles")));
     ui.horizontal(|ui| {
         ui.label(tr("Lifetime"));
         ui.add(egui::DragValue::new(&mut p.life_min).speed(0.05).range(0.05..=30.0).suffix(" s"));

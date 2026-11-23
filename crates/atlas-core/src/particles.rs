@@ -185,6 +185,11 @@ pub struct EmitterParams {
     pub burst: u32,
     #[serde(default)]
     pub burst_time: f32,
+    /// A second, staggered burst (the explosion's late debris).
+    #[serde(default)]
+    pub burst2: u32,
+    #[serde(default)]
+    pub burst2_time: f32,
     /// Plays once from the emitter's start frame instead of looping.
     #[serde(default)]
     pub one_shot: bool,
@@ -291,6 +296,8 @@ impl Default for EmitterParams {
             rate_duration: 0.0,
             burst: 0,
             burst_time: 0.0,
+            burst2: 0,
+            burst2_time: 0.0,
             one_shot: false,
             delay: 0.0,
             life_min: 0.8,
@@ -355,6 +362,7 @@ impl FxPreset {
                 p.stretch = 2.0;
                 p.additive = false;
                 p.fade_out = 0.0;
+                p.local = true;
                 p.max_particles = 6000;
             }
             FxPreset::Snow => {
@@ -374,6 +382,7 @@ impl FxPreset {
                 p.tex = ParticleTex::Dot;
                 p.additive = false;
                 p.fade_out = 0.0;
+                p.local = true;
                 p.max_particles = 5000;
             }
             FxPreset::Dust => {
@@ -469,8 +478,10 @@ impl FxPreset {
             }
             FxPreset::Explosion => {
                 p.rate = 0.0;
-                p.burst = 200;
+                p.burst = 140;
                 p.burst_time = 0.0;
+                p.burst2 = 60;
+                p.burst2_time = 0.08;
                 p.one_shot = true;
                 p.life_min = 0.7;
                 p.life_max = 1.6;
@@ -659,12 +670,21 @@ impl Emitter {
 }
 
 /// Concrete (name, params) systems to simulate, with `amount` applied.
+/// Like Unity, `amount` scales rates and bursts; the particle cap only
+/// grows for .pcf systems (a surviving burst never rounds down to zero).
 pub fn resolve_systems(e: &Emitter) -> Vec<(String, EmitterParams)> {
     let amount = e.amount.clamp(0.05, 4.0);
+    let grow_max = e.preset == PRESET_PCF;
     let apply = |name: String, mut p: EmitterParams| {
         p.rate *= amount;
-        p.burst = ((p.burst as f32 * amount).round() as u32).min(5000);
-        p.max_particles = ((p.max_particles as f32 * amount.max(1.0)).round() as u32).clamp(1, 8000);
+        for b in [&mut p.burst, &mut p.burst2] {
+            if *b > 0 {
+                *b = ((*b as f32 * amount).round() as u32).clamp(1, 5000);
+            }
+        }
+        if grow_max {
+            p.max_particles = ((p.max_particles as f32 * amount.max(1.0)).round() as u32).clamp(1, 8000);
+        }
         (name, p)
     };
     if e.preset == PRESET_PCF && !e.systems.is_empty() {
@@ -683,8 +703,9 @@ pub fn resolve_systems(e: &Emitter) -> Vec<(String, EmitterParams)> {
 
 /// Fixed simulation step (120 Hz): scrubbing and rendering agree.
 pub const STEP: f32 = 1.0 / 120.0;
-/// Burst particles live in a separate index stream (high bit set).
+/// Burst particles live in separate index streams (high bits set).
 const BURST_FLAG: u64 = 1 << 63;
+const BURST2_FLAG: u64 = 1 << 62;
 
 /// One live particle. Local space when the system is `local`, else world.
 #[derive(Clone, Debug)]
@@ -707,6 +728,7 @@ pub struct SysState {
     /// Next continuous-emission index to spawn.
     pub next: u64,
     pub burst_done: bool,
+    pub burst2_done: bool,
     pub live: Vec<Live>,
 }
 
@@ -751,9 +773,10 @@ fn emitted_before(p: &EmitterParams, t: f32) -> u64 {
 }
 
 /// Window (seconds) a looping system must re-simulate to reach a steady
-/// state at time `t`: the emission window plus the longest life.
+/// state at time `t`: the emission window plus the longest life. Lives are
+/// clamped to 90 s at spawn, so the window always covers them.
 fn window(p: &EmitterParams) -> f32 {
-    (p.rate_duration + p.life_max + 2.0).min(90.0)
+    (p.rate_duration + p.life_max.min(90.0) + 2.0).min(95.0)
 }
 
 /// State of one system at time `t`, simulated from scratch (one-shots) or
@@ -770,6 +793,7 @@ pub fn state_at(params: &EmitterParams, seed: u32, matrix: Mat4, size_k: f32, t:
         s.t = t0;
         s.next = emitted_before(params, t0);
         s.burst_done = params.delay + params.burst_time < t0 - 1e-4;
+        s.burst2_done = params.delay + params.burst2_time < t0 - 1e-4;
     }
     step_to(&mut s, params, seed, matrix, size_k, t);
     s
@@ -794,21 +818,29 @@ pub fn step_to(state: &mut SysState, params: &EmitterParams, seed: u32, matrix: 
                 state.next += 1;
             }
         }
-        // One burst.
+        // Bursts.
         if !state.burst_done && params.burst > 0 && params.delay + params.burst_time <= t1 + 1e-4 {
             for k in 0..params.burst as u64 {
                 state.live.push(spawn(params, seed, BURST_FLAG | k, matrix, size_k));
             }
             state.burst_done = true;
         }
+        if !state.burst2_done && params.burst2 > 0 && params.delay + params.burst2_time <= t1 + 1e-4 {
+            for k in 0..params.burst2 as u64 {
+                state.live.push(spawn(params, seed, BURST2_FLAG | k, matrix, size_k));
+            }
+            state.burst2_done = true;
+        }
         // Cap: drop the oldest first (deterministic: oldest age, then index).
         if state.live.len() > max_p {
             state.live.sort_by(|a, b| b.age.total_cmp(&a.age).then(a.index.cmp(&b.index)));
             state.live.truncate(max_p);
         }
-        // Integrate.
-        let origin = matrix.w_axis.truncate();
-        let axis = (matrix.z_axis.truncate()).normalize_or(Vec3::Z);
+        // Integrate. Local systems live in emitter space, so pull and
+        // twist use the local origin and up axis; world systems use the
+        // emitter's world position and up axis.
+        let origin = if params.local { Vec3::ZERO } else { matrix.w_axis.truncate() };
+        let axis = if params.local { Vec3::Z } else { matrix.z_axis.truncate().normalize_or(Vec3::Z) };
         let mut i = 0;
         while i < state.live.len() {
             let p = &mut state.live[i];
@@ -896,7 +928,9 @@ fn spawn(params: &EmitterParams, seed: u32, index: u64, matrix: Mat4, size_k: f3
         pos,
         vel,
         age: 0.0,
-        life: life.max(0.01),
+        // Clamped so the re-simulation window always covers the longest
+        // life (the UI and .pcf import cap lives at 30 s anyway).
+        life: life.clamp(0.01, 90.0),
         size: lerp(params.size_min, params.size_max, u(11)),
         rot: if params.random_rotation { TAU * u(12) } else { 0.0 },
         spin: lerp(params.spin_min, params.spin_max, u(13)),
@@ -1044,9 +1078,36 @@ mod tests {
     #[test]
     fn burst_fires_once() {
         let p = FxPreset::Explosion.defaults();
+        // Staggered: 140 at t=0, then 60 more at t=0.08.
+        let early = state_at(&p, 1, Mat4::IDENTITY, 1.0, 0.05);
+        assert_eq!(early.live.len(), 140);
         let s = state_at(&p, 1, Mat4::IDENTITY, 1.0, 0.5);
         assert_eq!(s.live.len(), 200);
         assert!(s.live.iter().all(|l| l.age <= 0.5 + 1e-3));
+    }
+
+    #[test]
+    fn looping_continuation_matches_scratch() {
+        // A looping flame continued from a cached state matches a fresh
+        // windowed simulation particle by particle (emission indices are
+        // global, so both paths birth the same particles).
+        let p = FxPreset::Fire.defaults();
+        let m = Mat4::IDENTITY;
+        let direct = state_at(&p, 9, m, 1.0, 3.0);
+        let mut cont = state_at(&p, 9, m, 1.0, 1.0);
+        step_to(&mut cont, &p, 9, m, 1.0, 3.0);
+        assert!(!direct.live.is_empty() && !cont.live.is_empty());
+        let by_idx: std::collections::HashMap<u64, &Live> = cont.live.iter().map(|l| (l.index, l)).collect();
+        let mut matched = 0;
+        for a in &direct.live {
+            if let Some(b) = by_idx.get(&a.index) {
+                assert!((a.pos - b.pos).length() < 5e-2, "scrub mismatch: {} vs {}", a.pos, b.pos);
+                matched += 1;
+            }
+        }
+        // Boundary births/deaths can differ by a step on either side.
+        let sym_diff = direct.live.len() + cont.live.len() - 2 * matched;
+        assert!(sym_diff <= 3, "too many unmatched particles: {sym_diff}");
     }
 
     #[test]
