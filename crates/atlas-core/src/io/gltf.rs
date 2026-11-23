@@ -4,7 +4,7 @@ use super::y_to_z_matrix;
 use super::Imported;
 use crate::mesh::Mesh;
 use crate::scene::Material;
-use crate::texture::{TextureSlot, base64_decode};
+use crate::texture::TextureSlot;
 use glam::{Mat4, Quat, Vec2, Vec3};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -260,6 +260,35 @@ fn read_texture(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path>, idx: &Valu
         }
     }
     TextureSlot::default()
+}
+
+pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let clean: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=').collect();
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    for chunk in clean.chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= val(c)? << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
 }
 
 // ---------------------------------------------------------------- export
