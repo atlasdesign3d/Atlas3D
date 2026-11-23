@@ -40,7 +40,8 @@ is needed.
 | Transform | Move / Rotate / Scale gizmo, Blender-style G/R/S with X/Y/Z axis lock, typed values, Ctrl snapping, Esc/right-click cancel |
 | Edit Mode | Vertex / face select, extrude (along normal), inset, subdivide, merge (center / by distance), fill, flip/recalculate normals, delete, select linked, add shapes into a mesh |
 | Modifiers | Subdivision Surface (Catmull-Clark), Mirror, Array, Solidify, Smooth, Displace, Wave (animated), Twist, Triangulate — reorder, toggle, apply |
-| Materials | Base color, opacity, metallic, roughness, emission, toon; one-click presets |
+| Materials | Base color, opacity, metallic, roughness, emission, toon; one-click presets; image textures (base color, normal, emission) |
+| UV & sculpt | Per-face UVs, unwrap (smart/box/planar/cylindrical/spherical), UV editor, sculpt mode (draw, smooth, grab, inflate, flatten, mask) |
 | Animation | Keyframes for location / rotation / scale / color / light power / camera FOV, auto keying, 7 interpolations, timeline with draggable keys, playback |
 | Render | PNG image or PNG sequence from the scene camera, supersampled, transparent background option |
 | Files | `.atlas` scenes (JSON), import OBJ / STL / PLY / glTF / GLB, export GLB / OBJ / STL, drag-and-drop, recent files, auto-save + recover |
@@ -59,5 +60,5 @@ is needed.
 ## Not ported yet from the Unity version
 
 Rigging/bones and pose mode, IK, shape keys, physics, particles (FxCustom/.pcf),
-textures and UV editor, sculpting, curves/text objects, NLA, video/audio, and the
+curves/text objects, NLA, video/audio, and the
 Prisma3D / Source MDL / Blockbench / FBX / .blend importers.

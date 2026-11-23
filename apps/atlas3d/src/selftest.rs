@@ -46,6 +46,38 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                 "add" => app.ui_state.add_menu_at = Some(egui::pos2(500.0, 300.0)),
                 "render" => app.start_render(false),
                 "touch" => app.prefs.touch = true,
+                "uv" => {
+                    app.uv_open = true;
+                    // Spread the islands so the screenshot shows more than one.
+                    let id = app.active().unwrap();
+                    if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                        m.unwrap_smart(None);
+                    }
+                    app.uv_sel = [(0, 0), (0, 1), (0, 2), (0, 3)].into_iter().collect();
+                }
+                "sculpt" => app.toggle_sculpt(),
+                "tex" => {
+                    // Procedural checker texture on the active object.
+                    let id = app.active().unwrap();
+                    let (w, h) = (128u32, 128u32);
+                    let mut rgba = vec![0u8; (w * h * 4) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let c = if (x / 16 + y / 16) % 2 == 0 { 230u8 } else { 40u8 };
+                            let o = ((y * w + x) * 4) as usize;
+                            rgba[o..o + 4].copy_from_slice(&[c, (c as u16 * 180 / 230) as u8, 60, 255]);
+                        }
+                    }
+                    let mut png = Vec::new();
+                    {
+                        use image::ImageEncoder;
+                        image::codecs::png::PngEncoder::new(&mut png).write_image(&rgba, w, h, image::ExtendedColorType::Rgba8).unwrap();
+                    }
+                    let o = app.scene.get_mut(id).unwrap();
+                    o.material.base_tex = atlas_core::texture::TextureSlot::from_path("selftest-checker.png");
+                    o.material.base_tex.embed_force(&png, "image/png");
+                    app.shading = crate::render::Shading::Material;
+                }
                 _ => {}
             }
         }
@@ -81,6 +113,42 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         app.undo();
         let m = app.scene.get(id).unwrap().mesh().unwrap();
         eprintln!("SELFTEST undo x2: {} verts, {} faces (expect 8, 6)", m.verts.len(), m.faces.len());
+    }
+    if frame == 10 && setup.contains("opsuv") {
+        // Drive the UV/sculpt/texture operations headlessly and report on stderr.
+        let id = app.active().unwrap();
+        if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+            m.unwrap_smart(None);
+        }
+        let m = app.scene.get(id).unwrap().mesh().unwrap();
+        eprintln!("SELFTEST smart unwrap: has_uvs={} corners={}", m.has_uvs(), m.uvs.iter().map(|u| u.len()).sum::<usize>());
+        let before = m.verts[7].z;
+        if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+            m.sculpt_dab(
+                atlas_core::sculpt::Brush::Draw,
+                &atlas_core::sculpt::Dab {
+                    center: atlas_core::glam::Vec3::new(0.0, 0.0, 1.0),
+                    normal: atlas_core::glam::Vec3::Z,
+                    radius: 2.0,
+                    strength: 0.5,
+                    delta: atlas_core::glam::Vec3::ZERO,
+                    invert: false,
+                },
+                false,
+            );
+        }
+        let m = app.scene.get(id).unwrap().mesh().unwrap();
+        eprintln!("SELFTEST sculpt draw: top vert z {before} -> {} (must grow)", m.verts[7].z);
+        if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+            m.ensure_mask();
+            m.sculpt_mask[7] = 1.0;
+        }
+        app.commit();
+        let j = app.scene.to_json();
+        let back = atlas_core::scene::Scene::from_json(&j).unwrap();
+        eprintln!("SELFTEST save/load: {} objects, roundtrip_eq={} json_bytes={}", back.objects.len(), back == app.scene, j.len());
+        let img = app.tex_cache.get(&app.scene.get(id).unwrap().material.base_tex, None);
+        eprintln!("SELFTEST texture resolve: {} (tex setup embeds a checker)", if img.is_some() { "ok" } else { "none" });
     }
     if frame == 30 {
         let p = path.clone();

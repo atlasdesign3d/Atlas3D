@@ -368,3 +368,58 @@ vertices removed§vértices eliminados
 verts§vértices
 🖱 Click: select vertex/face · Shift: add · G/R/S: move/rotate/scale · E: extrude · Tab: back to Object Mode§🖱 Clic: seleccionar vértice/cara · Mayús: añadir · G/R/S: mover/rotar/escalar · E: extruir · Tab: volver a Modo Objeto
 🖱 Click: select · Drag empty space: box select · Middle drag / Alt+drag: orbit · Wheel: zoom · Shift+A: add · F3: search§🖱 Clic: seleccionar · Arrastrar en vacío: selección con caja · Botón central / Alt+arrastrar: girar · Rueda: zoom · Mayús+A: añadir · F3: buscar
+Box UV Unwrap§Desplegado UV en caja
+Choose image…§Elegir imagen…
+Clear Sculpt Mask§Borrar máscara de esculpido
+Clear UVs§Borrar UVs
+Click a corner or face to select · drag to move · right-drag to scale · drag empty space to box-select · Shift adds§Clic en un vértice o cara para seleccionar · arrastra para mover · arrastra con el botón derecho para escalar · arrastra en el vacío para seleccionar por rectángulo · Mayús añade
+Cylindrical UV Unwrap§Desplegado UV cilíndrico
+Drag the surface with the pointer§Arrastra la superficie con el puntero
+Draw§Dibujar
+Edit UVs§Editar UVs
+Flatten§Aplanar
+Flatten toward the hit plane (Shift: raise)§Aplana hacia el plano de contacto (Mayús: eleva)
+Grab§Agarrar
+Images§Imágenes
+Inflate§Inflar
+Invert Sculpt Mask§Invertir máscara de esculpido
+Mask§Máscara
+Mirror X§Espejo X
+Mirror every stroke on the local X axis§Refleja cada trazo en el eje X local
+Only meshes can be sculpted§Solo se pueden esculpir mallas
+Open UV Editor§Abrir editor UV
+Paint protection from other brushes (Shift: erase)§Pinta protección contra otros pinceles (Mayús: borra)
+Planar UV Unwrap§Desplegado UV plano
+Push the surface out (Shift: carve in)§Empuja la superficie hacia fuera (Mayús: excava)
+Radius§Radio
+Relax the surface (Shift: sharpen)§Suaviza la superficie (Mayús: afila)
+Remove all UVs from this mesh§Quita todas las UVs de esta malla
+Remove texture§Quitar textura
+Reset the Scale and Rotate sliders§Restablece los deslizadores de escala y rotación
+Sculpt§Esculpir
+Sculpt Brush: Draw§Pincel de esculpido: Dibujar
+Sculpt Brush: Flatten§Pincel de esculpido: Aplanar
+Sculpt Brush: Grab§Pincel de esculpido: Agarrar
+Sculpt Brush: Inflate§Pincel de esculpido: Inflar
+Sculpt Brush: Mask§Pincel de esculpido: Máscara
+Sculpt Brush: Smooth§Pincel de esculpido: Suavizar
+Sculpt Mode§Modo Esculpir
+Sculpting needs a dense mesh: subdivide in Edit Mode first.§Esculpir necesita una malla densa: subdivide en Modo Edición primero.
+Select a mesh object to edit its UVs.§Selecciona un objeto de malla para editar sus UVs.
+Show mask§Mostrar máscara
+Smart UV Unwrap§Desplegado UV inteligente
+Spherical UV Unwrap§Desplegado UV esférico
+Swell along each vertex normal (Shift: shrink)§Hincha según la normal de cada vértice (Mayús: encoge)
+Textures§Texturas
+Textures show in Material Preview and renders. Small images are embedded in the file.§Las texturas se ven en vista Material y en los renders. Las imágenes pequeñas se incrustan en el archivo.
+Toggle Sculpt Mode§Cambiar a Modo Esculpir
+UV Editor§Editor UV
+UV Unwrap§Desplegado UV
+UV corners§Vértices UV
+Unwrap the selected faces (Edit Mode) or the whole mesh§Despliega las caras seleccionadas (Modo Edición) o toda la malla
+selected§seleccionados
+🖱 Drag: sculpt · Shift+drag: invert the brush · Alt+drag / middle drag: orbit · V: back to Object Mode§🖱 Arrastra: esculpe · Mayús+arrastrar: invierte el pincel · Alt+arrastrar / botón central: orbita · V: vuelve a Modo Objeto
+Normal§Normal
+Image multiplied with the base color§Imagen multiplicada con el color base
+Normal map for small surface detail§Mapa de normales para el detalle fino
+Image multiplied with the emission§Imagen multiplicada con la emisión

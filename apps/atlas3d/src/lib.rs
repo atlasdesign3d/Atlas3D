@@ -12,8 +12,11 @@ mod file_dialog;
 mod panels;
 mod platform;
 mod render;
+mod sculpt_tool;
 mod selftest;
+mod textures;
 mod theme;
+mod ui_uv;
 mod viewport;
 
 use std::sync::OnceLock;
@@ -84,6 +87,9 @@ mod tests {
             include_str!("file_dialog.rs"),
             include_str!("panels.rs"),
             include_str!("viewport.rs"),
+            include_str!("ui_uv.rs"),
+            include_str!("sculpt_tool.rs"),
+            include_str!("textures.rs"),
         ] {
             keys.extend(literals(src));
         }
@@ -91,6 +97,7 @@ mod tests {
         keys.extend(atlas_core::primitives::Primitive::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::modifiers::ModKind::TEMPLATES.iter().map(|t| t.0.to_string()));
         keys.extend(atlas_core::anim::Interp::ALL.iter().map(|i| i.name().to_string()));
+        keys.extend(atlas_core::sculpt::Brush::ALL.iter().flat_map(|b| [b.name().to_string(), b.tip().to_string()]));
         keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));
         keys.sort();
         keys.dedup();

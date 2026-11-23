@@ -517,12 +517,44 @@ impl App {
         Some((e, p, c.tint.clone()))
     }
 
+    /// Dark-red overlay over masked faces in sculpt mode (cached by mesh + mask).
+    fn sculpt_tint(&mut self) -> Option<(Arc<RenderMesh>, Mat4, [f32; 4])> {
+        let id = self.active()?;
+        let o = self.scene.get(id)?;
+        let mesh = o.mesh()?;
+        if !mesh.mask_any() {
+            return None;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        mesh.sculpt_mask.iter().for_each(|m| ((m * 1000.0) as i32).hash(&mut h));
+        let key = h.finish();
+        let ptr = match &o.kind {
+            ObjKind::Mesh(mr) => mr.ptr(),
+            _ => 0,
+        };
+        let dirty = self.sculpt_tint.as_ref().is_none_or(|(p, k, _)| *p != ptr || *k != key);
+        if dirty {
+            let faces: Vec<Vec<u32>> = mesh
+                .faces
+                .iter()
+                .filter(|f| !f.is_empty() && f.iter().map(|&v| mesh.mask_at(v as usize)).sum::<f32>() / f.len() as f32 > 0.05)
+                .cloned()
+                .collect();
+            let built = (!faces.is_empty()).then(|| Arc::new(RenderMesh::build(&atlas_core::mesh::Mesh::new(mesh.verts.clone(), faces))));
+            self.sculpt_tint = Some((ptr, key, built));
+        }
+        let model = self.scene.world_matrix(id);
+        self.sculpt_tint.as_ref().and_then(|(_, _, b)| b.clone()).map(|b| (b, model, [0.45, 0.02, 0.02, 0.5]))
+    }
+
     /// Everything the GPU needs for one frame.
     pub fn build_desc(&mut self, eye: &Eye, for_render: bool) -> FrameDesc {
         let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| o.visible && (!for_render || o.render)).map(|o| o.id).collect();
         let active = self.active();
         let sel: HashSet<ObjId> = self.selection.iter().copied().collect();
         let shading = if for_render { Shading::Material } else { self.shading };
+        let textured = shading == Shading::Material;
+        let base_dir = self.file.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
         let mut items = Vec::new();
         let mut batches = Vec::new();
         let mut lights = Vec::new();
@@ -542,12 +574,30 @@ impl App {
             let ocol = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
             match &o.kind {
                 ObjKind::Mesh(_) => {
-                    let Some((_, rm)) = self.eval(id) else { continue };
+                    // Sculpting edits the base mesh, so that is what is shown (like Blender).
+                    let rm = if !for_render && self.mode == Mode::Sculpt && Some(id) == active {
+                        match self.scene.get(id).and_then(|o| o.mesh()) {
+                            Some(m) => Arc::new(RenderMesh::build(m)),
+                            None => continue,
+                        }
+                    } else {
+                        let Some((_, rm)) = self.eval(id) else { continue };
+                        rm
+                    };
                     let edit = !for_render && self.mode == Mode::Edit && Some(id) == active;
                     let mut color = o.material.base_color;
                     if shading == Shading::Solid && !for_render {
                         color[3] = color[3].max(0.999);
                     }
+                    let (bt, nt, et) = if textured {
+                        (
+                            self.tex_cache.get(&o.material.base_tex, base_dir.as_deref()),
+                            self.tex_cache.get(&o.material.normal_tex, base_dir.as_deref()),
+                            self.tex_cache.get(&o.material.emit_tex, base_dir.as_deref()),
+                        )
+                    } else {
+                        (None, None, None)
+                    };
                     items.push(DrawItem {
                         mesh: rm,
                         model: w,
@@ -556,6 +606,9 @@ impl App {
                         roughness: o.material.roughness,
                         emission: o.material.emission,
                         toon: o.material.toon,
+                        base_tex: bt,
+                        norm_tex: nt,
+                        emit_tex: et,
                         selected: if edit { 0 } else { selected },
                         wire: None,
                     });
@@ -625,6 +678,11 @@ impl App {
                 if let Some(t) = t {
                     tint.push((t, model, [1.0, 0.55, 0.1, 0.28]));
                 }
+            }
+        }
+        if !for_render && self.mode == Mode::Sculpt && self.sculpt.show_mask {
+            if let Some(t) = self.sculpt_tint() {
+                tint.push(t);
             }
         }
         if !for_render {
@@ -760,6 +818,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         ctx.request_repaint();
+    } else if app.mode == Mode::Sculpt {
+        crate::sculpt_tool::viewport_input(app, ui, &ctx, rect, &resp, &eye, size);
     } else {
         // ------------------------------------------------------ navigation
         let drag = resp.drag_delta();
@@ -926,8 +986,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         painter.rect_stroke(fr, 0.0, Stroke::new(1.0, Color32::from_gray(200)), egui::StrokeKind::Outside);
     }
-    if app.mode == Mode::Object || app.xform.is_none() {
+    if app.mode != Mode::Sculpt && (app.mode == Mode::Object || app.xform.is_none()) {
         app.draw_gizmo(&painter, &eye);
+    }
+    if app.mode == Mode::Sculpt {
+        crate::sculpt_tool::overlay(app, &painter);
     }
     // Light icons so lights are easy to see and click.
     for o in app.scene.objects.iter().filter(|o| o.visible && matches!(o.kind, ObjKind::Light(_))) {
@@ -950,7 +1013,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         tr("User Perspective")
     };
     let obj_name = app.active_object().map(|o| o.name.clone()).unwrap_or_default();
-    let mode_name = if app.mode == Mode::Edit { format!(" · {}", tr("Edit Mode")) } else { String::new() };
+    let mode_name = match app.mode {
+        Mode::Edit => format!(" · {}", tr("Edit Mode")),
+        Mode::Sculpt => format!(" · {}", tr("Sculpt Mode")),
+        Mode::Object => String::new(),
+    };
     painter.text(
         rect.min + egui::vec2(10.0, 8.0),
         egui::Align2::LEFT_TOP,
@@ -998,9 +1065,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.set_min_width(200.0);
                 use crate::actions::Act::*;
                 let list: &[crate::actions::Act] = if app.mode == Mode::Edit {
-                    &[Grab, Rotate, Scale, Extrude, Inset, Subdivide, MergeCenter, Fill, FlipNormals, Delete, SelectAll, SelectLinked, ToggleEdit]
+                    &[Grab, Rotate, Scale, Extrude, Inset, Subdivide, MergeCenter, Fill, FlipNormals, Delete, SelectAll, SelectLinked, UvEditor, UnwrapSmart, ToggleEdit]
+                } else if app.mode == Mode::Sculpt {
+                    &[SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask, MaskClear, MaskInvert, UvEditor, ToggleSculpt]
                 } else {
-                    &[Grab, Rotate, Scale, Duplicate, Delete, InsertKey, ShadeSmooth, ShadeFlat, ApplyTransform, OriginToGeometry, Parent, ClearParent, ToggleEdit, AddMenu]
+                    &[Grab, Rotate, Scale, Duplicate, Delete, InsertKey, ShadeSmooth, ShadeFlat, ApplyTransform, OriginToGeometry, Parent, ClearParent, ToggleEdit, ToggleSculpt, UvEditor, AddMenu]
                 };
                 for a in list {
                     if crate::panels::act_button(ui, app, *a, true) {
