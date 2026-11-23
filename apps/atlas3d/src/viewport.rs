@@ -574,7 +574,16 @@ impl App {
             let ocol = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
             match &o.kind {
                 ObjKind::Mesh(_) => {
-                    let Some((_, rm)) = self.eval(id) else { continue };
+                    // Sculpting edits the base mesh, so that is what is shown (like Blender).
+                    let rm = if !for_render && self.mode == Mode::Sculpt && Some(id) == active {
+                        match self.scene.get(id).and_then(|o| o.mesh()) {
+                            Some(m) => Arc::new(RenderMesh::build(m)),
+                            None => continue,
+                        }
+                    } else {
+                        let Some((_, rm)) = self.eval(id) else { continue };
+                        rm
+                    };
                     let edit = !for_render && self.mode == Mode::Edit && Some(id) == active;
                     let mut color = o.material.base_color;
                     if shading == Shading::Solid && !for_render {

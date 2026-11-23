@@ -34,6 +34,9 @@ impl TextureCache {
             return v.clone();
         }
         let img = Self::load(slot, base_dir).map(Arc::new);
+        if self.map.len() > 64 {
+            self.map.clear();
+        }
         self.map.insert(key, img.clone());
         img
     }

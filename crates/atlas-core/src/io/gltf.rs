@@ -4,9 +4,10 @@ use super::y_to_z_matrix;
 use super::Imported;
 use crate::mesh::Mesh;
 use crate::scene::Material;
-use crate::texture::TextureSlot;
+use crate::texture::{TextureSlot, base64_decode};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::Path;
 
 // ---------------------------------------------------------------- import
@@ -193,35 +194,6 @@ fn read_accessor(doc: &Value, buffers: &[Vec<u8>], i: usize) -> Result<Vec<f32>,
     Ok(out)
 }
 
-pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    let val = |c: u8| -> Option<u32> {
-        Some(match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => return None,
-        } as u32)
-    };
-    let clean: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=').collect();
-    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
-    for chunk in clean.chunks(4) {
-        let mut n = 0u32;
-        for (i, &c) in chunk.iter().enumerate() {
-            n |= val(c)? << (18 - 6 * i);
-        }
-        out.push((n >> 16) as u8);
-        if chunk.len() > 2 {
-            out.push((n >> 8) as u8);
-        }
-        if chunk.len() > 3 {
-            out.push(n as u8);
-        }
-    }
-    Some(out)
-}
-
 fn floats(v: &Value) -> Vec<f32> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect()).unwrap_or_default()
 }
@@ -404,11 +376,24 @@ pub fn write_glb(objects: &[ExportObject]) -> Vec<u8> {
             accessors.push(json!({"bufferView": tv, "componentType": 5126, "count": tuv.len()/2, "type": "VEC2"}));
             attrs["TEXCOORD_0"] = json!(a0 + 3);
         }
+        // Identical images (same bytes + mime) share one buffer view.
+        let mut seen: HashMap<u64, usize> = HashMap::new();
         let mut push_image = |tex: ExportTex| -> usize {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            tex.mime.hash(&mut h);
+            tex.bytes.hash(&mut h);
+            let k = h.finish();
+            if let Some(&ti) = seen.get(&k) {
+                return ti;
+            }
             let bv = push_view(&mut bin, &mut views, tex.bytes, None);
             images.push(json!({"bufferView": bv, "mimeType": tex.mime}));
             textures.push(json!({"source": images.len() - 1}));
-            textures.len() - 1
+            let ti = textures.len() - 1;
+            seen.insert(k, ti);
+            ti
         };
         let mat = o.material;
         let e = mat.emission.min(1.0);

@@ -182,7 +182,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
             // Mode switch: always visible.
             let edit = app.mode == Mode::Edit;
             let sculpt = app.mode == Mode::Sculpt;
-            if ui.selectable_label(!edit && !sculpt, format!("⬢ {}", tr("Object Mode"))).clicked() && (edit || sculpt) {
+            if ui.selectable_label(!edit && !sculpt, format!("⬢ {}", tr("Object Mode"))).on_hover_text("Tab").clicked() && (edit || sculpt) {
                 app.set_object_mode();
             }
             let can_edit = Act::ToggleEdit.enabled(app);

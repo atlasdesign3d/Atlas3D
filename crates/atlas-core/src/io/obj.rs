@@ -179,7 +179,13 @@ pub fn read_with_dir(text: &str, default_name: &str, dir: Option<&Path>) -> Resu
                 }
             }
             Some("usemtl") => {
-                cur_mtl = Some(it.collect::<Vec<_>>().join(" "));
+                let n = it.collect::<Vec<_>>().join(" ");
+                if !cur.faces.is_empty() {
+                    // New material: finish the current object so each part
+                    // keeps its own (names are de-duplicated on import).
+                    flush(&cur_name, &mut cur, &mut remap, &mut cur_mtl, &mut out);
+                }
+                cur_mtl = Some(n);
             }
             Some("f") => {
                 let mut face = Vec::new();
@@ -351,6 +357,14 @@ mod tests {
         let obj = "mtllib wall.mtl\no Box\nusemtl wall\nv 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
         let back = read(obj, "x").unwrap();
         assert_eq!(back[0].material, None, "no dir given: mtllib cannot load, so no material");
+    }
+
+    #[test]
+    fn usemtl_splits_objects() {
+        let obj = "o Box\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\nusemtl a\nf 1 2 3\nusemtl b\nf 1 3 4\n";
+        let back = read(obj, "x").unwrap();
+        assert_eq!(back.len(), 2, "each usemtl part becomes its own object");
+        assert!(back.iter().all(|o| o.mesh.faces.len() == 1));
     }
 
     #[test]

@@ -242,13 +242,8 @@ fn uv_body(app: &mut App, ui: &mut egui::Ui) {
                     let d = cur_uv - drag.start_uv;
                     if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
                         m.fix_uvs();
-                        for ((fi, k), u0) in &drag.orig {
-                            let mut u = m.face_uvs(*fi as usize);
-                            if let Some(slot) = u.get_mut(*k as usize) {
-                                *slot = *u0 + d;
-                                m.set_face_uvs(*fi as usize, &u);
-                            }
-                        }
+                        let ops: HashMap<(u32, u32), Vec2> = drag.orig.iter().map(|(c, u0)| (*c, *u0 + d)).collect();
+                        write_corners(m, &ops);
                     }
                 }
             }
@@ -258,21 +253,9 @@ fn uv_body(app: &mut App, ui: &mut egui::Ui) {
                     let f = ((cur_p.unwrap_or(drag.start_px) - to_screen(drag.center)).length() / d0).clamp(0.01, 100.0);
                     if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
                         m.fix_uvs();
-                        // Group by face so each set_face_uvs call keeps all corners.
-                        let mut by_face: HashMap<u32, Vec<Vec2>> = HashMap::new();
-                        for (fi, _) in drag.orig.keys() {
-                            by_face.entry(*fi).or_insert_with(|| m.face_uvs(*fi as usize));
-                        }
-                        for ((fi, k), u0) in &drag.orig {
-                            if let Some(u) = by_face.get_mut(fi) {
-                                if let Some(slot) = u.get_mut(*k as usize) {
-                                    *slot = drag.center + (*u0 - drag.center) * f;
-                                }
-                            }
-                        }
-                        for (fi, u) in by_face {
-                            m.set_face_uvs(fi as usize, &u);
-                        }
+                        let ops: HashMap<(u32, u32), Vec2> =
+                            drag.orig.iter().map(|(c, u0)| (*c, drag.center + (*u0 - drag.center) * f)).collect();
+                        write_corners(m, &ops);
                     }
                 }
             }
@@ -360,23 +343,33 @@ fn transform_selection(app: &mut App, id: ObjId, scale: f32, rot: f32) {
         }
         c /= sel.len() as f32;
         let (s, r) = rot.sin_cos();
-        let mut by_face: HashMap<u32, Vec<Vec2>> = HashMap::new();
-        for &(fi, _) in &sel {
-            by_face.entry(fi).or_insert_with(|| m.face_uvs(fi as usize));
-        }
+        let mut ops = HashMap::new();
         for &(fi, k) in &sel {
-            if let Some(u) = by_face.get_mut(&fi) {
-                if let Some(slot) = u.get_mut(k as usize) {
-                    let d = (*slot - c) * scale;
-                    *slot = c + Vec2::new(d.x * r - d.y * s, d.x * s + d.y * r);
-                }
-            }
+            let d = (m.uv_corner(fi as usize, k as usize) - c) * scale;
+            ops.insert((fi, k), c + Vec2::new(d.x * r - d.y * s, d.x * s + d.y * r));
         }
-        for (fi, u) in by_face {
-            m.set_face_uvs(fi as usize, &u);
-        }
+        write_corners(m, &ops);
     }
     app.label("Edit UVs");
+}
+
+/// Write transformed corners back, grouped by face so each
+/// `set_face_uvs` call keeps all of the face's corners.
+fn write_corners(mesh: &mut atlas_core::mesh::Mesh, ops: &HashMap<(u32, u32), Vec2>) {
+    let mut by_face: HashMap<u32, Vec<Vec2>> = HashMap::new();
+    for (fi, _) in ops.keys() {
+        by_face.entry(*fi).or_insert_with(|| mesh.face_uvs(*fi as usize));
+    }
+    for ((fi, k), u) in ops {
+        if let Some(f) = by_face.get_mut(fi) {
+            if let Some(slot) = f.get_mut(*k as usize) {
+                *slot = *u;
+            }
+        }
+    }
+    for (fi, u) in by_face {
+        mesh.set_face_uvs(fi as usize, &u);
+    }
 }
 
 fn point_in_poly(p: Pos2, poly: &[Pos2]) -> bool {
@@ -401,25 +394,29 @@ pub fn material_textures_ui(app: &mut App, ui: &mut egui::Ui, m: &mut Material) 
     ui.label(egui::RichText::new(tr("Textures")).strong());
     ui.label(egui::RichText::new(tr("Textures show in Material Preview and renders. Small images are embedded in the file.")).weak().small());
     let base_dir = app.file.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
-    let rows = [
-        (&mut m.base_tex, "Base Color", "Image multiplied with the base color", "base"),
-        (&mut m.normal_tex, "Normal", "Normal map for small surface detail", "normal"),
-        (&mut m.emit_tex, "Emission", "Image multiplied with the emission", "emit"),
-    ];
-    for (slot, name, tip, tag) in rows {
+    for (slot, tag) in [(&mut m.base_tex, "base"), (&mut m.normal_tex, "normal"), (&mut m.emit_tex, "emit")] {
+        // Literals stay inside tr() so the translation test sees them.
+        let (name, tip) = match tag {
+            "base" => (tr("Base Color"), tr("Image multiplied with the base color")),
+            "normal" => (tr("Normal"), tr("Normal map for small surface detail")),
+            _ => (tr("Emission"), tr("Image multiplied with the emission")),
+        };
         ui.horizontal(|ui| {
-            ui.label(tr(name));
+            ui.label(name);
             let img = app.tex_cache.get(slot, base_dir.as_deref());
             if let Some(im) = &img {
+                if app.tex_handles.len() > 64 {
+                    app.tex_handles.clear();
+                }
                 let key = format!("thumb{tag}{}", slot.key());
                 let handle = app.tex_handles.entry(key).or_insert_with(|| {
                     let c = egui::ColorImage::from_rgba_unmultiplied([im.width as usize, im.height as usize], &im.rgba);
                     ui.ctx().load_texture("tex_thumb", c, egui::TextureOptions::LINEAR)
                 });
-                ui.image((handle.id(), egui::vec2(28.0, 28.0))).on_hover_text(tr(tip));
+                ui.image((handle.id(), egui::vec2(28.0, 28.0))).on_hover_text(tip);
             }
             if slot.empty() {
-                if ui.button(tr("Choose image…")).on_hover_text(tr(tip)).clicked() {
+                if ui.button(tr("Choose image…")).on_hover_text(tip).clicked() {
                     crate::textures::TextureCache::pick_file(slot);
                 }
             } else {

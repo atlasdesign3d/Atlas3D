@@ -132,6 +132,7 @@ struct GpuMesh {
 }
 
 struct GpuTex {
+    keep: Arc<crate::textures::TexImage>,
     tex: glow::Texture,
     last_used: u64,
 }
@@ -483,8 +484,10 @@ impl Renderer {
     fn get_tex(&mut self, gl: &glow::Context, img: &Arc<crate::textures::TexImage>, srgb: bool) -> Option<glow::Texture> {
         let key = Arc::as_ptr(img) as usize;
         if let Some(g) = self.tex_cache.get_mut(&key) {
-            g.last_used = self.frame;
-            return Some(g.tex);
+            if Arc::ptr_eq(&g.keep, img) {
+                g.last_used = self.frame;
+                return Some(g.tex);
+            }
         }
         if img.width == 0 || img.height == 0 || img.rgba.len() != (img.width * img.height * 4) as usize {
             return None;
@@ -516,7 +519,9 @@ impl Renderer {
                 glow::PixelUnpackData::Slice(Some(&flipped)),
             );
             gl.generate_mipmap(glow::TEXTURE_2D);
-            self.tex_cache.insert(key, GpuTex { tex: t, last_used: self.frame });
+            if let Some(old) = self.tex_cache.insert(key, GpuTex { keep: img.clone(), tex: t, last_used: self.frame }) {
+                gl.delete_texture(old.tex);
+            }
             Some(t)
         }
     }

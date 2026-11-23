@@ -407,3 +407,7 @@ UV corners§Vértices UV
 Unwrap the selected faces (Edit Mode) or the whole mesh§Despliega las caras seleccionadas (Modo Edición) o toda la malla
 selected§seleccionados
 🖱 Drag: sculpt · Shift+drag: invert the brush · Alt+drag / middle drag: orbit · V: back to Object Mode§🖱 Arrastra: esculpe · Mayús+arrastrar: invierte el pincel · Alt+arrastrar / botón central: orbita · V: vuelve a Modo Objeto
+Normal§Normal
+Image multiplied with the base color§Imagen multiplicada con el color base
+Normal map for small surface detail§Mapa de normales para el detalle fino
+Image multiplied with the emission§Imagen multiplicada con la emisión

@@ -266,13 +266,7 @@ impl Mesh {
     /// Dominant axis (0/1/2) of the average normal of `faces` (None = all).
     pub fn dominant_axis(&self, faces: Option<&[usize]>) -> usize {
         let list = self.target_faces(faces);
-        let n: Vec3 = list
-            .iter()
-            .map(|&fi| {
-                let f = self.faces[fi].clone();
-                self.face_normal(&f)
-            })
-            .sum();
+        let n: Vec3 = list.iter().map(|&fi| self.face_normal(&self.faces[fi])).sum();
         let a = n.abs();
         if a.x >= a.y && a.x >= a.z {
             0
@@ -299,7 +293,7 @@ impl Mesh {
         let mut lo = Vec2::splat(f32::MAX);
         let mut hi = Vec2::splat(f32::MIN);
         for &fi in &list {
-            let f = self.faces[fi].clone();
+            let f = &self.faces[fi];
             let pts: Vec<Vec2> =
                 f.iter().map(|&v| {
                     let p = self.verts[v as usize];
@@ -321,11 +315,11 @@ impl Mesh {
     /// Dominant-axis projection of one face in world units (mirrored on
     /// negative sides so text reads correctly).
     fn box_project(&self, fi: usize) -> Vec<Vec2> {
-        let f = self.faces[fi].clone();
+        let f = &self.faces[fi];
         if f.len() < 3 {
             return vec![Vec2::ZERO; f.len()];
         }
-        let nrm = self.face_normal(&f);
+        let nrm = self.face_normal(f);
         let n = nrm.abs();
         let (di, ai, bi) = if n.x >= n.y && n.x >= n.z { (0, 1, 2) } else if n.y >= n.z { (1, 0, 2) } else { (2, 0, 1) };
         let mut pts: Vec<Vec2> =
@@ -370,7 +364,7 @@ impl Mesh {
         }
         let mut islands = Vec::new();
         for &fi in &list {
-            let f = self.faces[fi].clone();
+            let f = &self.faces[fi];
             if f.len() < 3 {
                 islands.push((fi, vec![Vec2::ZERO; f.len()]));
                 continue;
@@ -402,7 +396,7 @@ impl Mesh {
         c /= n.max(1) as f32;
         let mut islands = Vec::new();
         for &fi in &list {
-            let f = self.faces[fi].clone();
+            let f = &self.faces[fi];
             if f.len() < 3 {
                 islands.push((fi, vec![Vec2::ZERO; f.len()]));
                 continue;

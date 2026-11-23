@@ -40,7 +40,7 @@ impl TextureSlot {
 
     /// The embedded image bytes, if any.
     pub fn embedded_bytes(&self) -> Option<Vec<u8>> {
-        self.embedded.as_ref().and_then(|e| crate::io::gltf::base64_decode(&e.b64))
+        self.embedded.as_ref().and_then(|e| base64_decode(&e.b64))
     }
 
     /// Store `bytes` embedded. Returns false (leaving the slot unchanged)
@@ -105,6 +105,36 @@ pub fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
+/// Base64 decode (standard and URL-safe alphabets, whitespace tolerated).
+pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let clean: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=').collect();
+    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
+    for chunk in clean.chunks(4) {
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= val(c)? << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -128,6 +158,6 @@ mod tests {
     fn b64_shapes() {
         assert_eq!(base64_encode(b""), "");
         assert_eq!(base64_encode(b"Hello"), "SGVsbG8=");
-        assert_eq!(crate::io::gltf::base64_decode(&base64_encode(b"\x00\xff\x10\x80abc")), Some(b"\x00\xff\x10\x80abc".to_vec()));
+        assert_eq!(base64_decode(&base64_encode(b"\x00\xff\x10\x80abc")), Some(b"\x00\xff\x10\x80abc".to_vec()));
     }
 }
