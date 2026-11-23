@@ -376,6 +376,8 @@ impl Armature {
     }
 
     /// Product of the working rotations from the root to the parent of `idx`.
+    /// Note: rotations only — bones with non-uniform scale or offsets make
+    /// the CCD convergence slightly approximate (fine for a simple IK).
     fn parent_world_rot(&self, idx: usize, rots: &[Quat]) -> Quat {
         let mut chain = Vec::new();
         let mut cur = self.bones[idx].parent;
