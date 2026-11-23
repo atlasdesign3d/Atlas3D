@@ -119,7 +119,15 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 menu_acts(ui, app, &[Act::Search, Act::Preferences]);
             });
             ui.menu_button(tr("Add"), |ui| add_menu_items(ui, app));
-            if app.mode == Mode::Object {
+            if app.mode == Mode::Sculpt {
+                ui.menu_button(tr("Sculpt"), |ui| {
+                    menu_acts(ui, app, &[Act::SculptDraw, Act::SculptSmooth, Act::SculptGrab, Act::SculptInflate, Act::SculptFlatten, Act::SculptMask]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::MaskClear, Act::MaskInvert]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::UvEditor, Act::ToggleSculpt]);
+                });
+            } else if app.mode == Mode::Object {
                 ui.menu_button(tr("Object"), |ui| {
                     menu_acts(ui, app, &[Act::Grab, Act::Rotate, Act::Scale]);
                     ui.separator();
@@ -129,6 +137,8 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     menu_acts(ui, app, &[Act::ApplyTransform, Act::OriginToGeometry, Act::ApplyModifiers]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::ShadeSmooth, Act::ShadeFlat]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::ToggleSculpt, Act::UvEditor]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::Parent, Act::ClearParent, Act::SetActiveCamera]);
                     ui.separator();
@@ -144,6 +154,10 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     menu_acts(ui, app, &[Act::MergeCenter, Act::MergeByDistance, Act::Delete]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::FlipNormals, Act::RecalcNormals]);
+                    ui.separator();
+                    ui.menu_button(format!("◩  {}", tr("UV Unwrap")), |ui| {
+                        menu_acts(ui, app, &[Act::UvEditor, Act::UnwrapSmart, Act::UnwrapBox, Act::UnwrapPlanar, Act::UnwrapCylindrical, Act::UnwrapSpherical, Act::UvClear]);
+                    });
                     ui.separator();
                     menu_acts(ui, app, &[Act::CursorToSelected, Act::SelectionToCursor]);
                 });
@@ -174,14 +188,22 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
     });
     egui::Panel::top("header").show(ui, |ui| {
         ui.horizontal(|ui| {
-            // Mode switch: always visible, two big buttons.
+            // Mode switch: always visible.
             let edit = app.mode == Mode::Edit;
-            if ui.selectable_label(!edit, format!("⬢ {}", tr("Object Mode"))).on_hover_text("Tab").clicked() && edit {
-                app.toggle_edit();
+            let sculpt = app.mode == Mode::Sculpt;
+            if ui.selectable_label(!edit && !sculpt, format!("⬢ {}", tr("Object Mode"))).on_hover_text("Tab").clicked() && (edit || sculpt) {
+                app.set_object_mode();
             }
             let can_edit = Act::ToggleEdit.enabled(app);
             if ui.add_enabled(can_edit, egui::Button::selectable(edit, format!("✏ {}", tr("Edit Mode")))).on_hover_text("Tab").clicked() && !edit {
                 app.toggle_edit();
+            }
+            if ui
+                .add_enabled(Act::ToggleSculpt.enabled(app), egui::Button::selectable(sculpt, format!("✎ {}", tr("Sculpt Mode"))))
+                .on_hover_text("V")
+                .clicked()
+            {
+                app.toggle_sculpt();
             }
             if edit {
                 ui.separator();
@@ -227,6 +249,10 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::left("toolbar").resizable(false).exact_size(if labels { 178.0 } else { 52.0 }).show(ui, |ui| {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(4.0);
+            if app.mode == Mode::Sculpt {
+                crate::sculpt_tool::toolbar(app, ui);
+                return;
+            }
             let big = egui::vec2(ui.available_width(), if app.prefs.touch { 40.0 } else { 30.0 });
             let tool_btn = |ui: &mut egui::Ui, app: &mut App, t: Tool, icon: &str, name: &str, key: &str| {
                 let text = if labels { format!("{icon}  {}", tr(name)) } else { icon.to_string() };
@@ -739,6 +765,7 @@ fn material_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         ui.checkbox(&mut m.toon, "");
         ui.end_row();
     });
+    crate::ui_uv::material_textures_ui(app, ui, &mut m);
     if m != o.material {
         let sel = app.selection.clone();
         if let Some(t) = app.scene.get_mut(id) {
@@ -1111,6 +1138,8 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
                 tr("Move the mouse · X/Y/Z lock an axis · Click to confirm · Esc to cancel")
             } else if app.mode == Mode::Edit {
                 tr("🖱 Click: select vertex/face · Shift: add · G/R/S: move/rotate/scale · E: extrude · Tab: back to Object Mode")
+            } else if app.mode == Mode::Sculpt {
+                tr("🖱 Drag: sculpt · Shift+drag: invert the brush · Alt+drag / middle drag: orbit · V: back to Object Mode")
             } else {
                 tr("🖱 Click: select · Drag empty space: box select · Middle drag / Alt+drag: orbit · Wheel: zoom · Shift+A: add · F3: search")
             };
@@ -1168,6 +1197,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     }
 
     palette(app, ctx);
+    crate::ui_uv::uv_window(app, ctx);
 
     if app.ui_state.welcome {
         welcome(app, ctx);

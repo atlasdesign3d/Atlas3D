@@ -7,7 +7,7 @@ use glow::HasContext;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Triangles ready for the GPU: position, face normal, smooth normal.
+/// Triangles ready for the GPU: position, face normal, smooth normal, UV.
 pub struct RenderMesh {
     pub tris: Vec<f32>,
     pub edges: Vec<f32>,
@@ -16,18 +16,20 @@ pub struct RenderMesh {
 impl RenderMesh {
     pub fn build(m: &Mesh) -> RenderMesh {
         let vn = m.vertex_normals();
-        let mut tris = Vec::with_capacity(m.tri_count() * 27);
-        for f in &m.faces {
+        let mut tris = Vec::with_capacity(m.tri_count() * 33);
+        for (fi, f) in m.faces.iter().enumerate() {
             if f.len() < 3 {
                 continue;
             }
             let fnrm = m.face_normal(f);
             for k in 1..f.len() - 1 {
-                for &i in &[f[0], f[k], f[k + 1]] {
+                for &ci in &[0, k, k + 1] {
+                    let i = f[ci];
                     let p = m.verts[i as usize];
                     let sn = vn[i as usize];
                     let n = if m.smooth { sn } else { fnrm };
-                    tris.extend_from_slice(&[p.x, p.y, p.z, n.x, n.y, n.z, sn.x, sn.y, sn.z]);
+                    let u = m.uv_corner(fi, ci);
+                    tris.extend_from_slice(&[p.x, p.y, p.z, n.x, n.y, n.z, sn.x, sn.y, sn.z, u.x, u.y]);
                 }
             }
         }
@@ -57,6 +59,10 @@ pub struct DrawItem {
     pub roughness: f32,
     pub emission: f32,
     pub toon: bool,
+    /// Image textures (set in Material Preview and renders only).
+    pub base_tex: Option<Arc<crate::textures::TexImage>>,
+    pub norm_tex: Option<Arc<crate::textures::TexImage>>,
+    pub emit_tex: Option<Arc<crate::textures::TexImage>>,
     /// 0 = not selected, 1 = selected, 2 = active.
     pub selected: u8,
     /// Draw the wire on top (edit mode / wireframe).
@@ -135,11 +141,28 @@ struct GpuMesh {
     last_used: u64,
 }
 
+struct GpuTex {
+    keep: Arc<crate::textures::TexImage>,
+    tex: glow::Texture,
+    last_used: u64,
+}
+
+/// Sampler + switch uniform locations for the 3 texture units.
+type TexLocs = (
+    Option<glow::UniformLocation>,
+    Option<glow::UniformLocation>,
+    Option<glow::UniformLocation>,
+    Option<glow::UniformLocation>,
+    Option<glow::UniformLocation>,
+    Option<glow::UniformLocation>,
+);
+
 pub struct Renderer {
     mesh_prog: glow::Program,
     line_prog: glow::Program,
     part_prog: glow::Program,
     cache: HashMap<usize, GpuMesh>,
+    tex_cache: HashMap<usize, GpuTex>,
     batch_vao: glow::VertexArray,
     batch_vbo: glow::Buffer,
     part_vao: glow::VertexArray,
@@ -155,6 +178,7 @@ const MESH_VS: &str = r#"
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_nrm;
 layout(location = 2) in vec3 a_snrm;
+layout(location = 3) in vec2 a_uv;
 uniform mat4 u_model;
 uniform mat4 u_nmat;
 uniform mat4 u_view;
@@ -163,9 +187,11 @@ uniform float u_outline;
 uniform vec2 u_vp;
 out vec3 v_wpos;
 out vec3 v_nrm;
+out vec2 v_uv;
 void main() {
     vec4 w = u_model * vec4(a_pos, 1.0);
     v_wpos = w.xyz;
+    v_uv = a_uv;
     v_nrm = normalize(mat3(u_nmat) * a_nrm);
     vec4 clip = u_proj * u_view * w;
     if (u_outline > 0.0) {
@@ -182,6 +208,7 @@ const MESH_FS: &str = r#"
 precision highp float;
 in vec3 v_wpos;
 in vec3 v_nrm;
+in vec2 v_uv;
 uniform vec4 u_color;
 uniform float u_metal;
 uniform float u_rough;
@@ -194,6 +221,12 @@ uniform vec4 u_lpos[8];
 uniform vec4 u_lcol[8];
 uniform vec3 u_ldir[8];
 uniform vec3 u_ambient;
+uniform sampler2D u_tex;
+uniform int u_has_tex;
+uniform sampler2D u_norm;
+uniform int u_has_norm;
+uniform sampler2D u_emit_tex;
+uniform int u_has_emit;
 out vec4 o_color;
 
 vec3 aces(vec3 x) {
@@ -206,6 +239,31 @@ void main() {
     if (!gl_FrontFacing) n = -n;
     vec3 V = normalize(u_campos - v_wpos);
     vec3 base = u_color.rgb;
+    float alpha = u_color.a;
+    vec3 emit_map = vec3(1.0);
+    if (u_mode == 1) {
+        if (u_has_tex == 1) {
+            vec4 t = texture(u_tex, v_uv);
+            base *= t.rgb;
+            alpha *= t.a;
+        }
+        if (u_has_emit == 1) emit_map = texture(u_emit_tex, v_uv).rgb;
+        if (u_has_norm == 1) {
+            // Tangent-less normal mapping (screen-space derivatives).
+            vec3 q0 = dFdx(v_wpos);
+            vec3 q1 = dFdy(v_wpos);
+            vec2 st0 = dFdx(v_uv);
+            vec2 st1 = dFdy(v_uv);
+            vec3 S = q0 * st1.t - q1 * st0.t;
+            vec3 T = -q0 * st1.s + q1 * st0.s;
+            float lS = length(S);
+            float lT = length(T);
+            if (lS > 1e-8 && lT > 1e-8) {
+                vec3 mapN = texture(u_norm, v_uv).xyz * 2.0 - 1.0;
+                n = normalize(S * (mapN.x / lS) + T * (mapN.y / lT) + n * mapN.z);
+            }
+        }
+    }
     vec3 col;
     if (u_mode == 0) {
         // Studio lighting (like Blender's Solid view): light follows the view.
@@ -244,10 +302,10 @@ void main() {
             vec3 F = f0 + (1.0 - f0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
             col += u_lcol[i].rgb * att * ndl * (diff + F * spec * 0.25);
         }
-        col += base * u_emit;
+        col += base * u_emit * emit_map;
         col = aces(col);
     }
-    o_color = vec4(pow(col, vec3(1.0 / 2.2)), u_color.a);
+    o_color = vec4(pow(col, vec3(1.0 / 2.2)), alpha);
 }
 "#;
 
@@ -387,7 +445,7 @@ fn bytes(d: &[f32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(d.as_ptr() as *const u8, std::mem::size_of_val(d)) }
 }
 
-const MESH_LAYOUT: [(u32, i32); 3] = [(0, 3), (1, 3), (2, 3)];
+const MESH_LAYOUT: [(u32, i32); 4] = [(0, 3), (1, 3), (2, 3), (3, 2)];
 const LINE_LAYOUT: [(u32, i32); 2] = [(0, 3), (1, 4)];
 const PART_LAYOUT: [(u32, i32); 4] = [(0, 3), (1, 4), (2, 2), (3, 1)];
 
@@ -417,6 +475,7 @@ impl Renderer {
                 line_prog,
                 part_prog,
                 cache: HashMap::new(),
+                tex_cache: HashMap::new(),
                 batch_vao,
                 batch_vbo,
                 part_vao,
@@ -434,6 +493,9 @@ impl Renderer {
         unsafe {
             for (_, m) in self.cache.drain() {
                 Self::free(gl, &m);
+            }
+            for (_, t) in self.tex_cache.drain() {
+                gl.delete_texture(t.tex);
             }
             gl.delete_program(self.mesh_prog);
             gl.delete_program(self.line_prog);
@@ -470,7 +532,7 @@ impl Renderer {
                 keep: mesh.clone(),
                 vao,
                 vbo,
-                count: (mesh.tris.len() / 9) as i32,
+                count: (mesh.tris.len() / 11) as i32,
                 evao,
                 evbo,
                 ecount: (mesh.edges.len() / 3) as i32,
@@ -491,6 +553,84 @@ impl Renderer {
             if let Some(g) = self.cache.remove(&k) {
                 unsafe { Self::free(gl, &g) };
             }
+        }
+        let stale_tex: Vec<usize> = self.tex_cache.iter().filter(|(_, g)| frame - g.last_used > 30).map(|(k, _)| *k).collect();
+        for k in stale_tex {
+            if let Some(t) = self.tex_cache.remove(&k) {
+                unsafe { gl.delete_texture(t.tex) };
+            }
+        }
+    }
+
+    fn get_tex(&mut self, gl: &glow::Context, img: &Arc<crate::textures::TexImage>, srgb: bool) -> Option<glow::Texture> {
+        let key = Arc::as_ptr(img) as usize;
+        if let Some(g) = self.tex_cache.get_mut(&key) {
+            if Arc::ptr_eq(&g.keep, img) {
+                g.last_used = self.frame;
+                return Some(g.tex);
+            }
+        }
+        if img.width == 0 || img.height == 0 || img.rgba.len() != (img.width * img.height * 4) as usize {
+            return None;
+        }
+        unsafe {
+            let t = gl.create_texture().ok()?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(t));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
+            // Pixels arrive rows top-first; GL row 0 is the bottom (V = 0).
+            let w = img.width as usize;
+            let h = img.height as usize;
+            let mut flipped = vec![0u8; img.rgba.len()];
+            for y in 0..h {
+                flipped[y * w * 4..(y + 1) * w * 4].copy_from_slice(&img.rgba[(h - 1 - y) * w * 4..(h - y) * w * 4]);
+            }
+            let internal = if srgb { glow::SRGB8_ALPHA8 } else { glow::RGBA8 };
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                internal as i32,
+                img.width as i32,
+                img.height as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&flipped)),
+            );
+            gl.generate_mipmap(glow::TEXTURE_2D);
+            if let Some(old) = self.tex_cache.insert(key, GpuTex { keep: img.clone(), tex: t, last_used: self.frame }) {
+                gl.delete_texture(old.tex);
+            }
+            Some(t)
+        }
+    }
+
+    fn tex_unit(
+        &mut self,
+        gl: &glow::Context,
+        unit: u32,
+        sampler: &Option<glow::UniformLocation>,
+        has: &Option<glow::UniformLocation>,
+        img: &Option<Arc<crate::textures::TexImage>>,
+        srgb: bool,
+    ) {
+        let t = img.as_ref().and_then(|im| self.get_tex(gl, im, srgb));
+        unsafe {
+            gl.active_texture(glow::TEXTURE0 + unit);
+            gl.bind_texture(glow::TEXTURE_2D, t);
+            gl.uniform_1_i32(sampler.as_ref(), unit as i32);
+            gl.uniform_1_i32(has.as_ref(), t.is_some() as i32);
+        }
+    }
+
+    fn bind_item_tex(&mut self, gl: &glow::Context, locs: &TexLocs, it: &DrawItem) {
+        self.tex_unit(gl, 0, &locs.0, &locs.1, &it.base_tex, true);
+        self.tex_unit(gl, 1, &locs.2, &locs.3, &it.norm_tex, false);
+        self.tex_unit(gl, 2, &locs.4, &locs.5, &it.emit_tex, true);
+        unsafe {
+            gl.active_texture(glow::TEXTURE0);
         }
     }
 
@@ -513,6 +653,8 @@ impl Renderer {
         gl.disable(glow::STENCIL_TEST);
         gl.disable(glow::CULL_FACE);
         gl.disable(glow::POLYGON_OFFSET_FILL);
+        gl.active_texture(glow::TEXTURE0);
+        gl.bind_texture(glow::TEXTURE_2D, None);
         gl.depth_mask(true);
         gl.stencil_mask(0xff);
         gl.color_mask(true, true, true, true);
@@ -570,6 +712,7 @@ impl Renderer {
             u("u_toon"),
             u("u_outline"),
         );
+        let tex_locs: TexLocs = (u("u_tex"), u("u_has_tex"), u("u_norm"), u("u_has_norm"), u("u_emit_tex"), u("u_has_emit"));
         let set_item = |it: &DrawItem, alpha: f32| {
             gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &it.model.to_cols_array());
             gl.uniform_matrix_4_f32_slice(u_nmat.as_ref(), false, &it.model.inverse().transpose().to_cols_array());
@@ -599,6 +742,7 @@ impl Renderer {
                     gl.stencil_func(glow::ALWAYS, if it.selected > 0 { 1 } else { 0 }, 0xff);
                     gl.stencil_mask(if it.selected > 0 { 0xff } else { 0x00 });
                     set_item(it, xray_a);
+                    self.bind_item_tex(gl, &tex_locs, it);
                     gl.bind_vertex_array(Some(vao));
                     gl.draw_arrays(glow::TRIANGLES, 0, count);
                 }

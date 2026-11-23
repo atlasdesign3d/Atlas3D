@@ -8,6 +8,7 @@ pub mod ply;
 pub mod stl;
 
 use crate::mesh::Mesh;
+use crate::scene::Material;
 use glam::{Mat4, Vec3};
 
 /// One mesh read from a file.
@@ -17,6 +18,8 @@ pub struct Imported {
     /// Placement in Z-up scene space.
     pub matrix: Mat4,
     pub color: Option<[f32; 4]>,
+    /// Full material when the file carries one (colors + textures).
+    pub material: Option<Material>,
 }
 
 #[inline]
@@ -42,9 +45,9 @@ pub fn import_path(path: &std::path::Path) -> Result<Vec<Imported>, String> {
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported").to_string();
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let out = match ext.as_str() {
-        "obj" => obj::read(&String::from_utf8_lossy(&bytes), &name),
-        "stl" => stl::read(&bytes).map(|m| vec![Imported { name, mesh: m, matrix: Mat4::IDENTITY, color: None }]),
-        "ply" => ply::read(&bytes).map(|m| vec![Imported { name, mesh: m, matrix: Mat4::IDENTITY, color: None }]),
+        "obj" => obj::read_with_dir(&String::from_utf8_lossy(&bytes), &name, path.parent()),
+        "stl" => stl::read(&bytes).map(|m| vec![Imported { name, mesh: m, matrix: Mat4::IDENTITY, color: None, material: None }]),
+        "ply" => ply::read(&bytes).map(|m| vec![Imported { name, mesh: m, matrix: Mat4::IDENTITY, color: None, material: None }]),
         "gltf" | "glb" => gltf::read(&bytes, path.parent()),
         _ => Err(format!("unsupported format: .{ext}")),
     }?;

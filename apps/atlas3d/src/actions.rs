@@ -65,6 +65,22 @@ pub enum Act {
     Fill,
     FlipNormals,
     RecalcNormals,
+    UvEditor,
+    UnwrapSmart,
+    UnwrapBox,
+    UnwrapPlanar,
+    UnwrapCylindrical,
+    UnwrapSpherical,
+    UvClear,
+    ToggleSculpt,
+    SculptDraw,
+    SculptSmooth,
+    SculptGrab,
+    SculptInflate,
+    SculptFlatten,
+    SculptMask,
+    MaskClear,
+    MaskInvert,
     AddMenu,
     AddPrim(Primitive),
     AddLight(LightKind),
@@ -133,7 +149,9 @@ impl Act {
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
             CursorToOrigin, Grab, Rotate, Scale, ToolSelect, ToolMove, ToolRotate, ToolScale, ToggleEdit,
             VertexMode, FaceMode, Extrude, Inset, Subdivide, MergeCenter, MergeByDistance, Fill, FlipNormals,
-            RecalcNormals, AddMenu,
+            RecalcNormals, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
+            UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
+            MaskClear, MaskInvert, AddMenu,
         ];
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty]);
@@ -207,6 +225,22 @@ impl Act {
             Fill => "Fill (Make Face)",
             FlipNormals => "Flip Normals",
             RecalcNormals => "Recalculate Normals",
+            UvEditor => "UV Editor",
+            UnwrapSmart => "Smart UV Unwrap",
+            UnwrapBox => "Box UV Unwrap",
+            UnwrapPlanar => "Planar UV Unwrap",
+            UnwrapCylindrical => "Cylindrical UV Unwrap",
+            UnwrapSpherical => "Spherical UV Unwrap",
+            UvClear => "Clear UVs",
+            ToggleSculpt => "Toggle Sculpt Mode",
+            SculptDraw => "Sculpt Brush: Draw",
+            SculptSmooth => "Sculpt Brush: Smooth",
+            SculptGrab => "Sculpt Brush: Grab",
+            SculptInflate => "Sculpt Brush: Inflate",
+            SculptFlatten => "Sculpt Brush: Flatten",
+            SculptMask => "Sculpt Brush: Mask",
+            MaskClear => "Clear Sculpt Mask",
+            MaskInvert => "Invert Sculpt Mask",
             AddMenu => "Add…",
             AddPrim(p) => p.name(),
             AddLight(LightKind::Point) => "Point Light",
@@ -281,6 +315,9 @@ impl Act {
             MergeCenter | MergeByDistance => "⊕",
             Fill => "◼",
             FlipNormals | RecalcNormals => "⇅",
+            UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
+            ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask => "✎",
+            MaskClear | MaskInvert => "◍",
             AddMenu => "➕",
             AddPrim(p) => p.icon(),
             AddLight(_) => "💡",
@@ -348,6 +385,9 @@ impl Act {
             MergeCenter => sc(NONE, Key::M),
             Fill => sc(NONE, Key::F),
             RecalcNormals => sc(SHIFT, Key::N),
+            UvEditor => sc(NONE, Key::U),
+            UnwrapSmart => sc(SHIFT, Key::U),
+            ToggleSculpt => sc(NONE, Key::V),
             AddMenu => sc(SHIFT, Key::A),
             FrameSelected => sc(NONE, Key::Period),
             FrameAll => sc(NONE, Key::Home),
@@ -412,9 +452,29 @@ impl Act {
     pub fn enabled(self, app: &App) -> bool {
         use Act::*;
         let edit = app.mode == Mode::Edit;
+        let sculpt = app.mode == Mode::Sculpt;
         let has_sel = !app.selection.is_empty();
         let edit_sel = edit && !app.edit_sel.is_empty();
+        // Sculpt mode keeps brushes, masks and UV tools; object/edit
+        // transforms are disabled while a stroke could be in flight.
+        if sculpt {
+            return match self {
+                UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
+                    app.active_object().is_some_and(|o| o.mesh().is_some())
+                }
+                ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => true,
+                Duplicate | Delete | Hide | Join | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat
+                | ApplyModifiers | Parent | ClearParent | SetActiveCamera | ClearLocation | ClearRotation | ClearScale
+                | CursorToSelected | SelectionToCursor | Grab | Rotate | Scale | ToolSelect | ToolMove | ToolRotate
+                | ToolScale | VertexMode | FaceMode | Extrude | Inset | Subdivide | MergeCenter | MergeByDistance
+                | Fill | FlipNormals | RecalcNormals | SelectLinked => false,
+                _ => true,
+            };
+        }
         match self {
+            UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
+                app.active_object().is_some_and(|o| o.mesh().is_some())
+            }
             Undo => app.history.can_undo(),
             Redo => app.history.can_redo(),
             Duplicate | Hide | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat | ApplyModifiers
@@ -523,6 +583,44 @@ impl Act {
             }),
             FlipNormals => app.edit_op("Flip Normals", |m, sel| m.flip_faces(sel)),
             RecalcNormals => app.recalc_normals(),
+            UvEditor => app.uv_open = !app.uv_open,
+            UnwrapSmart => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Smart),
+            UnwrapBox => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Box),
+            UnwrapPlanar => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Planar),
+            UnwrapCylindrical => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Cylindrical),
+            UnwrapSpherical => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Spherical),
+            UvClear => {
+                if let Some(id) = app.active() {
+                    if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                        m.clear_uvs();
+                    }
+                    app.label("Clear UVs");
+                    app.uv_sel.clear();
+                }
+            }
+            ToggleSculpt => app.toggle_sculpt(),
+            SculptDraw => app.set_brush(atlas_core::sculpt::Brush::Draw),
+            SculptSmooth => app.set_brush(atlas_core::sculpt::Brush::Smooth),
+            SculptGrab => app.set_brush(atlas_core::sculpt::Brush::Grab),
+            SculptInflate => app.set_brush(atlas_core::sculpt::Brush::Inflate),
+            SculptFlatten => app.set_brush(atlas_core::sculpt::Brush::Flatten),
+            SculptMask => app.set_brush(atlas_core::sculpt::Brush::Mask),
+            MaskClear => {
+                if let Some(id) = app.active() {
+                    if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                        m.mask_clear();
+                    }
+                    app.label("Clear Sculpt Mask");
+                }
+            }
+            MaskInvert => {
+                if let Some(id) = app.active() {
+                    if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                        m.mask_invert();
+                    }
+                    app.label("Invert Sculpt Mask");
+                }
+            }
             AddMenu => app.ui_state.add_menu_at = ctx.pointer_latest_pos().or(Some(ctx.content_rect().center())),
             AddPrim(p) => app.add_primitive(p),
             AddLight(k) => app.add_light(k),

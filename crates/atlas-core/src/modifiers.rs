@@ -139,8 +139,19 @@ pub fn apply(m: &Mesh, kind: &ModKind, frame: f32) -> Mesh {
             out
         }
         ModKind::Triangulate => {
-            let faces = m.triangles().map(|t| t.to_vec()).collect();
-            Mesh { verts: m.verts.clone(), faces, smooth: m.smooth }
+            let faces: Vec<Vec<u32>> = m.triangles().map(|t| t.to_vec()).collect();
+            let uvs = if m.uvs.is_empty() {
+                Vec::new()
+            } else {
+                m.faces
+                    .iter()
+                    .enumerate()
+                    .flat_map(|(fi, f)| {
+                        (1..f.len().saturating_sub(1)).map(move |i| vec![m.uv_corner(fi, 0), m.uv_corner(fi, i), m.uv_corner(fi, i + 1)])
+                    })
+                    .collect()
+            };
+            Mesh { verts: m.verts.clone(), faces, smooth: m.smooth, uvs, sculpt_mask: m.sculpt_mask.clone() }
         }
     }
 }
@@ -162,10 +173,13 @@ fn mirror(m: &Mesh, axis: usize, merge: bool) -> Mesh {
             next += 1;
         }
     }
-    for f in &m.faces {
+    for (fi, f) in m.faces.iter().enumerate() {
         let mut nf: Vec<u32> = f.iter().map(|&i| remap[i as usize]).collect();
         nf.reverse();
         out.faces.push(nf);
+        let mut u = m.face_uvs(fi);
+        u.reverse();
+        out.push_face_uv(u);
     }
     out
 }
@@ -177,8 +191,11 @@ fn solidify(m: &Mesh, t: f32) -> Mesh {
     for (v, nrm) in m.verts.iter().zip(&normals) {
         out.verts.push(*v - *nrm * t);
     }
-    for f in &m.faces {
+    for (fi, f) in m.faces.iter().enumerate() {
         out.faces.push(f.iter().rev().map(|i| i + n).collect());
+        let mut u = m.face_uvs(fi);
+        u.reverse();
+        out.push_face_uv(u);
     }
     // Rim on open edges.
     let mut count: HashMap<(u32, u32), (u32, [u32; 2])> = HashMap::new();
@@ -188,9 +205,12 @@ fn solidify(m: &Mesh, t: f32) -> Mesh {
             count.entry((a.min(b), a.max(b))).or_insert((0, [a, b])).0 += 1;
         }
     }
+    let edge_uv = m.ordered_edge_uvs(&(0..m.faces.len()).collect::<Vec<_>>());
     for (_, (c, [a, b])) in count {
         if c == 1 {
             out.faces.push(vec![b, a, a + n, b + n]);
+            let w = edge_uv.get(&(a, b)).copied().unwrap_or((glam::Vec2::ZERO, glam::Vec2::ZERO));
+            out.push_face_uv(vec![w.1, w.0, w.0, w.1]);
         }
     }
     out

@@ -1,7 +1,7 @@
 //! Built-in shapes (Add menu). Sizes follow Blender's defaults.
 
 use crate::mesh::Mesh;
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
 
@@ -97,7 +97,9 @@ pub fn cube(size: f32) -> Mesh {
         vec![2, 3, 7, 6], // back (+Y)
         vec![3, 0, 4, 7], // left (-X)
     ];
-    Mesh::new(verts, faces)
+    let mut m = Mesh::new(verts, faces);
+    m.uvs = vec![vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0)]; 6];
+    m
 }
 
 pub fn plane(size: f32) -> Mesh {
@@ -124,7 +126,9 @@ pub fn grid(n: u32, size: f32) -> Mesh {
             faces.push(vec![a, a + 1, a + 1 + w, a + w]);
         }
     }
-    Mesh::new(verts, faces)
+    let mut m = Mesh::new(verts, faces);
+    m.unwrap_planar(None, 2);
+    m
 }
 
 pub fn circle(n: u32, r: f32) -> Mesh {
@@ -135,7 +139,9 @@ pub fn circle(n: u32, r: f32) -> Mesh {
             Vec3::new(a.cos() * r, a.sin() * r, 0.0)
         })
         .collect();
-    Mesh::new(verts, vec![(0..n).collect()])
+    let mut m = Mesh::new(verts, vec![(0..n).collect()]);
+    m.unwrap_planar(None, 2);
+    m
 }
 
 pub fn uv_sphere(seg: u32, rings: u32, r: f32) -> Mesh {
@@ -163,7 +169,26 @@ pub fn uv_sphere(seg: u32, rings: u32, r: f32) -> Mesh {
     for i in 0..seg {
         faces.push(vec![bottom, ring(rings - 2, i + 1), ring(rings - 2, i)]);
     }
-    Mesh::new(verts, faces)
+    let mut m = Mesh::new(verts, faces);
+    // Equirectangular UVs (seam handled per corner), V = 1 at the top pole.
+    let v_of = |j: u32| 1.0 - (j + 1) as f32 / rings as f32;
+    let mut uvs = Vec::new();
+    for i in 0..seg {
+        let f = i as f32 / seg as f32;
+        uvs.push(vec![Vec2::new(f + 0.5 / seg as f32, 1.0), Vec2::new(f, v_of(0)), Vec2::new(f + 1.0 / seg as f32, v_of(0))]);
+    }
+    for j in 0..rings - 2 {
+        for i in 0..seg {
+            let (u0, u1, v0, v1) = (i as f32 / seg as f32, (i + 1) as f32 / seg as f32, v_of(j), v_of(j + 1));
+            uvs.push(vec![Vec2::new(u0, v0), Vec2::new(u0, v1), Vec2::new(u1, v1), Vec2::new(u1, v0)]);
+        }
+    }
+    for i in 0..seg {
+        let f = i as f32 / seg as f32;
+        uvs.push(vec![Vec2::new(f + 0.5 / seg as f32, 0.0), Vec2::new(f + 1.0 / seg as f32, v_of(rings - 2)), Vec2::new(f, v_of(rings - 2))]);
+    }
+    m.uvs = uvs;
+    m
 }
 
 pub fn ico_sphere(subdiv: u32, r: f32) -> Mesh {
@@ -215,7 +240,9 @@ pub fn ico_sphere(subdiv: u32, r: f32) -> Mesh {
     for v in &mut verts {
         *v = Vec3::new(v.x, -v.z, v.y);
     }
-    Mesh::new(verts, tris.into_iter().map(|t| t.to_vec()).collect())
+    let mut m = Mesh::new(verts, tris.into_iter().map(|t| t.to_vec()).collect());
+    m.unwrap_smart(None);
+    m
 }
 
 pub fn cylinder(n: u32, r: f32, depth: f32) -> Mesh {
@@ -233,7 +260,16 @@ pub fn cylinder(n: u32, r: f32, depth: f32) -> Mesh {
         let j = (i + 1) % n;
         faces.push(vec![i, j, n + j, n + i]);
     }
-    Mesh::new(verts, faces)
+    let mut m = Mesh::new(verts, faces);
+    // Side unwrapped around, caps planar.
+    let cap = |p: Vec3| Vec2::new(p.x / (2.0 * r) + 0.5, p.y / (2.0 * r) + 0.5);
+    m.uvs.push((0..n).rev().map(|i| cap(m.verts[i as usize])).collect());
+    m.uvs.push((n..2 * n).map(|i| cap(m.verts[i as usize])).collect());
+    for i in 0..n {
+        let (u0, u1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+        m.uvs.push(vec![Vec2::new(u0, 0.0), Vec2::new(u1, 0.0), Vec2::new(u1, 1.0), Vec2::new(u0, 1.0)]);
+    }
+    m
 }
 
 pub fn cone(n: u32, r: f32, depth: f32) -> Mesh {
@@ -250,7 +286,14 @@ pub fn cone(n: u32, r: f32, depth: f32) -> Mesh {
     for i in 0..n {
         faces.push(vec![i, (i + 1) % n, n]);
     }
-    Mesh::new(verts, faces)
+    let mut m = Mesh::new(verts, faces);
+    let cap = |p: Vec3| Vec2::new(p.x / (2.0 * r) + 0.5, p.y / (2.0 * r) + 0.5);
+    m.uvs.push((0..n).rev().map(|i| cap(m.verts[i as usize])).collect());
+    for i in 0..n {
+        let (u0, u1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+        m.uvs.push(vec![Vec2::new(u0, 0.0), Vec2::new(u1, 0.0), Vec2::new((u0 + u1) * 0.5, 1.0)]);
+    }
+    m
 }
 
 pub fn torus(major_seg: u32, minor_seg: u32, major_r: f32, minor_r: f32) -> Mesh {
@@ -266,12 +309,17 @@ pub fn torus(major_seg: u32, minor_seg: u32, major_r: f32, minor_r: f32) -> Mesh
     }
     let idx = |i: u32, j: u32| (i % ms) * ns + (j % ns);
     let mut faces = Vec::new();
+    let mut uvs = Vec::new();
     for i in 0..ms {
         for j in 0..ns {
             faces.push(vec![idx(i, j), idx(i + 1, j), idx(i + 1, j + 1), idx(i, j + 1)]);
+            let (u0, u1, v0, v1) = (i as f32 / ms as f32, (i + 1) as f32 / ms as f32, j as f32 / ns as f32, (j + 1) as f32 / ns as f32);
+            uvs.push(vec![Vec2::new(u0, v0), Vec2::new(u1, v0), Vec2::new(u1, v1), Vec2::new(u0, v1)]);
         }
     }
-    Mesh::new(verts, faces)
+    let mut m = Mesh::new(verts, faces);
+    m.uvs = uvs;
+    m
 }
 
 #[cfg(test)]

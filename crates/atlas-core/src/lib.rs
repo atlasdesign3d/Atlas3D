@@ -11,5 +11,8 @@ pub mod particles;
 pub mod physics;
 pub mod primitives;
 pub mod scene;
+pub mod sculpt;
+pub mod texture;
+pub mod uv;
 
 pub use glam;
