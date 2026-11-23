@@ -7,6 +7,8 @@
 About ATLAS 3D§Acerca de ATLAS 3D
 Add§Añadir
 Add Modifier§Añadir modificador
+Add Sound§Añadir sonido
+Add Sound…§Añadir sonido…
 Add a camera first (Add → Camera)§Primero añade una cámara (Añadir → Cámara)
 Add an object§Añadir un objeto
 Add…§Añadir…
@@ -22,6 +24,7 @@ Apply Modifier§Aplicar modificador
 Apply Modifiers§Aplicar modificadores
 Apply Transform§Aplicar transformación
 Array§Repetición
+Audio§Audio
 Auto Keying§Claves automáticas
 Auto Keying: every move adds a keyframe§Claves automáticas: cada movimiento añade un fotograma clave
 Auto-save every§Guardar automáticamente cada
@@ -64,6 +67,9 @@ Could not export§No se pudo exportar
 Could not import§No se pudo importar
 Could not open the file§No se pudo abrir el archivo
 Could not save§No se pudo guardar
+Could not make the video§No se pudo crear el vídeo
+Could not read that video§No se pudo leer ese vídeo
+Could not read the audio§No se pudo leer el audio
 Count§Cantidad
 Ctrl (while moving)§Ctrl (mientras mueves)
 Cube§Cubo
@@ -87,6 +93,7 @@ Ease In§Acelerar
 Ease Out§Frenar
 Edit§Editar
 Edit Mode§Modo Edición
+Edit Sound§Editar sonido
 Edit the object under the mouse§Editar el objeto bajo el ratón
 Edit this mesh§Editar esta malla
 Elastic§Elástico
@@ -116,6 +123,7 @@ Frame all objects (Home)§Encuadrar todos los objetos (Inicio)
 Frame rate§Fotogramas por segundo
 Front View§Vista frontal
 G move · R rotate · S scale (then X/Y/Z)§G mover · R rotar · S escalar (luego X/Y/Z)
+GIF loops without sound; MP4 needs ffmpeg installed.§El GIF se repite sin sonido; el MP4 necesita ffmpeg instalado.
 Glass§Cristal
 Glow§Brillo
 Gold§Oro
@@ -135,9 +143,12 @@ Insert a keyframe for this property on the current frame§Inserta un fotograma c
 Inset Faces§Insertar caras
 Inspired by Blender's workflow. Not affiliated with the Blender Foundation.§Inspirado en la forma de trabajar de Blender. Sin relación con la Blender Foundation.
 Interface size§Tamaño de la interfaz
+Install ffmpeg to export MP4 (ffmpeg.org)§Instala ffmpeg para exportar MP4 (ffmpeg.org)
+Install ffmpeg to use videos (ffmpeg.org)§Instala ffmpeg para usar vídeos (ffmpeg.org)
 Interpolation§Interpolación
 Invert Selection§Invertir selección
 Join Objects§Unir objetos
+Joining the video and the sound…§Uniendo el vídeo y el sonido…
 Jump to End§Ir al final
 Jump to End (Shift+→)§Ir al final (Mayús+→)
 Jump to Start§Ir al inicio
@@ -188,9 +199,11 @@ Next Frame§Fotograma siguiente
 Next Keyframe§Fotograma clave siguiente
 Next Keyframe (↑)§Fotograma clave siguiente (↑)
 Next Shading Mode§Siguiente modo de sombreado
+No audio device: sounds stay silent.§Sin dispositivo de audio: los sonidos no suenan.
 No camera in the scene: rendering from the current view§No hay cámara en la escena: se renderiza desde la vista actual
 No keyframe on this frame§No hay fotograma clave en este fotograma
 No recent files yet.§Aún no hay archivos recientes.
+No sounds yet: add one to hear it with the animation.§Aún no hay sonidos: añade uno para oírlo con la animación.
 Noise size§Tamaño del ruido
 None§Ninguno
 Nothing found§No se encontró nada
@@ -227,14 +240,18 @@ Previous Keyframe§Fotograma clave anterior
 Previous Keyframe (↓)§Fotograma clave anterior (↓)
 Quick tips§Consejos rápidos
 Quit§Salir
+Reading the video…§Leyendo el vídeo…
 Recalculate Normals§Recalcular normales
 Recent§Recientes
 Recover Last Session§Recuperar la última sesión
 Redo§Rehacer
 Remove§Quitar
+Remove Sound§Quitar sonido
 Rename§Renombrar
 Render§Render
 Render Again§Renderizar de nuevo
+Render Animation as GIF…§Renderizar animación como GIF…
+Render Animation as MP4…§Renderizar animación como MP4…
 Render Animation…§Renderizar animación…
 Render Image§Renderizar imagen
 Render Result§Resultado del render
@@ -292,6 +309,11 @@ Smooth edges§Suavizar bordes
 Smooth shading§Sombreado suave
 Snap§Ajustar
 Snap to steps§Ajustar a pasos
+Sound added at frame§Sonido añadido en el fotograma
+Sound removed (Undo brings it back)§Sonido quitado (Deshacer lo recupera)
+Sounds§Sonidos
+Sounds play while the animation plays.§Los sonidos suenan al reproducir la animación.
+Sounds…§Sonidos…
 Solid§Sólido
 Solidify§Solidificar
 Some objects could not be parented (loop)§Algunos objetos no se pudieron emparentar (bucle)
@@ -301,6 +323,7 @@ Spot Light§Luz de foco
 Spot size§Tamaño del foco
 Start§Inicio
 Start frame§Fotograma inicial
+Start the sound on this frame§Empezar el sonido en este fotograma
 Strength§Intensidad
 Subdivide§Subdividir
 Subdivision Surface§Superficie de subdivisión
@@ -308,6 +331,7 @@ Summary§Resumen
 Sun§Sol
 Tab switches to Edit Mode to change the shape§Tab cambia a Modo Edición para cambiar la forma
 The active object must be a mesh§El objeto activo debe ser una malla
+The animation was lengthened to fit the sound§La animación se alargó para que quepa el sonido
 The scene is empty. Use ➕ Add to create an object.§La escena está vacía. Usa ➕ Añadir para crear un objeto.
 Theme§Tema
 Thickness§Grosor
@@ -329,15 +353,23 @@ UV Sphere§Esfera UV
 Undo§Deshacer
 Undo steps§Pasos de deshacer
 Unsaved changes§Cambios sin guardar
+Use a PNG, JPEG or GIF image, or a video§Usa una imagen PNG, JPEG o GIF, o un vídeo
+Use an MP3, OGG or WAV audio§Usa un audio MP3, OGG o WAV
+Use current frame§Usar el fotograma actual
 User Orthographic§Usuario ortográfica
 User Perspective§Usuario perspectiva
 Version§Versión
 Vertex§Vértice
 Vertex Select§Seleccionar vértices
 Vertices§Vértices
+Video Plane…§Plano de vídeo…
+Video plane added§Plano de vídeo añadido
+Video saved to§Vídeo guardado en
+Videos and images§Vídeos e imágenes
 View§Vista
 Visibility§Visibilidad
 Visible§Visible
+Volume§Volumen
 Wave§Onda
 Welcome Screen§Pantalla de bienvenida
 Wheel / pinch§Rueda / pellizco

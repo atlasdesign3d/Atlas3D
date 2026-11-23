@@ -63,6 +63,21 @@ pub struct DrawItem {
     pub wire: Option<[f32; 4]>,
 }
 
+/// A mesh drawn with a video/image frame stretched over its local XY
+/// bounds (video planes; issue #3 will bring real UV textures, this is a
+/// minimal separate path for #5).
+#[derive(Clone)]
+pub struct TexturedQuad {
+    pub mesh: Arc<RenderMesh>,
+    pub model: Mat4,
+    /// Object-space bounds the frame maps to: [min_x, min_y, max_x, max_y].
+    pub bounds: [f32; 4],
+    /// Cache key: source + frame index (a new frame uploads a new texture).
+    pub tex_id: u64,
+    /// Decoded frame, shared with the video cache (no copy per draw).
+    pub pixels: Arc<crate::media::VideoFrame>,
+}
+
 /// Lines or points with per-vertex color (pos3 + rgba).
 #[derive(Clone, Default)]
 pub struct Batch {
@@ -101,6 +116,8 @@ pub struct FrameDesc {
     pub proj: Mat4,
     pub cam_pos: Vec3,
     pub items: Vec<DrawItem>,
+    /// Video planes, drawn after the meshes (also in final renders).
+    pub quads: Vec<TexturedQuad>,
     /// Faces tinted in edit mode (selected faces), drawn flat.
     pub tint: Vec<(Arc<RenderMesh>, Mat4, [f32; 4])>,
     pub batches: Vec<Batch>,
@@ -125,10 +142,17 @@ struct GpuMesh {
     last_used: u64,
 }
 
+struct GpuTex {
+    tex: glow::Texture,
+    last_used: u64,
+}
+
 pub struct Renderer {
     mesh_prog: glow::Program,
     line_prog: glow::Program,
+    tex_prog: glow::Program,
     cache: HashMap<usize, GpuMesh>,
+    tex_cache: HashMap<u64, GpuTex>,
     batch_vao: glow::VertexArray,
     batch_vbo: glow::Buffer,
     grid_vao: glow::VertexArray,
@@ -238,6 +262,33 @@ void main() {
 }
 "#;
 
+const TEX_VS: &str = r#"
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_nrm;
+layout(location = 2) in vec3 a_snrm;
+uniform mat4 u_model;
+uniform mat4 u_view;
+uniform mat4 u_proj;
+uniform vec4 u_bounds;
+out vec2 v_uv;
+void main() {
+    vec2 size = max(u_bounds.zw - u_bounds.xy, vec2(1e-6));
+    v_uv = vec2((a_pos.x - u_bounds.x) / size.x, (a_pos.y - u_bounds.y) / size.y);
+    gl_Position = u_proj * u_view * u_model * vec4(a_pos, 1.0);
+}
+"#;
+
+const TEX_FS: &str = r#"
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_tex;
+out vec4 o_color;
+void main() {
+    // Pixels are display-ready sRGB: no lighting, no gamma curve.
+    o_color = texture(u_tex, vec2(v_uv.x, 1.0 - v_uv.y));
+}
+"#;
+
 const LINE_VS: &str = r#"
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec4 a_col;
@@ -324,6 +375,7 @@ impl Renderer {
         unsafe {
             let mesh_prog = compile(gl, embedded, MESH_VS, MESH_FS)?;
             let line_prog = compile(gl, embedded, LINE_VS, LINE_FS)?;
+            let tex_prog = compile(gl, embedded, TEX_VS, TEX_FS)?;
             let (batch_vao, batch_vbo) = upload(gl, &[], &LINE_LAYOUT)?;
             let mut grid = Batch::lines();
             let n = 60;
@@ -340,7 +392,9 @@ impl Renderer {
             Ok(Self {
                 mesh_prog,
                 line_prog,
+                tex_prog,
                 cache: HashMap::new(),
+                tex_cache: HashMap::new(),
                 batch_vao,
                 batch_vbo,
                 grid_vao,
@@ -357,8 +411,12 @@ impl Renderer {
             for (_, m) in self.cache.drain() {
                 Self::free(gl, &m);
             }
+            for (_, t) in self.tex_cache.drain() {
+                gl.delete_texture(t.tex);
+            }
             gl.delete_program(self.mesh_prog);
             gl.delete_program(self.line_prog);
+            gl.delete_program(self.tex_prog);
             gl.delete_vertex_array(self.batch_vao);
             gl.delete_buffer(self.batch_vbo);
             gl.delete_vertex_array(self.grid_vao);
@@ -410,6 +468,44 @@ impl Renderer {
             if let Some(g) = self.cache.remove(&k) {
                 unsafe { Self::free(gl, &g) };
             }
+        }
+        let stale_tex: Vec<u64> = self.tex_cache.iter().filter(|(_, t)| frame - t.last_used > 3).map(|(k, _)| *k).collect();
+        for k in stale_tex {
+            if let Some(t) = self.tex_cache.remove(&k) {
+                unsafe { gl.delete_texture(t.tex) };
+            }
+        }
+    }
+
+    fn tex(&mut self, gl: &glow::Context, id: u64, px: &crate::media::VideoFrame) -> Option<glow::Texture> {
+        let frame = self.frame;
+        if let Some(t) = self.tex_cache.get_mut(&id) {
+            t.last_used = frame;
+            return Some(t.tex);
+        }
+        unsafe {
+            let tex = gl.create_texture().ok()?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                px.width as i32,
+                px.height as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&px.rgba)),
+            );
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+            gl.generate_mipmap(glow::TEXTURE_2D);
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+            self.tex_cache.insert(id, GpuTex { tex, last_used: frame });
+            Some(tex)
         }
     }
 
@@ -566,6 +662,28 @@ impl Renderer {
                 gl.enable(glow::DEPTH_TEST);
             }
             gl.disable(glow::STENCIL_TEST);
+        }
+
+        // Video planes: the frame stretched over each mesh's local XY.
+        if d.shading != Shading::Wireframe && !d.quads.is_empty() {
+            let p = self.tex_prog;
+            gl.use_program(Some(p));
+            gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_view").as_ref(), false, &d.view.to_cols_array());
+            gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_proj").as_ref(), false, &d.proj.to_cols_array());
+            gl.uniform_1_i32(gl.get_uniform_location(p, "u_tex").as_ref(), 0);
+            gl.active_texture(glow::TEXTURE0);
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_func(glow::LEQUAL);
+            for q in &d.quads {
+                let Some(tex) = self.tex(gl, q.tex_id, &q.pixels) else { continue };
+                let Some((vao, count, _, _)) = self.gpu(gl, &q.mesh) else { continue };
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_model").as_ref(), false, &q.model.to_cols_array());
+                gl.uniform_4_f32_slice(gl.get_uniform_location(p, "u_bounds").as_ref(), &q.bounds);
+                gl.bind_vertex_array(Some(vao));
+                gl.draw_arrays(glow::TRIANGLES, 0, count);
+            }
+            gl.bind_texture(glow::TEXTURE_2D, None);
         }
 
         // Wires (wireframe mode, edit mode cage, selected in wireframe).

@@ -2,7 +2,9 @@
 //! Everything here is plain data saved as JSON (`.atlas` files).
 
 use crate::anim::{Action, Interp};
+use crate::audio::AudioClip;
 use crate::mesh::{Mesh, MeshRef};
+use crate::video::VideoSource;
 use crate::modifiers::{self, Modifier};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -83,6 +85,9 @@ pub struct Object {
     pub locked: bool,
     #[serde(default)]
     pub collection: String,
+    /// Video/image shown on this object (textured plane), if any.
+    #[serde(default)]
+    pub video: Option<VideoSource>,
 }
 
 fn yes() -> bool {
@@ -106,6 +111,7 @@ impl Object {
             render: true,
             locked: false,
             collection: String::new(),
+            video: None,
         }
     }
 
@@ -293,6 +299,9 @@ pub struct Scene {
     pub frame_end: i32,
     pub fps: u32,
     pub active_camera: Option<ObjId>,
+    /// Sounds that play with the timeline (each: file, start frame, volume).
+    #[serde(default)]
+    pub sounds: Vec<AudioClip>,
     #[serde(default)]
     pub world: World,
     #[serde(default)]
@@ -311,6 +320,7 @@ impl Default for Scene {
             frame_end: 120,
             fps: 24,
             active_camera: None,
+            sounds: Vec::new(),
             world: World::default(),
             render: RenderSettings::default(),
             cursor: Vec3::ZERO,

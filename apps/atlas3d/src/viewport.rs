@@ -526,6 +526,7 @@ impl App {
         let mut items = Vec::new();
         let mut batches = Vec::new();
         let mut lights = Vec::new();
+        let mut quads = Vec::new();
         let mut extras = Batch::lines();
         for id in ids {
             let w = self.scene.world_matrix(id);
@@ -542,14 +543,14 @@ impl App {
             let ocol = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
             match &o.kind {
                 ObjKind::Mesh(_) => {
-                    let Some((_, rm)) = self.eval(id) else { continue };
+                    let Some((m, rm)) = self.eval(id) else { continue };
                     let edit = !for_render && self.mode == Mode::Edit && Some(id) == active;
                     let mut color = o.material.base_color;
                     if shading == Shading::Solid && !for_render {
                         color[3] = color[3].max(0.999);
                     }
                     items.push(DrawItem {
-                        mesh: rm,
+                        mesh: rm.clone(),
                         model: w,
                         color,
                         metallic: o.material.metallic,
@@ -559,6 +560,11 @@ impl App {
                         selected: if edit { 0 } else { selected },
                         wire: None,
                     });
+                    if o.video.is_some() {
+                        if let Some(q) = self.video_quad(id, rm, &m) {
+                            quads.push(q);
+                        }
+                    }
                 }
                 ObjKind::Light(l) => {
                     let pos = w.w_axis.truncate();
@@ -657,6 +663,7 @@ impl App {
             proj: eye.proj,
             cam_pos: eye.pos,
             items,
+            quads,
             tint,
             batches,
             lights,

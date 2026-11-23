@@ -45,6 +45,37 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                 "palette" => app.ui_state.palette = Some("ext".into()),
                 "add" => app.ui_state.add_menu_at = Some(egui::pos2(500.0, 300.0)),
                 "render" => app.start_render(false),
+                "media" => {
+                    // A timeline sound plus a video plane, from generated files.
+                    let dir = std::env::temp_dir().join("atlas3d-selftest-media");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let wav = dir.join("tone.wav");
+                    let _ = crate::media::write_test_wav(&wav, 3.0, 440.0);
+                    app.scene.sounds.push(atlas_core::audio::AudioClip::new(wav.display().to_string(), 10));
+                    let seq = dir.join("seq");
+                    let _ = std::fs::create_dir_all(&seq);
+                    for (i, c) in [[255u8, 70, 70, 255], [70, 255, 70, 255], [70, 70, 255, 255], [255, 255, 70, 255]].into_iter().enumerate() {
+                        let img = image::RgbaImage::from_pixel(64, 64, image::Rgba(c));
+                        let _ = img.save(seq.join(format!("f_{i:05}.png")));
+                    }
+                    let mut o = atlas_core::scene::Object::new(
+                        0,
+                        "Video",
+                        atlas_core::scene::ObjKind::Mesh(atlas_core::mesh::MeshRef::new(atlas_core::primitives::plane(2.0))),
+                    );
+                    o.location = atlas_core::glam::Vec3::new(3.0, 0.0, 1.0);
+                    o.video = Some(atlas_core::video::VideoSource {
+                        path: seq.display().to_string(),
+                        kind: atlas_core::video::VideoKind::Sequence,
+                        fps: 24,
+                        start_frame: 1,
+                        prefix: "f_".into(),
+                        ext: ".png".into(),
+                    });
+                    let id = app.scene.add(o);
+                    app.selection = vec![id];
+                    app.ui_state.sounds_open = true;
+                }
                 "touch" => app.prefs.touch = true,
                 _ => {}
             }

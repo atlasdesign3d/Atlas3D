@@ -71,7 +71,7 @@ fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
         ui.label(RichText::new(tr("Light")).weak());
         menu_acts(ui, app, &[Act::AddLight(LightKind::Point), Act::AddLight(LightKind::Sun), Act::AddLight(LightKind::Spot)]);
         ui.separator();
-        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty]);
+        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty, Act::AddVideoPlane]);
     }
 }
 
@@ -154,11 +154,13 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
             ui.menu_button(tr("Animation"), |ui| {
                 menu_acts(ui, app, &[Act::InsertKey, Act::DeleteKey, Act::ClearAnimation]);
                 ui.separator();
+                menu_acts(ui, app, &[Act::AddSound, Act::Sounds]);
+                ui.separator();
                 menu_acts(ui, app, &[Act::PlayPause, Act::JumpStart, Act::JumpEnd, Act::PrevKey, Act::NextKey]);
                 ui.separator();
                 ui.checkbox(&mut app.auto_key, format!("⏺ {}", tr("Auto Keying")));
             });
-            ui.menu_button(tr("Render"), |ui| menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation]));
+            ui.menu_button(tr("Render"), |ui| menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation, Act::RenderGif, Act::RenderMp4]));
             ui.menu_button(tr("Help"), |ui| menu_acts(ui, app, &[Act::Shortcuts, Act::Welcome, Act::About]));
 
         });
@@ -924,7 +926,16 @@ fn render_props(app: &mut App, ui: &mut egui::Ui) {
     if ui.add_enabled(!busy, egui::Button::new(format!("🎞 {}", tr("Render Animation…")))).on_hover_text("Ctrl+F12").clicked() {
         app.start_render(true);
     }
+    ui.horizontal(|ui| {
+        if ui.add_enabled(!busy, egui::Button::new("🎞 GIF")).on_hover_text(tr("Render Animation as GIF…")).clicked() {
+            app.start_render_gif();
+        }
+        if ui.add_enabled(!busy, egui::Button::new("🎥 MP4")).on_hover_text(tr("Render Animation as MP4…")).clicked() {
+            app.start_render_mp4();
+        }
+    });
     ui.label(RichText::new(tr("Animations are saved as numbered PNG images (frame_0001.png…).")).weak());
+    ui.label(RichText::new(tr("GIF loops without sound; MP4 needs ffmpeg installed.")).weak());
 }
 
 // ------------------------------------------------------------------ timeline
@@ -978,6 +989,12 @@ fn timeline(app: &mut App, ui: &mut egui::Ui) {
             })
             .response
             .on_hover_text(tr("How new keyframes blend into the next one"));
+            ui.separator();
+            let n = app.scene.sounds.len();
+            let snd = if n == 0 { "♪".to_string() } else { format!("♪ {n}") };
+            if ui.button(RichText::new(snd).size(15.0)).on_hover_text(tr("Sounds…")).clicked() {
+                app.ui_state.sounds_open = true;
+            }
         });
         track_area(app, ui);
     });
@@ -1044,6 +1061,29 @@ fn track_area(app: &mut App, ui: &mut egui::Ui) {
             ));
         }
     }
+    // Sound bars: one row per timeline sound (Unity's audio bars).
+    let snd_col = Color32::from_rgb(90, 180, 120);
+    for (si, clip) in app.scene.sounds.iter().enumerate() {
+        let y = rect.min.y + 24.0 + (rows.len() + si) as f32 * row_h;
+        if y > rect.max.y - 4.0 {
+            break;
+        }
+        let x0 = x_of(clip.start as f32).clamp(rect.min.x + 8.0, rect.max.x - 8.0);
+        let (x1, known) = match app.audio.duration(clip) {
+            Some(d) => (x_of(clip.end_frame(app.scene.fps, d) as f32).clamp(rect.min.x + 8.0, rect.max.x - 8.0), true),
+            None => (rect.max.x - 8.0, false),
+        };
+        let bar = egui::Rect::from_min_max(egui::pos2(x0, y - 6.0), egui::pos2(x1.max(x0 + 4.0), y + 6.0));
+        painter.rect_filled(bar, 3.0, if known { snd_col.gamma_multiply(0.55) } else { snd_col.gamma_multiply(0.25) });
+        painter.rect_stroke(bar, 3.0, egui::Stroke::new(1.0, snd_col), egui::StrokeKind::Outside);
+        painter.text(
+            egui::pos2((x0 + 5.0).min(rect.max.x - 40.0), y),
+            egui::Align2::LEFT_CENTER,
+            format!("♪ {}", clip.short_name()),
+            egui::FontId::proportional(10.0),
+            Color32::WHITE,
+        );
+    }
     // Playhead.
     let px = x_of(app.frame);
     painter.line_segment([egui::pos2(px, rect.min.y), egui::pos2(px, rect.max.y)], egui::Stroke::new(2.0, Color32::from_rgb(80, 140, 230)));
@@ -1107,7 +1147,13 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
                 }
                 if let Some(job) = &app.render_job {
                     ui.spinner();
-                    let txt = if job.anim { format!("{} {} / {}", tr("Rendering frame"), job.frame, app.scene.frame_end) } else { tr("Rendering…").into() };
+                    let txt = if job.encoding.is_some() {
+                        tr("Joining the video and the sound…").to_string()
+                    } else if job.anim {
+                        format!("{} {} / {}", tr("Rendering frame"), job.frame, app.scene.frame_end)
+                    } else {
+                        tr("Rendering…").into()
+                    };
                     ui.label(txt);
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1239,6 +1285,10 @@ fn windows(app: &mut App, ctx: &egui::Context) {
         app.ui_state.render_view = open;
     }
 
+    if app.ui_state.sounds_open {
+        sounds_window(app, ctx);
+    }
+
     if let Some(c) = &app.ui_state.confirm {
         let what = match c {
             Confirm::Quit => tr("Quit"),
@@ -1285,6 +1335,60 @@ fn windows(app: &mut App, ctx: &egui::Context) {
             }
         }
     }
+}
+
+fn sounds_window(app: &mut App, ctx: &egui::Context) {
+    let mut open = true;
+    let mut remove = None;
+    let mut changed = false;
+    egui::Window::new(format!("♪ {}", tr("Sounds"))).open(&mut open).default_size([460.0, 300.0]).show(ctx, |ui| {
+        act_button(ui, app, Act::AddSound, false);
+        ui.separator();
+        if app.scene.sounds.is_empty() {
+            ui.label(RichText::new(tr("No sounds yet: add one to hear it with the animation.")).weak());
+        }
+        let cur = app.frame.round() as i32;
+        for (i, clip) in app.scene.sounds.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("♪ {}", clip.short_name())).strong());
+                if let Some(d) = app.audio.duration(clip) {
+                    ui.label(RichText::new(format!("{d:.1} s")).weak());
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(format!("🗑 {}", tr("Remove"))).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            });
+            ui.label(RichText::new(clip.file.clone()).weak().size(11.0));
+            ui.horizontal(|ui| {
+                ui.label(tr("Start frame"));
+                if ui.add(egui::DragValue::new(&mut clip.start)).changed() {
+                    changed = true;
+                }
+                if ui.button(tr("Use current frame")).on_hover_text(format!("{} ({cur})", tr("Start the sound on this frame"))).clicked() {
+                    clip.start = cur;
+                    changed = true;
+                }
+            });
+            if ui.add(egui::Slider::new(&mut clip.volume, 0.0..=1.0).text(tr("Volume"))).changed() {
+                clip.volume = clip.volume.clamp(0.0, 1.0);
+                changed = true;
+            }
+            ui.separator();
+        }
+        ui.label(RichText::new(tr("Sounds play while the animation plays.")).weak());
+        if !app.audio.has_device() {
+            ui.label(RichText::new(tr("No audio device: sounds stay silent.")).weak());
+        }
+    });
+    if changed {
+        app.label("Edit Sound");
+    }
+    if let Some(i) = remove {
+        app.remove_sound(i);
+    }
+    app.ui_state.sounds_open = open;
 }
 
 fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {

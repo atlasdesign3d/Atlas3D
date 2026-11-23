@@ -4,6 +4,7 @@
 mod actions;
 mod app;
 mod camera;
+mod media;
 mod panels;
 mod render;
 mod selftest;

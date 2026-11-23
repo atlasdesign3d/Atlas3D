@@ -103,6 +103,16 @@ pub struct UiState {
     pub render_view: bool,
     pub help_filter: String,
     pub allow_close: bool,
+    pub sounds_open: bool,
+}
+
+/// What an animation render produces (PNG sequence, GIF or MP4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RenderKind {
+    #[default]
+    PngSeq,
+    Gif,
+    Mp4,
 }
 
 pub struct RenderJob {
@@ -111,6 +121,13 @@ pub struct RenderJob {
     pub dir: Option<PathBuf>,
     pub waiting: bool,
     pub restore_frame: f32,
+    pub kind: RenderKind,
+    /// Output file for Gif/Mp4 jobs (`dir` is the folder or temp frames).
+    pub out: Option<PathBuf>,
+    /// Open GIF encoder (Gif jobs) fed one frame at a time.
+    pub gif: Option<atlas_core::io::gif::GifWriter<std::io::BufWriter<std::fs::File>>>,
+    /// MP4 mux running on a background thread: output path or error.
+    pub encoding: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
 }
 
 pub type RenderSlot = Arc<Mutex<Option<Result<(u32, u32, Vec<u8>), String>>>>;
@@ -147,6 +164,8 @@ pub struct App {
     pub prefs: Prefs,
     pub ui_state: UiState,
     pub toasts: Vec<(String, f64)>,
+    pub audio: crate::media::AudioEngine,
+    pub video_cache: crate::media::VideoCache,
     pub eval: HashMap<ObjId, EvalEntry>,
     pub renderer: Arc<Mutex<Option<Renderer>>>,
     pub render_job: Option<RenderJob>,
@@ -208,9 +227,12 @@ impl App {
                 render_view: false,
                 help_filter: String::new(),
                 allow_close: false,
+                sounds_open: false,
             },
             prefs,
             toasts: Vec::new(),
+            audio: crate::media::AudioEngine::new(),
+            video_cache: crate::media::VideoCache::new(),
             eval: HashMap::new(),
             renderer: Arc::new(Mutex::new(None)),
             render_job: None,
@@ -356,6 +378,8 @@ impl App {
         self.selection.clear();
         self.edit_sel.clear();
         self.eval.clear();
+        self.audio.clear();
+        self.video_cache.clear();
         self.xform = None;
         self.file = file;
         self.frame = self.scene.frame_start as f32;
@@ -697,7 +721,7 @@ impl App {
 
     // ------------------------------------------------------------ add
 
-    fn add_object(&mut self, mut o: Object, label: &str) {
+    pub fn add_object(&mut self, mut o: Object, label: &str) {
         self.set_object_mode();
         o.location = self.scene.cursor;
         let id = self.scene.add(o);
@@ -1171,11 +1195,32 @@ impl App {
         if anim {
             self.set_frame(self.scene.frame_start as f32);
         }
-        self.render_job = Some(RenderJob { anim, frame: self.frame as i32, dir, waiting: false, restore_frame: restore });
+        self.render_job = Some(RenderJob { anim, frame: self.frame as i32, dir, waiting: false, restore_frame: restore, kind: RenderKind::PngSeq, out: None, gif: None, encoding: None });
     }
 
     /// Called every frame: hands render results to the user.
     pub fn poll_render(&mut self, ctx: &egui::Context) {
+        // A finished MP4 mux arrives without a new frame.
+        if let Some(job) = self.render_job.as_mut() {
+            if let Some(rx) = &job.encoding {
+                match rx.try_recv() {
+                    Ok(Ok(path)) => {
+                        let restore = job.restore_frame;
+                        self.render_job = None;
+                        self.set_frame(restore);
+                        self.toast(format!("{} {}", tr("Video saved to"), path.display()));
+                    }
+                    Ok(Err(e)) => {
+                        let restore = job.restore_frame;
+                        self.render_job = None;
+                        self.set_frame(restore);
+                        self.toast(format!("{}: {e}", tr("Could not make the video")));
+                    }
+                    Err(_) => {}
+                }
+                return;
+            }
+        }
         let Some(result) = self.render_slot.lock().unwrap().take() else { return };
         let Some(job) = self.render_job.as_mut() else { return };
         job.waiting = false;
@@ -1187,17 +1232,36 @@ impl App {
             Ok((w, h, px)) if job.anim => {
                 let dir = job.dir.clone().unwrap();
                 let f = job.frame;
-                let path = dir.join(format!("frame_{f:04}.png"));
-                if let Err(e) = image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8) {
-                    self.toast(format!("{}: {e}", tr("Could not save")));
-                    self.render_job = None;
-                    return;
+                let index = (f - self.scene.frame_start).max(0) as usize;
+                match job.kind {
+                    RenderKind::PngSeq => {
+                        let path = dir.join(format!("frame_{f:04}.png"));
+                        if let Err(e) = image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8) {
+                            self.toast(format!("{}: {e}", tr("Could not save")));
+                            self.render_job = None;
+                            return;
+                        }
+                    }
+                    RenderKind::Gif => {
+                        if let Some(g) = job.gif.as_mut() {
+                            if let Err(e) = g.add_frame(&px) {
+                                self.toast(format!("{}: {e}", tr("Could not save")));
+                                self.render_job = None;
+                                return;
+                            }
+                        }
+                    }
+                    RenderKind::Mp4 => {
+                        let path = dir.join(format!("f_{index:05}.png"));
+                        if let Err(e) = image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8) {
+                            self.toast(format!("{}: {e}", tr("Could not save")));
+                            self.render_job = None;
+                            return;
+                        }
+                    }
                 }
                 if f >= self.scene.frame_end {
-                    let restore = job.restore_frame;
-                    self.render_job = None;
-                    self.set_frame(restore);
-                    self.toast(format!("{} {}", tr("Animation saved to"), dir.display()));
+                    self.finish_anim_render();
                 } else {
                     job.frame += 1;
                     let nf = job.frame as f32;
@@ -1284,6 +1348,11 @@ impl eframe::App for App {
         self.poll_render(&ctx);
         if self.render_job.is_some() {
             ctx.request_repaint();
+        }
+        // Timeline sounds follow playback and scrubbing; silent while rendering.
+        self.audio.sync(&self.scene.sounds, self.file.as_deref(), self.playing, self.render_job.is_some(), self.frame, self.scene.fps);
+        for f in std::mem::take(&mut self.audio.errors) {
+            self.toast(format!("{}: {}", tr("Could not read the audio"), f));
         }
 
         crate::actions::handle_shortcuts(self, &ctx);
