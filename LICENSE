@@ -1,3 +1,12 @@
+ATLAS 3D
+A 3D modeling and animation application written in Rust.
+
+The original ATLAS 3D Rust source code in this repository is licensed
+under the GNU General Public License, version 3 only (GPL-3.0-only).
+Third-party code and assets retain their own licenses and notices.
+
+The full text of the GNU General Public License, version 3, follows.
+
                     GNU GENERAL PUBLIC LICENSE
                        Version 3, 29 June 2007
 
