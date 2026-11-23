@@ -149,6 +149,7 @@ pub struct App {
     pub ui_state: UiState,
     pub toasts: Vec<(String, f64)>,
     pub eval: HashMap<ObjId, EvalEntry>,
+    pub fx_cache: crate::ui_fx::FxCache,
     pub tex_cache: crate::textures::TextureCache,
     pub renderer: Arc<Mutex<Option<Renderer>>>,
     pub render_job: Option<RenderJob>,
@@ -230,6 +231,7 @@ impl App {
             prefs,
             toasts: Vec::new(),
             eval: HashMap::new(),
+            fx_cache: HashMap::new(),
             tex_cache: crate::textures::TextureCache::new(),
             renderer: Arc::new(Mutex::new(None)),
             render_job: None,
@@ -388,6 +390,7 @@ impl App {
         self.selection.clear();
         self.edit_sel.clear();
         self.eval.clear();
+        self.fx_cache.clear();
         self.xform = None;
         self.file = file;
         self.frame = self.scene.frame_start as f32;
@@ -503,6 +506,10 @@ impl App {
     }
 
     pub fn import_path(&mut self, p: &std::path::Path) {
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pcf")) {
+            self.import_pcf(p);
+            return;
+        }
         if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("atlas")) {
             // Append another ATLAS scene's objects.
             match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {

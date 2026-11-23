@@ -83,6 +83,7 @@ pub enum BrowserKind {
     Texture { object: atlas_core::scene::ObjId, tag: &'static str },
     SaveScene { suggested: String },
     Import,
+    ImportPcf,
     Export { ext: String, suggested: String },
     FramesDir,
     SavePng { suggested: String },
@@ -97,6 +98,7 @@ impl BrowserKind {
             BrowserKind::Texture { .. } => tr("Choose image…").into(),
             BrowserKind::SaveScene { .. } => tr("Save scene").into(),
             BrowserKind::Import => tr("Import model").into(),
+            BrowserKind::ImportPcf => tr("SFM particles").into(),
             BrowserKind::Export { .. } => tr("Export model").into(),
             BrowserKind::FramesDir => tr("Choose a folder for the frames").into(),
             BrowserKind::SavePng { .. } => tr("Save Image…").into(),
@@ -122,6 +124,7 @@ impl BrowserKind {
         match self {
             BrowserKind::OpenScene => ext.eq_ignore_ascii_case("atlas"),
             BrowserKind::Texture { .. } => ["png", "jpg", "jpeg"].iter().any(|e| ext.eq_ignore_ascii_case(e)),
+            BrowserKind::ImportPcf => ext.eq_ignore_ascii_case("pcf"),
             BrowserKind::Import => atlas_core::io::IMPORT_EXTS.iter().any(|e| ext.eq_ignore_ascii_case(e)),
             _ => true,
         }
@@ -156,6 +159,7 @@ impl BrowserKind {
             }
             BrowserKind::SaveScene { .. } => app.save_to(path),
             BrowserKind::Import => app.import_path(&path),
+            BrowserKind::ImportPcf => app.import_pcf(&path),
             BrowserKind::Export { ext, .. } => app.export_to(ext, path),
             BrowserKind::FramesDir => app.begin_render(true, Some(path)),
             BrowserKind::SavePng { .. } => app.save_render_to(path),
@@ -422,4 +426,9 @@ pub fn poll_browser(app: &mut App, ctx: &eframe::egui::Context) {
 #[cfg(target_os = "android")]
 pub fn request_texture(app: &mut App, object: atlas_core::scene::ObjId, tag: &'static str) {
     app.file_browser = Some(FileBrowser::new(BrowserKind::Texture { object, tag }));
+}
+
+#[cfg(target_os = "android")]
+pub fn request_import_pcf(app: &mut App) {
+    app.file_browser = Some(FileBrowser::new(BrowserKind::ImportPcf));
 }
