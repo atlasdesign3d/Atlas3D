@@ -46,6 +46,51 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                 "add" => app.ui_state.add_menu_at = Some(egui::pos2(500.0, 300.0)),
                 "render" => app.start_render(false),
                 "touch" => app.prefs.touch = true,
+                "pcf" => {
+                    let p = std::env::var("ATLAS_PCF").unwrap_or("/tmp/test.pcf".to_string());
+                    let p = std::path::PathBuf::from(p);
+                    if p.exists() {
+                        app.import_pcf(&p);
+                        app.set_frame(48.0);
+                        app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    }
+                }
+                "fx" => {
+                    use atlas_core::particles::FxPreset;
+                    app.add_effect(FxPreset::Fire);
+                    let a = app.active().unwrap();
+                    app.scene.get_mut(a).unwrap().location = atlas_core::glam::Vec3::new(-2.5, 0.0, 0.0);
+                    app.add_effect(FxPreset::Snow);
+                    let b = app.active().unwrap();
+                    app.scene.get_mut(b).unwrap().location = atlas_core::glam::Vec3::new(2.5, 0.0, 0.0);
+                    app.set_frame(30.0);
+                    app.select_only(a);
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                }
+                "phys" => {
+                    use atlas_core::physics::BodyKind;
+                    use atlas_core::primitives::Primitive;
+                    app.add_primitive(Primitive::UvSphere);
+                    let ball = app.active().unwrap();
+                    let o = app.scene.get_mut(ball).unwrap();
+                    o.location = atlas_core::glam::Vec3::new(-2.0, 0.0, 5.0);
+                    o.physics = BodyKind::Active;
+                    o.bounciness = 0.7;
+                    app.add_primitive(Primitive::Cube);
+                    let bx = app.active().unwrap();
+                    let o = app.scene.get_mut(bx).unwrap();
+                    o.location = atlas_core::glam::Vec3::new(2.0, 0.0, 6.0);
+                    o.rotation = atlas_core::glam::Vec3::new(20.0, 0.0, 30.0);
+                    o.physics = BodyKind::Active;
+                    app.add_primitive(Primitive::Plane);
+                    let fl = app.active().unwrap();
+                    let o = app.scene.get_mut(fl).unwrap();
+                    o.scale = atlas_core::glam::Vec3::new(5.0, 5.0, 1.0);
+                    o.physics = BodyKind::Passive;
+                    app.bake_physics();
+                    app.set_frame(80.0);
+                    app.select_only(bx);
+                }
                 _ => {}
             }
         }

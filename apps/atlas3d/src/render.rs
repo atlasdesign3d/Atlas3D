@@ -85,6 +85,15 @@ impl Batch {
     }
 }
 
+/// Camera-facing particle quads, expanded on the CPU: pos(3) + color(4) +
+/// uv(2) + sprite id(1), 6 vertices per quad. Unlike `Batch`, these are
+/// drawn in final renders too.
+#[derive(Clone, Default)]
+pub struct ParticleDraw {
+    pub data: Vec<f32>,
+    pub additive: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct GpuLight {
     /// xyz = position (point/spot) or direction toward the light (sun); w = kind (0 sun, 1 point, 2 spot)
@@ -104,6 +113,7 @@ pub struct FrameDesc {
     /// Faces tinted in edit mode (selected faces), drawn flat.
     pub tint: Vec<(Arc<RenderMesh>, Mat4, [f32; 4])>,
     pub batches: Vec<Batch>,
+    pub particles: Vec<ParticleDraw>,
     pub lights: Vec<GpuLight>,
     pub ambient: [f32; 3],
     pub background: [f32; 4],
@@ -128,9 +138,12 @@ struct GpuMesh {
 pub struct Renderer {
     mesh_prog: glow::Program,
     line_prog: glow::Program,
+    part_prog: glow::Program,
     cache: HashMap<usize, GpuMesh>,
     batch_vao: glow::VertexArray,
     batch_vbo: glow::Buffer,
+    part_vao: glow::VertexArray,
+    part_vbo: glow::Buffer,
     grid_vao: glow::VertexArray,
     grid_vbo: glow::Buffer,
     grid_count: i32,
@@ -268,6 +281,65 @@ void main() {
 }
 "#;
 
+const PART_VS: &str = r#"
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec4 a_col;
+layout(location = 2) in vec2 a_uv;
+layout(location = 3) in float a_tex;
+uniform mat4 u_mvp;
+out vec4 v_col;
+out vec2 v_uv;
+out float v_tex;
+void main() {
+    v_col = a_col;
+    v_uv = a_uv;
+    v_tex = a_tex;
+    gl_Position = u_mvp * vec4(a_pos, 1.0);
+}
+"#;
+
+// Procedural particle sprites (ids must match ParticleTex::shader_id):
+// 0 dot, 1 puff, 2 streak, 3 star, 4 ring, 5 square, 6 bubble.
+const PART_FS: &str = r#"
+precision highp float;
+in vec4 v_col;
+in vec2 v_uv;
+in float v_tex;
+out vec4 o_color;
+void main() {
+    vec2 p = v_uv * 2.0 - 1.0;
+    float r = length(p);
+    float a = 1.0;
+    int t = int(v_tex + 0.5);
+    if (t == 0) {
+        a = clamp(1.0 - r, 0.0, 1.0);
+        a *= a;
+    } else if (t == 1) {
+        a = clamp(1.0 - r, 0.0, 1.0);
+        a = a * a * (0.75 + 0.25 * sin(v_uv.x * 23.0) * sin(v_uv.y * 19.0));
+    } else if (t == 2) {
+        a = clamp(1.0 - abs(p.x), 0.0, 1.0);
+        a = a * a * clamp(1.0 - abs(p.y) * 0.9, 0.0, 1.0);
+    } else if (t == 3) {
+        a = clamp(1.0 - r * 1.6, 0.0, 1.0)
+            + clamp(1.0 - abs(p.x) * 14.0, 0.0, 1.0) * clamp(1.0 - abs(p.y), 0.0, 1.0)
+            + clamp(1.0 - abs(p.y) * 14.0, 0.0, 1.0) * clamp(1.0 - abs(p.x), 0.0, 1.0);
+        a = clamp(a, 0.0, 1.0);
+    } else if (t == 4) {
+        a = clamp(1.0 - abs(r - 0.68) * 4.5, 0.0, 1.0);
+        a = a * a + clamp(1.0 - r, 0.0, 1.0) * 0.15;
+    } else if (t == 5) {
+        a = (abs(p.x) < 0.8 && abs(p.y) < 0.5) ? 1.0 : 0.0;
+    } else {
+        a = r < 1.0 ? clamp((r - 0.78) * 6.0, 0.0, 1.0) * clamp((1.0 - r) * 12.0, 0.0, 1.0) + 0.12 : 0.0;
+        float hl = clamp(1.0 - length(vec2(p.x + 0.35, p.y - 0.4)) * 5.0, 0.0, 1.0);
+        a = clamp(a + hl, 0.0, 1.0);
+    }
+    if (a < 0.004) discard;
+    o_color = vec4(v_col.rgb, v_col.a * a);
+}
+"#;
+
 unsafe fn compile(gl: &glow::Context, embedded: bool, vs: &str, fs: &str) -> Result<glow::Program, String> {
     let header = if embedded { "#version 300 es\nprecision highp float;\n" } else { "#version 330 core\n" };
     let prog = gl.create_program()?;
@@ -317,6 +389,7 @@ fn bytes(d: &[f32]) -> &[u8] {
 
 const MESH_LAYOUT: [(u32, i32); 3] = [(0, 3), (1, 3), (2, 3)];
 const LINE_LAYOUT: [(u32, i32); 2] = [(0, 3), (1, 4)];
+const PART_LAYOUT: [(u32, i32); 4] = [(0, 3), (1, 4), (2, 2), (3, 1)];
 
 impl Renderer {
     pub fn new(gl: &glow::Context) -> Result<Self, String> {
@@ -324,7 +397,9 @@ impl Renderer {
         unsafe {
             let mesh_prog = compile(gl, embedded, MESH_VS, MESH_FS)?;
             let line_prog = compile(gl, embedded, LINE_VS, LINE_FS)?;
+            let part_prog = compile(gl, embedded, PART_VS, PART_FS)?;
             let (batch_vao, batch_vbo) = upload(gl, &[], &LINE_LAYOUT)?;
+            let (part_vao, part_vbo) = upload(gl, &[], &PART_LAYOUT)?;
             let mut grid = Batch::lines();
             let n = 60;
             for i in -n..=n {
@@ -340,9 +415,12 @@ impl Renderer {
             Ok(Self {
                 mesh_prog,
                 line_prog,
+                part_prog,
                 cache: HashMap::new(),
                 batch_vao,
                 batch_vbo,
+                part_vao,
+                part_vbo,
                 grid_vao,
                 grid_vbo,
                 grid_count: (grid.data.len() / 7) as i32,
@@ -359,8 +437,11 @@ impl Renderer {
             }
             gl.delete_program(self.mesh_prog);
             gl.delete_program(self.line_prog);
+            gl.delete_program(self.part_prog);
             gl.delete_vertex_array(self.batch_vao);
             gl.delete_buffer(self.batch_vbo);
+            gl.delete_vertex_array(self.part_vao);
+            gl.delete_buffer(self.part_vbo);
             gl.delete_vertex_array(self.grid_vao);
             gl.delete_buffer(self.grid_vbo);
         }
@@ -584,6 +665,31 @@ impl Renderer {
                 };
                 self.draw_mesh_wire(gl, evao, ecount, vp * it.model, color, d.xray || wire_all);
             }
+        }
+
+        // Particles (viewport and renders alike): depth-tested against the
+        // scene, but they never write depth themselves.
+        if !d.particles.is_empty() {
+            gl.depth_mask(false);
+            let p = self.part_prog;
+            gl.use_program(Some(p));
+            gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_mvp").as_ref(), false, &vp.to_cols_array());
+            for b in &d.particles {
+                if b.data.is_empty() {
+                    continue;
+                }
+                if b.additive {
+                    gl.blend_func(glow::ONE, glow::ONE);
+                } else {
+                    gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                }
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.part_vbo));
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&b.data), glow::STREAM_DRAW);
+                gl.bind_vertex_array(Some(self.part_vao));
+                gl.draw_arrays(glow::TRIANGLES, 0, (b.data.len() / 10) as i32);
+            }
+            gl.depth_mask(true);
+            gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
         }
 
         if overlays {

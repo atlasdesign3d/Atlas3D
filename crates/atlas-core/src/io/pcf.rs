@@ -100,19 +100,19 @@ pub struct PcfFx {
     pub vel_min: [f32; 3],
     #[serde(default)]
     pub vel_max: [f32; 3],
-    /// Gravity, m/s².
+    /// Gravity, m/s/s.
     #[serde(default)]
     pub gravity: [f32; 3],
     /// Drag, 1/s.
     #[serde(default)]
     pub drag: f32,
-    /// Pull toward the center, m/s².
+    /// Pull toward the center, m/s/s.
     #[serde(default)]
     pub pull: f32,
     /// Swirl around the up axis, radians/s.
     #[serde(default)]
     pub twist: f32,
-    /// Random force, m/s².
+    /// Random force, m/s/s.
     #[serde(default)]
     pub noise: f32,
     #[serde(default)]
@@ -1006,7 +1006,7 @@ mod tests {
                 }
             };
             // Array elements have no type tag: the array header sets it.
-            let mut t = |out: &mut Vec<u8>, b: u8| {
+            let t = |out: &mut Vec<u8>, b: u8| {
                 if tag {
                     out.push(b);
                 }

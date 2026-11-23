@@ -216,13 +216,13 @@ pub struct EmitterParams {
     /// Linear drag (1/s).
     #[serde(default)]
     pub drag: f32,
-    /// Pull toward the emitter center (m/s²).
+    /// Pull toward the emitter center (m/s/s).
     #[serde(default)]
     pub pull: f32,
     /// Swirl around the emitter's up axis (radians/s).
     #[serde(default)]
     pub twist: f32,
-    /// Wobble force (m/s²).
+    /// Wobble force (m/s/s).
     #[serde(default)]
     pub noise: f32,
     /// Particle diameter in metres.

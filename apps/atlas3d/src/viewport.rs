@@ -527,6 +527,7 @@ impl App {
         let mut batches = Vec::new();
         let mut lights = Vec::new();
         let mut extras = Batch::lines();
+        let mut particles = Vec::new();
         for id in ids {
             let w = self.scene.world_matrix(id);
             let selected = if for_render {
@@ -613,6 +614,13 @@ impl App {
                         }
                     }
                 }
+                ObjKind::Emitter(_) => {
+                    crate::ui_fx::draw_emitter(
+                        self,
+                        id,
+                        crate::ui_fx::EmitterDraw { w: &w, eye, for_render, selected, extras: &mut extras, particles: &mut particles },
+                    );
+                }
             }
         }
         let world = self.scene.world.clone();
@@ -659,6 +667,7 @@ impl App {
             items,
             tint,
             batches,
+            particles,
             lights,
             ambient: [
                 world.color[0] + world.ambient * 0.15,

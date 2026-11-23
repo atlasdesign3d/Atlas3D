@@ -75,7 +75,7 @@ mod tests {
     #[test]
     fn roundtrip() {
         let c = crate::primitives::cube(2.0);
-        let b = super::write(&[c.clone()]);
+        let b = super::write(std::slice::from_ref(&c));
         let back = super::read(&b).unwrap();
         assert_eq!(back.verts.len(), 8);
         assert_eq!(back.faces.len(), 12);

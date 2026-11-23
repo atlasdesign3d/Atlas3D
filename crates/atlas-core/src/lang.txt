@@ -5,51 +5,63 @@
 3D Cursor to World Origin§Cursor 3D al origen
 3D models§Modelos 3D
 About ATLAS 3D§Acerca de ATLAS 3D
-Add§Añadir
+Active§Activo
+Add Effect§Añadir efecto
 Add Modifier§Añadir modificador
 Add a camera first (Add → Camera)§Primero añade una cámara (Añadir → Cámara)
 Add an object§Añadir un objeto
+Add§Añadir
 Add…§Añadir…
 Ambient light§Luz ambiental
+Amount§Cantidad
 An empty is a helper: use it as a parent or pivot.§Un vacío es un ayudante: úsalo como padre o pivote.
 Angle§Ángulo
 Animated properties§Propiedades animadas
-Animation§Animación
 Animation saved to§Animación guardada en
 Animations are saved as numbered PNG images (frame_0001.png…).§Las animaciones se guardan como imágenes PNG numeradas (frame_0001.png…).
-Apply§Aplicar
-Apply Modifier§Aplicar modificador
+Animation§Animación
+Another random look§Otro aspecto aleatorio
 Apply Modifiers§Aplicar modificadores
+Apply Modifier§Aplicar modificador
 Apply Transform§Aplicar transformación
+Apply§Aplicar
 Array§Repetición
-Auto Keying§Claves automáticas
 Auto Keying: every move adds a keyframe§Claves automáticas: cada movimiento añade un fotograma clave
+Auto Keying§Claves automáticas
 Auto-save every§Guardar automáticamente cada
 Axis§Eje
 Back View§Vista trasera
 Background§Fondo
+Bake Physics to Keyframes§Pasar la física a claves
+Bake Physics§Pasar física a claves
+Baked§Horneados
 Base Color§Color base
 Bezier§Bézier
 Bigger handles, one-finger drag orbits§Controles más grandes, arrastrar con un dedo gira la vista
+Bodies collide with the floor§Los cuerpos chocan con el suelo
 Bottom View§Vista inferior
 Bounce§Rebote
+Bounciness§Rebote
+Bubbles§Burbujas
+Bubble§Burbuja
+Burst§Ráfaga
 Button names in toolbar§Nombres de los botones en la barra
-Camera§Cámara
 Camera View§Vista de cámara
 Camera to View§Cámara a la vista
 Camera to current view§Cámara a la vista actual
+Camera§Cámara
 Cancel§Cancelar
 Change language§Cambiar idioma
 Choose a folder for the frames§Elige una carpeta para los fotogramas
 Circle§Círculo
 Clay§Arcilla
-Clear§Limpiar
 Clear Animation§Borrar animación
 Clear Location§Borrar posición
 Clear Parent§Quitar padre
 Clear Rotation§Borrar rotación
 Clear Scale§Borrar escala
 Clear location, rotation and scale§Restablecer posición, rotación y escala
+Clear§Limpiar
 Click or drag to change frame · drag a ◆ to move it · right-click a ◆ to delete it§Haz clic o arrastra para cambiar de fotograma · arrastra un ◆ para moverlo · clic derecho en un ◆ para borrarlo
 Click to select · Shift+click to add · double-click to rename§Clic para seleccionar · Mayús+clic para añadir · doble clic para renombrar
 Clip end§Fin de recorte
@@ -57,6 +69,7 @@ Clip start§Inicio de recorte
 Close§Cerrar
 Color§Color
 Cone§Cono
+Confetti§Confeti
 Constant§Constante
 Copy Material§Copiar material
 Copy material to selected§Copiar material a la selección
@@ -67,68 +80,90 @@ Could not save§No se pudo guardar
 Count§Cantidad
 Ctrl (while moving)§Ctrl (mientras mueves)
 Cube§Cubo
+Custom emitter§Emisor personalizado
+Custom§Personalizado
 Cylinder§Cilindro
 Dark§Oscuro
 Data§Datos
 Default sun§Sol por defecto
-Delete§Eliminar
 Delete Keyframe§Borrar fotograma clave
 Delete the keyframe on this frame (Alt+I)§Borra el fotograma clave de este fotograma (Alt+I)
 Deleted§Eliminados
+Delete§Eliminar
 Displace§Desplazar
 Do you want to save your changes first?§¿Quieres guardar los cambios antes?
 Don't save,§No guardar,
+Dot§Punto
 Double-click§Doble clic
+Down§Abajo
 Drag to orbit · click an axis to view along it§Arrastra para girar · clic en un eje para mirar a lo largo de él
 Drag to pan the view§Arrastra para desplazar la vista
 Drag up/down to zoom§Arrastra arriba/abajo para acercar
+Drag§Rozamiento
 Duplicate§Duplicar
+Dust§Polvo
 Ease In§Acelerar
 Ease Out§Frenar
-Edit§Editar
 Edit Mode§Modo Edición
 Edit the object under the mouse§Editar el objeto bajo el ratón
 Edit this mesh§Editar esta malla
+Edit§Editar
+Effect added: move it like any object§Efecto añadido: muévelo como cualquier objeto
+Effect§Efecto
 Elastic§Elástico
 Emission§Emisión
+Emitter§Emisor
 Empty§Vacío
 Enable§Activar
-End§Fin
+End color§Color final
 End frame§Fotograma final
-Export§Exportar
+End§Fin
+Explosion§Explosión
 Export OBJ…§Exportar OBJ…
 Export STL…§Exportar STL…
 Export glTF (.glb)…§Exportar glTF (.glb)…
 Exported§Exportado
+Export§Exportar
 Extrude§Extruir
-Face§Cara
 Face Select§Seleccionar caras
 Faces§Caras
+Face§Cara
 Factor§Factor
+Fade in/out§Fundido inicial/final
+Falls and collides; bake it to keyframes§Cae y choca; pásalo a claves
 Field of view§Campo de visión
 File§Archivo
 Fill (Make Face)§Rellenar (crear cara)
+Fire§Fuego
 Flip Normals§Invertir normales
-Frame§Fotograma
 Frame All§Encuadrar todo
 Frame Selected§Encuadrar selección
 Frame all objects (Home)§Encuadrar todos los objetos (Inicio)
 Frame rate§Fotogramas por segundo
+Frame§Fotograma
+Friction§Fricción
 Front View§Vista frontal
 G move · R rotate · S scale (then X/Y/Z)§G mover · R rotar · S escalar (luego X/Y/Z)
 Glass§Cristal
+Glow (additive)§Brillo (aditivo)
 Glow§Brillo
 Gold§Oro
+Gravity lives in the Scene tab; baking is under Animation.§La gravedad está en la pestaña Escena; el horneado está en Animación.
+Gravity strength§Fuerza de la gravedad
+Gravity§Gravedad
 Grid§Rejilla
+Ground plane (z = 0)§Plano del suelo (z = 0)
+Grow (end size ×)§Crecimiento (tamaño final ×)
 Height§Altura
 Help§Ayuda
 Hide Selected§Ocultar selección
 How new keyframes blend into the next one§Cómo pasa cada fotograma clave nuevo al siguiente
 I inserts a keyframe · Space plays the animation§I inserta un fotograma clave · Espacio reproduce la animación
 Ico Sphere§Icoesfera
-Import§Importar
 Import Model…§Importar modelo…
+Import SFM Particles (.pcf)…§Importar partículas SFM (.pcf)…
 Imported§Importados
+Import§Importar
 In renders§En renders
 Insert Keyframe§Insertar fotograma clave
 Insert a keyframe for this property on the current frame§Inserta un fotograma clave de esta propiedad en el fotograma actual
@@ -138,102 +173,116 @@ Interface size§Tamaño de la interfaz
 Interpolation§Interpolación
 Invert Selection§Invertir selección
 Join Objects§Unir objetos
-Jump to End§Ir al final
 Jump to End (Shift+→)§Ir al final (Mayús+→)
-Jump to Start§Ir al inicio
+Jump to End§Ir al final
 Jump to Start (Shift+←)§Ir al inicio (Mayús+←)
+Jump to Start§Ir al inicio
 Keyboard Shortcuts§Atajos de teclado
 Keyframe inserted at frame§Fotograma clave insertado en el fotograma
-Language§Idioma
 Language: English / Español§Idioma: English / Español
+Language§Idioma
+Laser§Láser
 Left View§Vista izquierda
 Levels§Niveles
-Light§Luz
+Lifetime§Duración
 Light the scene when it has no lights§Ilumina la escena cuando no tiene luces
 Lights are visible in Material Preview (🌕) and renders.§Las luces se ven en Vista de material (🌕) y en los renders.
 Lightweight 3D modeling and animation, written in Rust.§Modelado y animación 3D ligeros, escritos en Rust.
+Light§Luz
 Linear§Lineal
 Location§Posición
 Lock (cannot be selected or moved)§Bloquear (no se puede seleccionar ni mover)
 Locked§Bloqueado
-Look through§Mirar por ella
 Look through the scene camera (0)§Mirar por la cámara de la escena (0)
+Look through§Mirar por ella
+Magic§Magia
 Make this change permanent§Hacer este cambio permanente
-Material§Material
+Mark objects Active or Passive in their Physics section, then bake.§Marca objetos como Activos o Pasivos en su sección Física y hornea.
+Mass§Masa
 Material Preview§Vista de material
 Materials work on mesh objects.§Los materiales funcionan en objetos de malla.
+Material§Material
 Merge at Center§Fusionar en el centro
 Merge by Distance§Fusionar por distancia
 Merge center§Fusionar centro
 Mesh§Malla
-Metal§Metal
 Metallic§Metálico
+Metal§Metal
 Middle drag§Arrastrar con botón central
 Mirror§Espejo
 Model, animate and render in 3D. Light and fast.§Modela, anima y renderiza en 3D. Ligero y rápido.
-Modifier§Modificador
-Modifiers§Modificadores
 Modifiers change the shape without destroying it: try Subdivision Surface or Mirror.§Los modificadores cambian la forma sin destruirla: prueba Superficie de subdivisión o Espejo.
 Modifiers work on mesh objects.§Los modificadores funcionan en objetos de malla.
-Move§Mover
+Modifiers§Modificadores
+Modifier§Modificador
 Move Keyframe§Mover fotograma clave
 Move Tool§Herramienta Mover
 Move down§Bajar
 Move the mouse · X/Y/Z lock an axis · Click to confirm · Esc to cancel§Mueve el ratón · X/Y/Z bloquean un eje · Clic para confirmar · Esc para cancelar
 Move this camera to where you are looking from§Lleva esta cámara a donde estás mirando
 Move up§Subir
+Move, rotate and scale it like any object; what you see scrubbing is what renders.§Muévelo, gíralo y escálalo como cualquier objeto; lo que ves al moverte es lo que sale en el render.
+Move§Mover
 New Scene§Escena nueva
 New scene§Escena nueva
+New variation§Otra variación
 Next Frame§Fotograma siguiente
-Next Keyframe§Fotograma clave siguiente
 Next Keyframe (↑)§Fotograma clave siguiente (↑)
+Next Keyframe§Fotograma clave siguiente
 Next Shading Mode§Siguiente modo de sombreado
 No camera in the scene: rendering from the current view§No hay cámara en la escena: se renderiza desde la vista actual
 No keyframe on this frame§No hay fotograma clave en este fotograma
 No recent files yet.§Aún no hay archivos recientes.
 Noise size§Tamaño del ruido
 None§Ninguno
+Nothing falls: give an object physics with Active first§Nada cae: primero dale física Activa a un objeto
 Nothing found§No se encontró nada
-Object§Objeto
 Object Mode§Modo Objeto
+Object§Objeto
 Offset§Desplazamiento
+One shot§Una vez
 Only meshes can be edited§Solo se pueden editar mallas
 Opacity§Opacidad
-Open§Abrir
 Open Recent§Abrir reciente
 OpenGL error§Error de OpenGL
 Opened§Abierto
+Open§Abrir
 Open…§Abrir…
 Orbit (no middle button)§Girar (sin botón central)
 Orbit the view§Girar la vista
 Origin to Geometry§Origen a la geometría
 Pan the view§Desplazar la vista
-Parent§Padre
 Parent to Active§Emparentar con el activo
-Perspective / Orthographic§Perspectiva / Ortográfica
+Parent§Padre
+Passive§Pasivo
 Perspective / Orthographic (5)§Perspectiva / Ortográfica (5)
+Perspective / Orthographic§Perspectiva / Ortográfica
+Physics and gravity§Física y gravedad
+Physics§Física
 Plane§Plano
 Plastic§Plástico
-Play / Pause§Reproducir / Pausar
 Play / Pause (Space)§Reproducir / Pausar (Espacio)
-Point§Puntual
+Play / Pause§Reproducir / Pausar
 Point Light§Luz puntual
+Point§Puntual
 Power (W)§Potencia (W)
 Preferences§Preferencias
 Preferences…§Preferencias…
 Presets§Ajustes rápidos
 Previous Frame§Fotograma anterior
-Previous Keyframe§Fotograma clave anterior
 Previous Keyframe (↓)§Fotograma clave anterior (↓)
+Previous Keyframe§Fotograma clave anterior
+Puff§Humo
 Quick tips§Consejos rápidos
 Quit§Salir
+Rain§Lluvia
+Rate (per second)§Cantidad (por segundo)
 Recalculate Normals§Recalcular normales
 Recent§Recientes
 Recover Last Session§Recuperar la última sesión
 Redo§Rehacer
 Remove§Quitar
 Rename§Renombrar
-Render§Render
 Render Again§Renderizar de nuevo
 Render Animation…§Renderizar animación…
 Render Image§Renderizar imagen
@@ -242,28 +291,34 @@ Render Settings§Ajustes de render
 Render failed§Falló el render
 Rendering frame§Renderizando fotograma
 Rendering…§Renderizando…
+Render§Render
 Repeat§Repeticiones
-Reset§Restablecer
 Reset Transform§Restablecer transformación
+Reset§Restablecer
 Right View§Vista derecha
 Right drag§Arrastrar con botón derecho
-Rotate§Rotar
+Ring§Anillo
 Rotate Tool§Herramienta Rotar
+Rotate§Rotar
 Rotation§Rotación
 Roughness§Rugosidad
 Rubber§Goma
-Save§Guardar
+SFM (.pcf)§SFM (.pcf)
+SFM particles imported§Partículas SFM importadas
+SFM particles§Partículas SFM
+SFM systems§Sistemas SFM
 Save As…§Guardar como…
 Save Image…§Guardar imagen…
 Save the position, rotation and scale of the selection on this frame (I)§Guarda la posición, rotación y escala de la selección en este fotograma (I)
 Saved§Guardado
-Scale§Escalar
+Save§Guardar
 Scale Tool§Herramienta Escalar
-Scene§Escena
+Scale§Escalar
 Scene Objects§Objetos de la escena
 Scene Settings§Ajustes de escena
-Search§Buscar
+Scene§Escena
 Search Commands…§Buscar órdenes…
+Search§Buscar
 Seed§Semilla
 Select All§Seleccionar todo
 Select Box§Seleccionar con caja
@@ -286,22 +341,38 @@ Show Toolbar§Mostrar barra de herramientas
 Show in renders§Mostrar en renders
 Show in viewport§Mostrar en el visor
 Show or hide button names§Mostrar u ocultar los nombres de los botones
+Simulate from this frame to the end; undo removes it§Simula desde este fotograma hasta el final; Deshacer lo quita
 Size§Tamaño
-Smooth§Suavizar
+Smoke§Humo
 Smooth edges§Suavizar bordes
 Smooth shading§Sombreado suave
-Snap§Ajustar
+Smooth§Suavizar
 Snap to steps§Ajustar a pasos
-Solid§Sólido
+Snap§Ajustar
+Snow§Nieve
 Solidify§Solidificar
+Solid§Sólido
 Some objects could not be parented (loop)§Algunos objetos no se pudieron emparentar (bucle)
+Sparks§Chispas
+Spawn radius§Radio de salida
 Speed§Velocidad
-Spot§Foco
 Spot Light§Luz de foco
 Spot size§Tamaño del foco
-Start§Inicio
+Spot§Foco
+Spread§Apertura
+Sprite§Partícula
+Square§Cuadrado
+Start color§Color inicial
 Start frame§Fotograma inicial
+Start here§Empezar aquí
+Start on the current frame§Empezar en el fotograma actual
+Start§Inicio
+Star§Estrella
+Stays fixed, but others collide with it§Queda fijo, pero otros chocan con él
+Streak§Chispa
 Strength§Intensidad
+Stretch along motion§Estiramiento en movimiento
+Style§Estilo
 Subdivide§Subdividir
 Subdivision Surface§Superficie de subdivisión
 Summary§Resumen
@@ -309,16 +380,18 @@ Sun§Sol
 Tab switches to Edit Mode to change the shape§Tab cambia a Modo Edición para cambiar la forma
 The active object must be a mesh§El objeto activo debe ser una malla
 The scene is empty. Use ➕ Add to create an object.§La escena está vacía. Usa ➕ Añadir para crear un objeto.
+The simulation ignores it§La simulación lo ignora
 Theme§Tema
 Thickness§Grosor
+This .pcf emits no particles§Este .pcf no emite partículas
 Tip: switch to Material Preview to see lights and shine.§Consejo: cambia a Vista de material para ver luces y brillos.
 Toggle Edit Mode§Cambiar a Modo Edición
 Tools§Herramientas
 Toon shading§Sombreado cartoon
 Top View§Vista superior
 Torus§Toroide
-Touch mode§Modo táctil
 Touch mode (tablet / phone)§Modo táctil (tableta / móvil)
+Touch mode§Modo táctil
 Transform§Transformar
 Transparent background§Fondo transparente
 Triangles§Triángulos
@@ -326,14 +399,15 @@ Triangulate§Triangular
 Twist§Torcer
 Type to search any command…§Escribe para buscar cualquier orden…
 UV Sphere§Esfera UV
-Undo§Deshacer
 Undo steps§Pasos de deshacer
+Undo§Deshacer
 Unsaved changes§Cambios sin guardar
+Up§Arriba
 User Orthographic§Usuario ortográfica
 User Perspective§Usuario perspectiva
 Version§Versión
-Vertex§Vértice
 Vertex Select§Seleccionar vértices
+Vertex§Vértice
 Vertices§Vértices
 View§Vista
 Visibility§Visibilidad
@@ -346,10 +420,12 @@ Wireframe§Alambre
 World§Mundo
 X-Ray§Rayos X
 X/Y/Z: lock axis · type a number · Ctrl: snap · Click/Enter: confirm · Esc/Right-click: cancel§X/Y/Z: bloquear eje · escribe un número · Ctrl: ajustar · Clic/Intro: confirmar · Esc/clic derecho: cancelar
+Your own settings below§Tus propios ajustes abajo
 along normal§a lo largo de la normal
 axis§eje
 faces§caras
 objects§objetos
+systems§sistemas
 tris§tris
 unsaved§sin guardar
 vertices removed§vértices eliminados
