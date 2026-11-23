@@ -1,0 +1,593 @@
+//! Every command of the app in one list. Menus, toolbar buttons, the search
+//! box (F3) and keyboard shortcuts all run the same `Act`, so a feature is
+//! always findable in more than one way.
+
+use crate::app::{App, Mode, Tool};
+use atlas_core::primitives::Primitive;
+use atlas_core::scene::LightKind;
+use eframe::egui::{Key, Modifiers};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Act {
+    New,
+    Open,
+    Save,
+    SaveAs,
+    Import,
+    ExportGlb,
+    ExportObj,
+    ExportStl,
+    Quit,
+    Undo,
+    Redo,
+    Search,
+    Preferences,
+    SelectAll,
+    SelectNone,
+    SelectInvert,
+    SelectLinked,
+    Duplicate,
+    Delete,
+    Hide,
+    UnhideAll,
+    Join,
+    ApplyTransform,
+    OriginToGeometry,
+    ShadeSmooth,
+    ShadeFlat,
+    ApplyModifiers,
+    Parent,
+    ClearParent,
+    SetActiveCamera,
+    ClearLocation,
+    ClearRotation,
+    ClearScale,
+    CursorToSelected,
+    SelectionToCursor,
+    CursorToOrigin,
+    Grab,
+    Rotate,
+    Scale,
+    ToolSelect,
+    ToolMove,
+    ToolRotate,
+    ToolScale,
+    ToggleEdit,
+    VertexMode,
+    FaceMode,
+    Extrude,
+    Inset,
+    Subdivide,
+    MergeCenter,
+    MergeByDistance,
+    Fill,
+    FlipNormals,
+    RecalcNormals,
+    AddMenu,
+    AddPrim(Primitive),
+    AddLight(LightKind),
+    AddCamera,
+    AddEmpty,
+    FrameSelected,
+    FrameAll,
+    ViewFront,
+    ViewBack,
+    ViewRight,
+    ViewLeft,
+    ViewTop,
+    ViewBottom,
+    ViewCamera,
+    ToggleOrtho,
+    ToggleXray,
+    ShadingWire,
+    ShadingSolid,
+    ShadingMaterial,
+    CycleShading,
+    ToggleToolbar,
+    ToggleSidebar,
+    ToggleTimeline,
+    InsertKey,
+    DeleteKey,
+    ClearAnimation,
+    PlayPause,
+    JumpStart,
+    JumpEnd,
+    PrevFrame,
+    NextFrame,
+    PrevKey,
+    NextKey,
+    ToggleAutoKey,
+    RenderImage,
+    RenderAnimation,
+    Shortcuts,
+    About,
+    Welcome,
+    ToggleLanguage,
+}
+
+pub struct Shortcut {
+    pub mods: Modifiers,
+    pub key: Key,
+}
+
+const fn sc(mods: Modifiers, key: Key) -> Option<Shortcut> {
+    Some(Shortcut { mods, key })
+}
+const NONE: Modifiers = Modifiers::NONE;
+const CTRL: Modifiers = Modifiers::COMMAND;
+const SHIFT: Modifiers = Modifiers::SHIFT;
+const ALT: Modifiers = Modifiers::ALT;
+const CTRL_SHIFT: Modifiers = Modifiers { alt: false, ctrl: false, shift: true, mac_cmd: false, command: true };
+
+impl Act {
+    pub fn all() -> Vec<Act> {
+        use Act::*;
+        let mut v = vec![
+            New, Open, Save, SaveAs, Import, ExportGlb, ExportObj, ExportStl, Quit, Undo, Redo, Search, Preferences,
+            SelectAll, SelectNone, SelectInvert, SelectLinked, Duplicate, Delete, Hide, UnhideAll, Join,
+            ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent,
+            SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
+            CursorToOrigin, Grab, Rotate, Scale, ToolSelect, ToolMove, ToolRotate, ToolScale, ToggleEdit,
+            VertexMode, FaceMode, Extrude, Inset, Subdivide, MergeCenter, MergeByDistance, Fill, FlipNormals,
+            RecalcNormals, AddMenu,
+        ];
+        v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
+        v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty]);
+        v.extend([
+            FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
+            ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
+            ToggleSidebar, ToggleTimeline, InsertKey, DeleteKey, ClearAnimation, PlayPause, JumpStart, JumpEnd,
+            PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, RenderImage, RenderAnimation, Shortcuts, About,
+            Welcome, ToggleLanguage,
+        ]);
+        v
+    }
+
+    /// English label (translated with `tr` when shown).
+    pub fn label(self) -> &'static str {
+        use Act::*;
+        match self {
+            New => "New Scene",
+            Open => "Open…",
+            Save => "Save",
+            SaveAs => "Save As…",
+            Import => "Import Model…",
+            ExportGlb => "Export glTF (.glb)…",
+            ExportObj => "Export OBJ…",
+            ExportStl => "Export STL…",
+            Quit => "Quit",
+            Undo => "Undo",
+            Redo => "Redo",
+            Search => "Search Commands…",
+            Preferences => "Preferences…",
+            SelectAll => "Select All",
+            SelectNone => "Select None",
+            SelectInvert => "Invert Selection",
+            SelectLinked => "Select Linked",
+            Duplicate => "Duplicate",
+            Delete => "Delete",
+            Hide => "Hide Selected",
+            UnhideAll => "Show Hidden",
+            Join => "Join Objects",
+            ApplyTransform => "Apply Transform",
+            OriginToGeometry => "Origin to Geometry",
+            ShadeSmooth => "Shade Smooth",
+            ShadeFlat => "Shade Flat",
+            ApplyModifiers => "Apply Modifiers",
+            Parent => "Parent to Active",
+            ClearParent => "Clear Parent",
+            SetActiveCamera => "Set Active Camera",
+            ClearLocation => "Clear Location",
+            ClearRotation => "Clear Rotation",
+            ClearScale => "Clear Scale",
+            CursorToSelected => "3D Cursor to Selected",
+            SelectionToCursor => "Selection to 3D Cursor",
+            CursorToOrigin => "3D Cursor to World Origin",
+            Grab => "Move",
+            Rotate => "Rotate",
+            Scale => "Scale",
+            ToolSelect => "Select Tool",
+            ToolMove => "Move Tool",
+            ToolRotate => "Rotate Tool",
+            ToolScale => "Scale Tool",
+            ToggleEdit => "Toggle Edit Mode",
+            VertexMode => "Vertex Select",
+            FaceMode => "Face Select",
+            Extrude => "Extrude",
+            Inset => "Inset Faces",
+            Subdivide => "Subdivide",
+            MergeCenter => "Merge at Center",
+            MergeByDistance => "Merge by Distance",
+            Fill => "Fill (Make Face)",
+            FlipNormals => "Flip Normals",
+            RecalcNormals => "Recalculate Normals",
+            AddMenu => "Add…",
+            AddPrim(p) => p.name(),
+            AddLight(LightKind::Point) => "Point Light",
+            AddLight(LightKind::Sun) => "Sun",
+            AddLight(LightKind::Spot) => "Spot Light",
+            AddCamera => "Camera",
+            AddEmpty => "Empty",
+            FrameSelected => "Frame Selected",
+            FrameAll => "Frame All",
+            ViewFront => "Front View",
+            ViewBack => "Back View",
+            ViewRight => "Right View",
+            ViewLeft => "Left View",
+            ViewTop => "Top View",
+            ViewBottom => "Bottom View",
+            ViewCamera => "Camera View",
+            ToggleOrtho => "Perspective / Orthographic",
+            ToggleXray => "X-Ray",
+            ShadingWire => "Wireframe",
+            ShadingSolid => "Solid",
+            ShadingMaterial => "Material Preview",
+            CycleShading => "Next Shading Mode",
+            ToggleToolbar => "Show Toolbar",
+            ToggleSidebar => "Show Properties",
+            ToggleTimeline => "Show Timeline",
+            InsertKey => "Insert Keyframe",
+            DeleteKey => "Delete Keyframe",
+            ClearAnimation => "Clear Animation",
+            PlayPause => "Play / Pause",
+            JumpStart => "Jump to Start",
+            JumpEnd => "Jump to End",
+            PrevFrame => "Previous Frame",
+            NextFrame => "Next Frame",
+            PrevKey => "Previous Keyframe",
+            NextKey => "Next Keyframe",
+            ToggleAutoKey => "Auto Keying",
+            RenderImage => "Render Image",
+            RenderAnimation => "Render Animation…",
+            Shortcuts => "Keyboard Shortcuts",
+            About => "About ATLAS 3D",
+            Welcome => "Welcome Screen",
+            ToggleLanguage => "Language: English / Español",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        use Act::*;
+        match self {
+            New => "🗋",
+            Open => "🗁",
+            Save | SaveAs => "💾",
+            Import => "📥",
+            ExportGlb | ExportObj | ExportStl => "📤",
+            Quit => "⏻",
+            Undo => "⟲",
+            Redo => "⟳",
+            Search => "🔍",
+            Preferences => "⚙",
+            Duplicate => "❐",
+            Delete => "🗑",
+            Hide => "👁",
+            Grab | ToolMove => "✥",
+            Rotate | ToolRotate => "⟳",
+            Scale | ToolScale => "⇲",
+            ToolSelect => "⬚",
+            ToggleEdit => "✏",
+            Extrude => "⇧",
+            Inset => "⊡",
+            Subdivide => "▦",
+            MergeCenter | MergeByDistance => "⊕",
+            Fill => "◼",
+            FlipNormals | RecalcNormals => "⇅",
+            AddMenu => "➕",
+            AddPrim(p) => p.icon(),
+            AddLight(_) => "💡",
+            AddCamera | SetActiveCamera | ViewCamera => "🎥",
+            AddEmpty => "✚",
+            FrameSelected | FrameAll => "⛶",
+            InsertKey => "◆",
+            DeleteKey => "◇",
+            PlayPause => "▶",
+            JumpStart => "⏮",
+            JumpEnd => "⏭",
+            PrevFrame => "◀",
+            NextFrame => "▶",
+            ToggleAutoKey => "⏺",
+            RenderImage | RenderAnimation => "📷",
+            Shortcuts | About | Welcome => "❓",
+            ToggleLanguage => "🌐",
+            ShadingWire => "◯",
+            ShadingSolid => "⬤",
+            ShadingMaterial => "🌕",
+            ToggleXray => "◐",
+            _ => "•",
+        }
+    }
+
+    pub fn shortcut(self) -> Option<Shortcut> {
+        use Act::*;
+        match self {
+            New => sc(CTRL, Key::N),
+            Open => sc(CTRL, Key::O),
+            Save => sc(CTRL, Key::S),
+            SaveAs => sc(CTRL_SHIFT, Key::S),
+            Import => sc(CTRL_SHIFT, Key::I),
+            Quit => sc(CTRL, Key::Q),
+            Undo => sc(CTRL, Key::Z),
+            Redo => sc(CTRL_SHIFT, Key::Z),
+            Search => sc(NONE, Key::F3),
+            Preferences => sc(CTRL, Key::Comma),
+            SelectAll => sc(NONE, Key::A),
+            SelectNone => sc(ALT, Key::A),
+            SelectInvert => sc(CTRL, Key::I),
+            SelectLinked => sc(CTRL, Key::L),
+            Duplicate => sc(SHIFT, Key::D),
+            Delete => sc(NONE, Key::X),
+            Hide => sc(NONE, Key::H),
+            UnhideAll => sc(ALT, Key::H),
+            Join => sc(CTRL, Key::J),
+            ApplyTransform => sc(CTRL, Key::A),
+            Parent => sc(CTRL, Key::P),
+            ClearParent => sc(ALT, Key::P),
+            ClearLocation => sc(ALT, Key::G),
+            ClearRotation => sc(ALT, Key::R),
+            ClearScale => sc(ALT, Key::S),
+            Grab => sc(NONE, Key::G),
+            Rotate => sc(NONE, Key::R),
+            Scale => sc(NONE, Key::S),
+            ToolSelect => sc(NONE, Key::W),
+            ToggleEdit => sc(NONE, Key::Tab),
+            VertexMode => sc(NONE, Key::Num1),
+            FaceMode => sc(NONE, Key::Num3),
+            Extrude => sc(NONE, Key::E),
+            Inset => sc(NONE, Key::I),
+            MergeCenter => sc(NONE, Key::M),
+            Fill => sc(NONE, Key::F),
+            RecalcNormals => sc(SHIFT, Key::N),
+            AddMenu => sc(SHIFT, Key::A),
+            FrameSelected => sc(NONE, Key::Period),
+            FrameAll => sc(NONE, Key::Home),
+            ViewFront => sc(NONE, Key::Num1),
+            ViewBack => sc(CTRL, Key::Num1),
+            ViewRight => sc(NONE, Key::Num3),
+            ViewLeft => sc(CTRL, Key::Num3),
+            ViewTop => sc(NONE, Key::Num7),
+            ViewBottom => sc(CTRL, Key::Num7),
+            ViewCamera => sc(NONE, Key::Num0),
+            ToggleOrtho => sc(NONE, Key::Num5),
+            ToggleXray => sc(ALT, Key::Z),
+            CycleShading => sc(NONE, Key::Z),
+            ToggleToolbar => sc(NONE, Key::T),
+            ToggleSidebar => sc(NONE, Key::N),
+            InsertKey => sc(NONE, Key::I),
+            DeleteKey => sc(ALT, Key::I),
+            PlayPause => sc(NONE, Key::Space),
+            JumpStart => sc(SHIFT, Key::ArrowLeft),
+            JumpEnd => sc(SHIFT, Key::ArrowRight),
+            PrevFrame => sc(NONE, Key::ArrowLeft),
+            NextFrame => sc(NONE, Key::ArrowRight),
+            PrevKey => sc(NONE, Key::ArrowDown),
+            NextKey => sc(NONE, Key::ArrowUp),
+            RenderImage => sc(NONE, Key::F12),
+            RenderAnimation => sc(CTRL, Key::F12),
+            Shortcuts => sc(NONE, Key::F1),
+            _ => None,
+        }
+    }
+
+    pub fn shortcut_text(self) -> String {
+        let Some(s) = self.shortcut() else { return String::new() };
+        let mut t = String::new();
+        if s.mods.command || s.mods.ctrl {
+            t += "Ctrl+";
+        }
+        if s.mods.shift {
+            t += "Shift+";
+        }
+        if s.mods.alt {
+            t += "Alt+";
+        }
+        t += match s.key {
+            Key::Num0 => "0",
+            Key::Num1 => "1",
+            Key::Num3 => "3",
+            Key::Num5 => "5",
+            Key::Num7 => "7",
+            Key::Period => ".",
+            Key::Comma => ",",
+            Key::ArrowLeft => "←",
+            Key::ArrowRight => "→",
+            Key::ArrowUp => "↑",
+            Key::ArrowDown => "↓",
+            k => k.name(),
+        };
+        t
+    }
+
+    /// Can it run right now? Disabled commands are greyed out, never hidden.
+    pub fn enabled(self, app: &App) -> bool {
+        use Act::*;
+        let edit = app.mode == Mode::Edit;
+        let has_sel = !app.selection.is_empty();
+        let edit_sel = edit && !app.edit_sel.is_empty();
+        match self {
+            Undo => app.history.can_undo(),
+            Redo => app.history.can_redo(),
+            Duplicate | Hide | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat | ApplyModifiers
+            | ClearLocation | ClearRotation | ClearScale | CursorToSelected | SelectionToCursor | ClearParent
+            | InsertKey | DeleteKey | ClearAnimation => {
+                if matches!(self, CursorToSelected | SelectionToCursor) && edit {
+                    edit_sel
+                } else {
+                    !edit && has_sel
+                }
+            }
+            Delete | Grab | Rotate | Scale => if edit { edit_sel } else { has_sel },
+            Join | Parent => !edit && app.selection.len() >= 2,
+            SetActiveCamera => !edit && app.active_object().is_some_and(|o| matches!(o.kind, atlas_core::scene::ObjKind::Camera(_))),
+            ToggleEdit => edit || app.active_object().is_some_and(|o| o.mesh().is_some()),
+            VertexMode | FaceMode | SelectLinked | MergeByDistance | RecalcNormals => edit,
+            Extrude | Inset | MergeCenter | Fill | FlipNormals | Subdivide => edit_sel || (edit && self == Subdivide),
+            ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
+            AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddMenu => true,
+            _ => true,
+        }
+    }
+
+    /// Shortcut also depends on the mode (I = inset in Edit, keyframe in Object).
+    pub fn shortcut_active(self, app: &App) -> bool {
+        use Act::*;
+        let edit = app.mode == Mode::Edit;
+        match self {
+            InsertKey | ViewFront | ViewRight => !edit,
+            Inset | VertexMode | FaceMode | MergeCenter | Fill | Extrude | RecalcNormals => edit,
+            SelectInvert => true,
+            _ => true,
+        }
+    }
+
+    pub fn run(self, app: &mut App, ctx: &eframe::egui::Context) {
+        use Act::*;
+        match self {
+            New => app.new_scene(),
+            Open => app.open_dialog(),
+            Save => app.save(false),
+            SaveAs => app.save(true),
+            Import => app.import_dialog(),
+            ExportGlb => app.export_dialog("glb"),
+            ExportObj => app.export_dialog("obj"),
+            ExportStl => app.export_dialog("stl"),
+            Quit => ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close),
+            Undo => app.undo(),
+            Redo => app.redo(),
+            Search => app.ui_state.palette = Some(String::new()),
+            Preferences => app.ui_state.prefs_open = true,
+            SelectAll => app.select_all(),
+            SelectNone => app.select_none(),
+            SelectInvert => app.select_invert(),
+            SelectLinked => app.select_linked(),
+            Duplicate => app.duplicate(),
+            Delete => app.delete(),
+            Hide => app.hide_selected(),
+            UnhideAll => app.unhide_all(),
+            Join => app.join(),
+            ApplyTransform => app.apply_transform(),
+            OriginToGeometry => app.origin_to_geometry(),
+            ShadeSmooth => app.set_smooth(true),
+            ShadeFlat => app.set_smooth(false),
+            ApplyModifiers => app.apply_modifiers(),
+            Parent => app.parent_to_active(),
+            ClearParent => app.clear_parent(),
+            SetActiveCamera => app.set_active_camera(),
+            ClearLocation => app.clear_transform(0),
+            ClearRotation => app.clear_transform(1),
+            ClearScale => app.clear_transform(2),
+            CursorToSelected => app.cursor_to_selected(),
+            SelectionToCursor => app.selection_to_cursor(),
+            CursorToOrigin => app.scene.cursor = atlas_core::glam::Vec3::ZERO,
+            Grab => app.start_modal(crate::viewport::XKind::Move, ctx),
+            Rotate => app.start_modal(crate::viewport::XKind::Rotate, ctx),
+            Scale => app.start_modal(crate::viewport::XKind::Scale, ctx),
+            ToolSelect => app.tool = Tool::Select,
+            ToolMove => app.tool = Tool::Move,
+            ToolRotate => app.tool = Tool::Rotate,
+            ToolScale => app.tool = Tool::Scale,
+            ToggleEdit => app.toggle_edit(),
+            VertexMode => app.face_mode = false,
+            FaceMode => app.face_mode = true,
+            Extrude => app.extrude(ctx),
+            Inset => app.edit_op("Inset Faces", |m, sel| *sel = m.inset(sel, 0.25)),
+            Subdivide => app.subdivide_edit(),
+            MergeCenter => app.edit_op("Merge at Center", |m, sel| {
+                *sel = m.merge_at_center(sel).into_iter().collect();
+            }),
+            MergeByDistance => {
+                let mut n = 0;
+                app.edit_op("Merge by Distance", |m, sel| {
+                    n = m.merge_by_distance(0.0001);
+                    sel.clear();
+                });
+                app.toast(format!("{} {}", n, crate::tr("vertices removed")));
+            }
+            Fill => app.edit_op("Fill (Make Face)", |m, sel| {
+                m.fill(sel);
+            }),
+            FlipNormals => app.edit_op("Flip Normals", |m, sel| m.flip_faces(sel)),
+            RecalcNormals => app.recalc_normals(),
+            AddMenu => app.ui_state.add_menu_at = ctx.pointer_latest_pos().or(Some(ctx.content_rect().center())),
+            AddPrim(p) => app.add_primitive(p),
+            AddLight(k) => app.add_light(k),
+            AddCamera => app.add_camera(),
+            AddEmpty => app.add_empty(),
+            FrameSelected => app.frame_selected(),
+            FrameAll => app.frame_all(),
+            ViewFront => app.set_view(-90.0, 0.0),
+            ViewBack => app.set_view(90.0, 0.0),
+            ViewRight => app.set_view(0.0, 0.0),
+            ViewLeft => app.set_view(180.0, 0.0),
+            ViewTop => app.set_view(-90.0, 90.0),
+            ViewBottom => app.set_view(-90.0, -90.0),
+            ViewCamera => app.camera_view = !app.camera_view && app.scene.active_camera.is_some(),
+            ToggleOrtho => {
+                app.camera_view = false;
+                app.view.ortho = !app.view.ortho
+            }
+            ToggleXray => app.xray = !app.xray,
+            ShadingWire => app.shading = crate::render::Shading::Wireframe,
+            ShadingSolid => app.shading = crate::render::Shading::Solid,
+            ShadingMaterial => app.shading = crate::render::Shading::Material,
+            CycleShading => {
+                use crate::render::Shading::*;
+                app.shading = match app.shading {
+                    Wireframe => Solid,
+                    Solid => Material,
+                    Material => Wireframe,
+                }
+            }
+            ToggleToolbar => app.prefs.show_toolbar = !app.prefs.show_toolbar,
+            ToggleSidebar => app.prefs.show_sidebar = !app.prefs.show_sidebar,
+            ToggleTimeline => app.prefs.show_timeline = !app.prefs.show_timeline,
+            InsertKey => app.insert_key(),
+            DeleteKey => app.delete_key(),
+            ClearAnimation => app.clear_animation(),
+            PlayPause => app.playing = !app.playing,
+            JumpStart => app.set_frame(app.scene.frame_start as f32),
+            JumpEnd => app.set_frame(app.scene.frame_end as f32),
+            PrevFrame => app.set_frame(app.frame.round() - 1.0),
+            NextFrame => app.set_frame(app.frame.round() + 1.0),
+            PrevKey => app.jump_key(false),
+            NextKey => app.jump_key(true),
+            ToggleAutoKey => app.auto_key = !app.auto_key,
+            RenderImage => app.start_render(false),
+            RenderAnimation => app.start_render(true),
+            Shortcuts => app.ui_state.help_open = true,
+            About => app.ui_state.about_open = true,
+            Welcome => app.ui_state.welcome = true,
+            ToggleLanguage => {
+                let next = match app.prefs.lang {
+                    atlas_core::i18n::Lang::En => atlas_core::i18n::Lang::Es,
+                    atlas_core::i18n::Lang::Es => atlas_core::i18n::Lang::En,
+                };
+                app.prefs.lang = next;
+                atlas_core::i18n::set_lang(next);
+            }
+        }
+    }
+}
+
+/// Run shortcuts for this frame (skipped while typing in a text field).
+pub fn handle_shortcuts(app: &mut App, ctx: &eframe::egui::Context) {
+    if ctx.egui_wants_keyboard_input() || app.xform.is_some() || app.ui_state.palette.is_some() {
+        return;
+    }
+    let mut acts: Vec<Act> = Act::all().into_iter().filter(|a| a.shortcut().is_some()).collect();
+    // Check combos with more modifiers first (Shift+D before D).
+    acts.sort_by_key(|a| {
+        let m = a.shortcut().unwrap().mods;
+        std::cmp::Reverse(m.shift as u8 + m.alt as u8 + (m.command || m.ctrl) as u8)
+    });
+    for a in acts {
+        if !a.shortcut_active(app) || !a.enabled(app) {
+            continue;
+        }
+        let s = a.shortcut().unwrap();
+        if ctx.input_mut(|i| i.consume_key(s.mods, s.key)) {
+            a.run(app, ctx);
+            break;
+        }
+    }
+}

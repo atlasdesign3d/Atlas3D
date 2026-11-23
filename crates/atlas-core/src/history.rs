@@ -1,0 +1,82 @@
+//! Undo / redo with whole-scene snapshots. Meshes are shared (`Arc`), so a
+//! snapshot only copies what changed.
+
+use crate::scene::Scene;
+
+pub struct History {
+    undo: Vec<(Scene, String)>,
+    redo: Vec<(Scene, String)>,
+    limit: usize,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self { undo: Vec::new(), redo: Vec::new(), limit: 64 }
+    }
+}
+
+impl History {
+    pub fn with_limit(limit: usize) -> Self {
+        Self { limit: limit.max(1), ..Default::default() }
+    }
+
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = limit.max(1);
+        while self.undo.len() > self.limit {
+            self.undo.remove(0);
+        }
+    }
+
+    /// Record the state *before* a change.
+    pub fn push(&mut self, before: Scene, label: impl Into<String>) {
+        self.undo.push((before, label.into()));
+        if self.undo.len() > self.limit {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    pub fn undo(&mut self, current: &Scene) -> Option<(Scene, String)> {
+        let (s, l) = self.undo.pop()?;
+        self.redo.push((current.clone(), l.clone()));
+        Some((s, l))
+    }
+
+    pub fn redo(&mut self, current: &Scene) -> Option<(Scene, String)> {
+        let (s, l) = self.redo.pop()?;
+        self.undo.push((current.clone(), l.clone()));
+        Some((s, l))
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+    pub fn labels(&self) -> impl Iterator<Item = &str> {
+        self.undo.iter().map(|(_, l)| l.as_str())
+    }
+    pub fn clear(&mut self) {
+        self.undo.clear();
+        self.redo.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_redo() {
+        let mut h = History::default();
+        let a = Scene::startup();
+        let mut b = a.clone();
+        b.frame_end = 50;
+        h.push(a.clone(), "edit");
+        let (back, _) = h.undo(&b).unwrap();
+        assert_eq!(back, a);
+        let (fwd, _) = h.redo(&back).unwrap();
+        assert_eq!(fwd, b);
+    }
+}

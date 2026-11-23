@@ -1,0 +1,22 @@
+[package]
+name = "atlas3d"
+description = "ATLAS 3D: lightweight 3D modeling and animation app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "atlas3d"
+path = "src/main.rs"
+
+[dependencies]
+atlas-core = { path = "../../crates/atlas-core" }
+glam.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "persistence", "wayland", "x11"] }
+egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
+egui_glow = "0.37"
+glow = "0.17"
+rfd = "0.18"
+image = { version = "0.25", default-features = false, features = ["png"] }

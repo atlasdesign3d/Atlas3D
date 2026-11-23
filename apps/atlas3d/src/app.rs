@@ -1,0 +1,1332 @@
+//! Application state and the operations behind every command.
+
+use crate::camera::{Eye, ViewCam};
+use crate::render::{RenderMesh, Renderer, Shading};
+use crate::tr;
+use crate::viewport::{XKind, Xform};
+use atlas_core::anim::Interp;
+use atlas_core::glam::{Mat4, Vec3};
+use atlas_core::history::History;
+use atlas_core::i18n::{self, Lang};
+use atlas_core::mesh::{Mesh, MeshRef};
+use atlas_core::primitives::Primitive;
+use atlas_core::scene::*;
+use eframe::egui;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+pub const APP_NAME: &str = "ATLAS 3D";
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Object,
+    Edit,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tool {
+    Select,
+    Move,
+    Rotate,
+    Scale,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PropsTab {
+    Object,
+    Modifiers,
+    Material,
+    Data,
+    Scene,
+    Render,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Prefs {
+    pub lang: Lang,
+    pub ui_scale: f32,
+    pub dark: bool,
+    pub undo_steps: usize,
+    pub autosave_min: u32,
+    /// Touch-friendly: bigger buttons, one-finger drag orbits the view.
+    pub touch: bool,
+    pub show_toolbar: bool,
+    pub show_sidebar: bool,
+    pub show_timeline: bool,
+    pub toolbar_labels: bool,
+    pub recent: Vec<String>,
+    pub first_run_done: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Self {
+            lang: Lang::from_system(),
+            ui_scale: 1.0,
+            dark: true,
+            undo_steps: 64,
+            autosave_min: 2,
+            touch: false,
+            show_toolbar: true,
+            show_sidebar: true,
+            show_timeline: true,
+            toolbar_labels: true,
+            recent: Vec::new(),
+            first_run_done: false,
+        }
+    }
+}
+
+pub enum Confirm {
+    New,
+    Open,
+    OpenPath(PathBuf),
+    Quit,
+}
+
+pub struct UiState {
+    pub palette: Option<String>,
+    pub palette_sel: usize,
+    pub prefs_open: bool,
+    pub help_open: bool,
+    pub about_open: bool,
+    pub welcome: bool,
+    pub add_menu_at: Option<egui::Pos2>,
+    pub ctx_menu_at: Option<egui::Pos2>,
+    pub props_tab: PropsTab,
+    pub rename: Option<(ObjId, String)>,
+    pub confirm: Option<Confirm>,
+    pub render_view: bool,
+    pub help_filter: String,
+    pub allow_close: bool,
+}
+
+pub struct RenderJob {
+    pub anim: bool,
+    pub frame: i32,
+    pub dir: Option<PathBuf>,
+    pub waiting: bool,
+    pub restore_frame: f32,
+}
+
+pub type RenderSlot = Arc<Mutex<Option<Result<(u32, u32, Vec<u8>), String>>>>;
+
+pub struct EvalEntry {
+    key: u64,
+    pub mesh: Arc<Mesh>,
+    pub render: Arc<RenderMesh>,
+}
+
+pub struct App {
+    pub scene: Scene,
+    pub history: History,
+    last_snapshot: Scene,
+    saved_scene: Scene,
+    pub pending_label: Option<String>,
+    pub mode: Mode,
+    pub tool: Tool,
+    /// Selected objects; the last one is the active object.
+    pub selection: Vec<ObjId>,
+    pub edit_sel: HashSet<u32>,
+    pub face_mode: bool,
+    pub view: ViewCam,
+    pub camera_view: bool,
+    pub shading: Shading,
+    pub xray: bool,
+    pub show_grid: bool,
+    pub frame: f32,
+    pub playing: bool,
+    pub auto_key: bool,
+    pub interp: Interp,
+    pub xform: Option<Xform>,
+    pub file: Option<PathBuf>,
+    pub prefs: Prefs,
+    pub ui_state: UiState,
+    pub toasts: Vec<(String, f64)>,
+    pub eval: HashMap<ObjId, EvalEntry>,
+    pub renderer: Arc<Mutex<Option<Renderer>>>,
+    pub render_job: Option<RenderJob>,
+    pub render_slot: RenderSlot,
+    pub render_image: Option<(u32, u32, Vec<u8>)>,
+    pub render_tex: Option<egui::TextureHandle>,
+    pub last_eye: Option<Eye>,
+    pub last_autosave: f64,
+    pub play_clock: Option<f64>,
+    pub time: f64,
+    pub gizmo_hover: Option<crate::viewport::Handle>,
+    pub box_sel: Option<egui::Pos2>,
+    pub edit_cache: Option<crate::viewport::EditCache>,
+    pub drag_key: Option<(f32, f32)>,
+    frames: u64,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
+        i18n::set_lang(prefs.lang);
+        let view: ViewCam = cc.storage.and_then(|s| eframe::get_value(s, "view")).unwrap_or_default();
+        let scene = Scene::startup();
+        let welcome = true;
+        let mut app = App {
+            last_snapshot: scene.clone(),
+            saved_scene: scene.clone(),
+            scene,
+            history: History::with_limit(prefs.undo_steps),
+            pending_label: None,
+            mode: Mode::Object,
+            tool: Tool::Move,
+            selection: Vec::new(),
+            edit_sel: HashSet::new(),
+            face_mode: false,
+            view,
+            camera_view: false,
+            shading: Shading::Solid,
+            xray: false,
+            show_grid: true,
+            frame: 1.0,
+            playing: false,
+            auto_key: false,
+            interp: Interp::Bezier,
+            xform: None,
+            file: None,
+            ui_state: UiState {
+                palette: None,
+                palette_sel: 0,
+                prefs_open: false,
+                help_open: false,
+                about_open: false,
+                welcome,
+                add_menu_at: None,
+                ctx_menu_at: None,
+                props_tab: PropsTab::Object,
+                rename: None,
+                confirm: None,
+                render_view: false,
+                help_filter: String::new(),
+                allow_close: false,
+            },
+            prefs,
+            toasts: Vec::new(),
+            eval: HashMap::new(),
+            renderer: Arc::new(Mutex::new(None)),
+            render_job: None,
+            render_slot: Arc::new(Mutex::new(None)),
+            render_image: None,
+            render_tex: None,
+            last_eye: None,
+            last_autosave: 0.0,
+            play_clock: None,
+            time: 0.0,
+            gizmo_hover: None,
+            box_sel: None,
+            edit_cache: None,
+            drag_key: None,
+            frames: 0,
+        };
+        if let Some(first) = app.scene.objects.first() {
+            app.selection = vec![first.id];
+        }
+        crate::theme::install_fonts(&cc.egui_ctx);
+        crate::theme::apply(&cc.egui_ctx, &app.prefs);
+        // Open a file given on the command line.
+        if let Some(p) = std::env::args().nth(1) {
+            app.load_path(PathBuf::from(p));
+            app.ui_state.welcome = false;
+        }
+        app
+    }
+
+    // ------------------------------------------------------------ helpers
+
+    pub fn toast(&mut self, msg: impl Into<String>) {
+        self.toasts.push((msg.into(), self.time + 4.0));
+        if self.toasts.len() > 4 {
+            self.toasts.remove(0);
+        }
+    }
+
+    pub fn active(&self) -> Option<ObjId> {
+        self.selection.last().copied()
+    }
+
+    pub fn active_object(&self) -> Option<&Object> {
+        self.active().and_then(|id| self.scene.get(id))
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.scene != self.saved_scene
+    }
+
+    pub fn label(&mut self, l: &str) {
+        self.pending_label = Some(l.to_string());
+    }
+
+    /// Record an undo step if the scene changed since the last one.
+    pub fn commit(&mut self) {
+        if self.scene != self.last_snapshot {
+            let label = self.pending_label.take().unwrap_or_else(|| "Edit".into());
+            let prev = std::mem::replace(&mut self.last_snapshot, self.scene.clone());
+            self.history.push(prev, label);
+        } else {
+            self.pending_label = None;
+        }
+    }
+
+    fn after_history_jump(&mut self, s: Scene, label: String, undo: bool) {
+        self.scene = s;
+        self.last_snapshot = self.scene.clone();
+        self.selection.retain(|id| self.scene.get(*id).is_some());
+        if self.mode == Mode::Edit {
+            match self.active_object().and_then(|o| o.mesh()) {
+                Some(m) => {
+                    let n = m.verts.len() as u32;
+                    self.edit_sel.retain(|&v| v < n);
+                }
+                None => self.mode = Mode::Object,
+            }
+        }
+        let what = if undo { tr("Undo") } else { tr("Redo") };
+        self.toast(format!("{what}: {}", tr(&label)));
+    }
+
+    pub fn undo(&mut self) {
+        self.commit();
+        if let Some((s, l)) = self.history.undo(&self.scene) {
+            self.after_history_jump(s, l, true);
+        }
+    }
+
+    pub fn redo(&mut self) {
+        if let Some((s, l)) = self.history.redo(&self.scene) {
+            self.after_history_jump(s, l, false);
+        }
+    }
+
+    /// Evaluated mesh (modifiers applied) and its GPU-ready triangles.
+    pub fn eval(&mut self, id: ObjId) -> Option<(Arc<Mesh>, Arc<RenderMesh>)> {
+        let o = self.scene.get(id)?;
+        let ObjKind::Mesh(m) = &o.kind else { return None };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        m.ptr().hash(&mut h);
+        format!("{:?}", o.modifiers).hash(&mut h);
+        if o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) {
+            self.frame.to_bits().hash(&mut h);
+        }
+        let key = h.finish();
+        if let Some(e) = self.eval.get(&id) {
+            if e.key == key {
+                return Some((e.mesh.clone(), e.render.clone()));
+            }
+        }
+        let mesh = Arc::new(if o.modifiers.is_empty() { m.get().clone() } else { o.evaluated_mesh(self.frame).unwrap() });
+        let render = Arc::new(RenderMesh::build(&mesh));
+        self.eval.insert(id, EvalEntry { key, mesh: mesh.clone(), render: render.clone() });
+        Some((mesh, render))
+    }
+
+    pub fn set_frame(&mut self, f: f32) {
+        let f = f.round().clamp(-100_000.0, 100_000.0);
+        self.commit();
+        self.frame = f;
+        self.scene.apply_animation(f);
+        self.last_snapshot = self.scene.clone();
+    }
+
+    // ------------------------------------------------------------ files
+
+    pub fn new_scene(&mut self) {
+        if self.is_dirty() && self.ui_state.confirm.is_none() {
+            self.ui_state.confirm = Some(Confirm::New);
+            return;
+        }
+        self.reset_to(Scene::startup(), None);
+        self.toast(tr("New scene"));
+    }
+
+    fn reset_to(&mut self, s: Scene, file: Option<PathBuf>) {
+        self.scene = s;
+        self.last_snapshot = self.scene.clone();
+        self.saved_scene = self.scene.clone();
+        self.history.clear();
+        self.mode = Mode::Object;
+        self.selection.clear();
+        self.edit_sel.clear();
+        self.eval.clear();
+        self.xform = None;
+        self.file = file;
+        self.frame = self.scene.frame_start as f32;
+        self.scene.apply_animation(self.frame);
+        self.last_snapshot = self.scene.clone();
+        self.saved_scene = self.scene.clone();
+    }
+
+    /// Treat the current state as saved (user chose "Don't save").
+    pub fn saved_marker(&mut self) {
+        self.saved_scene = self.scene.clone();
+    }
+
+    pub fn reset_startup(&mut self) {
+        self.reset_to(Scene::startup(), None);
+        if let Some(first) = self.scene.objects.first() {
+            self.selection = vec![first.id];
+        }
+    }
+
+    pub fn open_dialog(&mut self) {
+        if self.is_dirty() && self.ui_state.confirm.is_none() {
+            self.ui_state.confirm = Some(Confirm::Open);
+            return;
+        }
+        if let Some(p) = rfd::FileDialog::new().add_filter("ATLAS 3D", &["atlas"]).pick_file() {
+            self.load_path(p);
+        }
+    }
+
+    pub fn load_path(&mut self, p: PathBuf) {
+        match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {
+            Ok(s) => {
+                self.reset_to(s, Some(p.clone()));
+                self.add_recent(&p);
+                self.frame_all();
+                self.toast(format!("{} {}", tr("Opened"), p.display()));
+            }
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not open the file"))),
+        }
+    }
+
+    fn add_recent(&mut self, p: &std::path::Path) {
+        let s = p.display().to_string();
+        self.prefs.recent.retain(|r| r != &s);
+        self.prefs.recent.insert(0, s);
+        self.prefs.recent.truncate(8);
+    }
+
+    pub fn save(&mut self, ask: bool) {
+        let path = match (&self.file, ask) {
+            (Some(p), false) => Some(p.clone()),
+            _ => rfd::FileDialog::new()
+                .add_filter("ATLAS 3D", &["atlas"])
+                .set_file_name(self.file.as_ref().and_then(|f| f.file_name()).and_then(|f| f.to_str()).unwrap_or("scene.atlas"))
+                .save_file()
+                .map(|p| if p.extension().is_none() { p.with_extension("atlas") } else { p }),
+        };
+        let Some(p) = path else { return };
+        self.commit();
+        match write_atomic(&p, self.scene.to_json().as_bytes()) {
+            Ok(()) => {
+                self.saved_scene = self.scene.clone();
+                self.file = Some(p.clone());
+                self.add_recent(&p);
+                self.toast(format!("{} {}", tr("Saved"), p.display()));
+            }
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not save"))),
+        }
+    }
+
+    pub fn autosave(&mut self) {
+        if let Some(dir) = eframe::storage_dir(APP_NAME) {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = write_atomic(&dir.join("autosave.atlas"), self.scene.to_json().as_bytes());
+        }
+    }
+
+    pub fn autosave_path() -> Option<PathBuf> {
+        eframe::storage_dir(APP_NAME).map(|d| d.join("autosave.atlas")).filter(|p| p.exists())
+    }
+
+    pub fn import_dialog(&mut self) {
+        let Some(p) = rfd::FileDialog::new()
+            .add_filter(tr("3D models"), &atlas_core::io::IMPORT_EXTS)
+            .pick_file()
+        else {
+            return;
+        };
+        self.import_path(&p);
+    }
+
+    pub fn import_path(&mut self, p: &std::path::Path) {
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("atlas")) {
+            // Append another ATLAS scene's objects.
+            match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {
+                Ok(other) => {
+                    self.set_object_mode();
+                    self.selection.clear();
+                    let mut map = HashMap::new();
+                    for o in &other.objects {
+                        let id = self.scene.add(o.clone());
+                        map.insert(o.id, id);
+                        self.selection.push(id);
+                    }
+                    for (old, new) in &map {
+                        let parent = other.get(*old).and_then(|o| o.parent).and_then(|p| map.get(&p).copied());
+                        if let Some(o) = self.scene.get_mut(*new) {
+                            o.parent = parent;
+                        }
+                    }
+                    self.label("Import");
+                    self.frame_selected();
+                }
+                Err(e) => self.toast(format!("{}: {e}", tr("Could not import"))),
+            }
+            return;
+        }
+        match atlas_core::io::import_path(p) {
+            Ok(list) => {
+                self.set_object_mode();
+                self.selection.clear();
+                let n = list.len();
+                for imp in list {
+                    let mut o = Object::new(0, imp.name, ObjKind::Mesh(MeshRef::new(imp.mesh)));
+                    o.set_local_matrix(imp.matrix);
+                    o.location += self.scene.cursor;
+                    if let Some(c) = imp.color {
+                        o.material.base_color = c;
+                    }
+                    let id = self.scene.add(o);
+                    self.selection.push(id);
+                }
+                self.label("Import");
+                self.frame_selected();
+                self.toast(format!("{} {n} {}", tr("Imported"), tr("objects")));
+            }
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not import"))),
+        }
+    }
+
+    pub fn export_dialog(&mut self, ext: &str) {
+        let stem = self.file.as_ref().and_then(|f| f.file_stem()).and_then(|s| s.to_str()).unwrap_or("scene").to_string();
+        let Some(mut p) = rfd::FileDialog::new().add_filter(ext.to_uppercase(), &[ext]).set_file_name(format!("{stem}.{ext}")).save_file() else {
+            return;
+        };
+        if p.extension().is_none() {
+            p.set_extension(ext);
+        }
+        let ids: Vec<ObjId> = {
+            let sel: Vec<ObjId> = self.selection.iter().copied().filter(|id| self.scene.get(*id).is_some_and(|o| o.mesh().is_some())).collect();
+            if sel.is_empty() {
+                self.scene.objects.iter().filter(|o| o.visible && o.mesh().is_some()).map(|o| o.id).collect()
+            } else {
+                sel
+            }
+        };
+        let frame = self.frame;
+        let items: Vec<(String, Mesh, Mat4, Material)> = ids
+            .iter()
+            .filter_map(|&id| {
+                let o = self.scene.get(id)?;
+                Some((o.name.clone(), o.evaluated_mesh(frame)?, self.scene.world_matrix(id), o.material.clone()))
+            })
+            .collect();
+        let data: Vec<u8> = match ext {
+            "glb" => {
+                let objs: Vec<_> = items
+                    .iter()
+                    .map(|(n, m, w, mat)| atlas_core::io::gltf::ExportObject { name: n, mesh: m.clone(), world: *w, material: mat })
+                    .collect();
+                atlas_core::io::gltf::write_glb(&objs)
+            }
+            "obj" => {
+                let world: Vec<(String, Mesh)> = items
+                    .into_iter()
+                    .map(|(n, mut m, w, _)| {
+                        m.transform(w);
+                        (n, m)
+                    })
+                    .collect();
+                atlas_core::io::obj::write(&world).into_bytes()
+            }
+            _ => {
+                let world: Vec<Mesh> = items
+                    .into_iter()
+                    .map(|(_, mut m, w, _)| {
+                        m.transform(w);
+                        m
+                    })
+                    .collect();
+                atlas_core::io::stl::write(&world)
+            }
+        };
+        match std::fs::write(&p, data) {
+            Ok(()) => self.toast(format!("{} {} ({} {})", tr("Exported"), p.display(), ids.len(), tr("objects"))),
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not export"))),
+        }
+    }
+
+    // ------------------------------------------------------------ selection
+
+    pub fn select_only(&mut self, id: ObjId) {
+        self.selection = vec![id];
+    }
+
+    pub fn toggle_select(&mut self, id: ObjId) {
+        if self.active() == Some(id) {
+            self.selection.retain(|&x| x != id);
+        } else {
+            self.selection.retain(|&x| x != id);
+            self.selection.push(id);
+        }
+    }
+
+    pub fn select_all(&mut self) {
+        if self.mode == Mode::Edit {
+            if let Some(m) = self.active_object().and_then(|o| o.mesh()) {
+                self.edit_sel = (0..m.verts.len() as u32).collect();
+            }
+        } else {
+            self.selection = self.scene.objects.iter().filter(|o| o.visible && !o.locked).map(|o| o.id).collect();
+        }
+    }
+
+    pub fn select_none(&mut self) {
+        if self.mode == Mode::Edit {
+            self.edit_sel.clear();
+        } else {
+            self.selection.clear();
+        }
+    }
+
+    pub fn select_invert(&mut self) {
+        if self.mode == Mode::Edit {
+            if let Some(m) = self.active_object().and_then(|o| o.mesh()) {
+                self.edit_sel = (0..m.verts.len() as u32).filter(|v| !self.edit_sel.contains(v)).collect();
+            }
+        } else {
+            let cur: HashSet<ObjId> = self.selection.iter().copied().collect();
+            self.selection = self.scene.objects.iter().filter(|o| o.visible && !o.locked && !cur.contains(&o.id)).map(|o| o.id).collect();
+        }
+    }
+
+    pub fn select_linked(&mut self) {
+        let Some(m) = self.active_object().and_then(|o| o.mesh()) else { return };
+        let mut nb: Vec<Vec<u32>> = vec![Vec::new(); m.verts.len()];
+        for [a, b] in m.edges() {
+            nb[a as usize].push(b);
+            nb[b as usize].push(a);
+        }
+        let mut stack: Vec<u32> = self.edit_sel.iter().copied().collect();
+        let mut sel = self.edit_sel.clone();
+        while let Some(v) = stack.pop() {
+            for &n in &nb[v as usize] {
+                if sel.insert(n) {
+                    stack.push(n);
+                }
+            }
+        }
+        self.edit_sel = sel;
+    }
+
+    // ------------------------------------------------------------ modes
+
+    pub fn set_object_mode(&mut self) {
+        if self.mode == Mode::Edit {
+            self.mode = Mode::Object;
+            self.edit_cache = None;
+        }
+    }
+
+    pub fn toggle_edit(&mut self) {
+        if self.mode == Mode::Edit {
+            self.set_object_mode();
+            return;
+        }
+        let Some(id) = self.active() else { return };
+        let Some(m) = self.scene.get(id).and_then(|o| o.mesh()) else {
+            self.toast(tr("Only meshes can be edited"));
+            return;
+        };
+        self.edit_sel = (0..m.verts.len() as u32).collect();
+        self.selection = vec![id];
+        self.mode = Mode::Edit;
+    }
+
+    /// Run a mesh operation on the edited object.
+    pub fn edit_op(&mut self, label: &str, f: impl FnOnce(&mut Mesh, &mut HashSet<u32>)) {
+        if self.mode != Mode::Edit {
+            return;
+        }
+        let Some(id) = self.active() else { return };
+        let mut sel = std::mem::take(&mut self.edit_sel);
+        if let Some(m) = self.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+            f(m, &mut sel);
+            let n = m.verts.len() as u32;
+            sel.retain(|&v| v < n);
+        }
+        self.edit_sel = sel;
+        self.label(label);
+    }
+
+    pub fn extrude(&mut self, ctx: &egui::Context) {
+        // Direction: average normal of the selected faces (in world space).
+        let Some(id) = self.active() else { return };
+        let normal = self.scene.get(id).and_then(|o| o.mesh()).map(|m| {
+            let faces = m.selected_faces(&self.edit_sel);
+            faces.iter().map(|&f| m.face_normal(&m.faces[f])).sum::<Vec3>()
+        });
+        self.edit_op("Extrude", |m, sel| *sel = m.extrude(sel));
+        let w = self.scene.world_matrix(id);
+        let axis = normal.map(|n| w.transform_vector3(n).normalize_or_zero()).filter(|n| n.length() > 0.5);
+        self.start_modal(XKind::Move, ctx);
+        if let (Some(x), Some(a)) = (self.xform.as_mut(), axis) {
+            x.custom_axis = Some(a);
+        }
+    }
+
+    pub fn subdivide_edit(&mut self) {
+        self.edit_op("Subdivide", |m, sel| {
+            *m = m.subdivide(false);
+            *sel = (0..m.verts.len() as u32).collect();
+        });
+    }
+
+    pub fn recalc_normals(&mut self) {
+        self.edit_op("Recalculate Normals", |m, _| {
+            let Some((lo, hi)) = m.bounds() else { return };
+            let c = (lo + hi) * 0.5;
+            for i in 0..m.faces.len() {
+                let f = m.faces[i].clone();
+                if m.face_normal(&f).dot(m.face_center(&f) - c) < 0.0 {
+                    m.faces[i].reverse();
+                }
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ add
+
+    fn add_object(&mut self, mut o: Object, label: &str) {
+        self.set_object_mode();
+        o.location = self.scene.cursor;
+        let id = self.scene.add(o);
+        self.select_only(id);
+        self.label(label);
+    }
+
+    pub fn add_primitive(&mut self, p: Primitive) {
+        if self.mode == Mode::Edit {
+            // Add into the edited mesh, like Blender.
+            let Some(id) = self.active() else { return };
+            let local = self.scene.world_matrix(id).inverse().transform_point3(self.scene.cursor);
+            let mut part = p.build();
+            for v in &mut part.verts {
+                *v += local;
+            }
+            self.edit_op("Add", |m, sel| {
+                let base = m.verts.len() as u32;
+                m.append(&part);
+                *sel = (base..m.verts.len() as u32).collect();
+            });
+            return;
+        }
+        let o = Object::new(0, p.name(), ObjKind::Mesh(MeshRef::new(p.build())));
+        self.add_object(o, "Add");
+    }
+
+    pub fn add_light(&mut self, k: LightKind) {
+        let power = if k == LightKind::Sun { 3.0 } else { 1000.0 };
+        let name = match k {
+            LightKind::Point => "Point",
+            LightKind::Sun => "Sun",
+            LightKind::Spot => "Spot",
+        };
+        let mut o = Object::new(0, name, ObjKind::Light(Light { kind: k, color: [1.0; 3], power, spot_angle: 45.0 }));
+        if k != LightKind::Point {
+            o.rotation = Vec3::new(35.0, 0.0, 30.0);
+        }
+        self.add_object(o, "Add");
+        if let Some(id) = self.active() {
+            if let Some(ob) = self.scene.get_mut(id) {
+                ob.location += Vec3::new(0.0, 0.0, 3.0);
+            }
+        }
+    }
+
+    pub fn add_camera(&mut self) {
+        let o = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 39.6, near: 0.1, far: 100.0 }));
+        self.add_object(o, "Add");
+        // Place it where the user is looking from.
+        if let Some(id) = self.active() {
+            let eye = self.view.eye_pos();
+            let world = crate::camera::look_at(eye, self.view.target, self.view.up()).inverse();
+            self.scene.set_world_matrix(id, world);
+            if self.scene.active_camera.is_none() {
+                self.scene.active_camera = Some(id);
+            }
+        }
+    }
+
+    pub fn add_empty(&mut self) {
+        self.add_object(Object::new(0, "Empty", ObjKind::Empty), "Add");
+    }
+
+    // ------------------------------------------------------------ object ops
+
+    pub fn duplicate(&mut self) {
+        if self.mode == Mode::Edit {
+            self.edit_op("Duplicate", |m, sel| {
+                let faces = m.selected_faces(sel);
+                let mut map = HashMap::new();
+                let mut new_faces = Vec::new();
+                for &fi in &faces {
+                    let f: Vec<u32> = m.faces[fi]
+                        .iter()
+                        .map(|&v| {
+                            *map.entry(v).or_insert_with(|| {
+                                m.verts.push(m.verts[v as usize]);
+                                m.verts.len() as u32 - 1
+                            })
+                        })
+                        .collect();
+                    new_faces.push(f);
+                }
+                m.faces.extend(new_faces);
+                *sel = map.values().copied().collect();
+            });
+        } else {
+            let ids = self.selection.clone();
+            let mut new = Vec::new();
+            for id in ids {
+                if let Some(o) = self.scene.get(id).cloned() {
+                    let mut c = o;
+                    // Keep the parent only if it is not duplicated too.
+                    let nid = self.scene.add(c.clone());
+                    c.id = nid;
+                    new.push(nid);
+                }
+            }
+            self.selection = new;
+            self.label("Duplicate");
+        }
+        if let Some(ctx) = crate::CTX.get() {
+            self.start_modal(XKind::Move, ctx);
+        }
+    }
+
+    pub fn delete(&mut self) {
+        if self.mode == Mode::Edit {
+            let face = self.face_mode;
+            self.edit_op("Delete", |m, sel| {
+                if face {
+                    m.delete_faces(sel)
+                } else {
+                    m.delete_verts(sel)
+                }
+                sel.clear();
+            });
+            return;
+        }
+        let ids: Vec<ObjId> = self.selection.iter().copied().filter(|id| self.scene.get(*id).is_some_and(|o| !o.locked)).collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.scene.remove(&ids);
+        for id in &ids {
+            self.eval.remove(id);
+        }
+        self.selection.clear();
+        self.label("Delete");
+        self.toast(format!("{} {} {}", tr("Deleted"), ids.len(), tr("objects")));
+    }
+
+    pub fn hide_selected(&mut self) {
+        for id in self.selection.clone() {
+            if let Some(o) = self.scene.get_mut(id) {
+                o.visible = false;
+            }
+        }
+        self.selection.clear();
+        self.label("Hide Selected");
+    }
+
+    pub fn unhide_all(&mut self) {
+        self.selection.clear();
+        for o in &mut self.scene.objects {
+            if !o.visible {
+                o.visible = true;
+                self.selection.push(o.id);
+            }
+        }
+        self.label("Show Hidden");
+    }
+
+    pub fn join(&mut self) {
+        let Some(target) = self.active() else { return };
+        if self.scene.get(target).and_then(|o| o.mesh()).is_none() {
+            self.toast(tr("The active object must be a mesh"));
+            return;
+        }
+        let inv = self.scene.world_matrix(target).inverse();
+        let others: Vec<ObjId> = self.selection.iter().copied().filter(|&id| id != target && self.scene.get(id).is_some_and(|o| o.mesh().is_some())).collect();
+        let mut parts = Vec::new();
+        for &id in &others {
+            let o = self.scene.get(id).unwrap();
+            let mut m = o.evaluated_mesh(self.frame).unwrap();
+            m.transform(inv * self.scene.world_matrix(id));
+            parts.push(m);
+        }
+        if let Some(m) = self.scene.get_mut(target).and_then(|o| o.mesh_mut()) {
+            for p in &parts {
+                m.append(p);
+            }
+        }
+        self.scene.remove(&others);
+        self.selection = vec![target];
+        self.label("Join Objects");
+    }
+
+    fn for_selected_meshes(&mut self, f: impl Fn(&mut Object)) {
+        for id in self.selection.clone() {
+            if let Some(o) = self.scene.get_mut(id) {
+                f(o);
+            }
+        }
+    }
+
+    pub fn apply_transform(&mut self) {
+        for id in self.selection.clone() {
+            let Some(o) = self.scene.get(id) else { continue };
+            if o.mesh().is_none() {
+                continue;
+            }
+            let rs = Mat4::from_scale_rotation_translation(o.scale, o.quat(), Vec3::ZERO);
+            let kids: Vec<(ObjId, Mat4)> = self.scene.objects.iter().filter(|c| c.parent == Some(id)).map(|c| (c.id, self.scene.world_matrix(c.id))).collect();
+            let o = self.scene.get_mut(id).unwrap();
+            if let Some(m) = o.mesh_mut() {
+                m.transform(rs);
+            }
+            o.rotation = Vec3::ZERO;
+            o.scale = Vec3::ONE;
+            for (k, w) in kids {
+                self.scene.set_world_matrix(k, w);
+            }
+        }
+        self.label("Apply Transform");
+    }
+
+    pub fn origin_to_geometry(&mut self) {
+        self.for_selected_meshes(|o| {
+            let Some((lo, hi)) = o.mesh().and_then(|m| m.bounds()) else { return };
+            let c = (lo + hi) * 0.5;
+            let new_loc = o.local_matrix().transform_point3(c);
+            if let Some(m) = o.mesh_mut() {
+                for v in &mut m.verts {
+                    *v -= c;
+                }
+            }
+            o.location = new_loc;
+        });
+        self.label("Origin to Geometry");
+    }
+
+    pub fn set_smooth(&mut self, smooth: bool) {
+        self.for_selected_meshes(|o| {
+            if o.mesh().is_some_and(|m| m.smooth != smooth) {
+                o.mesh_mut().unwrap().smooth = smooth;
+            }
+        });
+        self.label(if smooth { "Shade Smooth" } else { "Shade Flat" });
+    }
+
+    pub fn apply_modifiers(&mut self) {
+        let frame = self.frame;
+        self.for_selected_meshes(|o| {
+            if o.modifiers.is_empty() {
+                return;
+            }
+            if let Some(m) = o.evaluated_mesh(frame) {
+                o.kind = ObjKind::Mesh(MeshRef::new(m));
+                o.modifiers.clear();
+            }
+        });
+        self.label("Apply Modifiers");
+    }
+
+    pub fn parent_to_active(&mut self) {
+        let Some(p) = self.active() else { return };
+        let mut refused = false;
+        for id in self.selection.clone() {
+            if id != p && !self.scene.set_parent(id, Some(p)) {
+                refused = true;
+            }
+        }
+        if refused {
+            self.toast(tr("Some objects could not be parented (loop)"));
+        }
+        self.label("Parent to Active");
+    }
+
+    pub fn clear_parent(&mut self) {
+        for id in self.selection.clone() {
+            self.scene.set_parent(id, None);
+        }
+        self.label("Clear Parent");
+    }
+
+    pub fn set_active_camera(&mut self) {
+        self.scene.active_camera = self.active();
+        self.label("Set Active Camera");
+    }
+
+    pub fn clear_transform(&mut self, what: u8) {
+        self.for_selected_meshes(|o| match what {
+            0 => o.location = Vec3::ZERO,
+            1 => o.rotation = Vec3::ZERO,
+            _ => o.scale = Vec3::ONE,
+        });
+        self.label(["Clear Location", "Clear Rotation", "Clear Scale"][what as usize]);
+    }
+
+    /// World-space positions of what is selected (object origins or vertices).
+    pub fn selected_points(&self) -> Vec<Vec3> {
+        if self.mode == Mode::Edit {
+            let Some(id) = self.active() else { return vec![] };
+            let w = self.scene.world_matrix(id);
+            let Some(m) = self.scene.get(id).and_then(|o| o.mesh()) else { return vec![] };
+            self.edit_sel.iter().filter_map(|&v| m.verts.get(v as usize)).map(|p| w.transform_point3(*p)).collect()
+        } else {
+            self.selection.iter().map(|&id| self.scene.world_matrix(id).w_axis.truncate()).collect()
+        }
+    }
+
+    pub fn cursor_to_selected(&mut self) {
+        let pts = self.selected_points();
+        if !pts.is_empty() {
+            self.scene.cursor = pts.iter().sum::<Vec3>() / pts.len() as f32;
+        }
+    }
+
+    pub fn selection_to_cursor(&mut self) {
+        let c = self.scene.cursor;
+        if self.mode == Mode::Edit {
+            let pts = self.selected_points();
+            if pts.is_empty() {
+                return;
+            }
+            let center = pts.iter().sum::<Vec3>() / pts.len() as f32;
+            let Some(id) = self.active() else { return };
+            let inv = self.scene.world_matrix(id).inverse();
+            let w = self.scene.world_matrix(id);
+            self.edit_op("Selection to 3D Cursor", |m, sel| {
+                for &v in sel.iter() {
+                    let p = w.transform_point3(m.verts[v as usize]) + (c - center);
+                    m.verts[v as usize] = inv.transform_point3(p);
+                }
+            });
+            return;
+        }
+        for id in self.selection.clone() {
+            let mut w = self.scene.world_matrix(id);
+            w.w_axis = c.extend(1.0);
+            self.scene.set_world_matrix(id, w);
+        }
+        self.label("Selection to 3D Cursor");
+    }
+
+    // ------------------------------------------------------------ animation
+
+    pub fn insert_key(&mut self) {
+        let f = self.frame.round();
+        let interp = self.interp;
+        let mut n = 0;
+        for id in self.selection.clone() {
+            if let Some(o) = self.scene.get_mut(id) {
+                o.key_props(&KEY_LOC, f, interp);
+                o.key_props(&KEY_ROT, f, interp);
+                o.key_props(&KEY_SCALE, f, interp);
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.label("Insert Keyframe");
+            self.toast(format!("{} {}", tr("Keyframe inserted at frame"), f));
+        }
+    }
+
+    pub fn key_property(&mut self, id: ObjId, props: &[&str]) {
+        let (f, interp) = (self.frame.round(), self.interp);
+        if let Some(o) = self.scene.get_mut(id) {
+            o.key_props(props, f, interp);
+        }
+        self.label("Insert Keyframe");
+    }
+
+    pub fn delete_key(&mut self) {
+        let f = self.frame.round();
+        let mut any = false;
+        for id in self.selection.clone() {
+            if let Some(o) = self.scene.get_mut(id) {
+                any |= o.action.remove_frame(f);
+            }
+        }
+        if any {
+            self.label("Delete Keyframe");
+        } else {
+            self.toast(tr("No keyframe on this frame"));
+        }
+    }
+
+    pub fn clear_animation(&mut self) {
+        self.for_selected_meshes(|o| o.action = Default::default());
+        self.label("Clear Animation");
+    }
+
+    pub fn key_frames(&self) -> Vec<f32> {
+        let ids: Vec<ObjId> = if self.selection.is_empty() { self.scene.objects.iter().map(|o| o.id).collect() } else { self.selection.clone() };
+        let mut v: Vec<f32> = ids.iter().filter_map(|&id| self.scene.get(id)).flat_map(|o| o.action.key_frames()).collect();
+        v.sort_by(f32::total_cmp);
+        v.dedup();
+        v
+    }
+
+    pub fn jump_key(&mut self, next: bool) {
+        let keys = self.key_frames();
+        let f = self.frame.round();
+        let target = if next { keys.iter().copied().find(|&k| k > f + 0.1) } else { keys.iter().rev().copied().find(|&k| k < f - 0.1) };
+        if let Some(t) = target {
+            self.set_frame(t);
+        }
+    }
+
+    // ------------------------------------------------------------ view
+
+    pub fn set_view(&mut self, yaw: f32, pitch: f32) {
+        self.camera_view = false;
+        self.view.set_view(yaw, pitch);
+    }
+
+    fn bounds_of(&mut self, ids: &[ObjId]) -> Option<(Vec3, Vec3)> {
+        let mut lo = Vec3::splat(f32::MAX);
+        let mut hi = Vec3::splat(f32::MIN);
+        for &id in ids {
+            let w = self.scene.world_matrix(id);
+            match self.eval(id).and_then(|(m, _)| m.bounds()) {
+                Some((a, b)) => {
+                    for i in 0..8 {
+                        let c = Vec3::new(
+                            if i & 1 == 0 { a.x } else { b.x },
+                            if i & 2 == 0 { a.y } else { b.y },
+                            if i & 4 == 0 { a.z } else { b.z },
+                        );
+                        let p = w.transform_point3(c);
+                        lo = lo.min(p);
+                        hi = hi.max(p);
+                    }
+                }
+                None => {
+                    let p = w.w_axis.truncate();
+                    lo = lo.min(p - Vec3::ONE);
+                    hi = hi.max(p + Vec3::ONE);
+                }
+            }
+        }
+        (lo.x <= hi.x).then_some((lo, hi))
+    }
+
+    pub fn frame_selected(&mut self) {
+        self.camera_view = false;
+        if self.mode == Mode::Edit {
+            let pts = self.selected_points();
+            if let Some(first) = pts.first() {
+                let (lo, hi) = pts.iter().fold((*first, *first), |(a, b), p| (a.min(*p), b.max(*p)));
+                self.view.frame(lo, hi);
+            }
+            return;
+        }
+        let ids = self.selection.clone();
+        if let Some((lo, hi)) = self.bounds_of(&ids) {
+            self.view.frame(lo, hi);
+        }
+    }
+
+    pub fn frame_all(&mut self) {
+        self.camera_view = false;
+        let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| o.visible).map(|o| o.id).collect();
+        if let Some((lo, hi)) = self.bounds_of(&ids) {
+            self.view.frame(lo, hi);
+        }
+    }
+
+    // ------------------------------------------------------------ render
+
+    pub fn start_render(&mut self, anim: bool) {
+        if self.render_job.is_some() {
+            return;
+        }
+        let dir = if anim {
+            match rfd::FileDialog::new().set_title(tr("Choose a folder for the frames")).pick_folder() {
+                Some(d) => Some(d),
+                None => return,
+            }
+        } else {
+            None
+        };
+        if self.scene.active_camera.is_none() {
+            self.toast(tr("No camera in the scene: rendering from the current view"));
+        }
+        self.commit();
+        let restore = self.frame;
+        if anim {
+            self.set_frame(self.scene.frame_start as f32);
+        }
+        self.render_job = Some(RenderJob { anim, frame: self.frame as i32, dir, waiting: false, restore_frame: restore });
+    }
+
+    /// Called every frame: hands render results to the user.
+    pub fn poll_render(&mut self, ctx: &egui::Context) {
+        let Some(result) = self.render_slot.lock().unwrap().take() else { return };
+        let Some(job) = self.render_job.as_mut() else { return };
+        job.waiting = false;
+        match result {
+            Err(e) => {
+                self.render_job = None;
+                self.toast(format!("{}: {e}", tr("Render failed")));
+            }
+            Ok((w, h, px)) if job.anim => {
+                let dir = job.dir.clone().unwrap();
+                let f = job.frame;
+                let path = dir.join(format!("frame_{f:04}.png"));
+                if let Err(e) = image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8) {
+                    self.toast(format!("{}: {e}", tr("Could not save")));
+                    self.render_job = None;
+                    return;
+                }
+                if f >= self.scene.frame_end {
+                    let restore = job.restore_frame;
+                    self.render_job = None;
+                    self.set_frame(restore);
+                    self.toast(format!("{} {}", tr("Animation saved to"), dir.display()));
+                } else {
+                    job.frame += 1;
+                    let nf = job.frame as f32;
+                    self.set_frame(nf);
+                }
+                self.render_image = Some((w, h, px));
+                self.render_tex = None;
+            }
+            Ok((w, h, px)) => {
+                self.render_job = None;
+                let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
+                self.render_tex = Some(ctx.load_texture("render", img, egui::TextureOptions::LINEAR));
+                self.render_image = Some((w, h, px));
+                self.ui_state.render_view = true;
+            }
+        }
+    }
+
+    pub fn save_render(&mut self) {
+        let Some((w, h, px)) = &self.render_image else { return };
+        let Some(mut p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("render.png").save_file() else { return };
+        if p.extension().is_none() {
+            p.set_extension("png");
+        }
+        match image::save_buffer(&p, px, *w, *h, image::ExtendedColorType::Rgba8) {
+            Ok(()) => self.toast(format!("{} {}", tr("Saved"), p.display())),
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not save"))),
+        }
+    }
+}
+
+fn write_atomic(p: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    let tmp = p.with_extension("atlas.tmp");
+    std::fs::write(&tmp, data)?;
+    std::fs::rename(&tmp, p)
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        let _ = crate::CTX.set(ctx.clone());
+        self.time = ctx.input(|i| i.time);
+        self.toasts.retain(|(_, t)| *t > self.time);
+        self.frames += 1;
+        crate::selftest::step(self, &ctx, self.frames);
+
+        // Window close with unsaved changes asks first.
+        if ctx.input(|i| i.viewport().close_requested()) && self.is_dirty() && !self.ui_state.allow_close {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.ui_state.confirm = Some(Confirm::Quit);
+        }
+
+        // Files dropped on the window are imported/opened.
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        for p in dropped {
+            if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("atlas")) && self.scene.objects.len() <= 3 && !self.is_dirty() {
+                self.load_path(p);
+            } else {
+                self.import_path(&p);
+            }
+        }
+
+        // Playback.
+        if self.playing {
+            let now = self.time;
+            let last = self.play_clock.unwrap_or(now);
+            let fps = self.scene.fps.max(1) as f64;
+            let steps = ((now - last) * fps).floor();
+            if steps >= 1.0 {
+                let mut f = self.frame + steps as f32;
+                if f > self.scene.frame_end as f32 {
+                    f = self.scene.frame_start as f32;
+                }
+                self.set_frame(f);
+                self.play_clock = Some(last + steps / fps);
+            } else if self.play_clock.is_none() {
+                self.play_clock = Some(now);
+            }
+            ctx.request_repaint();
+        } else {
+            self.play_clock = None;
+        }
+
+        self.poll_render(&ctx);
+        if self.render_job.is_some() {
+            ctx.request_repaint();
+        }
+
+        crate::actions::handle_shortcuts(self, &ctx);
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) && !ctx.egui_wants_keyboard_input() && self.xform.is_none() {
+            self.delete();
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)) && !ctx.egui_wants_keyboard_input() {
+            self.redo();
+        }
+
+        crate::panels::show(self, ui);
+
+        // Undo: one step per finished interaction.
+        let busy = self.xform.is_some() || ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input() && ctx.input(|i| !i.keys_down.is_empty());
+        if !busy {
+            self.commit();
+        }
+
+        if self.prefs.autosave_min > 0 && self.time - self.last_autosave > self.prefs.autosave_min as f64 * 60.0 {
+            self.last_autosave = self.time;
+            if self.is_dirty() {
+                self.autosave();
+            }
+        }
+        if !self.toasts.is_empty() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if std::env::var_os("ATLAS_SHOT").is_some() {
+            return; // self-check runs must not change the user's settings
+        }
+        eframe::set_value(storage, "prefs", &self.prefs);
+        eframe::set_value(storage, "view", &self.view);
+    }
+
+    fn on_exit(&mut self, gl: Option<&glow::Context>) {
+        if self.is_dirty() {
+            self.autosave();
+        }
+        if let (Some(gl), Some(mut r)) = (gl, self.renderer.lock().unwrap().take()) {
+            r.destroy(gl);
+        }
+    }
+}

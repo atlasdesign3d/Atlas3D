@@ -1,0 +1,721 @@
+//! OpenGL (glow) renderer for the 3D viewport and for final renders.
+//! Works on desktop GL 3.3 and GLES 3 (Android).
+
+use atlas_core::glam::{Mat4, Vec3};
+use atlas_core::mesh::Mesh;
+use glow::HasContext;
+use std::collections::HashMap;
+use std::sync::Arc;
+
+/// Triangles ready for the GPU: position, face normal, smooth normal.
+pub struct RenderMesh {
+    pub tris: Vec<f32>,
+    pub edges: Vec<f32>,
+}
+
+impl RenderMesh {
+    pub fn build(m: &Mesh) -> RenderMesh {
+        let vn = m.vertex_normals();
+        let mut tris = Vec::with_capacity(m.tri_count() * 27);
+        for f in &m.faces {
+            if f.len() < 3 {
+                continue;
+            }
+            let fnrm = m.face_normal(f);
+            for k in 1..f.len() - 1 {
+                for &i in &[f[0], f[k], f[k + 1]] {
+                    let p = m.verts[i as usize];
+                    let sn = vn[i as usize];
+                    let n = if m.smooth { sn } else { fnrm };
+                    tris.extend_from_slice(&[p.x, p.y, p.z, n.x, n.y, n.z, sn.x, sn.y, sn.z]);
+                }
+            }
+        }
+        let mut edges = Vec::new();
+        for [a, b] in m.edges() {
+            let (p, q) = (m.verts[a as usize], m.verts[b as usize]);
+            edges.extend_from_slice(&[p.x, p.y, p.z, q.x, q.y, q.z]);
+        }
+        RenderMesh { tris, edges }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize, Default)]
+pub enum Shading {
+    Wireframe,
+    #[default]
+    Solid,
+    Material,
+}
+
+#[derive(Clone)]
+pub struct DrawItem {
+    pub mesh: Arc<RenderMesh>,
+    pub model: Mat4,
+    pub color: [f32; 4],
+    pub metallic: f32,
+    pub roughness: f32,
+    pub emission: f32,
+    pub toon: bool,
+    /// 0 = not selected, 1 = selected, 2 = active.
+    pub selected: u8,
+    /// Draw the wire on top (edit mode / wireframe).
+    pub wire: Option<[f32; 4]>,
+}
+
+/// Lines or points with per-vertex color (pos3 + rgba).
+#[derive(Clone, Default)]
+pub struct Batch {
+    pub data: Vec<f32>,
+    pub model: Mat4,
+    pub points: bool,
+    pub point_size: f32,
+    pub depth_test: bool,
+}
+
+impl Batch {
+    pub fn lines() -> Self {
+        Self { model: Mat4::IDENTITY, depth_test: true, ..Default::default() }
+    }
+    pub fn line(&mut self, a: Vec3, b: Vec3, c: [f32; 4]) {
+        self.data.extend_from_slice(&[a.x, a.y, a.z, c[0], c[1], c[2], c[3], b.x, b.y, b.z, c[0], c[1], c[2], c[3]]);
+    }
+    pub fn point(&mut self, a: Vec3, c: [f32; 4]) {
+        self.data.extend_from_slice(&[a.x, a.y, a.z, c[0], c[1], c[2], c[3]]);
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct GpuLight {
+    /// xyz = position (point/spot) or direction toward the light (sun); w = kind (0 sun, 1 point, 2 spot)
+    pub pos: [f32; 4],
+    /// rgb * strength, w = cos(spot half angle)
+    pub color: [f32; 4],
+    /// spot direction
+    pub dir: [f32; 3],
+}
+
+#[derive(Clone)]
+pub struct FrameDesc {
+    pub view: Mat4,
+    pub proj: Mat4,
+    pub cam_pos: Vec3,
+    pub items: Vec<DrawItem>,
+    /// Faces tinted in edit mode (selected faces), drawn flat.
+    pub tint: Vec<(Arc<RenderMesh>, Mat4, [f32; 4])>,
+    pub batches: Vec<Batch>,
+    pub lights: Vec<GpuLight>,
+    pub ambient: [f32; 3],
+    pub background: [f32; 4],
+    pub shading: Shading,
+    pub xray: bool,
+    pub grid: bool,
+    pub outline: bool,
+    pub ortho: bool,
+}
+
+struct GpuMesh {
+    keep: Arc<RenderMesh>,
+    vao: glow::VertexArray,
+    vbo: glow::Buffer,
+    count: i32,
+    evao: glow::VertexArray,
+    evbo: glow::Buffer,
+    ecount: i32,
+    last_used: u64,
+}
+
+pub struct Renderer {
+    mesh_prog: glow::Program,
+    line_prog: glow::Program,
+    cache: HashMap<usize, GpuMesh>,
+    batch_vao: glow::VertexArray,
+    batch_vbo: glow::Buffer,
+    grid_vao: glow::VertexArray,
+    grid_vbo: glow::Buffer,
+    grid_count: i32,
+    frame: u64,
+    embedded: bool,
+}
+
+const MESH_VS: &str = r#"
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_nrm;
+layout(location = 2) in vec3 a_snrm;
+uniform mat4 u_model;
+uniform mat4 u_nmat;
+uniform mat4 u_view;
+uniform mat4 u_proj;
+uniform float u_outline;
+uniform vec2 u_vp;
+out vec3 v_wpos;
+out vec3 v_nrm;
+void main() {
+    vec4 w = u_model * vec4(a_pos, 1.0);
+    v_wpos = w.xyz;
+    v_nrm = normalize(mat3(u_nmat) * a_nrm);
+    vec4 clip = u_proj * u_view * w;
+    if (u_outline > 0.0) {
+        vec3 sn = mat3(u_view) * normalize(mat3(u_nmat) * a_snrm);
+        vec2 d = (u_proj * vec4(sn, 0.0)).xy;
+        float l = length(d);
+        if (l > 1e-6) clip.xy += d / l * u_outline * 2.0 / u_vp * clip.w;
+    }
+    gl_Position = clip;
+}
+"#;
+
+const MESH_FS: &str = r#"
+precision highp float;
+in vec3 v_wpos;
+in vec3 v_nrm;
+uniform vec4 u_color;
+uniform float u_metal;
+uniform float u_rough;
+uniform float u_emit;
+uniform int u_mode;     // 0 solid, 1 material, 2 flat color
+uniform int u_toon;
+uniform vec3 u_campos;
+uniform int u_nlights;
+uniform vec4 u_lpos[8];
+uniform vec4 u_lcol[8];
+uniform vec3 u_ldir[8];
+uniform vec3 u_ambient;
+out vec4 o_color;
+
+vec3 aces(vec3 x) {
+    return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+}
+
+void main() {
+    if (u_mode == 2) { o_color = u_color; return; }
+    vec3 n = normalize(v_nrm);
+    if (!gl_FrontFacing) n = -n;
+    vec3 V = normalize(u_campos - v_wpos);
+    vec3 base = u_color.rgb;
+    vec3 col;
+    if (u_mode == 0) {
+        // Studio lighting (like Blender's Solid view): light follows the view.
+        vec3 key = normalize(V + vec3(0.25, 0.0, 0.6));
+        float d = max(dot(n, key), 0.0);
+        float rim = pow(1.0 - max(dot(n, V), 0.0), 3.0);
+        float up = n.z * 0.5 + 0.5;
+        col = base * (0.18 + 0.72 * d + 0.12 * up) + vec3(0.05) * rim + vec3(0.12) * pow(max(dot(reflect(-key, n), V), 0.0), 24.0) * (1.0 - u_rough);
+        col = clamp(col, 0.0, 1.0);
+    } else {
+        float rough = clamp(u_rough, 0.03, 1.0);
+        float shin = 2.0 / (rough * rough * rough * rough) - 2.0;
+        vec3 f0 = mix(vec3(0.04), base, u_metal);
+        vec3 diff = base * (1.0 - u_metal);
+        col = u_ambient * base;
+        for (int i = 0; i < 8; i++) {
+            if (i >= u_nlights) break;
+            vec3 L;
+            float att = 1.0;
+            if (u_lpos[i].w < 0.5) {
+                L = normalize(u_lpos[i].xyz);
+            } else {
+                vec3 dl = u_lpos[i].xyz - v_wpos;
+                float d2 = max(dot(dl, dl), 1e-4);
+                L = dl * inversesqrt(d2);
+                att = 1.0 / (12.566 * d2);
+                if (u_lpos[i].w > 1.5) {
+                    float c = dot(-L, normalize(u_ldir[i]));
+                    att *= smoothstep(u_lcol[i].w, mix(u_lcol[i].w, 1.0, 0.15), c);
+                }
+            }
+            float ndl = max(dot(n, L), 0.0);
+            if (u_toon == 1) ndl = floor(ndl * 3.0 + 0.5) / 3.0;
+            vec3 H = normalize(L + V);
+            float spec = (shin + 8.0) / 25.13 * pow(max(dot(n, H), 0.0), shin);
+            vec3 F = f0 + (1.0 - f0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
+            col += u_lcol[i].rgb * att * ndl * (diff + F * spec * 0.25);
+        }
+        col += base * u_emit;
+        col = aces(col);
+    }
+    o_color = vec4(pow(col, vec3(1.0 / 2.2)), u_color.a);
+}
+"#;
+
+const LINE_VS: &str = r#"
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec4 a_col;
+uniform mat4 u_mvp;
+uniform mat4 u_model;
+uniform float u_psize;
+out vec4 v_col;
+out vec3 v_wpos;
+void main() {
+    v_col = a_col;
+    v_wpos = (u_model * vec4(a_pos, 1.0)).xyz;
+    gl_Position = u_mvp * vec4(a_pos, 1.0);
+    gl_PointSize = u_psize;
+}
+"#;
+
+const LINE_FS: &str = r#"
+precision highp float;
+in vec4 v_col;
+in vec3 v_wpos;
+uniform vec3 u_campos;
+uniform float u_fade;
+out vec4 o_color;
+void main() {
+    float a = v_col.a;
+    if (u_fade > 0.0) a *= clamp(1.0 - length(v_wpos.xy - u_campos.xy) / u_fade, 0.0, 1.0);
+    o_color = vec4(v_col.rgb, a);
+}
+"#;
+
+unsafe fn compile(gl: &glow::Context, embedded: bool, vs: &str, fs: &str) -> Result<glow::Program, String> {
+    let header = if embedded { "#version 300 es\nprecision highp float;\n" } else { "#version 330 core\n" };
+    let prog = gl.create_program()?;
+    let mut shaders = Vec::new();
+    for (ty, src) in [(glow::VERTEX_SHADER, vs), (glow::FRAGMENT_SHADER, fs)] {
+        let s = gl.create_shader(ty)?;
+        gl.shader_source(s, &format!("{header}{src}"));
+        gl.compile_shader(s);
+        if !gl.get_shader_compile_status(s) {
+            return Err(gl.get_shader_info_log(s));
+        }
+        gl.attach_shader(prog, s);
+        shaders.push(s);
+    }
+    gl.link_program(prog);
+    if !gl.get_program_link_status(prog) {
+        return Err(gl.get_program_info_log(prog));
+    }
+    for s in shaders {
+        gl.detach_shader(prog, s);
+        gl.delete_shader(s);
+    }
+    Ok(prog)
+}
+
+unsafe fn upload(gl: &glow::Context, data: &[f32], layout: &[(u32, i32)]) -> Result<(glow::VertexArray, glow::Buffer), String> {
+    let vao = gl.create_vertex_array()?;
+    let vbo = gl.create_buffer()?;
+    gl.bind_vertex_array(Some(vao));
+    gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
+    gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(data), glow::STATIC_DRAW);
+    let stride: i32 = layout.iter().map(|l| l.1).sum::<i32>() * 4;
+    let mut off = 0;
+    for &(loc, n) in layout {
+        gl.enable_vertex_attrib_array(loc);
+        gl.vertex_attrib_pointer_f32(loc, n, glow::FLOAT, false, stride, off);
+        off += n * 4;
+    }
+    gl.bind_vertex_array(None);
+    Ok((vao, vbo))
+}
+
+fn bytes(d: &[f32]) -> &[u8] {
+    // SAFETY: f32 has no padding and any byte pattern is valid u8.
+    unsafe { std::slice::from_raw_parts(d.as_ptr() as *const u8, std::mem::size_of_val(d)) }
+}
+
+const MESH_LAYOUT: [(u32, i32); 3] = [(0, 3), (1, 3), (2, 3)];
+const LINE_LAYOUT: [(u32, i32); 2] = [(0, 3), (1, 4)];
+
+impl Renderer {
+    pub fn new(gl: &glow::Context) -> Result<Self, String> {
+        let embedded = gl.version().is_embedded;
+        unsafe {
+            let mesh_prog = compile(gl, embedded, MESH_VS, MESH_FS)?;
+            let line_prog = compile(gl, embedded, LINE_VS, LINE_FS)?;
+            let (batch_vao, batch_vbo) = upload(gl, &[], &LINE_LAYOUT)?;
+            let mut grid = Batch::lines();
+            let n = 60;
+            for i in -n..=n {
+                let f = i as f32;
+                let major = i % 10 == 0;
+                let c = if major { [0.36, 0.36, 0.36, 0.9] } else { [0.28, 0.28, 0.28, 0.7] };
+                let cx = if i == 0 { [0.85, 0.24, 0.27, 1.0] } else { c };
+                let cy = if i == 0 { [0.45, 0.72, 0.15, 1.0] } else { c };
+                grid.line(Vec3::new(-n as f32, f, 0.0), Vec3::new(n as f32, f, 0.0), cx); // along X (y = f)
+                grid.line(Vec3::new(f, -n as f32, 0.0), Vec3::new(f, n as f32, 0.0), cy);
+            }
+            let (grid_vao, grid_vbo) = upload(gl, &grid.data, &LINE_LAYOUT)?;
+            Ok(Self {
+                mesh_prog,
+                line_prog,
+                cache: HashMap::new(),
+                batch_vao,
+                batch_vbo,
+                grid_vao,
+                grid_vbo,
+                grid_count: (grid.data.len() / 7) as i32,
+                frame: 0,
+                embedded,
+            })
+        }
+    }
+
+    pub fn destroy(&mut self, gl: &glow::Context) {
+        unsafe {
+            for (_, m) in self.cache.drain() {
+                Self::free(gl, &m);
+            }
+            gl.delete_program(self.mesh_prog);
+            gl.delete_program(self.line_prog);
+            gl.delete_vertex_array(self.batch_vao);
+            gl.delete_buffer(self.batch_vbo);
+            gl.delete_vertex_array(self.grid_vao);
+            gl.delete_buffer(self.grid_vbo);
+        }
+    }
+
+    unsafe fn free(gl: &glow::Context, m: &GpuMesh) {
+        gl.delete_vertex_array(m.vao);
+        gl.delete_buffer(m.vbo);
+        gl.delete_vertex_array(m.evao);
+        gl.delete_buffer(m.evbo);
+    }
+
+    fn gpu(&mut self, gl: &glow::Context, mesh: &Arc<RenderMesh>) -> Option<(glow::VertexArray, i32, glow::VertexArray, i32)> {
+        let key = Arc::as_ptr(mesh) as usize;
+        let frame = self.frame;
+        if let Some(g) = self.cache.get_mut(&key) {
+            if Arc::ptr_eq(&g.keep, mesh) {
+                g.last_used = frame;
+                return Some((g.vao, g.count, g.evao, g.ecount));
+            }
+        }
+        unsafe {
+            let (vao, vbo) = upload(gl, &mesh.tris, &MESH_LAYOUT).ok()?;
+            let (evao, evbo) = upload(gl, &mesh.edges, &[(0, 3)]).ok()?;
+            let g = GpuMesh {
+                keep: mesh.clone(),
+                vao,
+                vbo,
+                count: (mesh.tris.len() / 9) as i32,
+                evao,
+                evbo,
+                ecount: (mesh.edges.len() / 3) as i32,
+                last_used: frame,
+            };
+            let out = (g.vao, g.count, g.evao, g.ecount);
+            if let Some(old) = self.cache.insert(key, g) {
+                Self::free(gl, &old);
+            }
+            Some(out)
+        }
+    }
+
+    fn evict(&mut self, gl: &glow::Context) {
+        let frame = self.frame;
+        let stale: Vec<usize> = self.cache.iter().filter(|(_, g)| frame - g.last_used > 3).map(|(k, _)| *k).collect();
+        for k in stale {
+            if let Some(g) = self.cache.remove(&k) {
+                unsafe { Self::free(gl, &g) };
+            }
+        }
+    }
+
+    /// Draw the viewport. GL viewport/scissor are already set by egui.
+    pub fn paint(&mut self, gl: &glow::Context, d: &FrameDesc, vp_px: [f32; 2]) {
+        self.frame += 1;
+        unsafe {
+            gl.clear_color(d.background[0], d.background[1], d.background[2], d.background[3]);
+            gl.clear_depth_f32(1.0);
+            gl.clear_stencil(0);
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
+            self.draw_scene(gl, d, vp_px, true);
+            self.restore(gl);
+        }
+        self.evict(gl);
+    }
+
+    unsafe fn restore(&self, gl: &glow::Context) {
+        gl.disable(glow::DEPTH_TEST);
+        gl.disable(glow::STENCIL_TEST);
+        gl.disable(glow::CULL_FACE);
+        gl.disable(glow::POLYGON_OFFSET_FILL);
+        gl.depth_mask(true);
+        gl.stencil_mask(0xff);
+        gl.color_mask(true, true, true, true);
+        if !self.embedded {
+            gl.disable(glow::PROGRAM_POINT_SIZE);
+        }
+        gl.bind_vertex_array(None);
+        gl.use_program(None);
+    }
+
+    unsafe fn draw_scene(&mut self, gl: &glow::Context, d: &FrameDesc, vp_px: [f32; 2], overlays: bool) {
+        let vp = d.proj * d.view;
+        gl.enable(glow::DEPTH_TEST);
+        gl.depth_func(glow::LEQUAL);
+        gl.enable(glow::BLEND);
+        gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+        gl.disable(glow::CULL_FACE);
+        if !self.embedded {
+            gl.enable(glow::PROGRAM_POINT_SIZE);
+        }
+
+        if overlays && d.grid {
+            self.draw_lines(gl, self.grid_vao, self.grid_count, vp, Mat4::IDENTITY, false, 1.0, d.cam_pos, if d.ortho { 0.0 } else { 60.0 });
+        }
+
+        // --- meshes
+        let p = self.mesh_prog;
+        gl.use_program(Some(p));
+        let u = |n: &str| gl.get_uniform_location(p, n);
+        gl.uniform_matrix_4_f32_slice(u("u_view").as_ref(), false, &d.view.to_cols_array());
+        gl.uniform_matrix_4_f32_slice(u("u_proj").as_ref(), false, &d.proj.to_cols_array());
+        gl.uniform_3_f32_slice(u("u_campos").as_ref(), &d.cam_pos.to_array());
+        gl.uniform_3_f32_slice(u("u_ambient").as_ref(), &d.ambient);
+        gl.uniform_2_f32(u("u_vp").as_ref(), vp_px[0], vp_px[1]);
+        gl.uniform_1_f32(u("u_outline").as_ref(), 0.0);
+        let n = d.lights.len().min(8);
+        gl.uniform_1_i32(u("u_nlights").as_ref(), n as i32);
+        for (i, l) in d.lights.iter().take(8).enumerate() {
+            gl.uniform_4_f32_slice(u(&format!("u_lpos[{i}]")).as_ref(), &l.pos);
+            gl.uniform_4_f32_slice(u(&format!("u_lcol[{i}]")).as_ref(), &l.color);
+            gl.uniform_3_f32_slice(u(&format!("u_ldir[{i}]")).as_ref(), &l.dir);
+        }
+        let mode = match d.shading {
+            Shading::Material => 1,
+            _ => 0,
+        };
+        let (u_model, u_nmat, u_color, u_metal, u_rough, u_emit, u_mode, u_toon, u_outline) = (
+            u("u_model"),
+            u("u_nmat"),
+            u("u_color"),
+            u("u_metal"),
+            u("u_rough"),
+            u("u_emit"),
+            u("u_mode"),
+            u("u_toon"),
+            u("u_outline"),
+        );
+        let set_item = |it: &DrawItem, alpha: f32| {
+            gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &it.model.to_cols_array());
+            gl.uniform_matrix_4_f32_slice(u_nmat.as_ref(), false, &it.model.inverse().transpose().to_cols_array());
+            let c = it.color;
+            gl.uniform_4_f32(u_color.as_ref(), c[0], c[1], c[2], c[3] * alpha);
+            gl.uniform_1_f32(u_metal.as_ref(), it.metallic);
+            gl.uniform_1_f32(u_rough.as_ref(), it.roughness);
+            gl.uniform_1_f32(u_emit.as_ref(), it.emission);
+            gl.uniform_1_i32(u_toon.as_ref(), it.toon as i32);
+        };
+        let gpu: Vec<_> = d.items.iter().map(|it| self.gpu(gl, &it.mesh)).collect();
+
+        if d.shading != Shading::Wireframe {
+            gl.uniform_1_i32(u_mode.as_ref(), mode);
+            // Selected objects write 1 in the stencil for the outline pass.
+            gl.enable(glow::STENCIL_TEST);
+            gl.stencil_op(glow::KEEP, glow::KEEP, glow::REPLACE);
+            let xray_a = if d.xray { 0.45 } else { 1.0 };
+            for pass in 0..2 {
+                for (it, g) in d.items.iter().zip(&gpu) {
+                    let Some((vao, count, _, _)) = *g else { continue };
+                    let transparent = it.color[3] * xray_a < 0.999;
+                    if (pass == 0) == transparent {
+                        continue;
+                    }
+                    gl.depth_mask(!transparent);
+                    gl.stencil_func(glow::ALWAYS, if it.selected > 0 { 1 } else { 0 }, 0xff);
+                    gl.stencil_mask(if it.selected > 0 { 0xff } else { 0x00 });
+                    set_item(it, xray_a);
+                    gl.bind_vertex_array(Some(vao));
+                    gl.draw_arrays(glow::TRIANGLES, 0, count);
+                }
+            }
+            gl.depth_mask(true);
+            gl.stencil_mask(0x00);
+
+            // Edit-mode face tint.
+            if !d.tint.is_empty() {
+                gl.uniform_1_i32(u_mode.as_ref(), 2);
+                gl.enable(glow::POLYGON_OFFSET_FILL);
+                gl.polygon_offset(-1.0, -1.0);
+                gl.depth_mask(false);
+                for (m, model, c) in &d.tint {
+                    if let Some((vao, count, _, _)) = self.gpu(gl, m) {
+                        gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &model.to_cols_array());
+                        gl.uniform_matrix_4_f32_slice(u_nmat.as_ref(), false, &model.inverse().transpose().to_cols_array());
+                        gl.uniform_4_f32_slice(u_color.as_ref(), c);
+                        gl.bind_vertex_array(Some(vao));
+                        gl.draw_arrays(glow::TRIANGLES, 0, count);
+                    }
+                }
+                gl.depth_mask(true);
+                gl.disable(glow::POLYGON_OFFSET_FILL);
+                gl.use_program(Some(p));
+            }
+
+            // Orange outline around selected objects (Blender style).
+            if overlays && d.outline {
+                gl.uniform_1_i32(u_mode.as_ref(), 2);
+                gl.stencil_func(glow::NOTEQUAL, 1, 0xff);
+                gl.disable(glow::DEPTH_TEST);
+                for (it, g) in d.items.iter().zip(&gpu) {
+                    let Some((vao, count, _, _)) = *g else { continue };
+                    if it.selected == 0 || it.wire.is_some() {
+                        continue;
+                    }
+                    set_item(it, 1.0);
+                    let c = if it.selected == 2 { [1.0, 0.63, 0.16, 1.0] } else { [0.95, 0.42, 0.05, 1.0] };
+                    gl.uniform_4_f32_slice(u_color.as_ref(), &c);
+                    gl.uniform_1_f32(u_outline.as_ref(), 1.6);
+                    gl.bind_vertex_array(Some(vao));
+                    gl.draw_arrays(glow::TRIANGLES, 0, count);
+                }
+                gl.uniform_1_f32(u_outline.as_ref(), 0.0);
+                gl.enable(glow::DEPTH_TEST);
+            }
+            gl.disable(glow::STENCIL_TEST);
+        }
+
+        // Wires (wireframe mode, edit mode cage, selected in wireframe).
+        let wire_all = d.shading == Shading::Wireframe;
+        if overlays || wire_all {
+            for (it, g) in d.items.iter().zip(&gpu) {
+                let Some((_, _, evao, ecount)) = *g else { continue };
+                let color = match (it.wire, wire_all) {
+                    (Some(c), _) => c,
+                    (None, true) => match it.selected {
+                        2 => [1.0, 0.63, 0.16, 1.0],
+                        1 => [0.95, 0.42, 0.05, 1.0],
+                        _ => [0.0, 0.0, 0.0, 0.85],
+                    },
+                    _ => continue,
+                };
+                self.draw_mesh_wire(gl, evao, ecount, vp * it.model, color, d.xray || wire_all);
+            }
+        }
+
+        if overlays {
+            for b in &d.batches {
+                if b.data.is_empty() {
+                    continue;
+                }
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.batch_vbo));
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&b.data), glow::STREAM_DRAW);
+                if b.depth_test {
+                    gl.enable(glow::DEPTH_TEST);
+                } else {
+                    gl.disable(glow::DEPTH_TEST);
+                }
+                let count = (b.data.len() / 7) as i32;
+                if b.points {
+                    self.draw_points(gl, count, vp * b.model, b.model, b.point_size);
+                } else {
+                    self.draw_lines(gl, self.batch_vao, count, vp * b.model, b.model, false, 1.0, d.cam_pos, 0.0);
+                }
+            }
+            gl.enable(glow::DEPTH_TEST);
+        }
+    }
+
+    unsafe fn line_uniforms(&self, gl: &glow::Context, mvp: Mat4, model: Mat4, psize: f32, cam: Vec3, fade: f32) {
+        let p = self.line_prog;
+        gl.use_program(Some(p));
+        gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_mvp").as_ref(), false, &mvp.to_cols_array());
+        gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_model").as_ref(), false, &model.to_cols_array());
+        gl.uniform_1_f32(gl.get_uniform_location(p, "u_psize").as_ref(), psize);
+        gl.uniform_3_f32_slice(gl.get_uniform_location(p, "u_campos").as_ref(), &cam.to_array());
+        gl.uniform_1_f32(gl.get_uniform_location(p, "u_fade").as_ref(), fade);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn draw_lines(&self, gl: &glow::Context, vao: glow::VertexArray, count: i32, mvp: Mat4, model: Mat4, _pts: bool, psize: f32, cam: Vec3, fade: f32) {
+        self.line_uniforms(gl, mvp, model, psize, cam, fade);
+        gl.depth_mask(false);
+        gl.bind_vertex_array(Some(vao));
+        gl.draw_arrays(glow::LINES, 0, count);
+        gl.depth_mask(true);
+    }
+
+    unsafe fn draw_points(&self, gl: &glow::Context, count: i32, mvp: Mat4, model: Mat4, psize: f32) {
+        self.line_uniforms(gl, mvp, model, psize, Vec3::ZERO, 0.0);
+        gl.bind_vertex_array(Some(self.batch_vao));
+        gl.draw_arrays(glow::POINTS, 0, count);
+    }
+
+    unsafe fn draw_mesh_wire(&self, gl: &glow::Context, evao: glow::VertexArray, ecount: i32, mvp: Mat4, c: [f32; 4], no_depth: bool) {
+        // Edge buffers only have positions: feed color as a constant attribute.
+        self.line_uniforms(gl, mvp, Mat4::IDENTITY, 1.0, Vec3::ZERO, 0.0);
+        gl.bind_vertex_array(Some(evao));
+        gl.disable_vertex_attrib_array(1);
+        gl.vertex_attrib_4_f32(1, c[0], c[1], c[2], c[3]);
+        if no_depth {
+            gl.disable(glow::DEPTH_TEST);
+        }
+        gl.depth_mask(false);
+        gl.draw_arrays(glow::LINES, 0, ecount);
+        gl.depth_mask(true);
+        gl.enable(glow::DEPTH_TEST);
+    }
+
+    /// Render the scene to an image (RGBA8, top row first) with supersampling.
+    pub fn render_image(&mut self, gl: &glow::Context, d: &FrameDesc, w: u32, h: u32, samples: u32) -> Result<Vec<u8>, String> {
+        let s = samples.clamp(1, 4);
+        let (rw, rh) = ((w * s) as i32, (h * s) as i32);
+        unsafe {
+            let max = gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE);
+            if rw > max || rh > max {
+                return Err(format!("render size {rw}x{rh} is larger than this GPU allows ({max})"));
+            }
+            let prev_fb = gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING);
+            let mut prev_vp = [0i32; 4];
+            gl.get_parameter_i32_slice(glow::VIEWPORT, &mut prev_vp);
+            let scissor = gl.is_enabled(glow::SCISSOR_TEST);
+            let fb = gl.create_framebuffer()?;
+            let color = gl.create_renderbuffer()?;
+            let depth = gl.create_renderbuffer()?;
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
+            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, rw, rh);
+            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(color));
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
+            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH24_STENCIL8, rw, rh);
+            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_STENCIL_ATTACHMENT, glow::RENDERBUFFER, Some(depth));
+            let ok = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+            let mut px = vec![0u8; (rw * rh * 4) as usize];
+            if ok {
+                gl.disable(glow::SCISSOR_TEST);
+                gl.viewport(0, 0, rw, rh);
+                gl.clear_color(d.background[0], d.background[1], d.background[2], d.background[3]);
+                gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
+                self.draw_scene(gl, d, [rw as f32, rh as f32], false);
+                gl.read_pixels(0, 0, rw, rh, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px)));
+            }
+            self.restore(gl);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, prev_fb);
+            gl.viewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+            if scissor {
+                gl.enable(glow::SCISSOR_TEST);
+            }
+            gl.delete_framebuffer(fb);
+            gl.delete_renderbuffer(color);
+            gl.delete_renderbuffer(depth);
+            if !ok {
+                return Err("could not create the render target".into());
+            }
+            // Downsample and flip (GL rows start at the bottom).
+            let mut out = vec![0u8; (w * h * 4) as usize];
+            let n = s * s;
+            for y in 0..h {
+                for x in 0..w {
+                    let mut acc = [0u32; 4];
+                    for sy in 0..s {
+                        for sx in 0..s {
+                            let gy = (h - 1 - y) * s + sy;
+                            let i = ((gy * rw as u32 + x * s + sx) * 4) as usize;
+                            for c in 0..4 {
+                                acc[c] += px[i + c] as u32;
+                            }
+                        }
+                    }
+                    let o = ((y * w + x) * 4) as usize;
+                    for c in 0..4 {
+                        out[o + c] = (acc[c] / n) as u8;
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
+}

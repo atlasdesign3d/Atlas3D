@@ -1,0 +1,49 @@
+# ATLAS 3D (Rust)
+
+Lightweight 3D modeling and animation app, rewritten in Rust from the Unity
+version. English and Spanish. Workflow inspired by Blender, with every command
+reachable from a visible button, a menu, the search box (**F3**) and a shortcut.
+
+> ATLAS 3D is not affiliated with the Blender Foundation. No Blender code is used.
+
+## Run
+
+```bash
+cargo run --release -p atlas3d            # open the app
+cargo run --release -p atlas3d -- file.atlas
+cargo test --workspace                    # core tests (no GPU needed)
+```
+
+Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
+
+## What is in it
+
+| Area | Features |
+|---|---|
+| Viewport | Orbit / pan / zoom (mouse, trackpad, touch), navigation gizmo with clickable axes and zoom/pan/camera buttons, front/right/top views, ortho, camera view with render frame, grid, 3D cursor, Wireframe / Solid / Material Preview, X-Ray, orange selection outline |
+| Objects | Cube, plane, grid, circle, UV/ico sphere, cylinder, cone, torus, point/sun/spot lights, camera, empty; select (click, Shift, box), duplicate, delete, hide, join, parent, apply transform, origin to geometry, smooth/flat shading, 3D cursor snapping |
+| Transform | Move / Rotate / Scale gizmo, Blender-style G/R/S with X/Y/Z axis lock, typed values, Ctrl snapping, Esc/right-click cancel |
+| Edit Mode | Vertex / face select, extrude (along normal), inset, subdivide, merge (center / by distance), fill, flip/recalculate normals, delete, select linked, add shapes into a mesh |
+| Modifiers | Subdivision Surface (Catmull-Clark), Mirror, Array, Solidify, Smooth, Displace, Wave (animated), Twist, Triangulate — reorder, toggle, apply |
+| Materials | Base color, opacity, metallic, roughness, emission, toon; one-click presets |
+| Animation | Keyframes for location / rotation / scale / color / light power / camera FOV, auto keying, 7 interpolations, timeline with draggable keys, playback |
+| Render | PNG image or PNG sequence from the scene camera, supersampled, transparent background option |
+| Files | `.atlas` scenes (JSON), import OBJ / STL / PLY / glTF / GLB, export GLB / OBJ / STL, drag-and-drop, recent files, auto-save + recover |
+| UX | Welcome screen, command search, keyboard shortcut list, undo/redo with names, confirm before losing work, touch mode, interface size, dark/light theme |
+
+## Layout
+
+| Path | What |
+|---|---|
+| `crates/atlas-core` | Scene, mesh, modifiers, animation, undo, file formats, translations. No GUI; unit-tested. |
+| `crates/atlas-core/src/lang.txt` | `English§Español` per line. New UI text goes here. |
+| `apps/atlas3d` | The app: `actions.rs` (all commands), `viewport.rs`, `render.rs` (OpenGL), `panels.rs` (UI) |
+| `.agents/skills`, `.claude/skills` | Agent skills from [t3dotgg/tstack](https://github.com/t3dotgg/tstack) (MIT) |
+| `.github/workflows/ci.yml` | Tests + Linux / Windows / macOS builds |
+
+## Not ported yet from the Unity version
+
+Rigging/bones and pose mode, IK, shape keys, physics, particles (FxCustom/.pcf),
+textures and UV editor, sculpting, curves/text objects, NLA, video/audio, and the
+Prisma3D / Source MDL / Blockbench / FBX / .blend importers. Android packaging
+is not set up yet (the renderer already targets GLES 3).
