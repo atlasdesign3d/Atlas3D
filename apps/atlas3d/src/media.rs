@@ -76,7 +76,10 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     pub fn new() -> Self {
-        let sink = rodio::DeviceSinkBuilder::open_default_sink().ok();
+        let mut sink = rodio::DeviceSinkBuilder::open_default_sink().ok();
+        if let Some(s) = sink.as_mut() {
+            s.log_on_drop(false);
+        }
         let mixer = sink.as_ref().map(|s| s.mixer().clone());
         let (tx, rx) = channel();
         Self { mixer, _sink: sink, sinks: HashMap::new(), durations: HashMap::new(), probing: HashSet::new(), tx, rx, errors: Vec::new() }

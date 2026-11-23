@@ -1001,10 +1001,28 @@ fn timeline(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn track_area(app: &mut App, ui: &mut egui::Ui) {
-    let rect = ui.available_rect_before_wrap().shrink2(egui::vec2(4.0, 2.0));
-    if rect.height() < 20.0 {
+    // Rows: summary + each selected object.
+    let rows: Vec<(String, Vec<f32>, Option<ObjId>)> = {
+        let mut v = vec![(tr("Summary").to_string(), app.key_frames(), None)];
+        for id in app.selection.iter().take(6) {
+            if let Some(o) = app.scene.get(*id) {
+                if !o.action.is_empty() {
+                    v.push((o.name.clone(), o.action.key_frames(), Some(*id)));
+                }
+            }
+        }
+        v
+    };
+    let row_h = 16.0;
+    // A bottom panel shrink-wraps its content, so the track asks for the
+    // room its rows need (key rows + one row per sound).
+    let avail = ui.available_rect_before_wrap();
+    let need = 28.0 + (rows.len() + app.scene.sounds.len()) as f32 * row_h;
+    let h = need.max(avail.height() - 8.0).min(280.0);
+    if h < 20.0 {
         return;
     }
+    let rect = egui::Rect::from_min_size(avail.min + egui::vec2(4.0, 2.0), egui::vec2((avail.width() - 8.0).max(20.0), (h - 4.0).max(8.0)));
     let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
@@ -1023,19 +1041,6 @@ fn track_area(app: &mut App, ui: &mut egui::Ui) {
         }
         f += step;
     }
-    // Rows: summary + each selected object.
-    let rows: Vec<(String, Vec<f32>, Option<ObjId>)> = {
-        let mut v = vec![(tr("Summary").to_string(), app.key_frames(), None)];
-        for id in app.selection.iter().take(6) {
-            if let Some(o) = app.scene.get(*id) {
-                if !o.action.is_empty() {
-                    v.push((o.name.clone(), o.action.key_frames(), Some(*id)));
-                }
-            }
-        }
-        v
-    };
-    let row_h = 16.0;
     let mouse = ui.ctx().pointer_latest_pos();
     let mut hovered_key: Option<(f32, Option<ObjId>)> = None;
     for (ri, (name, keys, id)) in rows.iter().enumerate() {
