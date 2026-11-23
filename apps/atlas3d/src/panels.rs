@@ -1776,19 +1776,30 @@ fn palette(app: &mut App, ctx: &egui::Context) {
     let Some(mut q) = app.ui_state.palette.take() else { return };
     let mut run = None;
     let mut keep = true;
+    let search_id = egui::Id::unique("command_search_input");
+    if std::mem::take(&mut app.ui_state.palette_focus_pending) {
+        ctx.memory_mut(|memory| memory.request_focus(search_id));
+    }
+    let available = ctx.content_rect();
+    let margin = 8.0;
+    let width = (available.width() - 2.0 * margin).clamp(80.0, 440.0);
+    let height = (available.height() - 2.0 * margin).clamp(60.0, 380.0);
     egui::Window::new("palette")
         .title_bar(false)
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 60.0))
-        .fixed_size([440.0, 380.0])
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, margin))
+        .fixed_size([width, height])
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("🔍").size(18.0));
-                let r = ui.add(egui::TextEdit::singleline(&mut q).hint_text(tr("Type to search any command…")).desired_width(f32::INFINITY));
-                r.request_focus();
+                let r = ui.add(egui::TextEdit::singleline(&mut q).id(search_id).hint_text(tr("Type to search any command…")).desired_width(f32::INFINITY));
                 if r.changed() {
                     app.ui_state.palette_sel = 0;
                 }
             });
+            if ui.button(tr("Close")).clicked() {
+                keep = false;
+            }
             ui.separator();
             let ql = q.to_lowercase();
             let list: Vec<Act> = Act::all()
@@ -1823,6 +1834,9 @@ fn palette(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
+    if run.is_some() || !keep {
+        ctx.memory_mut(|memory| memory.surrender_focus(search_id));
+    }
     if let Some(a) = run {
         a.run(app, ctx);
         keep = false;

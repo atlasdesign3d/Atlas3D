@@ -94,6 +94,7 @@ pub enum Confirm {
 pub struct UiState {
     pub palette: Option<String>,
     pub palette_sel: usize,
+    pub palette_focus_pending: bool,
     pub prefs_open: bool,
     pub help_open: bool,
     pub about_open: bool,
@@ -236,6 +237,7 @@ impl App {
             ui_state: UiState {
                 palette: None,
                 palette_sel: 0,
+                palette_focus_pending: false,
                 prefs_open: false,
                 help_open: false,
                 about_open: false,
