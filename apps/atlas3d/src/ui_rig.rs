@@ -525,7 +525,7 @@ pub fn armature_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let Some(o) = app.scene.get(id).cloned() else { return };
     let Some(a) = o.armature().cloned() else { return };
     let frame = app.frame.round();
-    ui.heading(format!("🦴 {}", tr("Armature")));
+    ui.heading(format!("☠ {}", tr("Armature")));
     ui.label(RichText::new(format!("{}: {}", tr("Bones"), a.bones.len())).weak());
     ui.horizontal(|ui| {
         act_button(ui, app, Act::TogglePose, false);
@@ -548,7 +548,7 @@ pub fn armature_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 app.active_bone == Some(i)
             };
             let parent = b.parent.and_then(|p| a.bones.get(p)).map(|p| p.name.as_str()).unwrap_or("–");
-            let r = ui.selectable_label(selected, format!("🦴 {}   → {parent}", b.name));
+            let r = ui.selectable_label(selected, format!("☠ {}   → {parent}", b.name));
             if r.clicked() {
                 app.active_bone = Some(i);
                 if app.mode == Mode::Pose {
@@ -585,7 +585,7 @@ pub fn armature_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         if let Some(bi) = app.active_bone {
             if let Some(b) = a.bones.get(bi).cloned() {
                 ui.separator();
-                ui.label(RichText::new(format!("🦴 {}", b.name)).strong());
+                ui.label(RichText::new(format!("☠ {}", b.name)).strong());
                 let mut head = b.head;
                 let mut tail = b.tail;
                 let mut changed = false;
@@ -613,7 +613,7 @@ pub fn armature_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         if let Some(bi) = app.active_bone {
             if let Some(b) = a.bones.get(bi).cloned() {
                 ui.separator();
-                ui.label(RichText::new(format!("🦴 {}", b.name)).strong());
+                ui.label(RichText::new(format!("☠ {}", b.name)).strong());
                 let mut loc = b.loc;
                 let mut rot = b.rot;
                 let mut scl = b.scale;
@@ -747,7 +747,7 @@ pub fn armature_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
 /// Skinning + shape keys section, appended to the mesh Data tab.
 pub fn mesh_rig_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     ui.separator();
-    ui.label(RichText::new(format!("🦴 {}", tr("Skinning"))).strong());
+    ui.label(RichText::new(format!("☠ {}", tr("Skinning"))).strong());
     let skin = app.scene.get(id).and_then(|o| o.skin.clone());
     match skin {
         Some(s) => {

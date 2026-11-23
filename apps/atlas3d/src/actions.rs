@@ -295,7 +295,7 @@ impl Act {
             AddLight(_) => "💡",
             AddCamera | SetActiveCamera | ViewCamera => "🎥",
             AddEmpty => "✚",
-            AddArmature | TogglePose => "🦴",
+            AddArmature | TogglePose => "☠",
             AddBone => "➕",
             ExtrudeBone => "⇧",
             ParentBone | ParentArmature => "»",

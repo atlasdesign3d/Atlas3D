@@ -198,7 +198,7 @@ impl Object {
             ObjKind::Light(_) => "💡",
             ObjKind::Camera(_) => "🎥",
             ObjKind::Empty => "✚",
-            ObjKind::Armature(_) => "🦴",
+            ObjKind::Armature(_) => "☠",
         }
     }
 

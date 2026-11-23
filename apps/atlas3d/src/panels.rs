@@ -199,7 +199,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 app.toggle_edit();
             }
             let can_pose = Act::TogglePose.enabled(app);
-            if ui.add_enabled(can_pose, egui::Button::selectable(pose, format!("🦴 {}", tr("Pose Mode")))).on_hover_text("Ctrl+Tab").clicked() && !pose {
+            if ui.add_enabled(can_pose, egui::Button::selectable(pose, format!("☠ {}", tr("Pose Mode")))).on_hover_text("Ctrl+Tab").clicked() && !pose {
                 app.toggle_pose();
             }
             if edit {
@@ -433,7 +433,7 @@ fn properties(app: &mut App, ui: &mut egui::Ui) {
     let data_icon = match app.active_object().map(|o| &o.kind) {
         Some(ObjKind::Light(_)) => "💡",
         Some(ObjKind::Camera(_)) => "🎥",
-        Some(ObjKind::Armature(_)) => "🦴",
+        Some(ObjKind::Armature(_)) => "☠",
         _ => "▲",
     };
     ui.add_space(4.0);
@@ -1133,9 +1133,9 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
             let hint = if app.xform.is_some() {
                 tr("Move the mouse · X/Y/Z lock an axis · Click to confirm · Esc to cancel")
             } else if app.mode == Mode::Pose {
-                tr("🦴 Click a bone · R rotate · G move · I keyframe · Alt+R clear rotation · Ctrl+Tab: back to Object Mode")
+                tr("☠ Click a bone · R rotate · G move · I keyframe · Alt+R clear rotation · Ctrl+Tab: back to Object Mode")
             } else if app.mode == Mode::Edit && app.active_object().is_some_and(|o| o.armature().is_some()) {
-                tr("🦴 Click a bone · E extrude · G/R/S move it · Tab: back to Object Mode")
+                tr("☠ Click a bone · E extrude · G/R/S move it · Tab: back to Object Mode")
             } else if app.mode == Mode::Edit {
                 tr("🖱 Click: select vertex/face · Shift: add · G/R/S: move/rotate/scale · E: extrude · Tab: back to Object Mode")
             } else {

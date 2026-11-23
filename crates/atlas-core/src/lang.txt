@@ -410,5 +410,5 @@ Tail§Cola
 Target§Objetivo
 Toggle Pose Mode§Cambiar a Modo Pose
 Update Weights§Actualizar pesos
-🦴 Click a bone · E extrude · G/R/S move it · Tab: back to Object Mode§🦴 Clic en un hueso · E extruir · G/R/S moverlo · Tab: volver a Modo Objeto
-🦴 Click a bone · R rotate · G move · I keyframe · Alt+R clear rotation · Ctrl+Tab: back to Object Mode§🦴 Clic en un hueso · R girar · G mover · I clave · Alt+R limpiar giro · Ctrl+Tab: volver a Modo Objeto
+☠ Click a bone · E extrude · G/R/S move it · Tab: back to Object Mode§☠ Clic en un hueso · E extruir · G/R/S moverlo · Tab: volver a Modo Objeto
+☠ Click a bone · R rotate · G move · I keyframe · Alt+R clear rotation · Ctrl+Tab: back to Object Mode§☠ Clic en un hueso · R girar · G mover · I clave · Alt+R limpiar giro · Ctrl+Tab: volver a Modo Objeto

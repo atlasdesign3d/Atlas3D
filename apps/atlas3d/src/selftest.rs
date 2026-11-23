@@ -51,7 +51,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.set_object_mode();
                     app.toggle_pose();
                     if let Some(a) = app.scene.get_mut(aid).and_then(|o| o.armature_mut()) {
-                        a.bones[1].rot = atlas_core::glam::Vec3::new(0.0, 0.0, 35.0);
+                        a.bones[1].rot = atlas_core::glam::Vec3::new(0.0, 35.0, 0.0);
                     }
                     app.pose_sel = [1].into_iter().collect();
                     app.active_bone = Some(1);
@@ -87,6 +87,69 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
             }
         }
         crate::theme::apply(ctx, &app.prefs);
+    }
+    if frame == 10 && setup.contains("rigops") {
+        // Exercise the whole rig pipeline through the real app methods.
+        let names: Vec<String> = app.scene.objects.iter().map(|o| o.name.clone()).collect();
+        eprintln!("RIGOPS objects: {names:?}");
+        app.scene.cursor = atlas_core::glam::Vec3::ZERO;
+        app.add_armature();
+        let aid = app.active().unwrap();
+        app.toggle_edit();
+        app.extrude_bone();
+        app.extrude_bone();
+        let nb = app.scene.get(aid).and_then(|o| o.armature()).map(|a| a.bones.len()).unwrap();
+        eprintln!("RIGOPS bones after 2x extrude: {nb} (expect 3)");
+        app.set_object_mode();
+        app.toggle_pose();
+        app.pose_sel = [2].into_iter().collect();
+        app.active_bone = Some(2);
+        app.insert_bone_key();
+        app.set_frame(10.0);
+        if let Some(a) = app.scene.get_mut(aid).and_then(|o| o.armature_mut()) {
+            a.bones[2].rot = atlas_core::glam::Vec3::new(0.0, 45.0, 0.0);
+        }
+        app.insert_bone_key();
+        app.set_frame(1.0);
+        let r = app.scene.get(aid).and_then(|o| o.armature()).map(|a| a.bones[2].rot.y).unwrap();
+        eprintln!("RIGOPS bone key at frame 1: rot.y = {r:.1} (expect 0.0)");
+        // Skin the startup cube to the armature and evaluate it posed.
+        let cube = app.scene.objects.iter().find(|o| o.mesh().is_some()).map(|o| o.id).unwrap();
+        app.parent_mesh_to_armature(cube, aid);
+        app.set_frame(10.0);
+        let skinned = app.scene.evaluated(cube, 10.0).unwrap();
+        let base = app.scene.get(cube).unwrap().mesh().unwrap().verts.clone();
+        let moved: usize = skinned.verts.iter().zip(&base).filter(|(s, b)| s.distance(**b) > 0.01).count();
+        eprintln!("RIGOPS skinned verts moved at frame 10: {moved} of {} (expect > 0)", base.len());
+        // IK: the tip must reach toward its target.
+        app.add_ik();
+        if let Some(a) = app.scene.get_mut(aid).and_then(|o| o.armature_mut()) {
+            if let Some(c) = a.ik.first_mut() {
+                c.target = atlas_core::glam::Vec3::new(1.5, 0.0, 1.5);
+            }
+        }
+        let ends = app.scene.get(aid).and_then(|o| o.armature()).map(|a| a.solved_endpoints()).unwrap();
+        eprintln!("RIGOPS IK tip distance to target: {:.3} (expect < 0.1)", ends[2].1.distance(atlas_core::glam::Vec3::new(1.5, 0.0, 1.5)));
+        // Shape keys: capture a sculpt and mix it at half strength.
+        app.set_object_mode();
+        app.select_only(cube);
+        app.add_shape_key();
+        if let Some(m) = app.scene.get_mut(cube).and_then(|o| o.mesh_mut()) {
+            for v in m.verts.iter_mut() {
+                v.z += 2.0;
+            }
+        }
+        app.add_shape_key();
+        if let Some(o) = app.scene.get_mut(cube) {
+            o.shape_keys.keys[0].value = 0.0;
+        }
+        let v0 = app.scene.evaluated(cube, 10.0).unwrap().verts[0];
+        if let Some(o) = app.scene.get_mut(cube) {
+            o.shape_keys.keys[0].value = 0.5;
+        }
+        let v5 = app.scene.evaluated(cube, 10.0).unwrap().verts[0];
+        eprintln!("RIGOPS shape 0->0.5 moves vert 0 by {:.2} (expect ~1.0)", v5.distance(v0));
+        app.commit();
     }
     if frame == 10 && setup.contains("ops") {
         // Drive real operations and report the results on stderr.
