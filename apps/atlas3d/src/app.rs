@@ -1422,7 +1422,11 @@ impl eframe::App for App {
         }
 
         crate::actions::handle_shortcuts(self, &ctx);
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) && !ctx.egui_wants_keyboard_input() && self.xform.is_none() {
+        if crate::actions::Act::Delete.enabled(self)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
+            && !ctx.egui_wants_keyboard_input()
+            && self.xform.is_none()
+        {
             self.delete();
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)) && !ctx.egui_wants_keyboard_input() {

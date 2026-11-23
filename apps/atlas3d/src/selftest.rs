@@ -46,7 +46,15 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                 "add" => app.ui_state.add_menu_at = Some(egui::pos2(500.0, 300.0)),
                 "render" => app.start_render(false),
                 "touch" => app.prefs.touch = true,
-                "uv" => app.uv_open = true,
+                "uv" => {
+                    app.uv_open = true;
+                    // Spread the islands so the screenshot shows more than one.
+                    let id = app.active().unwrap();
+                    if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                        m.unwrap_smart(None);
+                    }
+                    app.uv_sel = [(0, 0), (0, 1), (0, 2), (0, 3)].into_iter().collect();
+                }
                 "sculpt" => app.toggle_sculpt(),
                 "tex" => {
                     // Procedural checker texture on the active object.
