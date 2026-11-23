@@ -1245,8 +1245,12 @@ impl App {
                     RenderKind::Gif => {
                         if let Some(g) = job.gif.as_mut() {
                             if let Err(e) = g.add_frame(&px) {
+                                let out = job.out.clone();
                                 self.toast(format!("{}: {e}", tr("Could not save")));
                                 self.render_job = None;
+                                if let Some(p) = out {
+                                    let _ = std::fs::remove_file(p);
+                                }
                                 return;
                             }
                         }

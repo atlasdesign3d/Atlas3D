@@ -81,13 +81,6 @@ impl VideoSource {
     }
 }
 
-/// Still formats we read for planes (PNG + JPEG; GIF is animated).
-pub const IMAGE_EXTS: [&str; 4] = ["png", "jpg", "jpeg", "gif"];
-
-pub fn is_image_file(path: &std::path::Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| IMAGE_EXTS.contains(&e.to_lowercase().as_str()))
-}
-
 /// Split `frame_0007.png` into `("frame_", 7, ".png")` for sequence
 /// detection. Returns `None` when the stem does not end in digits.
 pub fn split_sequence_name(file_name: &str) -> Option<(String, u32, String)> {

@@ -62,9 +62,10 @@ fn open_source(path: &Path, skip_secs: f32) -> Result<impl rodio::Source + 'stat
 pub struct AudioEngine {
     mixer: Option<rodio::mixer::Mixer>,
     _sink: Option<rodio::MixerDeviceSink>,
-    /// Live sound per clip file. Sources are rebuilt on every seek, so a
-    /// fresh player per seek is simpler and always in sync.
-    sinks: HashMap<String, rodio::Player>,
+    /// Live sound per clip index. Sources are rebuilt on every seek, so
+    /// a fresh player per seek is simpler and always in sync. Keyed by
+    /// index (not file) so the same file can sound twice at once.
+    sinks: HashMap<usize, rodio::Player>,
     /// Known clip lengths in seconds (timeline bars); 0.0 = unreadable.
     durations: HashMap<String, f32>,
     probing: HashSet<String>,
@@ -135,15 +136,15 @@ impl AudioEngine {
         for c in sounds {
             self.want_duration(c, scene_file);
         }
-        let keep: HashSet<&str> = sounds.iter().map(|c| c.file.as_str()).collect();
-        self.sinks.retain(|k, _| keep.contains(k.as_str()));
+        self.sinks.retain(|k, _| *k < sounds.len());
         let active = playing && !rendering;
-        for clip in sounds {
+        for (i, clip) in sounds.iter().enumerate() {
             if clip.file.is_empty() {
+                self.sinks.remove(&i);
                 continue;
             }
             let t = self.duration(clip).and_then(|d| clip.time_at(frame, fps, d));
-            let sink = self.sinks.get(&clip.file);
+            let sink = self.sinks.get(&i);
             match (active, t, sink) {
                 (true, Some(t), _) if self.mixer.is_some() => {
                     let drift = sink.map(|s| (s.get_pos().as_secs_f32() - t).abs()).unwrap_or(f32::MAX);
@@ -156,13 +157,13 @@ impl AudioEngine {
                                 s.set_volume(clip.volume.clamp(0.0, 1.0));
                                 s.append(src);
                                 s.play();
-                                self.sinks.insert(clip.file.clone(), s);
+                                self.sinks.insert(i, s);
                             }
                             Err(_) => {
-                                self.sinks.remove(&clip.file);
+                                self.sinks.remove(&i);
                             }
                         }
-                    } else if let Some(s) = self.sinks.get(&clip.file) {
+                    } else if let Some(s) = self.sinks.get(&i) {
                         s.set_volume(clip.volume.clamp(0.0, 1.0));
                         if s.is_paused() {
                             s.play();
@@ -170,7 +171,7 @@ impl AudioEngine {
                     }
                 }
                 _ => {
-                    self.sinks.remove(&clip.file);
+                    self.sinks.remove(&i);
                 }
             }
         }
@@ -271,7 +272,7 @@ impl VideoCache {
     }
 
     fn key(src: &VideoSource, scene_file: Option<&Path>) -> String {
-        format!("{:?}:{}", src.kind, resolve_media(&src.path, scene_file).display())
+        format!("{:?}:{}:{}:{}", src.kind, resolve_media(&src.path, scene_file).display(), src.prefix, src.ext)
     }
 
     /// Decoded frames, loading them on the first call. Failures are cached
@@ -364,7 +365,7 @@ pub fn ffmpeg_args(job: &MuxJob, codec: &str) -> Vec<String> {
         let mut f = String::new();
         for (i, au) in job.audios.iter().enumerate() {
             use std::fmt::Write;
-            let _ = write!(f, "[{}:a]adelay={}|{},volume={:.3}[a{i}];", i + 1, au.delay_ms.max(0), au.delay_ms.max(0), au.volume.clamp(0.0, 1.0));
+            let _ = write!(f, "[{}:a]adelay={}:all=1,volume={:.3}[a{i}];", i + 1, au.delay_ms.max(0), au.volume.clamp(0.0, 1.0));
         }
         for i in 0..job.audios.len() {
             use std::fmt::Write;
@@ -599,6 +600,8 @@ impl App {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
         src.path.hash(&mut h);
+        src.prefix.hash(&mut h);
+        src.ext.hash(&mut h);
         idx.hash(&mut h);
         Some(TexturedQuad { mesh: rm, model: self.scene.world_matrix(id), bounds: [lo.x, lo.y, hi.x, hi.y], tex_id: h.finish(), pixels })
     }
@@ -805,7 +808,7 @@ mod tests {
         let s = ffmpeg_args(&job, "libx264").join(" ");
         assert!(s.contains("-framerate 24 -i /t/f_%05d.png"), "{s}");
         assert!(s.contains("-i /m/a.mp3 -i /m/b.wav"), "{s}");
-        assert!(s.contains("[1:a]adelay=1042|1042,volume=0.500[a0];[2:a]adelay=0|0,volume=1.000[a1];"), "{s}");
+        assert!(s.contains("[1:a]adelay=1042:all=1,volume=0.500[a0];[2:a]adelay=0:all=1,volume=1.000[a1];"), "{s}");
         assert!(s.contains("[a0][a1]amix=inputs=2:normalize=0,atrim=start=0.042:duration=2.000"), "{s}");
         assert!(s.contains("-map 0:v -map [aout] -c:a aac"), "{s}");
         assert!(s.contains("-c:v libx264 -b:v 9953280 -pix_fmt yuv420p -movflags +faststart /o/v.mp4"), "{s}");

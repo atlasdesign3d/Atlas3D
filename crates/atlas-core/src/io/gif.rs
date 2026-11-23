@@ -57,7 +57,9 @@ impl<W: Write> GifWriter<W> {
     /// One frame: RGBA bytes, rows from the top (as `render_image` gives).
     pub fn add_frame(&mut self, rgba: &[u8]) -> std::io::Result<()> {
         let (w, h) = (self.width as usize, self.height as usize);
-        assert!(rgba.len() >= w * h * 4, "frame is smaller than {}x{}", w, h);
+        if rgba.len() < w * h * 4 {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("frame is smaller than {w}x{h}")));
+        }
         let mut idx = vec![0u8; w * h];
         for y in 0..h {
             for x in 0..w {
