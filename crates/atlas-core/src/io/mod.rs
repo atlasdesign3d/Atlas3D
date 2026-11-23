@@ -3,6 +3,7 @@
 
 pub mod gltf;
 pub mod obj;
+pub mod pcf;
 pub mod ply;
 pub mod stl;
 
@@ -33,7 +34,7 @@ pub fn y_to_z_matrix() -> Mat4 {
     Mat4::from_cols_array(&[1., 0., 0., 0., 0., 0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1.])
 }
 
-pub const IMPORT_EXTS: [&str; 6] = ["obj", "stl", "ply", "gltf", "glb", "atlas"];
+pub const IMPORT_EXTS: [&str; 7] = ["obj", "stl", "ply", "gltf", "glb", "atlas", "pcf"];
 
 /// Read any supported model file.
 pub fn import_path(path: &std::path::Path) -> Result<Vec<Imported>, String> {

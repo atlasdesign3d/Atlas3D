@@ -4,6 +4,8 @@
 use crate::anim::{Action, Interp};
 use crate::mesh::{Mesh, MeshRef};
 use crate::modifiers::{self, Modifier};
+use crate::particles::Emitter;
+use crate::physics::BodyKind;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +42,7 @@ pub enum ObjKind {
     Light(Light),
     Camera(Camera),
     Empty,
+    Emitter(Box<Emitter>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,10 +86,36 @@ pub struct Object {
     pub locked: bool,
     #[serde(default)]
     pub collection: String,
+    /// Rigid-body role in the physics simulation.
+    #[serde(default)]
+    pub physics: BodyKind,
+    #[serde(default = "default_mass")]
+    pub mass: f32,
+    /// Bounciness 0–1 (restitution).
+    #[serde(default = "default_bounce")]
+    pub bounciness: f32,
+    #[serde(default = "default_friction")]
+    pub friction: f32,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn default_mass() -> f32 {
+    1.0
+}
+
+fn default_bounce() -> f32 {
+    0.4
+}
+
+fn default_friction() -> f32 {
+    0.5
+}
+
+fn default_gravity() -> Vec3 {
+    Vec3::new(0.0, 0.0, -9.81)
 }
 
 impl Object {
@@ -106,6 +135,10 @@ impl Object {
             render: true,
             locked: false,
             collection: String::new(),
+            physics: BodyKind::None,
+            mass: 1.0,
+            bounciness: 0.4,
+            friction: 0.5,
         }
     }
 
@@ -164,6 +197,7 @@ impl Object {
             },
             ObjKind::Camera(_) => "Camera",
             ObjKind::Empty => "Empty",
+            ObjKind::Emitter(_) => "Emitter",
         }
     }
 
@@ -173,6 +207,7 @@ impl Object {
             ObjKind::Light(_) => "💡",
             ObjKind::Camera(_) => "🎥",
             ObjKind::Empty => "✚",
+            ObjKind::Emitter(_) => "◎",
         }
     }
 
@@ -299,6 +334,12 @@ pub struct Scene {
     pub render: RenderSettings,
     #[serde(default)]
     pub cursor: Vec3,
+    /// Gravity used by the physics bake (metres per second squared, Z-up).
+    #[serde(default = "default_gravity")]
+    pub gravity: Vec3,
+    /// Collide with the z = 0 ground plane when baking physics.
+    #[serde(default = "yes")]
+    pub physics_ground: bool,
 }
 
 impl Default for Scene {
@@ -314,6 +355,8 @@ impl Default for Scene {
             world: World::default(),
             render: RenderSettings::default(),
             cursor: Vec3::ZERO,
+            gravity: default_gravity(),
+            physics_ground: true,
         }
     }
 }
