@@ -801,7 +801,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             if pinch.zoom_delta != 1.0 || pinch.translation_delta != egui::Vec2::ZERO {
                 leave_camera_view(app);
                 app.view.zoom(1.0 / pinch.zoom_delta);
-                app.view.pan(v2(pinch.translation_delta), size.y);
+                app.view.pan(Vec2::new(pinch.translation_delta.x, pinch.translation_delta.y), size.y);
             }
         }
     }
