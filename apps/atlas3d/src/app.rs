@@ -66,11 +66,11 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             lang: Lang::from_system(),
-            ui_scale: 1.0,
+            ui_scale: crate::platform::default_ui_scale(),
             dark: true,
             undo_steps: 64,
             autosave_min: 2,
-            touch: false,
+            touch: crate::platform::default_touch(),
             show_toolbar: true,
             show_sidebar: true,
             show_timeline: true,
@@ -162,6 +162,9 @@ pub struct App {
     pub edit_cache: Option<crate::viewport::EditCache>,
     pub drag_key: Option<(f32, f32)>,
     frames: u64,
+    /// Android-only: the in-app file browser (rfd has no Android backend).
+    #[cfg(target_os = "android")]
+    pub file_browser: Option<crate::file_dialog::FileBrowser>,
 }
 
 impl App {
@@ -226,6 +229,8 @@ impl App {
             edit_cache: None,
             drag_key: None,
             frames: 0,
+            #[cfg(target_os = "android")]
+            file_browser: None,
         };
         if let Some(first) = app.scene.objects.first() {
             app.selection = vec![first.id];
@@ -381,9 +386,7 @@ impl App {
             self.ui_state.confirm = Some(Confirm::Open);
             return;
         }
-        if let Some(p) = rfd::FileDialog::new().add_filter("ATLAS 3D", &["atlas"]).pick_file() {
-            self.load_path(p);
-        }
+        crate::file_dialog::request_open_scene(self);
     }
 
     pub fn load_path(&mut self, p: PathBuf) {
@@ -406,15 +409,18 @@ impl App {
     }
 
     pub fn save(&mut self, ask: bool) {
-        let path = match (&self.file, ask) {
-            (Some(p), false) => Some(p.clone()),
-            _ => rfd::FileDialog::new()
-                .add_filter("ATLAS 3D", &["atlas"])
-                .set_file_name(self.file.as_ref().and_then(|f| f.file_name()).and_then(|f| f.to_str()).unwrap_or("scene.atlas"))
-                .save_file()
-                .map(|p| if p.extension().is_none() { p.with_extension("atlas") } else { p }),
-        };
-        let Some(p) = path else { return };
+        match (&self.file, ask) {
+            (Some(p), false) => self.save_to(p.clone()),
+            _ => crate::file_dialog::request_save_scene(self),
+        }
+    }
+
+    /// Suggested file name for the save dialog.
+    pub fn suggested_scene_name(&self) -> String {
+        self.file.as_ref().and_then(|f| f.file_name()).and_then(|f| f.to_str()).unwrap_or("scene.atlas").to_string()
+    }
+
+    pub fn save_to(&mut self, p: PathBuf) {
         self.commit();
         match write_atomic(&p, self.scene.to_json().as_bytes()) {
             Ok(()) => {
@@ -428,24 +434,18 @@ impl App {
     }
 
     pub fn autosave(&mut self) {
-        if let Some(dir) = eframe::storage_dir(APP_NAME) {
+        if let Some(dir) = crate::platform::storage_dir() {
             let _ = std::fs::create_dir_all(&dir);
             let _ = write_atomic(&dir.join("autosave.atlas"), self.scene.to_json().as_bytes());
         }
     }
 
     pub fn autosave_path() -> Option<PathBuf> {
-        eframe::storage_dir(APP_NAME).map(|d| d.join("autosave.atlas")).filter(|p| p.exists())
+        crate::platform::storage_dir().map(|d| d.join("autosave.atlas")).filter(|p| p.exists())
     }
 
     pub fn import_dialog(&mut self) {
-        let Some(p) = rfd::FileDialog::new()
-            .add_filter(tr("3D models"), &atlas_core::io::IMPORT_EXTS)
-            .pick_file()
-        else {
-            return;
-        };
-        self.import_path(&p);
+        crate::file_dialog::request_import(self);
     }
 
     pub fn import_path(&mut self, p: &std::path::Path) {
@@ -498,10 +498,15 @@ impl App {
     }
 
     pub fn export_dialog(&mut self, ext: &str) {
-        let stem = self.file.as_ref().and_then(|f| f.file_stem()).and_then(|s| s.to_str()).unwrap_or("scene").to_string();
-        let Some(mut p) = rfd::FileDialog::new().add_filter(ext.to_uppercase(), &[ext]).set_file_name(format!("{stem}.{ext}")).save_file() else {
-            return;
-        };
+        crate::file_dialog::request_export(self, ext);
+    }
+
+    /// File stem for the suggested export name.
+    pub fn export_stem(&self) -> String {
+        self.file.as_ref().and_then(|f| f.file_stem()).and_then(|s| s.to_str()).unwrap_or("scene").to_string()
+    }
+
+    pub fn export_to(&mut self, ext: &str, mut p: PathBuf) {
         if p.extension().is_none() {
             p.set_extension(ext);
         }
@@ -1155,14 +1160,10 @@ impl App {
         if self.render_job.is_some() {
             return;
         }
-        let dir = if anim {
-            match rfd::FileDialog::new().set_title(tr("Choose a folder for the frames")).pick_folder() {
-                Some(d) => Some(d),
-                None => return,
-            }
-        } else {
-            None
-        };
+        crate::file_dialog::request_begin_render(self, anim);
+    }
+
+    pub fn begin_render(&mut self, anim: bool, dir: Option<PathBuf>) {
         if self.scene.active_camera.is_none() {
             self.toast(tr("No camera in the scene: rendering from the current view"));
         }
@@ -1217,8 +1218,14 @@ impl App {
     }
 
     pub fn save_render(&mut self) {
+        if self.render_image.is_none() {
+            return;
+        }
+        crate::file_dialog::request_save_render(self);
+    }
+
+    pub fn save_render_to(&mut self, mut p: PathBuf) {
         let Some((w, h, px)) = &self.render_image else { return };
-        let Some(mut p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("render.png").save_file() else { return };
         if p.extension().is_none() {
             p.set_extension("png");
         }
@@ -1295,6 +1302,10 @@ impl eframe::App for App {
         }
 
         crate::panels::show(self, ui);
+
+        // Android: in-app file browser on top of everything else.
+        #[cfg(target_os = "android")]
+        crate::file_dialog::poll_browser(self, &ctx);
 
         // Undo: one step per finished interaction.
         let busy = self.xform.is_some() || ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input() && ctx.input(|i| !i.keys_down.is_empty());
