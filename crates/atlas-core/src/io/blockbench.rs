@@ -221,7 +221,7 @@ fn read_bbmodel(
     // Groups (bones) from the outliner.
     if let Some(out) = root.get("outliner").and_then(|v| v.as_array()) {
         for n in out {
-            outline(n, None, groups, &by_uuid, elements)?;
+            outline(n, None, groups, &by_uuid, elements, 0)?;
         }
     }
     // Textures: inside the project as data: URLs.
@@ -248,7 +248,11 @@ fn outline(
     groups: &mut Vec<Group>,
     by_uuid: &HashMap<String, usize>,
     elements: &mut [Element],
+    depth: usize,
 ) -> Result<(), String> {
+    if depth > 256 {
+        return Err("the Minecraft model nests too deep".into());
+    }
     if let Some(s) = n.as_str() {
         if let Some(&ei) = by_uuid.get(s) {
             if let Some(p) = parent {
@@ -271,7 +275,7 @@ fn outline(
     let gi = groups.len() - 1;
     if let Some(ch) = d.get("children").and_then(|v| v.as_array()) {
         for c in ch {
-            outline(c, Some(gi), groups, by_uuid, elements)?;
+            outline(c, Some(gi), groups, by_uuid, elements, depth + 1)?;
         }
     }
     Ok(())
@@ -279,9 +283,9 @@ fn outline(
 
 /// Minecraft's box UV: the cube's faces unfolded from one corner.
 fn box_uv_faces(el: &mut Element, u: f64, v: f64, mirror: bool) {
-    let w = (el.to[0] - el.from[0]).abs().floor();
-    let h = (el.to[1] - el.from[1]).abs().floor();
-    let d = (el.to[2] - el.from[2]).abs().floor();
+    let w = ((el.to[0] - el.from[0]).abs() + 1e-4).floor();
+    let h = ((el.to[1] - el.from[1]).abs() + 1e-4).floor();
+    let d = ((el.to[2] - el.from[2]).abs() + 1e-4).floor();
     let mut map: Vec<(&str, [f64; 4])> = vec![
         ("east", [u, v + d, u + d, v + d + h]),
         ("north", [u + d, v + d, u + d + w, v + d + h]),
