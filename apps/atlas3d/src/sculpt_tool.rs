@@ -95,17 +95,12 @@ pub fn viewport_input(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, rec
         }
     }
     if hovered {
-        let (scroll, zoom, multi) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta(), i.multi_touch()));
+        let (scroll, zoom) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
         if scroll != 0.0 {
             app.view.zoom((1.0 - scroll * 0.0015).clamp(0.5, 1.5));
         }
         if zoom != 1.0 {
             app.view.zoom(1.0 / zoom);
-        }
-        if let Some(mt) = multi {
-            if mt.num_touches >= 2 {
-                app.view.pan(Vec2::new(mt.translation_delta.x, mt.translation_delta.y), size.y);
-            }
         }
     }
     // --- strokes (not on the navigation gizmo, top-right)

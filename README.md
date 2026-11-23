@@ -16,6 +16,21 @@ cargo test --workspace                    # core tests (no GPU needed)
 
 Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 
+## Android (APK)
+
+```bash
+cargo install cargo-apk --version 0.10   # once
+export ANDROID_HOME=$HOME/Android/Sdk ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358
+cargo apk build --lib -p atlas3d        # debug-signed APK at target/debug/apk/atlas3d.apk
+```
+
+Needs the Android SDK (a platform + build-tools), NDK 28, and the
+`aarch64-linux-android` / `armv7-linux-androideabi` Rust targets. CI
+publishes the APK as the `ATLAS3D-Android` artifact. On the phone, files
+live in the app's own storage and are picked with an in-app browser
+(native file dialogs don't exist on Android), so no storage permission
+is needed.
+
 ## What is in it
 
 | Area | Features |
@@ -45,7 +60,7 @@ Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 ## Not ported yet from the Unity version
 
 Rigging/bones and pose mode, IK, shape keys, physics, particles (FxCustom/.pcf),
-curves/text objects and NLA. Android packaging is not set up yet (the renderer already targets GLES 3).
+curves/text objects and NLA.
 
 ## License
 

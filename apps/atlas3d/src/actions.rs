@@ -543,7 +543,11 @@ impl Act {
             Quit => ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close),
             Undo => app.undo(),
             Redo => app.redo(),
-            Search => app.ui_state.palette = Some(String::new()),
+            Search => {
+                app.ui_state.palette = Some(String::new());
+                app.ui_state.palette_sel = 0;
+                app.ui_state.palette_focus_pending = true;
+            }
             Preferences => app.ui_state.prefs_open = true,
             SelectAll => app.select_all(),
             SelectNone => app.select_none(),

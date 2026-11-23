@@ -14,7 +14,7 @@ use atlas_core::primitives::Primitive;
 use atlas_core::scene::*;
 use eframe::egui::{self, Color32, RichText};
 
-const ACCENT: Color32 = Color32::from_rgb(71, 114, 179);
+use crate::theme::ACCENT;
 const KEYED: Color32 = Color32::from_rgb(222, 190, 40);
 
 /// Button for a command: icon + translated label + shortcut, greyed if it
@@ -45,6 +45,11 @@ fn menu_acts(ui: &mut egui::Ui, app: &mut App, acts: &[Act]) {
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
+    if compact_layout(app, &ctx) {
+        mobile_layout(app, ui);
+        windows(app, &ctx);
+        return;
+    }
     top_bar(app, ui);
     status_bar(app, ui);
     if app.prefs.show_timeline {
@@ -58,6 +63,98 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     egui::CentralPanel::no_frame().show(ui, |ui| crate::viewport::show(app, ui));
     windows(app, &ctx);
+}
+
+fn compact_layout(app: &App, ctx: &egui::Context) -> bool {
+    let rect = ctx.content_rect();
+    cfg!(target_os = "android")
+        || (app.prefs.touch && (rect.width() <= 1100.0 || rect.height() <= 550.0))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MobilePanel {
+    Objects,
+    Properties,
+    Timeline,
+}
+
+fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let panel_id = egui::Id::unique("mobile_panel");
+    let mut panel = ctx.data(|data| data.get_temp::<MobilePanel>(panel_id));
+    egui::Panel::top("mobile_top").show(ui, |ui| {
+        ui.spacing_mut().interact_size.y = app.prefs.touch_button_size;
+        egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.menu_button(RichText::new("ATLAS 3D").strong().color(ACCENT), |ui| {
+                    menu_acts(ui, app, &[Act::New, Act::Open, Act::Save, Act::SaveAs, Act::Import,
+                        Act::Undo, Act::Redo, Act::Preferences, Act::RenderImage]);
+                });
+                ui.menu_button(tr(match app.mode {
+                    Mode::Object => "Object Mode",
+                    Mode::Edit => "Edit Mode",
+                    Mode::Sculpt => "Sculpt Mode",
+                }), |ui| menu_acts(ui, app, &[Act::ToggleEdit, Act::ToggleSculpt]));
+                for (choice, label) in [
+                    (MobilePanel::Objects, tr("Scene Objects")),
+                    (MobilePanel::Properties, tr("Properties")),
+                    (MobilePanel::Timeline, tr("Timeline")),
+                ] {
+                    if ui.add(egui::Button::selectable(panel == Some(choice), label)).clicked() {
+                        panel = (panel != Some(choice)).then_some(choice);
+                    }
+                }
+                if ui.button(tr("Search")).clicked() {
+                    Act::Search.run(app, &ctx);
+                }
+            });
+        });
+    });
+    if panel == Some(MobilePanel::Timeline) {
+        let height = (ctx.content_rect().height() * 0.36).clamp(88.0, 156.0);
+        egui::Panel::bottom("mobile_timeline").resizable(false).exact_size(height).show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = app.prefs.touch_button_size.min(40.0);
+            timeline_contents(app, ui, true);
+        });
+    } else if app.prefs.show_toolbar {
+        touch_toolbar(app, ui);
+    }
+    egui::CentralPanel::no_frame().show(ui, |ui| crate::viewport::show(app, ui));
+
+    if let Some(current @ (MobilePanel::Objects | MobilePanel::Properties)) = panel {
+        let rect = ctx.content_rect();
+        let title = match current {
+            MobilePanel::Objects => tr("Scene Objects"),
+            MobilePanel::Properties => tr("Properties"),
+            MobilePanel::Timeline => tr("Timeline"),
+        };
+        let mut open = true;
+        let width = rect.width() * 0.46;
+        egui::Window::new(title)
+            .id(egui::Id::unique("mobile_panel_window"))
+            .open(&mut open)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_CENTER, egui::vec2(-8.0, 0.0))
+            .fixed_size(egui::vec2(width.max(160.0), (rect.height() * 0.58).max(90.0)))
+            .show(&ctx, |ui| match current {
+                MobilePanel::Objects => {
+                    ui.menu_button(tr("Add"), |ui| add_menu_items(ui, app));
+                    egui::ScrollArea::vertical().show(ui, |ui| outliner(app, ui));
+                }
+                MobilePanel::Properties => properties(app, ui),
+                MobilePanel::Timeline => unreachable!(),
+            });
+        if !open {
+            panel = None;
+        }
+    }
+    ctx.data_mut(|data| {
+        if let Some(panel) = panel {
+            data.insert_temp(panel_id, panel);
+        } else {
+            data.remove::<MobilePanel>(panel_id);
+        }
+    });
 }
 
 // ------------------------------------------------------------------ top bar
@@ -246,6 +343,11 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
 // ------------------------------------------------------------------ toolbar
 
 fn toolbar(app: &mut App, ui: &mut egui::Ui) {
+    let screen = ui.ctx().content_rect();
+    if app.prefs.touch && screen.width() > screen.height() && screen.width() <= 1100.0 {
+        touch_toolbar(app, ui);
+        return;
+    }
     let labels = app.prefs.toolbar_labels;
     egui::Panel::left("toolbar").resizable(false).exact_size(if labels { 178.0 } else { 52.0 }).show(ui, |ui| {
         egui::ScrollArea::vertical().show(ui, |ui| {
@@ -254,7 +356,7 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
                 crate::sculpt_tool::toolbar(app, ui);
                 return;
             }
-            let big = egui::vec2(ui.available_width(), if app.prefs.touch { 40.0 } else { 30.0 });
+            let big = egui::vec2(ui.available_width(), if app.prefs.touch { 48.0 } else { 30.0 });
             let tool_btn = |ui: &mut egui::Ui, app: &mut App, t: Tool, icon: &str, name: &str, key: &str| {
                 let text = if labels { format!("{icon}  {}", tr(name)) } else { icon.to_string() };
                 let r = ui.add_sized(big, egui::Button::selectable(app.tool == t, RichText::new(text).size(15.0)));
@@ -297,6 +399,51 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
                 app.prefs.toolbar_labels = !labels;
             }
         });
+    });
+}
+
+/// A labeled action strip leaves the width of a landscape phone for the scene.
+fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
+    egui::Panel::bottom("touch_toolbar").resizable(false).show(ui, |ui| {
+        let button_size = app.prefs.touch_button_size;
+        ui.spacing_mut().interact_size.y = button_size;
+        egui::ScrollArea::horizontal().id_salt("touch_actions").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if app.mode == Mode::Sculpt {
+                    for action in [Act::SculptDraw, Act::SculptSmooth, Act::SculptGrab, Act::SculptInflate, Act::SculptFlatten, Act::SculptMask, Act::ToggleSculpt] {
+                        act_button(ui, app, action, false);
+                    }
+                    return;
+                }
+                for (tool, icon, name) in [
+                    (Tool::Select, "⬚", "Select Box"),
+                    (Tool::Move, "✥", "Move"),
+                    (Tool::Rotate, "⟳", "Rotate"),
+                    (Tool::Scale, "⇲", "Scale"),
+                ] {
+                    let text = format!("{icon}  {}", tr(name));
+                    if ui.add(egui::Button::selectable(app.tool == tool, text)
+                        .min_size(egui::vec2(88.0, button_size))).clicked() {
+                        app.tool = tool;
+                    }
+                }
+                ui.separator();
+                ui.menu_button(format!("➕  {}", tr("Add")), |ui| add_menu_items(ui, app));
+                let acts: &[Act] = if app.mode == Mode::Edit {
+                    &[Act::Extrude, Act::Inset, Act::Subdivide, Act::MergeCenter,
+                      Act::Fill, Act::FlipNormals, Act::Delete, Act::ToggleEdit]
+                } else {
+                    &[Act::Duplicate, Act::Delete, Act::InsertKey, Act::ShadeSmooth,
+                      Act::ToggleEdit, Act::RenderImage]
+                };
+                for action in acts {
+                    act_button(ui, app, *action, false);
+                }
+            });
+        });
+        if cfg!(target_os = "android") {
+            ui.add_space(12.0);
+        }
     });
 }
 
@@ -983,7 +1130,13 @@ fn render_props(app: &mut App, ui: &mut egui::Ui) {
 
 fn timeline(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::bottom("timeline").resizable(true).default_size(118.0).min_size(70.0).show(ui, |ui| {
-        ui.add_space(2.0);
+        timeline_contents(app, ui, false);
+    });
+}
+
+fn timeline_contents(app: &mut App, ui: &mut egui::Ui, scroll: bool) {
+    ui.add_space(2.0);
+    let mut controls = |ui: &mut egui::Ui| {
         ui.horizontal(|ui| {
             let b = |ui: &mut egui::Ui, t: &str, tip: &str| ui.button(RichText::new(t).size(15.0)).on_hover_text(tr(tip));
             if b(ui, "⏮", "Jump to Start (Shift+←)").clicked() {
@@ -1037,11 +1190,16 @@ fn timeline(app: &mut App, ui: &mut egui::Ui) {
                 app.ui_state.sounds_open = true;
             }
         });
-        track_area(app, ui);
-    });
+    };
+    if scroll {
+        egui::ScrollArea::horizontal().show(ui, &mut controls);
+    } else {
+        controls(ui);
+    }
+    track_area(app, ui, scroll);
 }
 
-fn track_area(app: &mut App, ui: &mut egui::Ui) {
+fn track_area(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     // Rows: summary + each selected object.
     let rows: Vec<(String, Vec<f32>, Option<ObjId>)> = {
         let mut v = vec![(tr("Summary").to_string(), app.key_frames(), None)];
@@ -1059,7 +1217,7 @@ fn track_area(app: &mut App, ui: &mut egui::Ui) {
     // room its rows need (key rows + one row per sound).
     let avail = ui.available_rect_before_wrap();
     let need = 28.0 + (rows.len() + app.scene.sounds.len()) as f32 * row_h;
-    let h = need.max(avail.height() - 8.0).min(280.0);
+    let h = if compact { avail.height() - 8.0 } else { need.max(avail.height() - 8.0).min(280.0) };
     if h < 20.0 {
         return;
     }
@@ -1458,6 +1616,11 @@ fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
             app.prefs.ui_scale = s;
         }
         ui.end_row();
+        if app.prefs.touch || cfg!(target_os = "android") {
+            ui.label(tr("Touch button size"));
+            ui.add(egui::Slider::new(&mut app.prefs.touch_button_size, 40.0..=64.0).suffix(" pt"));
+            ui.end_row();
+        }
         ui.label(tr("Theme"));
         ui.horizontal(|ui| {
             ui.selectable_value(&mut app.prefs.dark, true, format!("☾ {}", tr("Dark")));
@@ -1483,8 +1646,54 @@ fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn welcome(app: &mut App, ctx: &egui::Context) {
+    if !app.prefs.first_run_done {
+        egui::Modal::new(egui::Id::unique("first_language")).show(ctx, |ui| {
+            ui.heading(RichText::new("ATLAS 3D").color(ACCENT));
+            ui.label(RichText::new("Choose your language / Elige tu idioma"));
+            ui.horizontal(|ui| {
+                for lang in Lang::ALL {
+                    if ui.add_sized([104.0, 44.0], egui::Button::new(lang.native_name())).clicked() {
+                        app.prefs.lang = lang;
+                        atlas_core::i18n::set_lang(lang);
+                        app.prefs.first_run_done = true;
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        });
+        return;
+    }
     let mut close = false;
     egui::Modal::new(egui::Id::unique("welcome")).show(ctx, |ui| {
+        if compact_layout(app, ctx) {
+            ui.set_width((ctx.content_rect().width() - 40.0).clamp(170.0, 420.0));
+            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.72).show(ui, |ui| {
+                ui.heading(RichText::new("ATLAS 3D").color(ACCENT));
+                if ui.button(tr("New Scene")).clicked() {
+                    app.reset_startup();
+                    close = true;
+                }
+                if ui.button(tr("Open…")).clicked() {
+                    app.open_dialog();
+                    close = true;
+                }
+                if ui.button(tr("Import Model…")).clicked() {
+                    app.import_dialog();
+                    close = true;
+                }
+                if let Some(path) = App::autosave_path() {
+                    if ui.button(tr("Recover Last Session")).clicked() {
+                        app.load_path(path);
+                        app.file = None;
+                        close = true;
+                    }
+                }
+                if ui.button(tr("Close")).clicked() {
+                    close = true;
+                }
+            });
+            return;
+        }
         ui.set_width(520.0);
         ui.horizontal(|ui| {
             ui.heading(RichText::new("ATLAS 3D").size(30.0).color(ACCENT).strong());
@@ -1567,19 +1776,30 @@ fn palette(app: &mut App, ctx: &egui::Context) {
     let Some(mut q) = app.ui_state.palette.take() else { return };
     let mut run = None;
     let mut keep = true;
+    let search_id = egui::Id::unique("command_search_input");
+    if std::mem::take(&mut app.ui_state.palette_focus_pending) {
+        ctx.memory_mut(|memory| memory.request_focus(search_id));
+    }
+    let available = ctx.content_rect();
+    let margin = 8.0;
+    let width = (available.width() - 2.0 * margin).clamp(80.0, 440.0);
+    let height = (available.height() - 2.0 * margin).clamp(60.0, 380.0);
     egui::Window::new("palette")
         .title_bar(false)
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 60.0))
-        .fixed_size([440.0, 380.0])
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, margin))
+        .fixed_size([width, height])
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("🔍").size(18.0));
-                let r = ui.add(egui::TextEdit::singleline(&mut q).hint_text(tr("Type to search any command…")).desired_width(f32::INFINITY));
-                r.request_focus();
+                let r = ui.add(egui::TextEdit::singleline(&mut q).id(search_id).hint_text(tr("Type to search any command…")).desired_width(f32::INFINITY));
                 if r.changed() {
                     app.ui_state.palette_sel = 0;
                 }
             });
+            if ui.button(tr("Close")).clicked() {
+                keep = false;
+            }
             ui.separator();
             let ql = q.to_lowercase();
             let list: Vec<Act> = Act::all()
@@ -1614,6 +1834,9 @@ fn palette(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
+    if run.is_some() || !keep {
+        ctx.memory_mut(|memory| memory.surrender_focus(search_id));
+    }
     if let Some(a) = run {
         a.run(app, ctx);
         keep = false;

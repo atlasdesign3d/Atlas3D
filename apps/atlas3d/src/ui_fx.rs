@@ -62,11 +62,17 @@ impl App {
         }
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn import_pcf_dialog(&mut self) {
         let Some(p) = rfd::FileDialog::new().add_filter(tr("SFM particles"), &["pcf"]).pick_file() else {
             return;
         };
         self.import_pcf(&p);
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn import_pcf_dialog(&mut self) {
+        crate::file_dialog::request_import_pcf(self);
     }
 
     pub fn import_pcf(&mut self, path: &std::path::Path) {
@@ -480,4 +486,3 @@ pub fn gravity_props(app: &mut App, ui: &mut egui::Ui) {
         app.bake_physics();
     }
 }
-

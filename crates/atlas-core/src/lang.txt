@@ -19,6 +19,7 @@ Animated properties§Propiedades animadas
 Animation§Animación
 Animation saved to§Animación guardada en
 Animations are saved as numbered PNG images (frame_0001.png…).§Las animaciones se guardan como imágenes PNG numeradas (frame_0001.png…).
+App files§Archivos de la app
 Apply§Aplicar
 Apply Modifier§Aplicar modificador
 Apply Modifiers§Aplicar modificadores
@@ -42,6 +43,7 @@ Camera View§Vista de cámara
 Camera to View§Cámara a la vista
 Camera to current view§Cámara a la vista actual
 Cancel§Cancelar
+Cannot read this folder§No se puede leer esta carpeta
 Change language§Cambiar idioma
 Choose a folder for the frames§Elige una carpeta para los fotogramas
 Circle§Círculo
@@ -106,6 +108,7 @@ Export§Exportar
 Export OBJ…§Exportar OBJ…
 Export STL…§Exportar STL…
 Export glTF (.glb)…§Exportar glTF (.glb)…
+Export model§Exportar modelo
 Exported§Exportado
 Extrude§Extruir
 Face§Cara
@@ -114,6 +117,7 @@ Faces§Caras
 Factor§Factor
 Field of view§Campo de visión
 File§Archivo
+File name§Nombre del archivo
 Fill (Make Face)§Rellenar (crear cara)
 Flip Normals§Invertir normales
 Frame§Fotograma
@@ -136,6 +140,7 @@ I inserts a keyframe · Space plays the animation§I inserta un fotograma clave 
 Ico Sphere§Icoesfera
 Import§Importar
 Import Model…§Importar modelo…
+Import model§Importar modelo
 Imported§Importados
 In renders§En renders
 Insert Keyframe§Insertar fotograma clave
@@ -214,6 +219,7 @@ Only meshes can be edited§Solo se pueden editar mallas
 Opacity§Opacidad
 Open§Abrir
 Open Recent§Abrir reciente
+Open scene§Abrir escena
 OpenGL error§Error de OpenGL
 Opened§Abierto
 Open…§Abrir…
@@ -272,6 +278,8 @@ Rubber§Goma
 Save§Guardar
 Save As…§Guardar como…
 Save Image…§Guardar imagen…
+Save here§Guardar aquí
+Save scene§Guardar escena
 Save the position, rotation and scale of the selection on this frame (I)§Guarda la posición, rotación y escala de la selección en este fotograma (I)
 Saved§Guardado
 Scale§Escalar
@@ -293,6 +301,7 @@ Set Active Camera§Usar como cámara activa
 Set all keys to§Poner todas las claves en
 Shade Flat§Sombreado plano
 Shade Smooth§Sombreado suave
+Shared files§Archivos compartidos
 Shift + Middle drag§Mayús + arrastrar con botón central
 Shift+A adds objects · F3 finds any command§Mayús+A añade objetos · F3 busca cualquier orden
 Show Grid§Mostrar rejilla
@@ -335,6 +344,7 @@ The animation was lengthened to fit the sound§La animación se alargó para que
 The scene is empty. Use ➕ Add to create an object.§La escena está vacía. Usa ➕ Añadir para crear un objeto.
 Theme§Tema
 Thickness§Grosor
+This folder is empty§Esta carpeta está vacía
 Tip: switch to Material Preview to see lights and shine.§Consejo: cambia a Vista de material para ver luces y brillos.
 Toggle Edit Mode§Cambiar a Modo Edición
 Tools§Herramientas
@@ -353,6 +363,8 @@ UV Sphere§Esfera UV
 Undo§Deshacer
 Undo steps§Pasos de deshacer
 Unsaved changes§Cambios sin guardar
+Up§Subir
+Use this folder§Usar esta carpeta
 Use a PNG, JPEG or GIF image, or a video§Usa una imagen PNG, JPEG o GIF, o un vídeo
 Use an MP3, OGG or WAV audio§Usa un audio MP3, OGG o WAV
 Use current frame§Usar el fotograma actual
@@ -520,3 +532,8 @@ Normal§Normal
 Image multiplied with the base color§Imagen multiplicada con el color base
 Normal map for small surface detail§Mapa de normales para el detalle fino
 Image multiplied with the emission§Imagen multiplicada con la emisión
+
+Properties§Propiedades
+Timeline§Línea de tiempo
+
+Touch button size§Tamaño de los botones táctiles

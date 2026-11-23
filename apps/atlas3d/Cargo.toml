@@ -9,17 +9,60 @@ license.workspace = true
 name = "atlas3d"
 path = "src/main.rs"
 
+# The Android APK links this as a `cdylib` (`NativeActivity`); the desktop
+# binary (above) is a thin wrapper over the same code.
+[lib]
+name = "atlas3d"
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 atlas-core = { path = "../../crates/atlas-core" }
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "persistence", "wayland", "x11"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "persistence"] }
 egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 egui_glow = "0.37"
 glow = "0.17"
-rfd = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
-# Timeline sound playback: only the output backend + WAV/MP3/Vorbis decoders.
-# (GIF export is our own encoder; MP4 shells out to an external ffmpeg.)
+
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "mp3", "vorbis"] }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+# Same desktop feature set as before (kept out of Android builds).
+eframe = { version = "0.37", default-features = false, features = ["wayland", "x11"] }
+# Native file dialogs (no Android backend; see `src/file_dialog.rs`).
+rfd = "0.18"
+
+[target.'cfg(target_os = "android")'.dependencies]
+eframe = { version = "0.37", default-features = false, features = ["android-native-activity"] }
+android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger = "0.15"
+log = "0.4"
+
+# Read by `cargo apk build` (cargo-apk). Release signing is NOT configured
+# here: debug builds get the SDK debug key, and CI signs release builds
+# only from repo secrets (see `.github/workflows/ci.yml`).
+[package.metadata.android]
+package = "com.atlasdesign3d.atlas3d"
+apk_name = "atlas3d"
+build_targets = ["aarch64-linux-android", "armv7-linux-androideabi"]
+resources = "res"
+# Debug builds carry huge debug symbols; strip the .so files copied into the APK.
+strip = "strip"
+
+[package.metadata.android.application]
+label = "ATLAS 3D"
+theme = "@android:style/Theme.Black.NoTitleBar.Fullscreen"
+icon = "@mipmap/ic_launcher"
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 35
+
+# Landscape only (both rotations via sensor, no portrait): a 3D editor
+# needs the width, and the panels assume a landscape layout.
+# NOTE: cargo-apk nests this under `application` (a top-level
+# `[package.metadata.android.activity]` table is silently ignored!).
+[package.metadata.android.application.activity]
+orientation = "sensorLandscape"

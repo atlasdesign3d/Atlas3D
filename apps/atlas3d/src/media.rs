@@ -8,7 +8,7 @@
 use crate::app::{App, RenderJob, RenderKind};
 use crate::render::{RenderMesh, TexturedQuad};
 use crate::tr;
-use atlas_core::audio::{is_audio_file, AudioClip, AUDIO_EXTS};
+use atlas_core::audio::{is_audio_file, AudioClip};
 use atlas_core::io::gif::GifWriter;
 use atlas_core::mesh::{Mesh, MeshRef};
 use atlas_core::scene::{ObjId, Object, ObjKind};
@@ -476,6 +476,7 @@ fn store_path(p: &Path, scene_file: Option<&Path>) -> String {
     p.display().to_string()
 }
 
+#[cfg(not(target_os = "android"))]
 fn render_stem(app: &App) -> String {
     app.file.as_ref().and_then(|f| f.file_stem()).and_then(|s| s.to_str()).unwrap_or("scene").to_string()
 }
@@ -483,8 +484,18 @@ fn render_stem(app: &App) -> String {
 impl App {
     // ---- sounds ----
 
+    #[cfg(not(target_os = "android"))]
     pub fn add_sound_dialog(&mut self) {
-        let Some(p) = rfd::FileDialog::new().add_filter(tr("Audio"), &AUDIO_EXTS).pick_file() else { return };
+        let Some(p) = rfd::FileDialog::new().add_filter(tr("Audio"), &atlas_core::audio::AUDIO_EXTS).pick_file() else { return };
+        self.add_sound_from_path(p);
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn add_sound_dialog(&mut self) {
+        crate::file_dialog::request_media(self, crate::file_dialog::MediaFile::Sound);
+    }
+
+    pub(crate) fn add_sound_from_path(&mut self, p: PathBuf) {
         if !is_audio_file(&p) {
             self.toast(tr("Use an MP3, OGG or WAV audio"));
             return;
@@ -514,10 +525,20 @@ impl App {
 
     // ---- video planes ----
 
+    #[cfg(not(target_os = "android"))]
     pub fn add_video_plane_dialog(&mut self) {
         let Some(p) = rfd::FileDialog::new().add_filter(tr("Videos and images"), &["png", "jpg", "jpeg", "gif", "mp4", "mov", "webm", "mkv", "avi"]).pick_file() else {
             return;
         };
+        self.add_video_from_path(p);
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn add_video_plane_dialog(&mut self) {
+        crate::file_dialog::request_media(self, crate::file_dialog::MediaFile::Video);
+    }
+
+    pub(crate) fn add_video_from_path(&mut self, p: PathBuf) {
         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
         match ext.as_str() {
             "mp4" | "mov" | "webm" | "mkv" | "avi" => self.add_video_file(&p),
@@ -621,9 +642,19 @@ impl App {
         Some((self.frame as i32, restore))
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn start_render_gif(&mut self) {
         let stem = render_stem(self);
-        let Some(mut path) = rfd::FileDialog::new().add_filter("GIF", &["gif"]).set_file_name(format!("{stem}.gif")).save_file() else { return };
+        let Some(path) = rfd::FileDialog::new().add_filter("GIF", &["gif"]).set_file_name(format!("{stem}.gif")).save_file() else { return };
+        self.render_gif_to(path);
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn start_render_gif(&mut self) {
+        crate::file_dialog::request_media(self, crate::file_dialog::MediaFile::Gif);
+    }
+
+    pub(crate) fn render_gif_to(&mut self, mut path: PathBuf) {
         if path.extension().is_none() {
             path.set_extension("gif");
         }
@@ -647,13 +678,27 @@ impl App {
         self.render_job = Some(RenderJob { anim: true, frame, dir: None, waiting: false, restore_frame: restore, kind: RenderKind::Gif, out: Some(path), gif: Some(gif), encoding: None });
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn start_render_mp4(&mut self) {
         if find_ffmpeg().is_none() {
             self.toast(tr("Install ffmpeg to export MP4 (ffmpeg.org)"));
             return;
         }
         let stem = render_stem(self);
-        let Some(mut path) = rfd::FileDialog::new().add_filter("MP4", &["mp4"]).set_file_name(format!("{stem}.mp4")).save_file() else { return };
+        let Some(path) = rfd::FileDialog::new().add_filter("MP4", &["mp4"]).set_file_name(format!("{stem}.mp4")).save_file() else { return };
+        self.render_mp4_to(path);
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn start_render_mp4(&mut self) {
+        if find_ffmpeg().is_none() {
+            self.toast(tr("Install ffmpeg to export MP4 (ffmpeg.org)"));
+            return;
+        }
+        crate::file_dialog::request_media(self, crate::file_dialog::MediaFile::Mp4);
+    }
+
+    pub(crate) fn render_mp4_to(&mut self, mut path: PathBuf) {
         if path.extension().is_none() {
             path.set_extension("mp4");
         }

@@ -1189,4 +1189,3 @@ mod tests {
         assert_eq!(list[1].name, "child");
     }
 }
-

@@ -46,3 +46,57 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.bin }}
+
+  android:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      ATLAS_SIGN_ANDROID: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;28.2.13676358'
+      - name: Install cargo-apk
+        run: cargo install cargo-apk --version 0.10.0 --locked
+      - name: Build debug APK (SDK debug key)
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          cargo apk build --lib -p atlas3d
+      - name: Release signing config (only with repo secrets)
+        if: env.ATLAS_SIGN_ANDROID == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/atlas3d.keystore"
+          cat >> apps/atlas3d/Cargo.toml <<EOF
+          [package.metadata.android.signing.release]
+          path = "$RUNNER_TEMP/atlas3d.keystore"
+          keystore_password = "$ANDROID_KEYSTORE_PASSWORD"
+          EOF
+      - name: Build signed release APK (only with repo secrets)
+        if: env.ATLAS_SIGN_ANDROID == 'true'
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          cargo apk build --release --lib -p atlas3d
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ATLAS3D-Android
+          path: target/debug/apk/atlas3d.apk
+      - name: Upload signed release APK
+        if: env.ATLAS_SIGN_ANDROID == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ATLAS3D-Android-release
+          path: target/release/apk/atlas3d.apk

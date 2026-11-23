@@ -144,7 +144,7 @@ pub struct FrameDesc {
     pub xray: bool,
     pub grid: bool,
     pub outline: bool,
-    pub ortho: bool,
+    pub grid_scale: f32,
 }
 
 struct GpuMesh {
@@ -773,7 +773,7 @@ impl Renderer {
         }
 
         if overlays && d.grid {
-            self.draw_lines(gl, self.grid_vao, self.grid_count, vp, Mat4::IDENTITY, false, 1.0, d.cam_pos, if d.ortho { 0.0 } else { 60.0 });
+            self.draw_lines(gl, self.grid_vao, self.grid_count, vp, Mat4::from_scale(Vec3::splat(d.grid_scale)), false, 1.0, d.cam_pos, 0.0);
         }
 
         // --- meshes
