@@ -1158,8 +1158,8 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye) {
     // Buttons under the ball.
     let bs = 30.0 * scale;
     let mut y = center.y + r + 10.0;
-    let horizontal = app.prefs.touch && y + 4.0 * (bs + 6.0) > rect.max.y;
-    let mut x = if horizontal { (rect.max.x - 4.0 * (bs + 6.0) - 12.0).max(rect.min.x) } else { center.x - bs / 2.0 };
+    let horizontal = app.prefs.touch && y + 5.0 * (bs + 6.0) > rect.max.y;
+    let mut x = if horizontal { (rect.max.x - 5.0 * (bs + 6.0) - 12.0).max(rect.min.x) } else { center.x - bs / 2.0 };
     let mut button = |ui: &mut egui::Ui, icon: &str, tip: &str, sense: Sense, on: bool| -> egui::Response {
         let br = Rect::from_min_size(Pos2::new(x, y), egui::vec2(bs, bs));
         if horizontal {
