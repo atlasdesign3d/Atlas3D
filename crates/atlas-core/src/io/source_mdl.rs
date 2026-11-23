@@ -1135,8 +1135,8 @@ fn vtf_dxt(b: &[u8], o: usize, fmt: i32, w: usize, h: usize, px: &mut [u8]) -> O
             let cp = if fmt == 13 { p } else { p + 8 };
             alpha.fill(255);
             if fmt == 14 {
-                for k in 0..16 {
-                    alpha[k] = ((b[p + k / 2] >> ((k & 1) * 4)) & 15) * 17;
+                for (k, a) in alpha.iter_mut().enumerate() {
+                    *a = ((b[p + k / 2] >> ((k & 1) * 4)) & 15) * 17;
                 }
             } else if fmt == 15 {
                 let (a0, a1) = (b[p] as u16, b[p + 1] as u16);
@@ -1158,8 +1158,8 @@ fn vtf_dxt(b: &[u8], o: usize, fmt: i32, w: usize, h: usize, px: &mut [u8]) -> O
                     av[6] = 0;
                     av[7] = 255;
                 }
-                for k in 0..16 {
-                    alpha[k] = av[((bits >> (3 * k)) & 7) as usize] as u8;
+                for (k, a) in alpha.iter_mut().enumerate() {
+                    *a = av[((bits >> (3 * k)) & 7) as usize] as u8;
                 }
             }
             let c0 = b[cp] as u16 | ((b[cp + 1] as u16) << 8);
@@ -1182,7 +1182,7 @@ fn vtf_dxt(b: &[u8], o: usize, fmt: i32, w: usize, h: usize, px: &mut [u8]) -> O
                 pal[15] = 0; // transparent black
             }
             let idx = b[cp + 4] as u32 | ((b[cp + 5] as u32) << 8) | ((b[cp + 6] as u32) << 16) | ((b[cp + 7] as u32) << 24);
-            for k in 0..16 {
+            for (k, &a) in alpha.iter().enumerate() {
                 let (x, y) = (bx * 4 + (k & 3), by * 4 + (k >> 2));
                 if x >= w || y >= h {
                     continue;
@@ -1190,7 +1190,7 @@ fn vtf_dxt(b: &[u8], o: usize, fmt: i32, w: usize, h: usize, px: &mut [u8]) -> O
                 let ci = (((idx >> (2 * k)) & 3) * 4) as usize;
                 let d = (y * w + x) * 4;
                 px[d..d + 3].copy_from_slice(&pal[ci..ci + 3]);
-                px[d + 3] = if fmt == 13 { pal[ci + 3] } else { alpha[k] };
+                px[d + 3] = if fmt == 13 { pal[ci + 3] } else { a };
             }
         }
     }
@@ -1356,8 +1356,8 @@ mod tests {
             let o = 64 + i * 48;
             put_f32(&mut b, o, 1.0);
             b[o + 15] = 1;
-            for k in 0..3 {
-                put_f32(&mut b, o + 16 + k * 4, p[k]);
+            for (k, &c) in p.iter().enumerate() {
+                put_f32(&mut b, o + 16 + k * 4, c);
             }
             put_f32(&mut b, o + 36, 1.0); // normal +Z
             put_f32(&mut b, o + 40, t[0]);

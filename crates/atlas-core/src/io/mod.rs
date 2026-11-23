@@ -1,6 +1,7 @@
 //! File formats. Files are Y-up (OBJ, glTF, PLY, STL as most tools write
 //! them); the scene is Z-up like Blender, so we convert on the way in/out.
 
+pub mod blend;
 pub mod blockbench;
 pub mod fbx;
 pub mod gltf;
@@ -63,7 +64,7 @@ pub(crate) fn files_below(dir: &std::path::Path, max: usize) -> Vec<std::path::P
     out
 }
 
-pub const IMPORT_EXTS: [&str; 11] = ["obj", "stl", "ply", "gltf", "glb", "atlas", "bbmodel", "json", "fbx", "mdl", "gma"];
+pub const IMPORT_EXTS: [&str; 12] = ["obj", "stl", "ply", "gltf", "glb", "atlas", "bbmodel", "json", "fbx", "mdl", "gma", "blend"];
 
 /// Read any supported model file.
 pub fn import_path(path: &std::path::Path) -> Result<Vec<Imported>, String> {
@@ -78,6 +79,7 @@ pub fn import_path(path: &std::path::Path) -> Result<Vec<Imported>, String> {
         "bbmodel" | "json" => blockbench::read(&bytes, path.parent(), &name),
         "fbx" => fbx::read(&bytes, path.parent(), &name),
         "mdl" | "gma" => source_mdl::read(&bytes, path.parent(), &name),
+        "blend" => blend::read(&bytes, path.parent(), &name),
         _ => Err(format!("unsupported format: .{ext}")),
     }?;
     if out.is_empty() {

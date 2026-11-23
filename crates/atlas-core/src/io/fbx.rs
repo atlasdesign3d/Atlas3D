@@ -938,7 +938,7 @@ fn build_mat(node: &FbxNode, name: &str) -> FbxMat {
 
 /// The image a texture names: the path as written, next to the model, or
 /// anywhere below the model's folder with the same name.
-fn find_image_bytes(dir: Option<&Path>, file: &str, rel: &str) -> Option<Vec<u8>> {
+pub(crate) fn find_image_bytes(dir: Option<&Path>, file: &str, rel: &str) -> Option<Vec<u8>> {
     let mut tries = Vec::new();
     if !file.is_empty() {
         tries.push(std::path::PathBuf::from(file));
