@@ -10,6 +10,9 @@ pub mod mesh;
 pub mod modifiers;
 pub mod primitives;
 pub mod scene;
+pub mod sculpt;
+pub mod texture;
+pub mod uv;
 pub mod video;
 
 pub use glam;

@@ -52,11 +52,27 @@ pub struct Material {
     pub emission: f32,
     #[serde(default)]
     pub toon: bool,
+    /// Image textures (multiplied with the values above).
+    #[serde(default)]
+    pub base_tex: crate::texture::TextureSlot,
+    #[serde(default)]
+    pub normal_tex: crate::texture::TextureSlot,
+    #[serde(default)]
+    pub emit_tex: crate::texture::TextureSlot,
 }
 
 impl Default for Material {
     fn default() -> Self {
-        Self { base_color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emission: 0.0, toon: false }
+        Self {
+            base_color: [0.8, 0.8, 0.8, 1.0],
+            metallic: 0.0,
+            roughness: 0.5,
+            emission: 0.0,
+            toon: false,
+            base_tex: Default::default(),
+            normal_tex: Default::default(),
+            emit_tex: Default::default(),
+        }
     }
 }
 
@@ -489,6 +505,11 @@ impl Scene {
         }
         sc.version = FILE_VERSION;
         sc.next_id = sc.next_id.max(sc.objects.iter().map(|o| o.id + 1).max().unwrap_or(1));
+        for o in &mut sc.objects {
+            if let Some(m) = o.mesh_mut() {
+                m.fix_layers();
+            }
+        }
         Ok(sc)
     }
 }
