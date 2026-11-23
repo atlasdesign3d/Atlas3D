@@ -3,6 +3,7 @@
 //! always findable in more than one way.
 
 use crate::app::{App, Mode, Tool};
+use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::LightKind;
 use eframe::egui::{Key, Modifiers};
@@ -14,6 +15,7 @@ pub enum Act {
     Save,
     SaveAs,
     Import,
+    ImportPcf,
     ExportGlb,
     ExportObj,
     ExportStl,
@@ -84,6 +86,7 @@ pub enum Act {
     AddLight(LightKind),
     AddCamera,
     AddEmpty,
+    AddEffect(FxPreset),
     FrameSelected,
     FrameAll,
     ViewFront,
@@ -105,6 +108,7 @@ pub enum Act {
     InsertKey,
     DeleteKey,
     ClearAnimation,
+    BakePhysics,
     PlayPause,
     JumpStart,
     JumpEnd,
@@ -144,7 +148,7 @@ impl Act {
     pub fn all() -> Vec<Act> {
         use Act::*;
         let mut v = vec![
-            New, Open, Save, SaveAs, Import, ExportGlb, ExportObj, ExportStl, Quit, Undo, Redo, Search, Preferences,
+            New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, Quit, Undo, Redo, Search, Preferences,
             SelectAll, SelectNone, SelectInvert, SelectLinked, Duplicate, Delete, Hide, UnhideAll, Join,
             ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent,
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
@@ -156,10 +160,11 @@ impl Act {
         ];
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty]);
+        v.extend(FxPreset::MENU.iter().map(|p| AddEffect(*p)));
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
             ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
-            ToggleSidebar, ToggleTimeline, InsertKey, DeleteKey, ClearAnimation, PlayPause, JumpStart, JumpEnd,
+            ToggleSidebar, ToggleTimeline, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, Sounds, AddVideoPlane, RenderImage,
             RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage,
         ]);
@@ -175,6 +180,7 @@ impl Act {
             Save => "Save",
             SaveAs => "Save As…",
             Import => "Import Model…",
+            ImportPcf => "Import SFM Particles (.pcf)…",
             ExportGlb => "Export glTF (.glb)…",
             ExportObj => "Export OBJ…",
             ExportStl => "Export STL…",
@@ -247,6 +253,7 @@ impl Act {
             AddLight(LightKind::Spot) => "Spot Light",
             AddCamera => "Camera",
             AddEmpty => "Empty",
+            AddEffect(p) => p.name(),
             FrameSelected => "Frame Selected",
             FrameAll => "Frame All",
             ViewFront => "Front View",
@@ -268,6 +275,7 @@ impl Act {
             InsertKey => "Insert Keyframe",
             DeleteKey => "Delete Keyframe",
             ClearAnimation => "Clear Animation",
+            BakePhysics => "Bake Physics to Keyframes",
             PlayPause => "Play / Pause",
             JumpStart => "Jump to Start",
             JumpEnd => "Jump to End",
@@ -296,7 +304,7 @@ impl Act {
             New => "🗋",
             Open => "🗁",
             Save | SaveAs => "💾",
-            Import => "📥",
+            Import | ImportPcf => "📥",
             ExportGlb | ExportObj | ExportStl => "📤",
             Quit => "⏻",
             Undo => "⟲",
@@ -325,6 +333,8 @@ impl Act {
             AddLight(_) => "💡",
             AddCamera | SetActiveCamera | ViewCamera => "🎥",
             AddEmpty => "✚",
+            AddEffect(_) => "◎",
+            BakePhysics => "↓",
             FrameSelected | FrameAll => "⛶",
             InsertKey => "◆",
             DeleteKey => "◇",
@@ -498,6 +508,10 @@ impl Act {
             Extrude | Inset | MergeCenter | Fill | FlipNormals | Subdivide => edit_sel || (edit && self == Subdivide),
             ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
             AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddMenu => true,
+            AddEffect(_) => !edit,
+            BakePhysics => {
+                !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.mesh().is_some())
+            }
             _ => true,
         }
     }
@@ -522,6 +536,7 @@ impl Act {
             Save => app.save(false),
             SaveAs => app.save(true),
             Import => app.import_dialog(),
+            ImportPcf => app.import_pcf_dialog(),
             ExportGlb => app.export_dialog("glb"),
             ExportObj => app.export_dialog("obj"),
             ExportStl => app.export_dialog("stl"),
@@ -625,6 +640,7 @@ impl Act {
             AddLight(k) => app.add_light(k),
             AddCamera => app.add_camera(),
             AddEmpty => app.add_empty(),
+            AddEffect(p) => app.add_effect(p),
             FrameSelected => app.frame_selected(),
             FrameAll => app.frame_all(),
             ViewFront => app.set_view(-90.0, 0.0),
@@ -656,6 +672,7 @@ impl Act {
             InsertKey => app.insert_key(),
             DeleteKey => app.delete_key(),
             ClearAnimation => app.clear_animation(),
+            BakePhysics => app.bake_physics(),
             PlayPause => app.playing = !app.playing,
             JumpStart => app.set_frame(app.scene.frame_start as f32),
             JumpEnd => app.set_frame(app.scene.frame_end as f32),

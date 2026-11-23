@@ -9,6 +9,7 @@ use atlas_core::anim::Interp;
 use atlas_core::glam::Vec3;
 use atlas_core::i18n::Lang;
 use atlas_core::modifiers::{ModKind, Modifier};
+use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::*;
 use eframe::egui::{self, Color32, RichText};
@@ -72,6 +73,12 @@ fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
         menu_acts(ui, app, &[Act::AddLight(LightKind::Point), Act::AddLight(LightKind::Sun), Act::AddLight(LightKind::Spot)]);
         ui.separator();
         menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty, Act::AddVideoPlane]);
+        ui.separator();
+        ui.menu_button(format!("◎  {}", tr("Effect")), |ui| {
+            for p in FxPreset::MENU {
+                act_button(ui, app, Act::AddEffect(p), true);
+            }
+        });
     }
 }
 
@@ -96,7 +103,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     });
                 }
                 ui.separator();
-                menu_acts(ui, app, &[Act::Import]);
+                menu_acts(ui, app, &[Act::Import, Act::ImportPcf]);
                 ui.menu_button(format!("📤  {}", tr("Export")), |ui| menu_acts(ui, app, &[Act::ExportGlb, Act::ExportObj, Act::ExportStl]));
                 ui.separator();
                 menu_acts(ui, app, &[Act::Preferences, Act::Quit]);
@@ -169,6 +176,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 menu_acts(ui, app, &[Act::InsertKey, Act::DeleteKey, Act::ClearAnimation]);
                 ui.separator();
                 menu_acts(ui, app, &[Act::AddSound, Act::Sounds]);
+                menu_acts(ui, app, &[Act::BakePhysics]);
                 ui.separator();
                 menu_acts(ui, app, &[Act::PlayPause, Act::JumpStart, Act::JumpEnd, Act::PrevKey, Act::NextKey]);
                 ui.separator();
@@ -428,6 +436,7 @@ fn properties(app: &mut App, ui: &mut egui::Ui) {
     let data_icon = match app.active_object().map(|o| &o.kind) {
         Some(ObjKind::Light(_)) => "💡",
         Some(ObjKind::Camera(_)) => "🎥",
+        Some(ObjKind::Emitter(_)) => "◎",
         _ => "▲",
     };
     ui.add_space(4.0);
@@ -578,6 +587,7 @@ fn object_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             app.label("Interpolation");
         }
     }
+    crate::ui_fx::physics_props(app, ui, id);
 }
 
 fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
@@ -871,6 +881,9 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         ObjKind::Empty => {
             ui.label(RichText::new(tr("An empty is a helper: use it as a parent or pivot.")).weak());
         }
+        ObjKind::Emitter(_) => {
+            crate::ui_fx::emitter_props(app, ui, id);
+        }
     }
 }
 
@@ -920,6 +933,7 @@ fn scene_props(app: &mut App, ui: &mut egui::Ui) {
         app.scene = s;
         app.label("Scene Settings");
     }
+    crate::ui_fx::gravity_props(app, ui);
 }
 
 fn render_props(app: &mut App, ui: &mut egui::Ui) {

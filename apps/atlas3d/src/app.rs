@@ -168,6 +168,7 @@ pub struct App {
     pub audio: crate::media::AudioEngine,
     pub video_cache: crate::media::VideoCache,
     pub eval: HashMap<ObjId, EvalEntry>,
+    pub fx_cache: crate::ui_fx::FxCache,
     pub tex_cache: crate::textures::TextureCache,
     pub renderer: Arc<Mutex<Option<Renderer>>>,
     pub render_job: Option<RenderJob>,
@@ -249,6 +250,7 @@ impl App {
             audio: crate::media::AudioEngine::new(),
             video_cache: crate::media::VideoCache::new(),
             eval: HashMap::new(),
+            fx_cache: HashMap::new(),
             tex_cache: crate::textures::TextureCache::new(),
             renderer: Arc::new(Mutex::new(None)),
             render_job: None,
@@ -407,6 +409,7 @@ impl App {
         self.eval.clear();
         self.audio.clear();
         self.video_cache.clear();
+        self.fx_cache.clear();
         self.xform = None;
         self.file = file;
         self.frame = self.scene.frame_start as f32;
@@ -527,6 +530,10 @@ impl App {
     }
 
     pub fn import_path(&mut self, p: &std::path::Path) {
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pcf")) {
+            self.import_pcf(p);
+            return;
+        }
         if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("atlas")) {
             // Append another ATLAS scene's objects.
             match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {
