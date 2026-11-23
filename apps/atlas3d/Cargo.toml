@@ -60,5 +60,7 @@ target_sdk_version = 35
 
 # Landscape only (both rotations via sensor, no portrait): a 3D editor
 # needs the width, and the panels assume a landscape layout.
-[package.metadata.android.activity]
+# NOTE: cargo-apk nests this under `application` (a top-level
+# `[package.metadata.android.activity]` table is silently ignored!).
+[package.metadata.android.application.activity]
 orientation = "sensorLandscape"
