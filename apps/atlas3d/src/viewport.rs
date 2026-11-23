@@ -558,6 +558,7 @@ impl App {
         let mut items = Vec::new();
         let mut batches = Vec::new();
         let mut lights = Vec::new();
+        let mut quads = Vec::new();
         let mut extras = Batch::lines();
         let mut particles = Vec::new();
         for id in ids {
@@ -600,7 +601,7 @@ impl App {
                         (None, None, None)
                     };
                     items.push(DrawItem {
-                        mesh: rm,
+                        mesh: rm.clone(),
                         model: w,
                         color,
                         metallic: o.material.metallic,
@@ -613,6 +614,12 @@ impl App {
                         selected: if edit { 0 } else { selected },
                         wire: None,
                     });
+                    if o.video.is_some() {
+                        let quad = self.eval(id).and_then(|(mesh, _)| self.video_quad(id, rm, &mesh));
+                        if let Some(q) = quad {
+                            quads.push(q);
+                        }
+                    }
                 }
                 ObjKind::Light(l) => {
                     let pos = w.w_axis.truncate();
@@ -723,6 +730,7 @@ impl App {
             proj: eye.proj,
             cam_pos: eye.pos,
             items,
+            quads,
             tint,
             batches,
             particles,

@@ -27,8 +27,8 @@ Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 | Modifiers | Subdivision Surface (Catmull-Clark), Mirror, Array, Solidify, Smooth, Displace, Wave (animated), Twist, Triangulate — reorder, toggle, apply |
 | Materials | Base color, opacity, metallic, roughness, emission, toon; one-click presets; image textures (base color, normal, emission) |
 | UV & sculpt | Per-face UVs, unwrap (smart/box/planar/cylindrical/spherical), UV editor, sculpt mode (draw, smooth, grab, inflate, flatten, mask) |
-| Animation | Keyframes for location / rotation / scale / color / light power / camera FOV, auto keying, 7 interpolations, timeline with draggable keys, playback |
-| Render | PNG image or PNG sequence from the scene camera, supersampled, transparent background option |
+| Animation | Keyframes for location / rotation / scale / color / light power / camera FOV, auto keying, 7 interpolations, timeline with draggable keys, playback, timeline sounds |
+| Render | PNG image, PNG sequence, GIF or MP4 (external ffmpeg) from the scene camera, supersampled, transparent background option |
 | Files | `.atlas` scenes (JSON), import OBJ / STL / PLY / glTF / GLB / FBX / Blender / Prisma3D / Source MDL / Blockbench, export GLB / OBJ / STL, drag-and-drop, recent files, auto-save + recover |
 | UX | Welcome screen, command search, keyboard shortcut list, undo/redo with names, confirm before losing work, touch mode, interface size, dark/light theme |
 
@@ -45,8 +45,7 @@ Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 ## Not ported yet from the Unity version
 
 Rigging/bones and pose mode, IK, shape keys, physics, particles (FxCustom/.pcf),
-curves/text objects, NLA, video/audio.
-Android packaging is not set up yet (the renderer already targets GLES 3).
+curves/text objects and NLA. Android packaging is not set up yet (the renderer already targets GLES 3).
 
 ## License
 

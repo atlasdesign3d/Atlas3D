@@ -19,4 +19,7 @@ egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 egui_glow = "0.37"
 glow = "0.17"
 rfd = "0.18"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
+# Timeline sound playback: only the output backend + WAV/MP3/Vorbis decoders.
+# (GIF export is our own encoder; MP4 shells out to an external ffmpeg.)
+rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "mp3", "vorbis"] }
