@@ -24,6 +24,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum Mode {
     Object,
     Edit,
+    Sculpt,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -148,6 +149,7 @@ pub struct App {
     pub ui_state: UiState,
     pub toasts: Vec<(String, f64)>,
     pub eval: HashMap<ObjId, EvalEntry>,
+    pub tex_cache: crate::textures::TextureCache,
     pub renderer: Arc<Mutex<Option<Renderer>>>,
     pub render_job: Option<RenderJob>,
     pub render_slot: RenderSlot,
@@ -161,6 +163,19 @@ pub struct App {
     pub box_sel: Option<egui::Pos2>,
     pub edit_cache: Option<crate::viewport::EditCache>,
     pub drag_key: Option<(f32, f32)>,
+    pub uv_open: bool,
+    /// Selected UV corners (face, corner).
+    pub uv_sel: HashSet<(u32, u32)>,
+    pub uv_drag: Option<crate::ui_uv::UvDrag>,
+    /// Incremental Scale / Rotate sliders of the UV editor.
+    pub uv_adjust: (f32, f32),
+    pub uv_tex: Option<(String, egui::TextureHandle)>,
+    pub tex_handles: HashMap<String, egui::TextureHandle>,
+    pub sculpt: crate::sculpt_tool::SculptState,
+    pub sculpt_stroke: Option<crate::sculpt_tool::SculptStroke>,
+    pub sculpt_ring: Option<(egui::Pos2, f32)>,
+    /// (mesh identity, mask hash, overlay mesh) for the sculpt mask tint.
+    pub sculpt_tint: Option<(usize, u64, Option<std::sync::Arc<crate::render::RenderMesh>>)>,
     frames: u64,
 }
 
@@ -212,6 +227,7 @@ impl App {
             prefs,
             toasts: Vec::new(),
             eval: HashMap::new(),
+            tex_cache: crate::textures::TextureCache::new(),
             renderer: Arc::new(Mutex::new(None)),
             render_job: None,
             render_slot: Arc::new(Mutex::new(None)),
@@ -225,6 +241,16 @@ impl App {
             box_sel: None,
             edit_cache: None,
             drag_key: None,
+            uv_open: false,
+            uv_sel: HashSet::new(),
+            uv_drag: None,
+            uv_adjust: (1.0, 0.0),
+            uv_tex: None,
+            tex_handles: HashMap::new(),
+            sculpt: crate::sculpt_tool::SculptState::default(),
+            sculpt_stroke: None,
+            sculpt_ring: None,
+            sculpt_tint: None,
             frames: 0,
         };
         if let Some(first) = app.scene.objects.first() {
@@ -280,7 +306,7 @@ impl App {
         self.scene = s;
         self.last_snapshot = self.scene.clone();
         self.selection.retain(|id| self.scene.get(*id).is_some());
-        if self.mode == Mode::Edit {
+        if self.mode != Mode::Object {
             match self.active_object().and_then(|o| o.mesh()) {
                 Some(m) => {
                     let n = m.verts.len() as u32;
@@ -288,6 +314,7 @@ impl App {
                 }
                 None => self.mode = Mode::Object,
             }
+            self.sculpt_stroke = None;
         }
         let what = if undo { tr("Undo") } else { tr("Redo") };
         self.toast(format!("{what}: {}", tr(&label)));
@@ -416,6 +443,7 @@ impl App {
         };
         let Some(p) = path else { return };
         self.commit();
+        self.embed_small_textures();
         match write_atomic(&p, self.scene.to_json().as_bytes()) {
             Ok(()) => {
                 self.saved_scene = self.scene.clone();
@@ -424,6 +452,32 @@ impl App {
                 self.toast(format!("{} {}", tr("Saved"), p.display()));
             }
             Err(e) => self.toast(format!("{}: {e}", tr("Could not save"))),
+        }
+    }
+
+    /// Embed small file-backed textures so the `.atlas` stays portable.
+    /// Quiet (no undo step): it only caches bytes the file already uses.
+    fn embed_small_textures(&mut self) {
+        let base = self.file.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
+        let mut touched = false;
+        for o in &mut self.scene.objects {
+            for slot in [&mut o.material.base_tex, &mut o.material.normal_tex, &mut o.material.emit_tex] {
+                if slot.embedded.is_some() || slot.path.is_empty() {
+                    continue;
+                }
+                let p = std::path::Path::new(&slot.path);
+                let bytes = std::fs::read(p).or_else(|_| match &base {
+                    Some(d) => std::fs::read(d.join(p)),
+                    None => Err(std::io::Error::other("no base dir")),
+                });
+                if let Ok(bytes) = bytes {
+                    let mime = atlas_core::texture::mime_for_path(&slot.path).to_string();
+                    touched |= slot.embed(&bytes, &mime);
+                }
+            }
+        }
+        if touched {
+            self.last_snapshot = self.scene.clone();
         }
     }
 
@@ -483,7 +537,9 @@ impl App {
                     let mut o = Object::new(0, imp.name, ObjKind::Mesh(MeshRef::new(imp.mesh)));
                     o.set_local_matrix(imp.matrix);
                     o.location += self.scene.cursor;
-                    if let Some(c) = imp.color {
+                    if let Some(m) = imp.material {
+                        o.material = m;
+                    } else if let Some(c) = imp.color {
                         o.material.base_color = c;
                     }
                     let id = self.scene.add(o);
@@ -521,24 +577,35 @@ impl App {
                 Some((o.name.clone(), o.evaluated_mesh(frame)?, self.scene.world_matrix(id), o.material.clone()))
             })
             .collect();
-        let data: Vec<u8> = match ext {
+        let base_dir = self.file.as_ref().and_then(|f| f.parent().map(|q| q.to_path_buf()));
+        let result: Result<(), String> = match ext {
             "glb" => {
-                let objs: Vec<_> = items
+                let tex: Vec<ExportTexSet> = items
                     .iter()
-                    .map(|(n, m, w, mat)| atlas_core::io::gltf::ExportObject { name: n, mesh: m.clone(), world: *w, material: mat })
-                    .collect();
-                atlas_core::io::gltf::write_glb(&objs)
-            }
-            "obj" => {
-                let world: Vec<(String, Mesh)> = items
-                    .into_iter()
-                    .map(|(n, mut m, w, _)| {
-                        m.transform(w);
-                        (n, m)
+                    .map(|(_, _, _, mat)| {
+                        [
+                            crate::textures::TextureCache::raw_bytes(&mat.base_tex, base_dir.as_deref()),
+                            crate::textures::TextureCache::raw_bytes(&mat.normal_tex, base_dir.as_deref()),
+                            crate::textures::TextureCache::raw_bytes(&mat.emit_tex, base_dir.as_deref()),
+                        ]
                     })
                     .collect();
-                atlas_core::io::obj::write(&world).into_bytes()
+                let objs: Vec<_> = items
+                    .iter()
+                    .zip(&tex)
+                    .map(|((n, m, w, mat), t)| atlas_core::io::gltf::ExportObject {
+                        name: n,
+                        mesh: m.clone(),
+                        world: *w,
+                        material: mat,
+                        tex_base: export_tex(&t[0]),
+                        tex_normal: export_tex(&t[1]),
+                        tex_emit: export_tex(&t[2]),
+                    })
+                    .collect();
+                std::fs::write(&p, atlas_core::io::gltf::write_glb(&objs)).map_err(|e| e.to_string())
             }
+            "obj" => self.export_obj(&p, &items, base_dir.as_deref()),
             _ => {
                 let world: Vec<Mesh> = items
                     .into_iter()
@@ -547,13 +614,63 @@ impl App {
                         m
                     })
                     .collect();
-                atlas_core::io::stl::write(&world)
+                std::fs::write(&p, atlas_core::io::stl::write(&world)).map_err(|e| e.to_string())
             }
         };
-        match std::fs::write(&p, data) {
+        match result {
             Ok(()) => self.toast(format!("{} {} ({} {})", tr("Exported"), p.display(), ids.len(), tr("objects"))),
             Err(e) => self.toast(format!("{}: {e}", tr("Could not export"))),
         }
+    }
+
+    /// OBJ + `.mtl` sidecar + texture images next to it.
+    fn export_obj(&mut self, p: &std::path::Path, items: &[(String, Mesh, Mat4, Material)], base_dir: Option<&std::path::Path>) -> Result<(), String> {
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("scene").to_string();
+        let dir = p.parent();
+        let world: Vec<(String, Mesh)> = items
+            .iter()
+            .map(|(n, m, w, _)| {
+                let mut m = m.clone();
+                m.transform(*w);
+                (n.clone(), m)
+            })
+            .collect();
+        // Resolve textures to sidecar files.
+        let mut names: Vec<[Option<String>; 3]> = Vec::new();
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        for (oi, (_, _, _, mat)) in items.iter().enumerate() {
+            let mut row: [Option<String>; 3] = [None, None, None];
+            for (si, (slot, tag)) in
+                [(&mat.base_tex, "base"), (&mat.normal_tex, "normal"), (&mat.emit_tex, "emit")].into_iter().enumerate()
+            {
+                if let Some((bytes, mime)) = crate::textures::TextureCache::raw_bytes(slot, base_dir) {
+                    let fname = format!("{stem}_{oi}_{tag}.{}", if mime == "image/jpeg" { "jpg" } else { "png" });
+                    files.push((fname.clone(), bytes));
+                    row[si] = Some(fname);
+                }
+            }
+            names.push(row);
+        }
+        let refs: Vec<atlas_core::io::obj::ObjExport> = world
+            .iter()
+            .zip(items.iter())
+            .zip(names.iter())
+            .map(|(((n, m), (_, _, _, mat)), t)| atlas_core::io::obj::ObjExport {
+                name: n,
+                mesh: m,
+                material: Some(mat),
+                tex_files: [t[0].as_deref(), t[1].as_deref(), t[2].as_deref()],
+            })
+            .collect();
+        let mtl_name = format!("{stem}.mtl");
+        std::fs::write(p, atlas_core::io::obj::write_obj(&refs, Some(&mtl_name))).map_err(|e| e.to_string())?;
+        if let Some(dir) = dir {
+            std::fs::write(dir.join(&mtl_name), atlas_core::io::obj::write_mtl(&refs)).map_err(|e| e.to_string())?;
+            for (fname, bytes) in &files {
+                std::fs::write(dir.join(fname), bytes).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------ selection
@@ -622,9 +739,10 @@ impl App {
     // ------------------------------------------------------------ modes
 
     pub fn set_object_mode(&mut self) {
-        if self.mode == Mode::Edit {
+        if self.mode != Mode::Object {
             self.mode = Mode::Object;
             self.edit_cache = None;
+            self.sculpt_stroke = None;
         }
     }
 
@@ -689,10 +807,35 @@ impl App {
             for i in 0..m.faces.len() {
                 let f = m.faces[i].clone();
                 if m.face_normal(&f).dot(m.face_center(&f) - c) < 0.0 {
-                    m.faces[i].reverse();
+                    m.flip_face(i);
                 }
             }
         });
+    }
+
+    pub fn toggle_sculpt(&mut self) {
+        if self.mode == Mode::Sculpt {
+            self.set_object_mode();
+            return;
+        }
+        let Some(id) = self.active() else { return };
+        if self.scene.get(id).and_then(|o| o.mesh()).is_none() {
+            self.toast(tr("Only meshes can be sculpted"));
+            return;
+        }
+        self.edit_cache = None;
+        self.selection = vec![id];
+        self.mode = Mode::Sculpt;
+    }
+
+    /// Enter sculpt mode if needed and pick a brush (F3 / menus).
+    pub fn set_brush(&mut self, b: atlas_core::sculpt::Brush) {
+        if self.mode != Mode::Sculpt {
+            self.toggle_sculpt();
+        }
+        if self.mode == Mode::Sculpt {
+            self.sculpt.brush = b;
+        }
     }
 
     // ------------------------------------------------------------ add
@@ -768,22 +911,7 @@ impl App {
         if self.mode == Mode::Edit {
             self.edit_op("Duplicate", |m, sel| {
                 let faces = m.selected_faces(sel);
-                let mut map = HashMap::new();
-                let mut new_faces = Vec::new();
-                for &fi in &faces {
-                    let f: Vec<u32> = m.faces[fi]
-                        .iter()
-                        .map(|&v| {
-                            *map.entry(v).or_insert_with(|| {
-                                m.verts.push(m.verts[v as usize]);
-                                m.verts.len() as u32 - 1
-                            })
-                        })
-                        .collect();
-                    new_faces.push(f);
-                }
-                m.faces.extend(new_faces);
-                *sel = map.values().copied().collect();
+                *sel = m.duplicate_faces(&faces);
             });
         } else {
             let ids = self.selection.clone();
@@ -1227,6 +1355,13 @@ impl App {
             Err(e) => self.toast(format!("{}: {e}", tr("Could not save"))),
         }
     }
+}
+
+/// Resolved texture bytes + mime per material slot (base, normal, emission).
+type ExportTexSet = [Option<(Vec<u8>, String)>; 3];
+
+fn export_tex(s: &Option<(Vec<u8>, String)>) -> Option<atlas_core::io::gltf::ExportTex<'_>> {
+    s.as_ref().map(|(b, mime)| atlas_core::io::gltf::ExportTex { bytes: b, mime })
 }
 
 fn write_atomic(p: &std::path::Path, data: &[u8]) -> std::io::Result<()> {

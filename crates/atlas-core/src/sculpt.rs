@@ -29,6 +29,18 @@ impl Brush {
             Brush::Mask => "Mask",
         }
     }
+
+    /// English tooltip (also the translation key).
+    pub fn tip(self) -> &'static str {
+        match self {
+            Brush::Draw => "Push the surface out (Shift: carve in)",
+            Brush::Smooth => "Relax the surface (Shift: sharpen)",
+            Brush::Grab => "Drag the surface with the pointer",
+            Brush::Inflate => "Swell along each vertex normal (Shift: shrink)",
+            Brush::Flatten => "Flatten toward the hit plane (Shift: raise)",
+            Brush::Mask => "Paint protection from other brushes (Shift: erase)",
+        }
+    }
 }
 
 /// One brush stamp in mesh-local space.

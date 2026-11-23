@@ -226,15 +226,6 @@ fn floats(v: &Value) -> Vec<f32> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect()).unwrap_or_default()
 }
 
-fn mime_for(name: &str) -> &'static str {
-    let l = name.to_lowercase();
-    if l.ends_with(".jpg") || l.ends_with(".jpeg") {
-        "image/jpeg"
-    } else {
-        "image/png"
-    }
-}
-
 /// Material + textures of `materials[mi]`. Images are embedded so the scene
 /// stays portable; external files also keep their (absolute) path.
 fn read_material(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path>, mi: usize) -> (Option<[f32; 4]>, Option<Material>) {
@@ -280,7 +271,7 @@ fn read_texture(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path>, idx: &Valu
             let p = dir.join(uri);
             if let Ok(bytes) = std::fs::read(&p) {
                 s.path = p.to_string_lossy().to_string();
-                s.embed_force(&bytes, mime_for(uri));
+                s.embed_force(&bytes, crate::texture::mime_for_path(uri));
             }
         }
         return s;

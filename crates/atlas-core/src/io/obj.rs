@@ -81,11 +81,6 @@ fn map_path<'a>(it: impl Iterator<Item = &'a str>) -> String {
     }
 }
 
-fn mime_for(name: &str) -> &'static str {
-    let l = name.to_lowercase();
-    if l.ends_with(".jpg") || l.ends_with(".jpeg") { "image/jpeg" } else { "image/png" }
-}
-
 fn resolve_tex(dir: Option<&Path>, path: &Option<String>) -> TextureSlot {
     let Some(rel) = path else { return TextureSlot::default() };
     if rel.is_empty() {
@@ -101,7 +96,7 @@ fn resolve_tex(dir: Option<&Path>, path: &Option<String>) -> TextureSlot {
             slot.path = p.to_string_lossy().to_string();
             // Imports embed unconditionally: the bytes have no other home.
             if let Ok(bytes) = std::fs::read(&p) {
-                slot.embed_force(&bytes, mime_for(rel));
+                slot.embed_force(&bytes, crate::texture::mime_for_path(rel));
             }
         }
         // Keep the unresolved name; the app may resolve it later.
@@ -111,12 +106,13 @@ fn resolve_tex(dir: Option<&Path>, path: &Option<String>) -> TextureSlot {
 }
 
 fn mtl_material(dir: Option<&Path>, m: &MtlMat) -> Material {
-    let mut out = Material::default();
-    out.base_color = m.color;
-    out.base_tex = resolve_tex(dir, &m.map_kd);
-    out.normal_tex = resolve_tex(dir, &m.map_bump);
-    out.emit_tex = resolve_tex(dir, &m.map_ke);
-    out
+    Material {
+        base_color: m.color,
+        base_tex: resolve_tex(dir, &m.map_kd),
+        normal_tex: resolve_tex(dir, &m.map_bump),
+        emit_tex: resolve_tex(dir, &m.map_ke),
+        ..Default::default()
+    }
 }
 
 pub fn read(text: &str, default_name: &str) -> Result<Vec<Imported>, String> {
