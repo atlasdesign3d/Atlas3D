@@ -62,6 +62,20 @@ pub struct Prefs {
     pub toolbar_labels: bool,
     pub recent: Vec<String>,
     pub first_run_done: bool,
+    /// Viewport post-processing quality on this device.
+    #[serde(default = "crate::platform::default_quality")]
+    pub render_quality: atlas_core::look::Quality,
+    /// Resolution of the viewport blur effects (0.25–1).
+    #[serde(default = "default_post_scale")]
+    pub post_scale: f32,
+    /// Looks saved by the user (available in every file).
+    pub user_looks: Vec<atlas_core::look::NamedLook>,
+}
+
+/// Effects resolution for preferences files saved before this setting
+/// existed (1 = full resolution).
+fn default_post_scale() -> f32 {
+    1.0
 }
 
 impl Default for Prefs {
@@ -80,6 +94,9 @@ impl Default for Prefs {
             toolbar_labels: true,
             recent: Vec::new(),
             first_run_done: false,
+            render_quality: crate::platform::default_quality(),
+            post_scale: if cfg!(target_os = "android") { 0.5 } else { 1.0 },
+            user_looks: Vec::new(),
         }
     }
 }
@@ -928,7 +945,7 @@ impl App {
     }
 
     pub fn add_camera(&mut self) {
-        let o = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 39.6, near: 0.1, far: 100.0 }));
+        let o = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 39.6, near: 0.1, far: 100.0, dof: Default::default() }));
         self.add_object(o, "Add");
         // Place it where the user is looking from.
         if let Some(id) = self.active() {

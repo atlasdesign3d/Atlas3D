@@ -537,3 +537,92 @@ Properties§Propiedades
 Timeline§Línea de tiempo
 
 Touch button size§Tamaño de los botones táctiles
+Add a camera to use depth of field.§Añade una cámara para usar la profundidad de campo.
+Aperture§Apertura
+Bloom§Bloom
+Blur what is nearer or farther than the focus§Desenfoca lo que está más cerca o más lejos del enfoque
+Bright things glow§Los brillos resplandecen
+Camera Focus§Enfoque de cámara
+Camera Focus on Selected§Enfoque de cámara en la selección
+Camera focus§Enfoque de cámara
+Cinematic§Cinemático
+Clean image, no effects§Imagen limpia, sin efectos
+Color fringes§Bordes de color
+Comic§Cómic
+Contrast§Contraste
+Custom§Personalizado
+Dark and blue, glowing lights§Oscura y azul, con luces brillantes
+Darker corners§Esquinas más oscuras
+Density§Densidad
+Depth of field§Profundidad de campo
+Depth of field is set on the camera (Data tab).§La profundidad de campo se ajusta en la cámara (pestaña Datos).
+Depth of field: on (camera settings).§Profundidad de campo: activada (ajustes de cámara).
+Dirty lens§Objetivo sucio
+Dream§Ensueño
+Effects on§Efectos activados
+Effects resolution§Resolución de los efectos
+Exposure§Exposición
+Film contrast, soft glow, dark corners and grain§Contraste de cine, brillo suave, esquinas oscuras y grano
+Film grain§Grano de película
+Filmic§Fílmica
+Fine moving noise like film§Ruido fino en movimiento, como el cine
+Focus distance§Distancia de enfoque
+Focus on object§Enfocar al objeto
+Fog§Niebla
+Fog height§Altura de la niebla
+Ground fog§Niebla baja
+Haze that grows with distance (and can stay near the ground)§Neblina que crece con la distancia (y puede quedarse cerca del suelo)
+High§Alta
+Intensity§Intensidad
+Look§Look
+Look Effects On/Off§Activar/desactivar efectos de Look
+Look Settings§Ajustes de Look
+Look saved§Look guardado
+Look: Cinematic§Look: Cinemático
+Look: Comic§Look: Cómic
+Look: Dream§Look: Ensueño
+Look: Misty§Look: Niebla
+Look: Natural§Look: Natural
+Look: Night§Look: Noche
+Look: Rainy§Look: Lluvioso
+Look: Retro§Look: Retro
+Look: one-click post-processing (bloom, fog, grain…)§Look: post-procesado en un clic (bloom, niebla, grano…)
+Looks§Looks
+Looks show in Material Preview (🌕) and renders.§Los Looks se ven en la vista Material (🌕) y en los renders.
+Low§Baja
+Low fog that hugs the ground§Niebla baja pegada al suelo
+Medium§Media
+Misty§Niebla
+My Look§Mi Look
+My Looks§Mis Looks
+Name§Nombre
+Natural§Natural
+Night§Noche
+Off§Desactivado
+On§Activado
+Post-processing for Material Preview and renders§Post-procesado para la vista Material y los renders
+Punchy colors and strong contrast§Colores intensos y contraste fuerte
+Rain drops on the lens, cold mist§Gotas en el objetivo, niebla fría
+Rain on the lens§Lluvia en el objetivo
+Rainy§Lluvioso
+Renders always use high quality.§Los renders siempre usan calidad alta.
+Retro§Retro
+Saturation§Saturación
+Save Look§Guardar Look
+Save Look…§Guardar Look…
+Seen in camera view (Numpad 0) with Material Preview, and in renders.§Visible en vista de cámara (Numpad 0) con vista Material, y en los renders.
+Sharp at§Enfocado a
+Show§Mostrar
+Smaller number = blurrier background§Número menor = fondo más desenfocado
+Smudges on the lens light up with the glow§Las manchas del objetivo brillan con el resplandor
+Soft§Suave
+Standard§Estándar
+Strong soft glow, bright and gentle colors§Brillo suave e intenso, colores claros y delicados
+Subtle chromatic aberration at the edges§Ligera aberración cromática en los bordes
+Threshold§Umbral
+Tone curve§Curva de tonos
+Viewport quality (this device)§Calidad del visor (este dispositivo)
+Vignette§Viñeta
+Warm faded colors, grain and lens fringes§Colores cálidos apagados, grano y bordes de color
+Warmth§Calidez
+Water drops on the glass (animated with the timeline)§Gotas de agua en el cristal (animadas con la línea de tiempo)

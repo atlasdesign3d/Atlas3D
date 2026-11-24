@@ -6,7 +6,16 @@ use crate::app::App;
 use eframe::egui;
 
 pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
-    let Ok(path) = std::env::var("ATLAS_SHOT") else { return };
+    // Frame-time bench (`ATLAS_BENCH`) runs without a screenshot: it owns
+    // the run and quits by itself, so it goes before the `ATLAS_SHOT` gate.
+    if crate::ui_look::bench_step(app, ctx, frame) {
+        return;
+    }
+    let bench = std::env::var_os("ATLAS_BENCH").is_some();
+    let shot = std::env::var("ATLAS_SHOT").ok();
+    if shot.is_none() && !bench {
+        return;
+    }
     let setup = std::env::var("ATLAS_SETUP").unwrap_or_default();
     ctx.request_repaint();
     if frame == 3 {
@@ -154,6 +163,9 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     o.material.base_tex.embed_force(&png, "image/png");
                     app.shading = crate::render::Shading::Material;
                 }
+                p if p.starts_with("look-") => crate::ui_look::selftest(app, p),
+                "low" => app.prefs.render_quality = atlas_core::look::Quality::Low,
+                "medium" => app.prefs.render_quality = atlas_core::look::Quality::Medium,
                 _ => {}
             }
         }
@@ -227,14 +239,16 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         eprintln!("SELFTEST texture resolve: {} (tex setup embeds a checker)", if img.is_some() { "ok" } else { "none" });
     }
     if frame == 30 {
-        let p = path.clone();
-        ctx.request_screenshot(move |img| {
-            let [w, h] = img.size;
-            let px: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-            let _ = image::save_buffer(&p, &px, w as u32, h as u32, image::ExtendedColorType::Rgba8);
-        });
+        // Bench runs own their lifecycle (they quit after their frames).
+        if let Some(p) = shot.clone() {
+            ctx.request_screenshot(move |img| {
+                let [w, h] = img.size;
+                let px: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
+                let _ = image::save_buffer(&p, &px, w as u32, h as u32, image::ExtendedColorType::Rgba8);
+            });
+        }
     }
-    if frame == 40 {
+    if frame == 40 && !bench {
         app.saved_marker();
         app.ui_state.allow_close = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);

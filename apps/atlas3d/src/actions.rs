@@ -3,6 +3,7 @@
 //! always findable in more than one way.
 
 use crate::app::{App, Mode, Tool};
+use atlas_core::look::LookPreset;
 use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::LightKind;
@@ -124,6 +125,11 @@ pub enum Act {
     RenderAnimation,
     RenderGif,
     RenderMp4,
+    ApplyLook(LookPreset),
+    ToggleLook,
+    SaveLook,
+    LookSettings,
+    FocusOnSelected,
     Shortcuts,
     About,
     Welcome,
@@ -168,6 +174,8 @@ impl Act {
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, Sounds, AddVideoPlane, RenderImage,
             RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage,
         ]);
+        v.extend(LookPreset::ALL.iter().map(|p| ApplyLook(*p)));
+        v.extend([ToggleLook, SaveLook, LookSettings, FocusOnSelected]);
         v
     }
 
@@ -291,6 +299,20 @@ impl Act {
             RenderAnimation => "Render Animation…",
             RenderGif => "Render Animation as GIF…",
             RenderMp4 => "Render Animation as MP4…",
+            ApplyLook(p) => match p {
+                LookPreset::Natural => "Look: Natural",
+                LookPreset::Cinematic => "Look: Cinematic",
+                LookPreset::Dream => "Look: Dream",
+                LookPreset::Night => "Look: Night",
+                LookPreset::Retro => "Look: Retro",
+                LookPreset::Comic => "Look: Comic",
+                LookPreset::Rainy => "Look: Rainy",
+                LookPreset::Misty => "Look: Misty",
+            },
+            ToggleLook => "Look Effects On/Off",
+            SaveLook => "Save Look…",
+            LookSettings => "Look Settings",
+            FocusOnSelected => "Camera Focus on Selected",
             Shortcuts => "Keyboard Shortcuts",
             About => "About ATLAS 3D",
             Welcome => "Welcome Screen",
@@ -349,6 +371,8 @@ impl Act {
             RenderImage | RenderAnimation => "📷",
             RenderGif => "🎞",
             RenderMp4 => "🎥",
+            ApplyLook(_) | ToggleLook | SaveLook | LookSettings => crate::ui_look::ICON,
+            FocusOnSelected => "◎",
             Shortcuts | About | Welcome => "❓",
             ToggleLanguage => "🌐",
             ShadingWire => "◯",
@@ -509,6 +533,7 @@ impl Act {
             ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
             AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddMenu => true,
             AddEffect(_) => !edit,
+            FocusOnSelected => app.focus_target().is_some(),
             BakePhysics => {
                 !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.mesh().is_some())
             }
@@ -692,6 +717,11 @@ impl Act {
             RenderAnimation => app.start_render(true),
             RenderGif => app.start_render_gif(),
             RenderMp4 => app.start_render_mp4(),
+            ApplyLook(p) => app.apply_look(p),
+            ToggleLook => app.toggle_look(),
+            SaveLook => crate::ui_look::ask_save(app, ctx),
+            LookSettings => crate::ui_look::open_settings(app),
+            FocusOnSelected => app.focus_on_selected(),
             Shortcuts => app.ui_state.help_open = true,
             About => app.ui_state.about_open = true,
             Welcome => app.ui_state.welcome = true,
