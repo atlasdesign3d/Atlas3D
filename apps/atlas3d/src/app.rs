@@ -26,6 +26,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum Mode {
     Object,
     Edit,
+    Sculpt,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -51,6 +52,7 @@ pub enum PropsTab {
 pub struct Prefs {
     pub lang: Lang,
     pub ui_scale: f32,
+    pub touch_button_size: f32,
     pub dark: bool,
     pub undo_steps: usize,
     pub autosave_min: u32,
@@ -68,11 +70,12 @@ impl Default for Prefs {
     fn default() -> Self {
         Self {
             lang: Lang::from_system(),
-            ui_scale: 1.0,
+            ui_scale: crate::platform::default_ui_scale(),
+            touch_button_size: 48.0,
             dark: true,
             undo_steps: 64,
             autosave_min: 2,
-            touch: false,
+            touch: crate::platform::default_touch(),
             show_toolbar: true,
             show_sidebar: true,
             show_timeline: true,
@@ -93,6 +96,7 @@ pub enum Confirm {
 pub struct UiState {
     pub palette: Option<String>,
     pub palette_sel: usize,
+    pub palette_focus_pending: bool,
     pub prefs_open: bool,
     pub help_open: bool,
     pub about_open: bool,
@@ -105,6 +109,16 @@ pub struct UiState {
     pub render_view: bool,
     pub help_filter: String,
     pub allow_close: bool,
+    pub sounds_open: bool,
+}
+
+/// What an animation render produces (PNG sequence, GIF or MP4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum RenderKind {
+    #[default]
+    PngSeq,
+    Gif,
+    Mp4,
 }
 
 pub struct RenderJob {
@@ -113,6 +127,13 @@ pub struct RenderJob {
     pub dir: Option<PathBuf>,
     pub waiting: bool,
     pub restore_frame: f32,
+    pub kind: RenderKind,
+    /// Output file for Gif/Mp4 jobs (`dir` is the folder or temp frames).
+    pub out: Option<PathBuf>,
+    /// Open GIF encoder (Gif jobs) fed one frame at a time.
+    pub gif: Option<atlas_core::io::gif::GifWriter<std::io::BufWriter<std::fs::File>>>,
+    /// MP4 mux running on a background thread: output path or error.
+    pub encoding: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
 }
 
 pub type RenderSlot = Arc<Mutex<Option<Result<(u32, u32, Vec<u8>), String>>>>;
@@ -149,7 +170,11 @@ pub struct App {
     pub prefs: Prefs,
     pub ui_state: UiState,
     pub toasts: Vec<(String, f64)>,
+    pub audio: crate::media::AudioEngine,
+    pub video_cache: crate::media::VideoCache,
     pub eval: HashMap<ObjId, EvalEntry>,
+    pub fx_cache: crate::ui_fx::FxCache,
+    pub tex_cache: crate::textures::TextureCache,
     pub renderer: Arc<Mutex<Option<Renderer>>>,
     pub render_job: Option<RenderJob>,
     pub render_slot: RenderSlot,
@@ -163,7 +188,23 @@ pub struct App {
     pub box_sel: Option<egui::Pos2>,
     pub edit_cache: Option<crate::viewport::EditCache>,
     pub drag_key: Option<(f32, f32)>,
+    pub uv_open: bool,
+    /// Selected UV corners (face, corner).
+    pub uv_sel: HashSet<(u32, u32)>,
+    pub uv_drag: Option<crate::ui_uv::UvDrag>,
+    /// Incremental Scale / Rotate sliders of the UV editor.
+    pub uv_adjust: (f32, f32),
+    pub uv_tex: Option<(String, egui::TextureHandle)>,
+    pub tex_handles: HashMap<String, egui::TextureHandle>,
+    pub sculpt: crate::sculpt_tool::SculptState,
+    pub sculpt_stroke: Option<crate::sculpt_tool::SculptStroke>,
+    pub sculpt_ring: Option<(egui::Pos2, f32)>,
+    /// (mesh identity, mask hash, overlay mesh) for the sculpt mask tint.
+    pub sculpt_tint: Option<(usize, u64, Option<std::sync::Arc<crate::render::RenderMesh>>)>,
     frames: u64,
+    /// Android-only: the in-app file browser (rfd has no Android backend).
+    #[cfg(target_os = "android")]
+    pub file_browser: Option<crate::file_dialog::FileBrowser>,
 }
 
 impl App {
@@ -198,6 +239,7 @@ impl App {
             ui_state: UiState {
                 palette: None,
                 palette_sel: 0,
+                palette_focus_pending: false,
                 prefs_open: false,
                 help_open: false,
                 about_open: false,
@@ -210,10 +252,15 @@ impl App {
                 render_view: false,
                 help_filter: String::new(),
                 allow_close: false,
+                sounds_open: false,
             },
             prefs,
             toasts: Vec::new(),
+            audio: crate::media::AudioEngine::new(),
+            video_cache: crate::media::VideoCache::new(),
             eval: HashMap::new(),
+            fx_cache: HashMap::new(),
+            tex_cache: crate::textures::TextureCache::new(),
             renderer: Arc::new(Mutex::new(None)),
             render_job: None,
             render_slot: Arc::new(Mutex::new(None)),
@@ -227,7 +274,19 @@ impl App {
             box_sel: None,
             edit_cache: None,
             drag_key: None,
+            uv_open: false,
+            uv_sel: HashSet::new(),
+            uv_drag: None,
+            uv_adjust: (1.0, 0.0),
+            uv_tex: None,
+            tex_handles: HashMap::new(),
+            sculpt: crate::sculpt_tool::SculptState::default(),
+            sculpt_stroke: None,
+            sculpt_ring: None,
+            sculpt_tint: None,
             frames: 0,
+            #[cfg(target_os = "android")]
+            file_browser: None,
         };
         if let Some(first) = app.scene.objects.first() {
             app.selection = vec![first.id];
@@ -282,11 +341,17 @@ impl App {
         self.scene = s;
         self.last_snapshot = self.scene.clone();
         self.selection.retain(|id| self.scene.get(*id).is_some());
-        if self.mode == Mode::Edit {
-            match self.active_object().and_then(|o| o.edit_len()) {
+        if self.mode != Mode::Object {
+            let len = if self.mode == Mode::Sculpt {
+                self.active_object().and_then(|o| o.mesh()).map(|m| m.verts.len())
+            } else {
+                self.active_object().and_then(|o| o.edit_len())
+            };
+            match len {
                 Some(n) => self.edit_sel.retain(|&v| v < n as u32),
                 None => self.mode = Mode::Object,
             }
+            self.sculpt_stroke = None;
         }
         let what = if undo { tr("Undo") } else { tr("Redo") };
         self.toast(format!("{what}: {}", tr(&label)));
@@ -364,6 +429,9 @@ impl App {
         self.selection.clear();
         self.edit_sel.clear();
         self.eval.clear();
+        self.audio.clear();
+        self.video_cache.clear();
+        self.fx_cache.clear();
         self.xform = None;
         self.file = file;
         self.frame = self.scene.frame_start as f32;
@@ -389,9 +457,7 @@ impl App {
             self.ui_state.confirm = Some(Confirm::Open);
             return;
         }
-        if let Some(p) = rfd::FileDialog::new().add_filter("ATLAS 3D", &["atlas"]).pick_file() {
-            self.load_path(p);
-        }
+        crate::file_dialog::request_open_scene(self);
     }
 
     pub fn load_path(&mut self, p: PathBuf) {
@@ -414,16 +480,20 @@ impl App {
     }
 
     pub fn save(&mut self, ask: bool) {
-        let path = match (&self.file, ask) {
-            (Some(p), false) => Some(p.clone()),
-            _ => rfd::FileDialog::new()
-                .add_filter("ATLAS 3D", &["atlas"])
-                .set_file_name(self.file.as_ref().and_then(|f| f.file_name()).and_then(|f| f.to_str()).unwrap_or("scene.atlas"))
-                .save_file()
-                .map(|p| if p.extension().is_none() { p.with_extension("atlas") } else { p }),
-        };
-        let Some(p) = path else { return };
+        match (&self.file, ask) {
+            (Some(p), false) => self.save_to(p.clone()),
+            _ => crate::file_dialog::request_save_scene(self),
+        }
+    }
+
+    /// Suggested file name for the save dialog.
+    pub fn suggested_scene_name(&self) -> String {
+        self.file.as_ref().and_then(|f| f.file_name()).and_then(|f| f.to_str()).unwrap_or("scene.atlas").to_string()
+    }
+
+    pub fn save_to(&mut self, p: PathBuf) {
         self.commit();
+        self.embed_small_textures();
         match write_atomic(&p, self.scene.to_json().as_bytes()) {
             Ok(()) => {
                 self.saved_scene = self.scene.clone();
@@ -435,28 +505,52 @@ impl App {
         }
     }
 
+    /// Embed small file-backed textures so the `.atlas` stays portable.
+    /// Quiet (no undo step): it only caches bytes the file already uses.
+    fn embed_small_textures(&mut self) {
+        let base = self.file.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
+        let mut touched = false;
+        for o in &mut self.scene.objects {
+            for slot in [&mut o.material.base_tex, &mut o.material.normal_tex, &mut o.material.emit_tex] {
+                if slot.embedded.is_some() || slot.path.is_empty() {
+                    continue;
+                }
+                let p = std::path::Path::new(&slot.path);
+                let bytes = std::fs::read(p).or_else(|_| match &base {
+                    Some(d) => std::fs::read(d.join(p)),
+                    None => Err(std::io::Error::other("no base dir")),
+                });
+                if let Ok(bytes) = bytes {
+                    let mime = atlas_core::texture::mime_for_path(&slot.path).to_string();
+                    touched |= slot.embed(&bytes, &mime);
+                }
+            }
+        }
+        if touched {
+            self.last_snapshot = self.scene.clone();
+        }
+    }
+
     pub fn autosave(&mut self) {
-        if let Some(dir) = eframe::storage_dir(APP_NAME) {
+        if let Some(dir) = crate::platform::storage_dir() {
             let _ = std::fs::create_dir_all(&dir);
             let _ = write_atomic(&dir.join("autosave.atlas"), self.scene.to_json().as_bytes());
         }
     }
 
     pub fn autosave_path() -> Option<PathBuf> {
-        eframe::storage_dir(APP_NAME).map(|d| d.join("autosave.atlas")).filter(|p| p.exists())
+        crate::platform::storage_dir().map(|d| d.join("autosave.atlas")).filter(|p| p.exists())
     }
 
     pub fn import_dialog(&mut self) {
-        let Some(p) = rfd::FileDialog::new()
-            .add_filter(tr("3D models"), &atlas_core::io::IMPORT_EXTS)
-            .pick_file()
-        else {
-            return;
-        };
-        self.import_path(&p);
+        crate::file_dialog::request_import(self);
     }
 
     pub fn import_path(&mut self, p: &std::path::Path) {
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pcf")) {
+            self.import_pcf(p);
+            return;
+        }
         if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("atlas")) {
             // Append another ATLAS scene's objects.
             match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {
@@ -491,7 +585,9 @@ impl App {
                     let mut o = Object::new(0, imp.name, ObjKind::Mesh(MeshRef::new(imp.mesh)));
                     o.set_local_matrix(imp.matrix);
                     o.location += self.scene.cursor;
-                    if let Some(c) = imp.color {
+                    if let Some(m) = imp.material {
+                        o.material = m;
+                    } else if let Some(c) = imp.color {
                         o.material.base_color = c;
                     }
                     let id = self.scene.add(o);
@@ -506,10 +602,15 @@ impl App {
     }
 
     pub fn export_dialog(&mut self, ext: &str) {
-        let stem = self.file.as_ref().and_then(|f| f.file_stem()).and_then(|s| s.to_str()).unwrap_or("scene").to_string();
-        let Some(mut p) = rfd::FileDialog::new().add_filter(ext.to_uppercase(), &[ext]).set_file_name(format!("{stem}.{ext}")).save_file() else {
-            return;
-        };
+        crate::file_dialog::request_export(self, ext);
+    }
+
+    /// File stem for the suggested export name.
+    pub fn export_stem(&self) -> String {
+        self.file.as_ref().and_then(|f| f.file_stem()).and_then(|s| s.to_str()).unwrap_or("scene").to_string()
+    }
+
+    pub fn export_to(&mut self, ext: &str, mut p: PathBuf) {
         if p.extension().is_none() {
             p.set_extension(ext);
         }
@@ -529,24 +630,35 @@ impl App {
                 Some((o.name.clone(), o.evaluated_mesh(frame)?, self.scene.world_matrix(id), o.material.clone()))
             })
             .collect();
-        let data: Vec<u8> = match ext {
+        let base_dir = self.file.as_ref().and_then(|f| f.parent().map(|q| q.to_path_buf()));
+        let result: Result<(), String> = match ext {
             "glb" => {
-                let objs: Vec<_> = items
+                let tex: Vec<ExportTexSet> = items
                     .iter()
-                    .map(|(n, m, w, mat)| atlas_core::io::gltf::ExportObject { name: n, mesh: m.clone(), world: *w, material: mat })
-                    .collect();
-                atlas_core::io::gltf::write_glb(&objs)
-            }
-            "obj" => {
-                let world: Vec<(String, Mesh)> = items
-                    .into_iter()
-                    .map(|(n, mut m, w, _)| {
-                        m.transform(w);
-                        (n, m)
+                    .map(|(_, _, _, mat)| {
+                        [
+                            crate::textures::TextureCache::raw_bytes(&mat.base_tex, base_dir.as_deref()),
+                            crate::textures::TextureCache::raw_bytes(&mat.normal_tex, base_dir.as_deref()),
+                            crate::textures::TextureCache::raw_bytes(&mat.emit_tex, base_dir.as_deref()),
+                        ]
                     })
                     .collect();
-                atlas_core::io::obj::write(&world).into_bytes()
+                let objs: Vec<_> = items
+                    .iter()
+                    .zip(&tex)
+                    .map(|((n, m, w, mat), t)| atlas_core::io::gltf::ExportObject {
+                        name: n,
+                        mesh: m.clone(),
+                        world: *w,
+                        material: mat,
+                        tex_base: export_tex(&t[0]),
+                        tex_normal: export_tex(&t[1]),
+                        tex_emit: export_tex(&t[2]),
+                    })
+                    .collect();
+                std::fs::write(&p, atlas_core::io::gltf::write_glb(&objs)).map_err(|e| e.to_string())
             }
+            "obj" => self.export_obj(&p, &items, base_dir.as_deref()),
             _ => {
                 let world: Vec<Mesh> = items
                     .into_iter()
@@ -555,13 +667,63 @@ impl App {
                         m
                     })
                     .collect();
-                atlas_core::io::stl::write(&world)
+                std::fs::write(&p, atlas_core::io::stl::write(&world)).map_err(|e| e.to_string())
             }
         };
-        match std::fs::write(&p, data) {
+        match result {
             Ok(()) => self.toast(format!("{} {} ({} {})", tr("Exported"), p.display(), ids.len(), tr("objects"))),
             Err(e) => self.toast(format!("{}: {e}", tr("Could not export"))),
         }
+    }
+
+    /// OBJ + `.mtl` sidecar + texture images next to it.
+    fn export_obj(&mut self, p: &std::path::Path, items: &[(String, Mesh, Mat4, Material)], base_dir: Option<&std::path::Path>) -> Result<(), String> {
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("scene").to_string();
+        let dir = p.parent();
+        let world: Vec<(String, Mesh)> = items
+            .iter()
+            .map(|(n, m, w, _)| {
+                let mut m = m.clone();
+                m.transform(*w);
+                (n.clone(), m)
+            })
+            .collect();
+        // Resolve textures to sidecar files.
+        let mut names: Vec<[Option<String>; 3]> = Vec::new();
+        let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+        for (oi, (_, _, _, mat)) in items.iter().enumerate() {
+            let mut row: [Option<String>; 3] = [None, None, None];
+            for (si, (slot, tag)) in
+                [(&mat.base_tex, "base"), (&mat.normal_tex, "normal"), (&mat.emit_tex, "emit")].into_iter().enumerate()
+            {
+                if let Some((bytes, mime)) = crate::textures::TextureCache::raw_bytes(slot, base_dir) {
+                    let fname = format!("{stem}_{oi}_{tag}.{}", if mime == "image/jpeg" { "jpg" } else { "png" });
+                    files.push((fname.clone(), bytes));
+                    row[si] = Some(fname);
+                }
+            }
+            names.push(row);
+        }
+        let refs: Vec<atlas_core::io::obj::ObjExport> = world
+            .iter()
+            .zip(items.iter())
+            .zip(names.iter())
+            .map(|(((n, m), (_, _, _, mat)), t)| atlas_core::io::obj::ObjExport {
+                name: n,
+                mesh: m,
+                material: Some(mat),
+                tex_files: [t[0].as_deref(), t[1].as_deref(), t[2].as_deref()],
+            })
+            .collect();
+        let mtl_name = format!("{stem}.mtl");
+        std::fs::write(p, atlas_core::io::obj::write_obj(&refs, Some(&mtl_name))).map_err(|e| e.to_string())?;
+        if let Some(dir) = dir {
+            std::fs::write(dir.join(&mtl_name), atlas_core::io::obj::write_mtl(&refs)).map_err(|e| e.to_string())?;
+            for (fname, bytes) in &files {
+                std::fs::write(dir.join(fname), bytes).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
     }
 
     // ------------------------------------------------------------ selection
@@ -630,9 +792,10 @@ impl App {
     // ------------------------------------------------------------ modes
 
     pub fn set_object_mode(&mut self) {
-        if self.mode == Mode::Edit {
+        if self.mode != Mode::Object {
             self.mode = Mode::Object;
             self.edit_cache = None;
+            self.sculpt_stroke = None;
         }
     }
 
@@ -697,15 +860,40 @@ impl App {
             for i in 0..m.faces.len() {
                 let f = m.faces[i].clone();
                 if m.face_normal(&f).dot(m.face_center(&f) - c) < 0.0 {
-                    m.faces[i].reverse();
+                    m.flip_face(i);
                 }
             }
         });
     }
 
+    pub fn toggle_sculpt(&mut self) {
+        if self.mode == Mode::Sculpt {
+            self.set_object_mode();
+            return;
+        }
+        let Some(id) = self.active() else { return };
+        if self.scene.get(id).and_then(|o| o.mesh()).is_none() {
+            self.toast(tr("Only meshes can be sculpted"));
+            return;
+        }
+        self.edit_cache = None;
+        self.selection = vec![id];
+        self.mode = Mode::Sculpt;
+    }
+
+    /// Enter sculpt mode if needed and pick a brush (F3 / menus).
+    pub fn set_brush(&mut self, b: atlas_core::sculpt::Brush) {
+        if self.mode != Mode::Sculpt {
+            self.toggle_sculpt();
+        }
+        if self.mode == Mode::Sculpt {
+            self.sculpt.brush = b;
+        }
+    }
+
     // ------------------------------------------------------------ add
 
-    fn add_object(&mut self, mut o: Object, label: &str) {
+    pub fn add_object(&mut self, mut o: Object, label: &str) {
         self.set_object_mode();
         o.location = self.scene.cursor;
         let id = self.scene.add(o);
@@ -850,22 +1038,7 @@ impl App {
         if self.mode == Mode::Edit {
             self.edit_op("Duplicate", |m, sel| {
                 let faces = m.selected_faces(sel);
-                let mut map = HashMap::new();
-                let mut new_faces = Vec::new();
-                for &fi in &faces {
-                    let f: Vec<u32> = m.faces[fi]
-                        .iter()
-                        .map(|&v| {
-                            *map.entry(v).or_insert_with(|| {
-                                m.verts.push(m.verts[v as usize]);
-                                m.verts.len() as u32 - 1
-                            })
-                        })
-                        .collect();
-                    new_faces.push(f);
-                }
-                m.faces.extend(new_faces);
-                *sel = map.values().copied().collect();
+                *sel = m.duplicate_faces(&faces);
             });
         } else {
             let ids = self.selection.clone();
@@ -1276,14 +1449,10 @@ impl App {
         if self.render_job.is_some() {
             return;
         }
-        let dir = if anim {
-            match rfd::FileDialog::new().set_title(tr("Choose a folder for the frames")).pick_folder() {
-                Some(d) => Some(d),
-                None => return,
-            }
-        } else {
-            None
-        };
+        crate::file_dialog::request_begin_render(self, anim);
+    }
+
+    pub fn begin_render(&mut self, anim: bool, dir: Option<PathBuf>) {
         if self.scene.active_camera.is_none() {
             self.toast(tr("No camera in the scene: rendering from the current view"));
         }
@@ -1292,11 +1461,32 @@ impl App {
         if anim {
             self.set_frame(self.scene.frame_start as f32);
         }
-        self.render_job = Some(RenderJob { anim, frame: self.frame as i32, dir, waiting: false, restore_frame: restore });
+        self.render_job = Some(RenderJob { anim, frame: self.frame as i32, dir, waiting: false, restore_frame: restore, kind: RenderKind::PngSeq, out: None, gif: None, encoding: None });
     }
 
     /// Called every frame: hands render results to the user.
     pub fn poll_render(&mut self, ctx: &egui::Context) {
+        // A finished MP4 mux arrives without a new frame.
+        if let Some(job) = self.render_job.as_mut() {
+            if let Some(rx) = &job.encoding {
+                match rx.try_recv() {
+                    Ok(Ok(path)) => {
+                        let restore = job.restore_frame;
+                        self.render_job = None;
+                        self.set_frame(restore);
+                        self.toast(format!("{} {}", tr("Video saved to"), path.display()));
+                    }
+                    Ok(Err(e)) => {
+                        let restore = job.restore_frame;
+                        self.render_job = None;
+                        self.set_frame(restore);
+                        self.toast(format!("{}: {e}", tr("Could not make the video")));
+                    }
+                    Err(_) => {}
+                }
+                return;
+            }
+        }
         let Some(result) = self.render_slot.lock().unwrap().take() else { return };
         let Some(job) = self.render_job.as_mut() else { return };
         job.waiting = false;
@@ -1308,17 +1498,40 @@ impl App {
             Ok((w, h, px)) if job.anim => {
                 let dir = job.dir.clone().unwrap();
                 let f = job.frame;
-                let path = dir.join(format!("frame_{f:04}.png"));
-                if let Err(e) = image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8) {
-                    self.toast(format!("{}: {e}", tr("Could not save")));
-                    self.render_job = None;
-                    return;
+                let index = (f - self.scene.frame_start).max(0) as usize;
+                match job.kind {
+                    RenderKind::PngSeq => {
+                        let path = dir.join(format!("frame_{f:04}.png"));
+                        if let Err(e) = image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8) {
+                            self.toast(format!("{}: {e}", tr("Could not save")));
+                            self.render_job = None;
+                            return;
+                        }
+                    }
+                    RenderKind::Gif => {
+                        if let Some(g) = job.gif.as_mut() {
+                            if let Err(e) = g.add_frame(&px) {
+                                let out = job.out.clone();
+                                self.toast(format!("{}: {e}", tr("Could not save")));
+                                self.render_job = None;
+                                if let Some(p) = out {
+                                    let _ = std::fs::remove_file(p);
+                                }
+                                return;
+                            }
+                        }
+                    }
+                    RenderKind::Mp4 => {
+                        let path = dir.join(format!("f_{index:05}.png"));
+                        if let Err(e) = image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8) {
+                            self.toast(format!("{}: {e}", tr("Could not save")));
+                            self.render_job = None;
+                            return;
+                        }
+                    }
                 }
                 if f >= self.scene.frame_end {
-                    let restore = job.restore_frame;
-                    self.render_job = None;
-                    self.set_frame(restore);
-                    self.toast(format!("{} {}", tr("Animation saved to"), dir.display()));
+                    self.finish_anim_render();
                 } else {
                     job.frame += 1;
                     let nf = job.frame as f32;
@@ -1338,8 +1551,14 @@ impl App {
     }
 
     pub fn save_render(&mut self) {
+        if self.render_image.is_none() {
+            return;
+        }
+        crate::file_dialog::request_save_render(self);
+    }
+
+    pub fn save_render_to(&mut self, mut p: PathBuf) {
         let Some((w, h, px)) = &self.render_image else { return };
-        let Some(mut p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("render.png").save_file() else { return };
         if p.extension().is_none() {
             p.set_extension("png");
         }
@@ -1348,6 +1567,13 @@ impl App {
             Err(e) => self.toast(format!("{}: {e}", tr("Could not save"))),
         }
     }
+}
+
+/// Resolved texture bytes + mime per material slot (base, normal, emission).
+type ExportTexSet = [Option<(Vec<u8>, String)>; 3];
+
+fn export_tex(s: &Option<(Vec<u8>, String)>) -> Option<atlas_core::io::gltf::ExportTex<'_>> {
+    s.as_ref().map(|(b, mime)| atlas_core::io::gltf::ExportTex { bytes: b, mime })
 }
 
 fn write_atomic(p: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
@@ -1406,9 +1632,18 @@ impl eframe::App for App {
         if self.render_job.is_some() {
             ctx.request_repaint();
         }
+        // Timeline sounds follow playback and scrubbing; silent while rendering.
+        self.audio.sync(&self.scene.sounds, self.file.as_deref(), self.playing, self.render_job.is_some(), self.frame, self.scene.fps);
+        for f in std::mem::take(&mut self.audio.errors) {
+            self.toast(format!("{}: {}", tr("Could not read the audio"), f));
+        }
 
         crate::actions::handle_shortcuts(self, &ctx);
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) && !ctx.egui_wants_keyboard_input() && self.xform.is_none() {
+        if crate::actions::Act::Delete.enabled(self)
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
+            && !ctx.egui_wants_keyboard_input()
+            && self.xform.is_none()
+        {
             self.delete();
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)) && !ctx.egui_wants_keyboard_input() {
@@ -1416,6 +1651,10 @@ impl eframe::App for App {
         }
 
         crate::panels::show(self, ui);
+
+        // Android: in-app file browser on top of everything else.
+        #[cfg(target_os = "android")]
+        crate::file_dialog::poll_browser(self, &ctx);
 
         // Undo: one step per finished interaction.
         let busy = self.xform.is_some() || ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input() && ctx.input(|i| !i.keys_down.is_empty());

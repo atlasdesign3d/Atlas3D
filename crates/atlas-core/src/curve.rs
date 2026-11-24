@@ -8,7 +8,7 @@
 //! rest of the app (the Unity version uses the opposite winding).
 
 use crate::mesh::Mesh;
-use glam::{FloatExt, Vec3};
+use glam::{FloatExt, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 
@@ -264,6 +264,12 @@ impl CurveData {
                 m.verts.push(*c + (nrm[i] * a.cos() + bi * a.sin()) * r);
             }
         }
+        // UVs: U goes around the tube (0..1), V along it in units of the
+        // circumference, so a square texture keeps its proportions.
+        let mut along = vec![0.0f32; rings];
+        for i in 1..rings {
+            along[i] = along[i - 1] + path[i].distance(path[i - 1]) / (TAU * radius);
+        }
         for i in 0..rings - 1 {
             for s in 0..sides {
                 let t = (s + 1) % sides;
@@ -273,6 +279,13 @@ impl CurveData {
                     ((i + 1) * sides + t) as u32,
                     ((i + 1) * sides + s) as u32,
                 ]);
+                let (u0, u1) = (s as f32 / sides as f32, (s + 1) as f32 / sides as f32);
+                m.uvs.push(vec![
+                    Vec2::new(u0, along[i]),
+                    Vec2::new(u1, along[i]),
+                    Vec2::new(u1, along[i + 1]),
+                    Vec2::new(u0, along[i + 1]),
+                ]);
             }
         }
         if !self.closed {
@@ -281,13 +294,20 @@ impl CurveData {
                 let c = path[ring];
                 m.verts.push(c);
                 let ci = m.verts.len() as u32 - 1;
+                let disc = |k: usize| {
+                    let a = k as f32 / sides as f32 * TAU;
+                    Vec2::new(0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin())
+                };
+                let mid = Vec2::splat(0.5);
                 for s in 0..sides {
                     let (a, b) = (ring * sides + s, ring * sides + (s + 1) % sides);
-                    m.faces.push(if flip {
-                        vec![ci, b as u32, a as u32]
+                    if flip {
+                        m.faces.push(vec![ci, b as u32, a as u32]);
+                        m.uvs.push(vec![mid, disc(s + 1), disc(s)]);
                     } else {
-                        vec![ci, a as u32, b as u32]
-                    });
+                        m.faces.push(vec![ci, a as u32, b as u32]);
+                        m.uvs.push(vec![mid, disc(s), disc(s + 1)]);
+                    }
                 }
             }
         }
@@ -391,5 +411,14 @@ mod tests {
         c.sides = 10_000;
         let m = c.build_mesh();
         assert!(m.verts.len() < 300_000, "{} verts", m.verts.len());
+    }
+
+    #[test]
+    fn tube_has_uvs() {
+        for c in [CurveData::bezier(), CurveData::circle()] {
+            let m = c.build_mesh();
+            assert!(m.has_uvs());
+            assert!(m.uvs.iter().flatten().all(|u| u.is_finite()));
+        }
     }
 }

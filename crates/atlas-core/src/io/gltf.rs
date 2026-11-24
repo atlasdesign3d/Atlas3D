@@ -4,8 +4,10 @@ use super::y_to_z_matrix;
 use super::Imported;
 use crate::mesh::Mesh;
 use crate::scene::Material;
-use glam::{Mat4, Quat, Vec3};
+use crate::texture::TextureSlot;
+use glam::{Mat4, Quat, Vec2, Vec3};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::path::Path;
 
 // ---------------------------------------------------------------- import
@@ -54,6 +56,7 @@ pub fn read(bytes: &[u8], dir: Option<&Path>) -> Result<Vec<Imported>, String> {
             let mdoc = &doc["meshes"][mi as usize];
             let mut mesh = Mesh::default();
             let mut color = None;
+            let mut material = None;
             for prim in mdoc["primitives"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
                 if prim["mode"].as_u64().unwrap_or(4) != 4 {
                     continue;
@@ -70,26 +73,42 @@ pub fn read(bytes: &[u8], dir: Option<&Path>) -> Result<Vec<Imported>, String> {
                 if idx.iter().any(|&i| i >= n) {
                     return Err("glTF index out of range".into());
                 }
-                mesh.faces.extend(idx.as_chunks::<3>().0.iter().map(|t| vec![base + t[0], base + t[1], base + t[2]]));
+                // TEXCOORD_0, flipped: glTF V = 0 is the top, ours is the bottom.
+                let uvs: Option<Vec<f32>> = match prim["attributes"]["TEXCOORD_0"].as_u64() {
+                    Some(ta) => read_accessor(&doc, &buffers, ta as usize).ok(),
+                    None => None,
+                };
+                let ok_uv = uvs.as_ref().is_some_and(|u| u.len() == n as usize * 2);
+                if ok_uv && mesh.uvs.is_empty() {
+                    mesh.uvs = vec![Vec::new(); mesh.faces.len()];
+                }
+                for t in idx.as_chunks::<3>().0 {
+                    mesh.faces.push(vec![base + t[0], base + t[1], base + t[2]]);
+                    if ok_uv {
+                        let u = uvs.as_ref().unwrap();
+                        let corner = |i: u32| Vec2::new(u[i as usize * 2], 1.0 - u[i as usize * 2 + 1]);
+                        mesh.uvs.push(vec![corner(t[0]), corner(t[1]), corner(t[2])]);
+                    } else if !mesh.uvs.is_empty() {
+                        mesh.uvs.push(vec![Vec2::ZERO; 3]);
+                    }
+                }
                 if prim["attributes"]["NORMAL"].is_u64() {
                     mesh.smooth = true;
                 }
-                if color.is_none() {
+                if material.is_none() {
                     if let Some(m) = prim["material"].as_u64() {
-                        if let Some(f) = doc["materials"][m as usize]["pbrMetallicRoughness"]["baseColorFactor"].as_array() {
-                            let v: Vec<f32> = f.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect();
-                            if v.len() == 4 {
-                                color = Some([v[0], v[1], v[2], v[3]]);
-                            }
-                        }
+                        let (bc, mat) = read_material(&doc, &buffers, dir, m as usize);
+                        color = bc;
+                        material = mat;
                     }
                 }
             }
             if !mesh.faces.is_empty() {
-                // glTF meshes often come split per triangle corner: weld them.
+                // glTF meshes often come split per triangle corner: weld them
+                // (per-corner UVs keep texture seams intact).
                 mesh.merge_by_distance(1e-6);
                 let name = node["name"].as_str().or(mdoc["name"].as_str()).unwrap_or("Mesh").to_string();
-                out.push(Imported { name, mesh, matrix: c * world * ci, color });
+                out.push(Imported { name, mesh, matrix: c * world * ci, color, material });
             }
         }
         for ch in node["children"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
@@ -175,7 +194,75 @@ fn read_accessor(doc: &Value, buffers: &[Vec<u8>], i: usize) -> Result<Vec<f32>,
     Ok(out)
 }
 
-fn base64_decode(s: &str) -> Option<Vec<u8>> {
+fn floats(v: &Value) -> Vec<f32> {
+    v.as_array().map(|a| a.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect()).unwrap_or_default()
+}
+
+/// Material + textures of `materials[mi]`. Images are embedded so the scene
+/// stays portable; external files also keep their (absolute) path.
+fn read_material(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path>, mi: usize) -> (Option<[f32; 4]>, Option<Material>) {
+    let mdoc = &doc["materials"][mi];
+    if mdoc.is_null() {
+        return (None, None);
+    }
+    let pbr = &mdoc["pbrMetallicRoughness"];
+    let mut mat = Material::default();
+    let bc = floats(&pbr["baseColorFactor"]);
+    if bc.len() == 4 {
+        mat.base_color = [bc[0], bc[1], bc[2], bc[3]];
+    }
+    mat.metallic = pbr["metallicFactor"].as_f64().unwrap_or(1.0) as f32;
+    mat.roughness = pbr["roughnessFactor"].as_f64().unwrap_or(1.0) as f32;
+    let e = floats(&mdoc["emissiveFactor"]);
+    if e.len() == 3 {
+        mat.emission = e[0].max(e[1]).max(e[2]);
+    }
+    mat.base_tex = read_texture(doc, buffers, dir, &pbr["baseColorTexture"]["index"]);
+    mat.normal_tex = read_texture(doc, buffers, dir, &mdoc["normalTexture"]["index"]);
+    mat.emit_tex = read_texture(doc, buffers, dir, &mdoc["emissiveTexture"]["index"]);
+    (Some(mat.base_color), Some(mat))
+}
+
+fn read_texture(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path>, idx: &Value) -> TextureSlot {
+    let Some(ti) = idx.as_u64() else { return TextureSlot::default() };
+    let Some(si) = doc["textures"][ti as usize]["source"].as_u64() else { return TextureSlot::default() };
+    let img = &doc["images"][si as usize];
+    if let Some(uri) = img["uri"].as_str() {
+        if uri.starts_with("data:") {
+            let data = uri.split_once(",").map(|x| x.1).unwrap_or("");
+            if let Some(bytes) = base64_decode(data) {
+                let mime = uri.split(';').next().unwrap_or("").trim_start_matches("data:");
+                let mut s = TextureSlot::default();
+                s.embed_force(&bytes, mime);
+                return s;
+            }
+            return TextureSlot::default();
+        }
+        let mut s = TextureSlot::from_path(uri.to_string());
+        if let Some(dir) = dir {
+            let p = dir.join(uri);
+            if let Ok(bytes) = std::fs::read(&p) {
+                s.path = p.to_string_lossy().to_string();
+                s.embed_force(&bytes, crate::texture::mime_for_path(uri));
+            }
+        }
+        return s;
+    }
+    if let Some(bv) = img["bufferView"].as_u64() {
+        let view = &doc["bufferViews"][bv as usize];
+        let buf = buffers.get(view["buffer"].as_u64().unwrap_or(0) as usize);
+        let start = view["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let len = view["byteLength"].as_u64().unwrap_or(0) as usize;
+        if let Some(bytes) = buf.and_then(|b| b.get(start..start.saturating_add(len))) {
+            let mut s = TextureSlot::default();
+            s.embed_force(bytes, img["mimeType"].as_str().unwrap_or("image/png"));
+            return s;
+        }
+    }
+    TextureSlot::default()
+}
+
+pub(crate) fn base64_decode(s: &str) -> Option<Vec<u8>> {
     let val = |c: u8| -> Option<u32> {
         Some(match c {
             b'A'..=b'Z' => c - b'A',
@@ -206,6 +293,13 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 
 // ---------------------------------------------------------------- export
 
+/// Raw image bytes for export (PNG or JPEG, as stored in the slot).
+#[derive(Clone, Copy)]
+pub struct ExportTex<'a> {
+    pub bytes: &'a [u8],
+    pub mime: &'a str,
+}
+
 pub struct ExportObject<'a> {
     pub name: &'a str,
     /// Mesh in object space (modifiers applied).
@@ -213,6 +307,9 @@ pub struct ExportObject<'a> {
     /// World matrix in Z-up scene space.
     pub world: Mat4,
     pub material: &'a Material,
+    pub tex_base: Option<ExportTex<'a>>,
+    pub tex_normal: Option<ExportTex<'a>>,
+    pub tex_emit: Option<ExportTex<'a>>,
 }
 
 /// Write a binary glTF (`.glb`). Y-up as the format requires.
@@ -225,36 +322,59 @@ pub fn write_glb(objects: &[ExportObject]) -> Vec<u8> {
     let mut meshes = Vec::new();
     let mut nodes = Vec::new();
     let mut materials = Vec::new();
-    let push_view = |bin: &mut Vec<u8>, views: &mut Vec<Value>, data: &[u8], target: u32| -> usize {
+    let mut images = Vec::new();
+    let mut textures = Vec::new();
+    let push_view = |bin: &mut Vec<u8>, views: &mut Vec<Value>, data: &[u8], target: Option<u32>| -> usize {
         while !bin.len().is_multiple_of(4) {
             bin.push(0);
         }
-        views.push(json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": data.len(), "target": target}));
+        let mut v = json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": data.len()});
+        if let Some(t) = target {
+            v["target"] = json!(t);
+        }
+        views.push(v);
         bin.extend_from_slice(data);
         views.len() - 1
     };
-    for (i, o) in objects.iter().enumerate() {
-        // Unweld for flat shading so each face gets its own normal.
+    for o in objects.iter() {
+        // Unweld for flat shading so each face gets its own normal, and for
+        // split UVs (seams) so each corner keeps its own coordinate.
         let mut pos: Vec<f32> = Vec::new();
         let mut nrm: Vec<f32> = Vec::new();
+        let mut tuv: Vec<f32> = Vec::new();
         let mut idx: Vec<u32> = Vec::new();
         let m = &o.mesh;
-        if m.smooth {
+        let has_uv = m.has_uvs();
+        // glTF V = 0 is the top: flip ours.
+        let flip = |u: Vec2| [u.x, 1.0 - u.y];
+        if m.smooth && (!has_uv || uvs_welded(m)) {
             let vn = m.vertex_normals();
-            for (v, n) in m.verts.iter().zip(&vn) {
+            let mut vuv = vec![Vec2::ZERO; m.verts.len()];
+            if has_uv {
+                for (fi, f) in m.faces.iter().enumerate() {
+                    for (k, &v) in f.iter().enumerate() {
+                        if let Some(slot) = vuv.get_mut(v as usize) {
+                            *slot = m.uv_corner(fi, k);
+                        }
+                    }
+                }
+            }
+            for ((v, n), u) in m.verts.iter().zip(&vn).zip(&vuv) {
                 pos.extend(c.transform_point3(*v).to_array());
                 nrm.extend(c.transform_vector3(*n).to_array());
+                tuv.extend(flip(*u));
             }
             for t in m.triangles() {
                 idx.extend(t);
             }
         } else {
-            for f in &m.faces {
+            for (fi, f) in m.faces.iter().enumerate() {
                 let n = c.transform_vector3(m.face_normal(f));
                 let base = (pos.len() / 3) as u32;
-                for &v in f {
+                for (k, &v) in f.iter().enumerate() {
                     pos.extend(c.transform_point3(m.verts[v as usize]).to_array());
                     nrm.extend(n.to_array());
+                    tuv.extend(flip(m.uv_corner(fi, k)));
                 }
                 for k in 1..f.len().saturating_sub(1) as u32 {
                     idx.extend([base, base + k, base + k + 1]);
@@ -272,26 +392,60 @@ pub fn write_glb(objects: &[ExportObject]) -> Vec<u8> {
             (lo, hi)
         });
         let as_bytes = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
-        let pv = push_view(&mut bin, &mut views, &as_bytes(&pos), 34962);
-        let nv = push_view(&mut bin, &mut views, &as_bytes(&nrm), 34962);
-        let iv = push_view(&mut bin, &mut views, &idx.iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>(), 34963);
+        let pv = push_view(&mut bin, &mut views, &as_bytes(&pos), Some(34962));
+        let nv = push_view(&mut bin, &mut views, &as_bytes(&nrm), Some(34962));
+        let iv = push_view(&mut bin, &mut views, &idx.iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>(), Some(34963));
         let a0 = accessors.len();
         accessors.push(json!({"bufferView": pv, "componentType": 5126, "count": pos.len()/3, "type": "VEC3", "min": lo, "max": hi}));
         accessors.push(json!({"bufferView": nv, "componentType": 5126, "count": nrm.len()/3, "type": "VEC3"}));
         accessors.push(json!({"bufferView": iv, "componentType": 5125, "count": idx.len(), "type": "SCALAR"}));
+        let mut attrs = json!({"POSITION": a0, "NORMAL": a0+1});
+        if has_uv {
+            let tv = push_view(&mut bin, &mut views, &as_bytes(&tuv), Some(34962));
+            accessors.push(json!({"bufferView": tv, "componentType": 5126, "count": tuv.len()/2, "type": "VEC2"}));
+            attrs["TEXCOORD_0"] = json!(a0 + 3);
+        }
+        // Identical images (same bytes + mime) share one buffer view.
+        let mut seen: HashMap<u64, usize> = HashMap::new();
+        let mut push_image = |tex: ExportTex| -> usize {
+            use std::collections::hash_map::DefaultHasher;
+            use std::hash::{Hash, Hasher};
+            let mut h = DefaultHasher::new();
+            tex.mime.hash(&mut h);
+            tex.bytes.hash(&mut h);
+            let k = h.finish();
+            if let Some(&ti) = seen.get(&k) {
+                return ti;
+            }
+            let bv = push_view(&mut bin, &mut views, tex.bytes, None);
+            images.push(json!({"bufferView": bv, "mimeType": tex.mime}));
+            textures.push(json!({"source": images.len() - 1}));
+            let ti = textures.len() - 1;
+            seen.insert(k, ti);
+            ti
+        };
         let mat = o.material;
         let e = mat.emission.min(1.0);
         let bc = mat.base_color;
-        materials.push(json!({
+        let mut mat_j = json!({
             "name": format!("{}_mat", o.name),
             "pbrMetallicRoughness": {"baseColorFactor": bc, "metallicFactor": mat.metallic, "roughnessFactor": mat.roughness},
             "emissiveFactor": [bc[0]*e, bc[1]*e, bc[2]*e],
             "alphaMode": if bc[3] < 0.999 { "BLEND" } else { "OPAQUE" },
-        }));
-        meshes.push(json!({"name": o.name, "primitives": [{"attributes": {"POSITION": a0, "NORMAL": a0+1}, "indices": a0+2, "material": materials.len()-1}]}));
+        });
+        if let Some(t) = o.tex_base {
+            mat_j["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": push_image(t)});
+        }
+        if let Some(t) = o.tex_normal {
+            mat_j["normalTexture"] = json!({"index": push_image(t)});
+        }
+        if let Some(t) = o.tex_emit {
+            mat_j["emissiveTexture"] = json!({"index": push_image(t)});
+        }
+        materials.push(mat_j);
+        meshes.push(json!({"name": o.name, "primitives": [{"attributes": attrs, "indices": a0+2, "material": materials.len()-1}]}));
         let m = c * o.world * ci;
         nodes.push(json!({"name": o.name, "mesh": meshes.len()-1, "matrix": m.to_cols_array()}));
-        let _ = i;
     }
     while !bin.len().is_multiple_of(4) {
         bin.push(0);
@@ -302,6 +456,7 @@ pub fn write_glb(objects: &[ExportObject]) -> Vec<u8> {
         "scenes": [{"nodes": (0..nodes.len()).collect::<Vec<_>>()}],
         "nodes": nodes, "meshes": meshes, "materials": materials,
         "accessors": accessors, "bufferViews": views,
+        "images": images, "textures": textures,
         "buffers": [{"byteLength": bin.len()}],
     });
     let mut js = serde_json::to_vec(&doc).unwrap();
@@ -322,21 +477,92 @@ pub fn write_glb(objects: &[ExportObject]) -> Vec<u8> {
     out
 }
 
+/// True when every vertex uses a single UV in all its corners (shared
+/// verts can be exported as-is; otherwise the mesh must be unwelded).
+fn uvs_welded(m: &Mesh) -> bool {
+    let mut seen: Vec<Option<Vec2>> = vec![None; m.verts.len()];
+    for (fi, f) in m.faces.iter().enumerate() {
+        for (k, &v) in f.iter().enumerate() {
+            let Some(slot) = seen.get_mut(v as usize) else { continue };
+            let u = m.uv_corner(fi, k);
+            match slot {
+                Some(s) => {
+                    if (*s - u).length() > 1e-5 {
+                        return false;
+                    }
+                }
+                s => *s = Some(u),
+            }
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn plain<'a>(name: &'a str, mesh: Mesh, world: Mat4, mat: &'a Material) -> ExportObject<'a> {
+        ExportObject { name, mesh, world, material: mat, tex_base: None, tex_normal: None, tex_emit: None }
+    }
 
     #[test]
     fn glb_roundtrip() {
         let mat = Material::default();
         let world = Mat4::from_translation(Vec3::new(1.0, 2.0, 3.0));
-        let glb = write_glb(&[ExportObject { name: "Cube", mesh: crate::primitives::cube(2.0), world, material: &mat }]);
+        let glb = write_glb(&[plain("Cube", crate::primitives::cube(2.0), world, &mat)]);
         let back = read(&glb, None).unwrap();
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].mesh.verts.len(), 8);
         assert_eq!(back[0].mesh.faces.len(), 12);
         let t = back[0].matrix.w_axis.truncate();
         assert!(t.distance(Vec3::new(1.0, 2.0, 3.0)) < 1e-4, "{t}");
+    }
+
+    #[test]
+    fn glb_uv_roundtrip() {
+        let mat = Material::default();
+        let cube = crate::primitives::cube(2.0);
+        assert!(cube.has_uvs());
+        let glb = write_glb(&[plain("Cube", cube.clone(), Mat4::IDENTITY, &mat)]);
+        let m = &read(&glb, None).unwrap()[0].mesh;
+        assert!(m.has_uvs(), "UVs must survive the trip ({} faces)", m.faces.len());
+        // Every exported corner UV must match one of the cube's (faces are
+        // triangulated on export, so compare as sets).
+        let mut want: Vec<[i32; 2]> = cube.uvs.iter().flatten().map(|u| [(u.x * 1000.0) as i32, (u.y * 1000.0) as i32]).collect();
+        want.sort();
+        want.dedup();
+        for u in m.uvs.iter().flatten() {
+            let q = [(u.x * 1000.0) as i32, (u.y * 1000.0) as i32];
+            assert!(want.contains(&q), "unexpected UV {u}");
+        }
+        // The cube has seams (split UVs): a smooth export must unweld them.
+        assert!(!uvs_welded(&cube));
+        let mut smooth = cube.clone();
+        smooth.smooth = true;
+        let glb2 = write_glb(&[plain("Smooth", smooth, Mat4::IDENTITY, &mat)]);
+        let m2 = &read(&glb2, None).unwrap()[0].mesh;
+        assert!(m2.has_uvs());
+    }
+
+    #[test]
+    fn glb_texture_roundtrip() {
+        let mat = Material::default();
+        let png = vec![137u8, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2, 3]; // fake but byte-exact
+        let obj = ExportObject {
+            name: "Cube",
+            mesh: crate::primitives::cube(2.0),
+            world: Mat4::IDENTITY,
+            material: &mat,
+            tex_base: Some(ExportTex { bytes: &png, mime: "image/png" }),
+            tex_normal: None,
+            tex_emit: None,
+        };
+        let back = read(&write_glb(&[obj]), None).unwrap();
+        let m = back[0].material.as_ref().expect("material must roundtrip");
+        assert_eq!(m.base_tex.embedded_bytes().unwrap(), png);
+        assert_eq!(m.base_tex.embedded.as_ref().unwrap().mime, "image/png");
+        assert!(m.normal_tex.empty());
     }
 
     #[test]

@@ -1,0 +1,108 @@
+//! Runtime image textures: resolve a material slot to decoded pixels,
+//! cache them per content, and supply raw bytes for exporters.
+
+use atlas_core::texture::TextureSlot;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Decoded image, rows top-first (like egui; the GL upload flips them).
+#[derive(Clone)]
+pub struct TexImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+pub struct TextureCache {
+    map: HashMap<String, Option<Arc<TexImage>>>,
+}
+
+impl TextureCache {
+    pub fn new() -> Self {
+        Self { map: HashMap::new() }
+    }
+
+    /// Decoded pixels for a slot (embedded bytes first, then the file, tried
+    /// as-is and relative to `base_dir`, the `.atlas` file's folder).
+    pub fn get(&mut self, slot: &TextureSlot, base_dir: Option<&Path>) -> Option<Arc<TexImage>> {
+        if slot.empty() {
+            return None;
+        }
+        let key = format!("{}|{}", base_dir.map(|p| p.display().to_string()).unwrap_or_default(), slot.key());
+        if let Some(v) = self.map.get(&key) {
+            return v.clone();
+        }
+        let img = Self::load(slot, base_dir).map(Arc::new);
+        if self.map.len() > 64 {
+            self.map.clear();
+        }
+        self.map.insert(key, img.clone());
+        img
+    }
+
+    fn load(slot: &TextureSlot, base_dir: Option<&Path>) -> Option<TexImage> {
+        if let Some(bytes) = slot.embedded_bytes() {
+            if let Ok(img) = image::load_from_memory(&bytes) {
+                return Some(decode(img));
+            }
+        }
+        if !slot.path.is_empty() {
+            let p = Path::new(&slot.path);
+            let cands: [Option<PathBuf>; 2] = [Some(p.to_path_buf()), base_dir.map(|d| d.join(p))];
+            for c in cands.into_iter().flatten() {
+                if let Ok(img) = image::open(&c) {
+                    return Some(decode(img));
+                }
+            }
+        }
+        None
+    }
+
+    /// Raw bytes + mime for exporters (embedded as-is, else the file).
+    /// Only PNG/JPEG pass through (the formats the app can decode).
+    pub fn raw_bytes(slot: &TextureSlot, base_dir: Option<&Path>) -> Option<(Vec<u8>, String)> {
+        if let Some(e) = slot.embedded.as_ref() {
+            if let Some(bytes) = slot.embedded_bytes() {
+                return Some((bytes, e.mime.clone()));
+            }
+        }
+        if slot.path.is_empty() {
+            return None;
+        }
+        let mime = atlas_core::texture::mime_for_path(&slot.path).to_string();
+        if mime != "image/png" && mime != "image/jpeg" {
+            return None;
+        }
+        let p = Path::new(&slot.path);
+        let bytes = std::fs::read(p)
+            .or_else(|_| base_dir.map(|d| std::fs::read(d.join(p))).unwrap_or_else(|| Err(std::io::Error::other("no base"))))
+            .ok()?;
+        // Only real images: a renamed text file would corrupt the export.
+        image::load_from_memory(&bytes).ok()?;
+        Some((bytes, mime))
+    }
+
+    /// Fill a slot from a user-picked image file (embedded when small).
+    /// Returns the decoded pixels for immediate display.
+    #[cfg(not(target_os = "android"))]
+    pub fn pick_file(slot: &mut TextureSlot) -> Option<TexImage> {
+        let p = rfd::FileDialog::new().add_filter(crate::tr("Images"), &["png", "jpg", "jpeg"]).pick_file()?;
+        Self::load_slot(slot, &p)
+    }
+
+    pub fn load_slot(slot: &mut TextureSlot, p: &Path) -> Option<TexImage> {
+        let bytes = std::fs::read(p).ok()?;
+        let img = image::load_from_memory(&bytes).ok().map(decode)?;
+        let name = p.to_string_lossy().to_string();
+        let mime = atlas_core::texture::mime_for_path(&name).to_string();
+        *slot = TextureSlot::from_path(name);
+        slot.embed(&bytes, &mime);
+        Some(img)
+    }
+}
+
+fn decode(img: image::DynamicImage) -> TexImage {
+    let r = img.to_rgba8();
+    TexImage { width: r.width(), height: r.height(), rgba: r.into_raw() }
+}

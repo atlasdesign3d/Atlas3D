@@ -1,7 +1,9 @@
-//! Look and feel: a dark theme close to Blender's, bigger targets in touch mode.
+//! Logo-inspired violet on charcoal, with larger targets in touch mode.
 
 use crate::app::Prefs;
 use eframe::egui::{self, Color32, CornerRadius, Stroke};
+
+pub const ACCENT: Color32 = Color32::from_rgb(169, 91, 232);
 
 pub fn apply(ctx: &egui::Context, prefs: &Prefs) {
     let zoom = prefs.ui_scale.clamp(0.5, 3.0);
@@ -9,11 +11,11 @@ pub fn apply(ctx: &egui::Context, prefs: &Prefs) {
         ctx.set_zoom_factor(zoom);
     }
     let mut v = if prefs.dark { egui::Visuals::dark() } else { egui::Visuals::light() };
-    let accent = Color32::from_rgb(71, 114, 179);
+    let accent = if prefs.dark { ACCENT } else { Color32::from_rgb(112, 43, 171) };
     if prefs.dark {
-        v.panel_fill = Color32::from_gray(48);
-        v.window_fill = Color32::from_gray(40);
-        v.extreme_bg_color = Color32::from_gray(29);
+        v.panel_fill = Color32::from_rgb(29, 25, 34);
+        v.window_fill = Color32::from_rgb(24, 21, 29);
+        v.extreme_bg_color = Color32::from_rgb(16, 14, 20);
         v.faint_bg_color = Color32::from_gray(54);
         v.widgets.noninteractive.bg_fill = Color32::from_gray(48);
         v.widgets.inactive.bg_fill = Color32::from_gray(70);
@@ -35,7 +37,7 @@ pub fn apply(ctx: &egui::Context, prefs: &Prefs) {
         let touch = prefs.touch;
         s.spacing.item_spacing = if touch { egui::vec2(10.0, 8.0) } else { egui::vec2(6.0, 4.0) };
         s.spacing.button_padding = if touch { egui::vec2(10.0, 7.0) } else { egui::vec2(6.0, 3.0) };
-        s.spacing.interact_size.y = if touch { 34.0 } else { 22.0 };
+        s.spacing.interact_size.y = if touch { 48.0 } else { 22.0 };
         s.spacing.slider_width = 130.0;
         s.interaction.tooltip_delay = 0.35;
     });

@@ -10,11 +10,12 @@ use atlas_core::curve::CurvePreset;
 use atlas_core::glam::Vec3;
 use atlas_core::i18n::Lang;
 use atlas_core::modifiers::{ModKind, Modifier};
+use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::*;
 use eframe::egui::{self, Color32, RichText};
 
-const ACCENT: Color32 = Color32::from_rgb(71, 114, 179);
+use crate::theme::ACCENT;
 const KEYED: Color32 = Color32::from_rgb(222, 190, 40);
 
 /// Button for a command: icon + translated label + shortcut, greyed if it
@@ -45,6 +46,11 @@ fn menu_acts(ui: &mut egui::Ui, app: &mut App, acts: &[Act]) {
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
+    if compact_layout(app, &ctx) {
+        mobile_layout(app, ui);
+        windows(app, &ctx);
+        return;
+    }
     top_bar(app, ui);
     status_bar(app, ui);
     if app.prefs.show_timeline {
@@ -58,6 +64,98 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     egui::CentralPanel::no_frame().show(ui, |ui| crate::viewport::show(app, ui));
     windows(app, &ctx);
+}
+
+fn compact_layout(app: &App, ctx: &egui::Context) -> bool {
+    let rect = ctx.content_rect();
+    cfg!(target_os = "android")
+        || (app.prefs.touch && (rect.width() <= 1100.0 || rect.height() <= 550.0))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MobilePanel {
+    Objects,
+    Properties,
+    Timeline,
+}
+
+fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
+    let ctx = ui.ctx().clone();
+    let panel_id = egui::Id::unique("mobile_panel");
+    let mut panel = ctx.data(|data| data.get_temp::<MobilePanel>(panel_id));
+    egui::Panel::top("mobile_top").show(ui, |ui| {
+        ui.spacing_mut().interact_size.y = app.prefs.touch_button_size;
+        egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.menu_button(RichText::new("ATLAS 3D").strong().color(ACCENT), |ui| {
+                    menu_acts(ui, app, &[Act::New, Act::Open, Act::Save, Act::SaveAs, Act::Import,
+                        Act::Undo, Act::Redo, Act::Preferences, Act::RenderImage]);
+                });
+                ui.menu_button(tr(match app.mode {
+                    Mode::Object => "Object Mode",
+                    Mode::Edit => "Edit Mode",
+                    Mode::Sculpt => "Sculpt Mode",
+                }), |ui| menu_acts(ui, app, &[Act::ToggleEdit, Act::ToggleSculpt]));
+                for (choice, label) in [
+                    (MobilePanel::Objects, tr("Scene Objects")),
+                    (MobilePanel::Properties, tr("Properties")),
+                    (MobilePanel::Timeline, tr("Timeline")),
+                ] {
+                    if ui.add(egui::Button::selectable(panel == Some(choice), label)).clicked() {
+                        panel = (panel != Some(choice)).then_some(choice);
+                    }
+                }
+                if ui.button(tr("Search")).clicked() {
+                    Act::Search.run(app, &ctx);
+                }
+            });
+        });
+    });
+    if panel == Some(MobilePanel::Timeline) {
+        let height = (ctx.content_rect().height() * 0.36).clamp(88.0, 156.0);
+        egui::Panel::bottom("mobile_timeline").resizable(false).exact_size(height).show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = app.prefs.touch_button_size.min(40.0);
+            timeline_contents(app, ui, true);
+        });
+    } else if app.prefs.show_toolbar {
+        touch_toolbar(app, ui);
+    }
+    egui::CentralPanel::no_frame().show(ui, |ui| crate::viewport::show(app, ui));
+
+    if let Some(current @ (MobilePanel::Objects | MobilePanel::Properties)) = panel {
+        let rect = ctx.content_rect();
+        let title = match current {
+            MobilePanel::Objects => tr("Scene Objects"),
+            MobilePanel::Properties => tr("Properties"),
+            MobilePanel::Timeline => tr("Timeline"),
+        };
+        let mut open = true;
+        let width = rect.width() * 0.46;
+        egui::Window::new(title)
+            .id(egui::Id::unique("mobile_panel_window"))
+            .open(&mut open)
+            .resizable(false)
+            .anchor(egui::Align2::RIGHT_CENTER, egui::vec2(-8.0, 0.0))
+            .fixed_size(egui::vec2(width.max(160.0), (rect.height() * 0.58).max(90.0)))
+            .show(&ctx, |ui| match current {
+                MobilePanel::Objects => {
+                    ui.menu_button(tr("Add"), |ui| add_menu_items(ui, app));
+                    egui::ScrollArea::vertical().show(ui, |ui| outliner(app, ui));
+                }
+                MobilePanel::Properties => properties(app, ui),
+                MobilePanel::Timeline => unreachable!(),
+            });
+        if !open {
+            panel = None;
+        }
+    }
+    ctx.data_mut(|data| {
+        if let Some(panel) = panel {
+            data.insert_temp(panel_id, panel);
+        } else {
+            data.remove::<MobilePanel>(panel_id);
+        }
+    });
 }
 
 // ------------------------------------------------------------------ top bar
@@ -78,7 +176,13 @@ fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
         ui.label(RichText::new(tr("Light")).weak());
         menu_acts(ui, app, &[Act::AddLight(LightKind::Point), Act::AddLight(LightKind::Sun), Act::AddLight(LightKind::Spot)]);
         ui.separator();
-        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty]);
+        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty, Act::AddVideoPlane]);
+        ui.separator();
+        ui.menu_button(format!("◎  {}", tr("Effect")), |ui| {
+            for p in FxPreset::MENU {
+                act_button(ui, app, Act::AddEffect(p), true);
+            }
+        });
     }
 }
 
@@ -103,7 +207,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     });
                 }
                 ui.separator();
-                menu_acts(ui, app, &[Act::Import]);
+                menu_acts(ui, app, &[Act::Import, Act::ImportPcf]);
                 ui.menu_button(format!("📤  {}", tr("Export")), |ui| menu_acts(ui, app, &[Act::ExportGlb, Act::ExportObj, Act::ExportStl]));
                 ui.separator();
                 menu_acts(ui, app, &[Act::Preferences, Act::Quit]);
@@ -119,7 +223,15 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 menu_acts(ui, app, &[Act::Search, Act::Preferences]);
             });
             ui.menu_button(tr("Add"), |ui| add_menu_items(ui, app));
-            if app.mode == Mode::Object {
+            if app.mode == Mode::Sculpt {
+                ui.menu_button(tr("Sculpt"), |ui| {
+                    menu_acts(ui, app, &[Act::SculptDraw, Act::SculptSmooth, Act::SculptGrab, Act::SculptInflate, Act::SculptFlatten, Act::SculptMask]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::MaskClear, Act::MaskInvert]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::UvEditor, Act::ToggleSculpt]);
+                });
+            } else if app.mode == Mode::Object {
                 ui.menu_button(tr("Object"), |ui| {
                     menu_acts(ui, app, &[Act::Grab, Act::Rotate, Act::Scale]);
                     ui.separator();
@@ -129,6 +241,8 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     menu_acts(ui, app, &[Act::ApplyTransform, Act::OriginToGeometry, Act::ApplyModifiers, Act::ConvertToMesh]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::ShadeSmooth, Act::ShadeFlat]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::ToggleSculpt, Act::UvEditor]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::Parent, Act::ClearParent, Act::SetActiveCamera]);
                     ui.separator();
@@ -149,6 +263,10 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                         menu_acts(ui, app, &[Act::CurveAddPoint, Act::CurveRemovePoint]);
                     }
                     ui.separator();
+                    ui.menu_button(format!("◩  {}", tr("UV Unwrap")), |ui| {
+                        menu_acts(ui, app, &[Act::UvEditor, Act::UnwrapSmart, Act::UnwrapBox, Act::UnwrapPlanar, Act::UnwrapCylindrical, Act::UnwrapSpherical, Act::UvClear]);
+                    });
+                    ui.separator();
                     menu_acts(ui, app, &[Act::CursorToSelected, Act::SelectionToCursor]);
                 });
             }
@@ -165,25 +283,36 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
             ui.menu_button(tr("Animation"), |ui| {
                 menu_acts(ui, app, &[Act::InsertKey, Act::DeleteKey, Act::ClearAnimation]);
                 ui.separator();
+                menu_acts(ui, app, &[Act::AddSound, Act::Sounds]);
+                menu_acts(ui, app, &[Act::BakePhysics]);
+                ui.separator();
                 menu_acts(ui, app, &[Act::PlayPause, Act::JumpStart, Act::JumpEnd, Act::PrevKey, Act::NextKey]);
                 ui.separator();
                 ui.checkbox(&mut app.auto_key, format!("⏺ {}", tr("Auto Keying")));
             });
-            ui.menu_button(tr("Render"), |ui| menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation]));
+            ui.menu_button(tr("Render"), |ui| menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation, Act::RenderGif, Act::RenderMp4]));
             ui.menu_button(tr("Help"), |ui| menu_acts(ui, app, &[Act::Shortcuts, Act::Welcome, Act::About]));
 
         });
     });
     egui::Panel::top("header").show(ui, |ui| {
         ui.horizontal(|ui| {
-            // Mode switch: always visible, two big buttons.
+            // Mode switch: always visible.
             let edit = app.mode == Mode::Edit;
-            if ui.selectable_label(!edit, format!("⬢ {}", tr("Object Mode"))).on_hover_text("Tab").clicked() && edit {
-                app.toggle_edit();
+            let sculpt = app.mode == Mode::Sculpt;
+            if ui.selectable_label(!edit && !sculpt, format!("⬢ {}", tr("Object Mode"))).on_hover_text("Tab").clicked() && (edit || sculpt) {
+                app.set_object_mode();
             }
             let can_edit = Act::ToggleEdit.enabled(app);
             if ui.add_enabled(can_edit, egui::Button::selectable(edit, format!("✏ {}", tr("Edit Mode")))).on_hover_text("Tab").clicked() && !edit {
                 app.toggle_edit();
+            }
+            if ui
+                .add_enabled(Act::ToggleSculpt.enabled(app), egui::Button::selectable(sculpt, format!("✎ {}", tr("Sculpt Mode"))))
+                .on_hover_text("V")
+                .clicked()
+            {
+                app.toggle_sculpt();
             }
             if edit {
                 ui.separator();
@@ -225,11 +354,20 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
 // ------------------------------------------------------------------ toolbar
 
 fn toolbar(app: &mut App, ui: &mut egui::Ui) {
+    let screen = ui.ctx().content_rect();
+    if app.prefs.touch && screen.width() > screen.height() && screen.width() <= 1100.0 {
+        touch_toolbar(app, ui);
+        return;
+    }
     let labels = app.prefs.toolbar_labels;
     egui::Panel::left("toolbar").resizable(false).exact_size(if labels { 178.0 } else { 52.0 }).show(ui, |ui| {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.add_space(4.0);
-            let big = egui::vec2(ui.available_width(), if app.prefs.touch { 40.0 } else { 30.0 });
+            if app.mode == Mode::Sculpt {
+                crate::sculpt_tool::toolbar(app, ui);
+                return;
+            }
+            let big = egui::vec2(ui.available_width(), if app.prefs.touch { 48.0 } else { 30.0 });
             let tool_btn = |ui: &mut egui::Ui, app: &mut App, t: Tool, icon: &str, name: &str, key: &str| {
                 let text = if labels { format!("{icon}  {}", tr(name)) } else { icon.to_string() };
                 let r = ui.add_sized(big, egui::Button::selectable(app.tool == t, RichText::new(text).size(15.0)));
@@ -272,6 +410,51 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
                 app.prefs.toolbar_labels = !labels;
             }
         });
+    });
+}
+
+/// A labeled action strip leaves the width of a landscape phone for the scene.
+fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
+    egui::Panel::bottom("touch_toolbar").resizable(false).show(ui, |ui| {
+        let button_size = app.prefs.touch_button_size;
+        ui.spacing_mut().interact_size.y = button_size;
+        egui::ScrollArea::horizontal().id_salt("touch_actions").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if app.mode == Mode::Sculpt {
+                    for action in [Act::SculptDraw, Act::SculptSmooth, Act::SculptGrab, Act::SculptInflate, Act::SculptFlatten, Act::SculptMask, Act::ToggleSculpt] {
+                        act_button(ui, app, action, false);
+                    }
+                    return;
+                }
+                for (tool, icon, name) in [
+                    (Tool::Select, "⬚", "Select Box"),
+                    (Tool::Move, "✥", "Move"),
+                    (Tool::Rotate, "⟳", "Rotate"),
+                    (Tool::Scale, "⇲", "Scale"),
+                ] {
+                    let text = format!("{icon}  {}", tr(name));
+                    if ui.add(egui::Button::selectable(app.tool == tool, text)
+                        .min_size(egui::vec2(88.0, button_size))).clicked() {
+                        app.tool = tool;
+                    }
+                }
+                ui.separator();
+                ui.menu_button(format!("➕  {}", tr("Add")), |ui| add_menu_items(ui, app));
+                let acts: &[Act] = if app.mode == Mode::Edit {
+                    &[Act::Extrude, Act::Inset, Act::Subdivide, Act::MergeCenter,
+                      Act::Fill, Act::FlipNormals, Act::Delete, Act::ToggleEdit]
+                } else {
+                    &[Act::Duplicate, Act::Delete, Act::InsertKey, Act::ShadeSmooth,
+                      Act::ToggleEdit, Act::RenderImage]
+                };
+                for action in acts {
+                    act_button(ui, app, *action, false);
+                }
+            });
+        });
+        if cfg!(target_os = "android") {
+            ui.add_space(12.0);
+        }
     });
 }
 
@@ -413,6 +596,7 @@ fn properties(app: &mut App, ui: &mut egui::Ui) {
         Some(ObjKind::Camera(_)) => "🎥",
         Some(ObjKind::Curve(_)) => "∿",
         Some(ObjKind::Text(_)) => "¶",
+        Some(ObjKind::Emitter(_)) => "◎",
         _ => "▲",
     };
     ui.add_space(4.0);
@@ -563,6 +747,7 @@ fn object_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             app.label("Interpolation");
         }
     }
+    crate::ui_fx::physics_props(app, ui, id);
 }
 
 fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
@@ -743,6 +928,7 @@ fn material_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         ui.checkbox(&mut m.toon, "");
         ui.end_row();
     });
+    crate::ui_uv::material_textures_ui(app, ui, &mut m);
     if m != o.material {
         let sel = app.selection.clone();
         if let Some(t) = app.scene.get_mut(id) {
@@ -859,6 +1045,9 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         }
         ObjKind::Curve(c) => crate::ui_curve::curve_props(app, ui, id, c),
         ObjKind::Text(t) => crate::ui_curve::text_props(app, ui, id, t),
+        ObjKind::Emitter(_) => {
+            crate::ui_fx::emitter_props(app, ui, id);
+        }
     }
 }
 
@@ -908,6 +1097,7 @@ fn scene_props(app: &mut App, ui: &mut egui::Ui) {
         app.scene = s;
         app.label("Scene Settings");
     }
+    crate::ui_fx::gravity_props(app, ui);
 }
 
 fn render_props(app: &mut App, ui: &mut egui::Ui) {
@@ -941,14 +1131,29 @@ fn render_props(app: &mut App, ui: &mut egui::Ui) {
     if ui.add_enabled(!busy, egui::Button::new(format!("🎞 {}", tr("Render Animation…")))).on_hover_text("Ctrl+F12").clicked() {
         app.start_render(true);
     }
+    ui.horizontal(|ui| {
+        if ui.add_enabled(!busy, egui::Button::new("🎞 GIF")).on_hover_text(tr("Render Animation as GIF…")).clicked() {
+            app.start_render_gif();
+        }
+        if ui.add_enabled(!busy, egui::Button::new("🎥 MP4")).on_hover_text(tr("Render Animation as MP4…")).clicked() {
+            app.start_render_mp4();
+        }
+    });
     ui.label(RichText::new(tr("Animations are saved as numbered PNG images (frame_0001.png…).")).weak());
+    ui.label(RichText::new(tr("GIF loops without sound; MP4 needs ffmpeg installed.")).weak());
 }
 
 // ------------------------------------------------------------------ timeline
 
 fn timeline(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::bottom("timeline").resizable(true).default_size(118.0).min_size(70.0).show(ui, |ui| {
-        ui.add_space(2.0);
+        timeline_contents(app, ui, false);
+    });
+}
+
+fn timeline_contents(app: &mut App, ui: &mut egui::Ui, scroll: bool) {
+    ui.add_space(2.0);
+    let mut controls = |ui: &mut egui::Ui| {
         ui.horizontal(|ui| {
             let b = |ui: &mut egui::Ui, t: &str, tip: &str| ui.button(RichText::new(t).size(15.0)).on_hover_text(tr(tip));
             if b(ui, "⏮", "Jump to Start (Shift+←)").clicked() {
@@ -995,16 +1200,45 @@ fn timeline(app: &mut App, ui: &mut egui::Ui) {
             })
             .response
             .on_hover_text(tr("How new keyframes blend into the next one"));
+            ui.separator();
+            let n = app.scene.sounds.len();
+            let snd = if n == 0 { "♪".to_string() } else { format!("♪ {n}") };
+            if ui.button(RichText::new(snd).size(15.0)).on_hover_text(tr("Sounds…")).clicked() {
+                app.ui_state.sounds_open = true;
+            }
         });
-        track_area(app, ui);
-    });
+    };
+    if scroll {
+        egui::ScrollArea::horizontal().show(ui, &mut controls);
+    } else {
+        controls(ui);
+    }
+    track_area(app, ui, scroll);
 }
 
-fn track_area(app: &mut App, ui: &mut egui::Ui) {
-    let rect = ui.available_rect_before_wrap().shrink2(egui::vec2(4.0, 2.0));
-    if rect.height() < 20.0 {
+fn track_area(app: &mut App, ui: &mut egui::Ui, compact: bool) {
+    // Rows: summary + each selected object.
+    let rows: Vec<(String, Vec<f32>, Option<ObjId>)> = {
+        let mut v = vec![(tr("Summary").to_string(), app.key_frames(), None)];
+        for id in app.selection.iter().take(6) {
+            if let Some(o) = app.scene.get(*id) {
+                if !o.action.is_empty() {
+                    v.push((o.name.clone(), o.action.key_frames(), Some(*id)));
+                }
+            }
+        }
+        v
+    };
+    let row_h = 16.0;
+    // A bottom panel shrink-wraps its content, so the track asks for the
+    // room its rows need (key rows + one row per sound).
+    let avail = ui.available_rect_before_wrap();
+    let need = 28.0 + (rows.len() + app.scene.sounds.len()) as f32 * row_h;
+    let h = if compact { avail.height() - 8.0 } else { need.max(avail.height() - 8.0).min(280.0) };
+    if h < 20.0 {
         return;
     }
+    let rect = egui::Rect::from_min_size(avail.min + egui::vec2(4.0, 2.0), egui::vec2((avail.width() - 8.0).max(20.0), (h - 4.0).max(8.0)));
     let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
@@ -1023,19 +1257,6 @@ fn track_area(app: &mut App, ui: &mut egui::Ui) {
         }
         f += step;
     }
-    // Rows: summary + each selected object.
-    let rows: Vec<(String, Vec<f32>, Option<ObjId>)> = {
-        let mut v = vec![(tr("Summary").to_string(), app.key_frames(), None)];
-        for id in app.selection.iter().take(6) {
-            if let Some(o) = app.scene.get(*id) {
-                if !o.action.is_empty() {
-                    v.push((o.name.clone(), o.action.key_frames(), Some(*id)));
-                }
-            }
-        }
-        v
-    };
-    let row_h = 16.0;
     let mouse = ui.ctx().pointer_latest_pos();
     let mut hovered_key: Option<(f32, Option<ObjId>)> = None;
     for (ri, (name, keys, id)) in rows.iter().enumerate() {
@@ -1060,6 +1281,29 @@ fn track_area(app: &mut App, ui: &mut egui::Ui) {
                 egui::Stroke::new(1.0, Color32::BLACK),
             ));
         }
+    }
+    // Sound bars: one row per timeline sound (Unity's audio bars).
+    let snd_col = Color32::from_rgb(90, 180, 120);
+    for (si, clip) in app.scene.sounds.iter().enumerate() {
+        let y = rect.min.y + 24.0 + (rows.len() + si) as f32 * row_h;
+        if y > rect.max.y - 4.0 {
+            break;
+        }
+        let x0 = x_of(clip.start as f32).clamp(rect.min.x + 8.0, rect.max.x - 8.0);
+        let (x1, known) = match app.audio.duration(clip) {
+            Some(d) => (x_of(clip.end_frame(app.scene.fps, d) as f32).clamp(rect.min.x + 8.0, rect.max.x - 8.0), true),
+            None => (rect.max.x - 8.0, false),
+        };
+        let bar = egui::Rect::from_min_max(egui::pos2(x0, y - 6.0), egui::pos2(x1.max(x0 + 4.0), y + 6.0));
+        painter.rect_filled(bar, 3.0, if known { snd_col.gamma_multiply(0.55) } else { snd_col.gamma_multiply(0.25) });
+        painter.rect_stroke(bar, 3.0, egui::Stroke::new(1.0, snd_col), egui::StrokeKind::Outside);
+        painter.text(
+            egui::pos2((x0 + 5.0).min(rect.max.x - 40.0), y),
+            egui::Align2::LEFT_CENTER,
+            format!("♪ {}", clip.short_name()),
+            egui::FontId::proportional(10.0),
+            Color32::WHITE,
+        );
     }
     // Playhead.
     let px = x_of(app.frame);
@@ -1113,6 +1357,8 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
                 tr("Move the mouse · X/Y/Z lock an axis · Click to confirm · Esc to cancel")
             } else if app.mode == Mode::Edit {
                 tr("🖱 Click: select vertex/face · Shift: add · G/R/S: move/rotate/scale · E: extrude · Tab: back to Object Mode")
+            } else if app.mode == Mode::Sculpt {
+                tr("🖱 Drag: sculpt · Shift+drag: invert the brush · Alt+drag / middle drag: orbit · V: back to Object Mode")
             } else {
                 tr("🖱 Click: select · Drag empty space: box select · Middle drag / Alt+drag: orbit · Wheel: zoom · Shift+A: add · F3: search")
             };
@@ -1124,7 +1370,13 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
                 }
                 if let Some(job) = &app.render_job {
                     ui.spinner();
-                    let txt = if job.anim { format!("{} {} / {}", tr("Rendering frame"), job.frame, app.scene.frame_end) } else { tr("Rendering…").into() };
+                    let txt = if job.encoding.is_some() {
+                        tr("Joining the video and the sound…").to_string()
+                    } else if job.anim {
+                        format!("{} {} / {}", tr("Rendering frame"), job.frame, app.scene.frame_end)
+                    } else {
+                        tr("Rendering…").into()
+                    };
                     ui.label(txt);
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
@@ -1170,6 +1422,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     }
 
     palette(app, ctx);
+    crate::ui_uv::uv_window(app, ctx);
 
     if app.ui_state.welcome {
         welcome(app, ctx);
@@ -1256,6 +1509,10 @@ fn windows(app: &mut App, ctx: &egui::Context) {
         app.ui_state.render_view = open;
     }
 
+    if app.ui_state.sounds_open {
+        sounds_window(app, ctx);
+    }
+
     if let Some(c) = &app.ui_state.confirm {
         let what = match c {
             Confirm::Quit => tr("Quit"),
@@ -1304,6 +1561,60 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+fn sounds_window(app: &mut App, ctx: &egui::Context) {
+    let mut open = true;
+    let mut remove = None;
+    let mut changed = false;
+    egui::Window::new(format!("♪ {}", tr("Sounds"))).open(&mut open).default_size([460.0, 300.0]).show(ctx, |ui| {
+        act_button(ui, app, Act::AddSound, false);
+        ui.separator();
+        if app.scene.sounds.is_empty() {
+            ui.label(RichText::new(tr("No sounds yet: add one to hear it with the animation.")).weak());
+        }
+        let cur = app.frame.round() as i32;
+        for (i, clip) in app.scene.sounds.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("♪ {}", clip.short_name())).strong());
+                if let Some(d) = app.audio.duration(clip) {
+                    ui.label(RichText::new(format!("{d:.1} s")).weak());
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button(format!("🗑 {}", tr("Remove"))).clicked() {
+                        remove = Some(i);
+                    }
+                });
+            });
+            ui.label(RichText::new(clip.file.clone()).weak().size(11.0));
+            ui.horizontal(|ui| {
+                ui.label(tr("Start frame"));
+                if ui.add(egui::DragValue::new(&mut clip.start)).changed() {
+                    changed = true;
+                }
+                if ui.button(tr("Use current frame")).on_hover_text(format!("{} ({cur})", tr("Start the sound on this frame"))).clicked() {
+                    clip.start = cur;
+                    changed = true;
+                }
+            });
+            if ui.add(egui::Slider::new(&mut clip.volume, 0.0..=1.0).text(tr("Volume"))).changed() {
+                clip.volume = clip.volume.clamp(0.0, 1.0);
+                changed = true;
+            }
+            ui.separator();
+        }
+        ui.label(RichText::new(tr("Sounds play while the animation plays.")).weak());
+        if !app.audio.has_device() {
+            ui.label(RichText::new(tr("No audio device: sounds stay silent.")).weak());
+        }
+    });
+    if changed {
+        app.label("Edit Sound");
+    }
+    if let Some(i) = remove {
+        app.remove_sound(i);
+    }
+    app.ui_state.sounds_open = open;
+}
+
 fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
     egui::Grid::new("prefs").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label(tr("Language"));
@@ -1322,6 +1633,11 @@ fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
             app.prefs.ui_scale = s;
         }
         ui.end_row();
+        if app.prefs.touch || cfg!(target_os = "android") {
+            ui.label(tr("Touch button size"));
+            ui.add(egui::Slider::new(&mut app.prefs.touch_button_size, 40.0..=64.0).suffix(" pt"));
+            ui.end_row();
+        }
         ui.label(tr("Theme"));
         ui.horizontal(|ui| {
             ui.selectable_value(&mut app.prefs.dark, true, format!("☾ {}", tr("Dark")));
@@ -1347,8 +1663,54 @@ fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn welcome(app: &mut App, ctx: &egui::Context) {
+    if !app.prefs.first_run_done {
+        egui::Modal::new(egui::Id::unique("first_language")).show(ctx, |ui| {
+            ui.heading(RichText::new("ATLAS 3D").color(ACCENT));
+            ui.label(RichText::new("Choose your language / Elige tu idioma"));
+            ui.horizontal(|ui| {
+                for lang in Lang::ALL {
+                    if ui.add_sized([104.0, 44.0], egui::Button::new(lang.native_name())).clicked() {
+                        app.prefs.lang = lang;
+                        atlas_core::i18n::set_lang(lang);
+                        app.prefs.first_run_done = true;
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        });
+        return;
+    }
     let mut close = false;
     egui::Modal::new(egui::Id::unique("welcome")).show(ctx, |ui| {
+        if compact_layout(app, ctx) {
+            ui.set_width((ctx.content_rect().width() - 40.0).clamp(170.0, 420.0));
+            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.72).show(ui, |ui| {
+                ui.heading(RichText::new("ATLAS 3D").color(ACCENT));
+                if ui.button(tr("New Scene")).clicked() {
+                    app.reset_startup();
+                    close = true;
+                }
+                if ui.button(tr("Open…")).clicked() {
+                    app.open_dialog();
+                    close = true;
+                }
+                if ui.button(tr("Import Model…")).clicked() {
+                    app.import_dialog();
+                    close = true;
+                }
+                if let Some(path) = App::autosave_path() {
+                    if ui.button(tr("Recover Last Session")).clicked() {
+                        app.load_path(path);
+                        app.file = None;
+                        close = true;
+                    }
+                }
+                if ui.button(tr("Close")).clicked() {
+                    close = true;
+                }
+            });
+            return;
+        }
         ui.set_width(520.0);
         ui.horizontal(|ui| {
             ui.heading(RichText::new("ATLAS 3D").size(30.0).color(ACCENT).strong());
@@ -1431,19 +1793,30 @@ fn palette(app: &mut App, ctx: &egui::Context) {
     let Some(mut q) = app.ui_state.palette.take() else { return };
     let mut run = None;
     let mut keep = true;
+    let search_id = egui::Id::unique("command_search_input");
+    if std::mem::take(&mut app.ui_state.palette_focus_pending) {
+        ctx.memory_mut(|memory| memory.request_focus(search_id));
+    }
+    let available = ctx.content_rect();
+    let margin = 8.0;
+    let width = (available.width() - 2.0 * margin).clamp(80.0, 440.0);
+    let height = (available.height() - 2.0 * margin).clamp(60.0, 380.0);
     egui::Window::new("palette")
         .title_bar(false)
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 60.0))
-        .fixed_size([440.0, 380.0])
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, margin))
+        .fixed_size([width, height])
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new("🔍").size(18.0));
-                let r = ui.add(egui::TextEdit::singleline(&mut q).hint_text(tr("Type to search any command…")).desired_width(f32::INFINITY));
-                r.request_focus();
+                let r = ui.add(egui::TextEdit::singleline(&mut q).id(search_id).hint_text(tr("Type to search any command…")).desired_width(f32::INFINITY));
                 if r.changed() {
                     app.ui_state.palette_sel = 0;
                 }
             });
+            if ui.button(tr("Close")).clicked() {
+                keep = false;
+            }
             ui.separator();
             let ql = q.to_lowercase();
             let list: Vec<Act> = Act::all()
@@ -1478,6 +1851,9 @@ fn palette(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
+    if run.is_some() || !keep {
+        ctx.memory_mut(|memory| memory.surrender_focus(search_id));
+    }
     if let Some(a) = run {
         a.run(app, ctx);
         keep = false;

@@ -1,0 +1,149 @@
+//! ATLAS 3D — lightweight 3D modeling and animation (Rust).
+//!
+//! The crate builds both as a desktop binary (`src/main.rs`) and as an
+//! Android `cdylib` (entry point [`android::android_main`]).
+
+mod actions;
+#[cfg(target_os = "android")]
+mod android;
+mod app;
+mod camera;
+mod file_dialog;
+mod media;
+mod panels;
+mod platform;
+mod render;
+mod sculpt_tool;
+mod selftest;
+mod textures;
+mod theme;
+mod ui_curve;
+mod ui_fx;
+mod ui_uv;
+mod viewport;
+
+use std::sync::OnceLock;
+
+pub use atlas_core::i18n::tr;
+
+/// The egui context, for commands that start a modal tool from deep inside.
+pub static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
+
+/// Window and renderer options shared by the desktop and Android entry points.
+pub(crate) fn native_options() -> eframe::NativeOptions {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../docs/icon.png")).ok();
+    let mut viewport = eframe::egui::ViewportBuilder::default()
+        .with_title("ATLAS 3D")
+        .with_inner_size([1360.0, 820.0])
+        .with_min_inner_size([720.0, 480.0])
+        .with_drag_and_drop(true);
+    if let Some(i) = icon {
+        viewport = viewport.with_icon(i);
+    }
+    // Some mobile GPUs have no multisampled EGL configs; without this the
+    // app would fail to start there. (Desktop keeps 4x MSAA.)
+    let multisampling = if cfg!(target_os = "android") { 0 } else { 4 };
+    eframe::NativeOptions {
+        viewport,
+        depth_buffer: 24,
+        stencil_buffer: 8,
+        multisampling,
+        renderer: eframe::Renderer::Glow,
+        // Self-check runs keep their settings away from the user's.
+        persistence_path: std::env::var_os("ATLAS_SHOT").map(|_| std::env::temp_dir().join("atlas3d-selftest.ron")),
+        ..Default::default()
+    }
+}
+
+/// Desktop entry point (see `src/main.rs`).
+#[cfg(not(target_os = "android"))]
+pub fn run() -> eframe::Result {
+    eframe::run_native(app::APP_NAME, native_options(), Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+}
+
+#[cfg(test)]
+mod tests {
+    use atlas_core::i18n::missing;
+
+    /// Text literals passed to `tr(...)`, `label(...)` and `edit_op(...)`.
+    fn literals(src: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        for pat in ["tr(\"", ".label(\"", "edit_op(\""] {
+            let mut rest = src;
+            while let Some(i) = rest.find(pat) {
+                rest = &rest[i + pat.len()..];
+                if let Some(end) = rest.find('"') {
+                    out.push(rest[..end].to_string());
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn old_preferences_keep_default_touch_button_size() {
+        let old_preferences = serde_json::json!({"ui_scale": 1.25, "first_run_done": true});
+        let preferences: crate::app::Prefs = serde_json::from_value(old_preferences).unwrap();
+        assert_eq!(preferences.touch_button_size, 48.0);
+        assert_eq!(preferences.ui_scale, 1.25);
+        assert!(preferences.first_run_done);
+    }
+
+    #[test]
+    fn every_ui_text_is_translated() {
+        let mut keys: Vec<String> = Vec::new();
+        for src in [
+            include_str!("actions.rs"),
+            include_str!("android.rs"),
+            include_str!("app.rs"),
+            include_str!("file_dialog.rs"),
+            include_str!("panels.rs"),
+            include_str!("viewport.rs"),
+            include_str!("ui_uv.rs"),
+            include_str!("ui_fx.rs"),
+            include_str!("sculpt_tool.rs"),
+            include_str!("textures.rs"),
+            include_str!("ui_curve.rs"),
+        ] {
+            keys.extend(literals(src));
+        }
+        keys.extend(crate::actions::Act::all().iter().map(|a| a.label().to_string()));
+        keys.extend(atlas_core::curve::CurvePreset::ALL.iter().map(|p| p.name().to_string()));
+        keys.extend(atlas_core::primitives::Primitive::ALL.iter().map(|p| p.name().to_string()));
+        keys.extend(atlas_core::modifiers::ModKind::TEMPLATES.iter().map(|t| t.0.to_string()));
+        keys.extend(atlas_core::anim::Interp::ALL.iter().map(|i| i.name().to_string()));
+        keys.extend(atlas_core::sculpt::Brush::ALL.iter().flat_map(|b| [b.name().to_string(), b.tip().to_string()]));
+        keys.extend(atlas_core::particles::FxPreset::MENU.iter().map(|p| p.name().to_string()));
+        keys.extend(atlas_core::physics::BodyKind::ALL.iter().map(|b| b.name().to_string()));
+        keys.extend(atlas_core::particles::ParticleTex::ALL.iter().map(|t| t.name().to_string()));
+        keys.extend(["Down", "Up", "Emitter"].iter().map(|s| s.to_string()));
+        keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));
+        keys.sort();
+        keys.dedup();
+        let miss = missing(keys.iter().map(|s| s.as_str()));
+        assert!(miss.is_empty(), "add these to crates/atlas-core/src/lang.txt: {miss:#?}");
+    }
+
+    #[test]
+    fn shortcuts_are_unique_per_mode() {
+        use crate::actions::Act;
+        let mut seen = std::collections::HashMap::new();
+        for a in Act::all() {
+            if let Some(s) = a.shortcut() {
+                let key = format!("{:?}{:?}", s.mods, s.key);
+                if let Some(prev) = seen.insert(key.clone(), a) {
+                    // Same key is allowed only when the two never apply at once.
+                    let pairs = [
+                        (Act::InsertKey, Act::Inset),
+                        (Act::ViewFront, Act::VertexMode),
+                        (Act::ViewRight, Act::FaceMode),
+                    ];
+                    assert!(
+                        pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),
+                        "{prev:?} and {a:?} share {key}"
+                    );
+                }
+            }
+        }
+    }
+}

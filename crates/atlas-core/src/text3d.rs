@@ -586,13 +586,18 @@ impl TextData {
                         continue; // bridge sliver
                     }
                     let (fa, fb, fc) = (cap_vert(&mut m, pa[0], pa[1], true), cap_vert(&mut m, pb[0], pb[1], true), cap_vert(&mut m, pc[0], pc[1], true));
+                    // Cap UVs: the letter outline itself, one unit per text size.
+                    let cap_uv = |q: Pt| glam::Vec2::new((s * (q[0] - cx)) as f32 / size, (s * (q[1] - cy)) as f32 / size);
+                    let (ua, ub, uc) = (cap_uv(pa), cap_uv(pb), cap_uv(pc));
                     if fa != fb && fb != fc && fa != fc {
                         m.faces.push(vec![fa, fb, fc]);
+                        m.uvs.push(vec![ua, ub, uc]);
                     }
                     if d > 0.0 {
                         let (ba, bb, bc) = (cap_vert(&mut m, pa[0], pa[1], false), cap_vert(&mut m, pb[0], pb[1], false), cap_vert(&mut m, pc[0], pc[1], false));
                         if ba != bb && bb != bc && ba != bc {
                             m.faces.push(vec![ba, bc, bb]);
+                            m.uvs.push(vec![ua, uc, ub]);
                         }
                     }
                 }
@@ -607,9 +612,21 @@ impl TextData {
                             m.verts.push(glam::Vec3::new(x3, -d as f32, z3));
                             m.verts.push(glam::Vec3::new(x3, d as f32, z3));
                         }
+                        // Wall UVs: U runs along the outline, V across the depth.
+                        let vd = 2.0 * d as f32 / size;
+                        let mut run = 0.0f32;
                         for i in 0..ring.len() {
                             let j = (i + 1) % ring.len();
                             m.faces.push(vec![base + 2 * i as u32, base + 2 * i as u32 + 1, base + 2 * j as u32 + 1, base + 2 * j as u32]);
+                            let (vi, vj) = (m.verts[(base + 2 * i as u32) as usize], m.verts[(base + 2 * j as u32) as usize]);
+                            let next = run + vi.distance(vj) / size;
+                            m.uvs.push(vec![
+                                glam::Vec2::new(run, 0.0),
+                                glam::Vec2::new(run, vd),
+                                glam::Vec2::new(next, vd),
+                                glam::Vec2::new(next, 0.0),
+                            ]);
+                            run = next;
                         }
                     }
                 }
@@ -635,6 +652,16 @@ mod tests {
                 a.dot(b.cross(c)) / 6.0
             })
             .sum()
+    }
+
+    #[test]
+    fn text_has_uvs() {
+        for d in [data("Hola ¡8!"), TextData { depth: 0.0, ..data("ABC") }] {
+            let m = d.build_mesh();
+            assert!(!m.faces.is_empty());
+            assert!(m.has_uvs());
+            assert!(m.uvs.iter().flatten().all(|u| u.is_finite()));
+        }
     }
 
     #[test]

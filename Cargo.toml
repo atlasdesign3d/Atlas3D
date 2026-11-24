@@ -3,15 +3,17 @@ resolver = "2"
 members = ["crates/atlas-core", "apps/atlas3d"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.2"
 edition = "2021"
-license = "MIT"
+license = "GPL-3.0-only"
 repository = "https://github.com/Daniel25r/atlas3d-rust"
 
 [workspace.dependencies]
 glam = { version = "0.34", features = ["serde"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
+# Pure-Rust inflate, no dependencies: FBX binary arrays, .blend gzip, .prisma zips.
+miniz_oxide = "0.9"
 
 # Small, fast binaries: the app is meant to stay lightweight.
 [profile.release]

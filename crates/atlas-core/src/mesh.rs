@@ -3,7 +3,7 @@
 //! Coordinates are Z-up like Blender. Faces are counter-clockwise when seen
 //! from the outside.
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -15,6 +15,13 @@ pub struct Mesh {
     /// Smooth shading (averaged normals) instead of flat faces.
     #[serde(default)]
     pub smooth: bool,
+    /// Per-face-corner UVs, parallel to `faces` (`uvs[i][k]` is the UV of
+    /// corner `k` of face `i`). Empty means "no UVs". See `uv.rs`.
+    #[serde(default)]
+    pub uvs: Vec<Vec<glam::Vec2>>,
+    /// Sculpt mask per vertex (0 = free, 1 = locked). Empty means "no mask".
+    #[serde(default)]
+    pub sculpt_mask: Vec<f32>,
 }
 
 /// Shared, copy-on-write mesh. Cloning a scene (undo history) is cheap.
@@ -45,7 +52,7 @@ impl MeshRef {
 }
 
 #[inline]
-fn ekey(a: u32, b: u32) -> (u32, u32) {
+pub(crate) fn ekey(a: u32, b: u32) -> (u32, u32) {
     if a < b {
         (a, b)
     } else {
@@ -55,7 +62,7 @@ fn ekey(a: u32, b: u32) -> (u32, u32) {
 
 impl Mesh {
     pub fn new(verts: Vec<Vec3>, faces: Vec<Vec<u32>>) -> Self {
-        Self { verts, faces, smooth: false }
+        Self { verts, faces, smooth: false, uvs: Vec::new(), sculpt_mask: Vec::new() }
     }
 
     pub fn tri_count(&self) -> usize {
@@ -122,8 +129,10 @@ impl Mesh {
     pub fn append(&mut self, other: &Mesh) {
         let base = self.verts.len() as u32;
         self.verts.extend_from_slice(&other.verts);
+        let nf = self.faces.len();
         self.faces
             .extend(other.faces.iter().map(|f| f.iter().map(|i| i + base).collect()));
+        self.append_uvs(other, nf);
     }
 
     pub fn transform(&mut self, m: glam::Mat4) {
@@ -136,8 +145,8 @@ impl Mesh {
     }
 
     pub fn flip_all(&mut self) {
-        for f in &mut self.faces {
-            f.reverse();
+        for i in 0..self.faces.len() {
+            self.flip_face(i);
         }
     }
 
@@ -170,6 +179,8 @@ impl Mesh {
             }
         }
         let mut map: HashMap<u32, u32> = HashMap::new();
+        // Corner UVs of the region boundary, before the cap faces are remapped.
+        let edge_uv = self.ordered_edge_uvs(&faces);
         for &fi in &faces {
             for &v in &self.faces[fi] {
                 map.entry(v).or_insert_with(|| {
@@ -186,6 +197,8 @@ impl Mesh {
         for (_, (n, [a, b])) in count {
             if n == 1 {
                 self.faces.push(vec![a, b, map[&b], map[&a]]);
+                let w = edge_uv.get(&(a, b)).copied().unwrap_or((Vec2::ZERO, Vec2::ZERO));
+                self.push_face_uv(vec![w.0, w.1, w.1, w.0]);
             }
         }
         map.values().copied().collect()
@@ -202,6 +215,7 @@ impl Mesh {
         for [a, b] in self.edges() {
             if sel.contains(&a) && sel.contains(&b) {
                 self.faces.push(vec![a, b, map[&b], map[&a]]);
+                self.push_face_uv(Vec::new());
             }
         }
         map.values().copied().collect()
@@ -211,8 +225,12 @@ impl Mesh {
     pub fn inset(&mut self, sel: &HashSet<u32>, amount: f32) -> HashSet<u32> {
         let faces = self.selected_faces(sel);
         let mut out = HashSet::new();
+        let has_uv = !self.uvs.is_empty();
         for fi in faces {
             let f = self.faces[fi].clone();
+            let fuv = self.face_uvs(fi);
+            let uc = fuv.iter().sum::<Vec2>() / f.len().max(1) as f32;
+            let inner_uv: Vec<Vec2> = fuv.iter().map(|u| u.lerp(uc, amount.clamp(0.0, 0.99))).collect();
             let c = self.face_center(&f);
             let start = self.verts.len() as u32;
             for &v in &f {
@@ -223,8 +241,13 @@ impl Mesh {
             for i in 0..n {
                 let j = (i + 1) % n;
                 self.faces.push(vec![f[i as usize], f[j as usize], start + j, start + i]);
+                let (a, b) = (i as usize, j as usize);
+                self.push_face_uv(vec![fuv[a], fuv[b], inner_uv[b], inner_uv[a]]);
             }
             self.faces[fi] = (start..start + n).collect();
+            if has_uv {
+                self.set_face_uvs(fi, &inner_uv);
+            }
             out.extend(start..start + n);
         }
         out
@@ -232,7 +255,8 @@ impl Mesh {
 
     /// Delete selected vertices and every face that uses them.
     pub fn delete_verts(&mut self, sel: &HashSet<u32>) {
-        self.faces.retain(|f| !f.iter().any(|v| sel.contains(v)));
+        let keep: Vec<bool> = self.faces.iter().map(|f| !f.iter().any(|v| sel.contains(v))).collect();
+        self.keep_faces(&keep);
         let keep: Vec<bool> = (0..self.verts.len() as u32).map(|i| !sel.contains(&i)).collect();
         self.compact(&keep);
     }
@@ -240,11 +264,8 @@ impl Mesh {
     /// Delete only the selected faces (vertices that become loose are removed).
     pub fn delete_faces(&mut self, sel: &HashSet<u32>) {
         let faces: HashSet<usize> = self.selected_faces(sel).into_iter().collect();
-        let mut i = 0;
-        self.faces.retain(|_| {
-            i += 1;
-            !faces.contains(&(i - 1))
-        });
+        let keep: Vec<bool> = (0..self.faces.len()).map(|i| !faces.contains(&i)).collect();
+        self.keep_faces(&keep);
         self.remove_loose();
     }
 
@@ -268,6 +289,7 @@ impl Mesh {
             }
         }
         self.verts = nv;
+        self.compact_mask(keep);
         for f in &mut self.faces {
             for v in f.iter_mut() {
                 *v = remap[*v as usize];
@@ -286,12 +308,12 @@ impl Mesh {
                     *v = target;
                 }
             }
-            f.dedup();
-            if f.len() > 1 && f.first() == f.last() {
-                f.pop();
-            }
         }
-        self.faces.retain(|f| f.len() >= 3);
+        for fi in 0..self.faces.len() {
+            self.dedup_face(fi);
+        }
+        let keep: Vec<bool> = self.faces.iter().map(|f| f.len() >= 3).collect();
+        self.keep_faces(&keep);
         self.remove_loose();
         Some(target.min(self.verts.len().saturating_sub(1) as u32))
     }
@@ -330,19 +352,19 @@ impl Mesh {
             for v in f.iter_mut() {
                 *v = remap[*v as usize];
             }
-            f.dedup();
-            if f.len() > 1 && f.first() == f.last() {
-                f.pop();
-            }
         }
-        self.faces.retain(|f| f.len() >= 3);
+        for fi in 0..self.faces.len() {
+            self.dedup_face(fi);
+        }
+        let keep: Vec<bool> = self.faces.iter().map(|f| f.len() >= 3).collect();
+        self.keep_faces(&keep);
         self.remove_loose();
         before - self.verts.len()
     }
 
     pub fn flip_faces(&mut self, sel: &HashSet<u32>) {
         for fi in self.selected_faces(sel) {
-            self.faces[fi].reverse();
+            self.flip_face(fi);
         }
     }
 
@@ -371,7 +393,9 @@ impl Mesh {
             let ab = pb.dot(w).atan2(pb.dot(u));
             aa.total_cmp(&ab)
         });
+        let u = self.planar_face_uv(&sorted);
         self.faces.push(sorted);
+        self.push_face_uv(u);
         true
     }
 
@@ -384,15 +408,19 @@ impl Mesh {
         let mut edge_idx: HashMap<(u32, u32), usize> = HashMap::new();
         let mut edge_faces: Vec<Vec<usize>> = Vec::new();
         let mut edge_verts: Vec<(u32, u32)> = Vec::new();
+        // Per edge: (face, corner of a, corner of b) for UV interpolation.
+        let mut edge_corners: Vec<Vec<(usize, usize, usize)>> = Vec::new();
         for (fi, f) in self.faces.iter().enumerate() {
             for i in 0..f.len() {
                 let k = ekey(f[i], f[(i + 1) % f.len()]);
                 let id = *edge_idx.entry(k).or_insert_with(|| {
                     edge_faces.push(Vec::new());
+                    edge_corners.push(Vec::new());
                     edge_verts.push(k);
                     edge_verts.len() - 1
                 });
                 edge_faces[id].push(fi);
+                edge_corners[id].push((fi, i, (i + 1) % f.len()));
             }
         }
         let edge_pts: Vec<Vec3> = edge_verts
@@ -466,7 +494,16 @@ impl Mesh {
                 ]);
             }
         }
-        Mesh { verts, faces, smooth: self.smooth }
+        let uvs = self.subdiv_uvs(&edge_idx, &edge_corners);
+        // Original verts keep their mask; new edge/face points start at 0.
+        let sculpt_mask = if self.sculpt_mask.len() == nv {
+            let mut m = vec![0.0; verts.len()];
+            m[..nv].copy_from_slice(&self.sculpt_mask);
+            m
+        } else {
+            Vec::new()
+        };
+        Mesh { verts, faces, smooth: self.smooth, uvs, sculpt_mask }
     }
 
     /// Ray hit against all triangles. Returns (distance, face index).

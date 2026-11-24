@@ -7,6 +7,8 @@
 About ATLAS 3D§Acerca de ATLAS 3D
 Add§Añadir
 Add Modifier§Añadir modificador
+Add Sound§Añadir sonido
+Add Sound…§Añadir sonido…
 Add a camera first (Add → Camera)§Primero añade una cámara (Añadir → Cámara)
 Add an object§Añadir un objeto
 Add…§Añadir…
@@ -17,11 +19,13 @@ Animated properties§Propiedades animadas
 Animation§Animación
 Animation saved to§Animación guardada en
 Animations are saved as numbered PNG images (frame_0001.png…).§Las animaciones se guardan como imágenes PNG numeradas (frame_0001.png…).
+App files§Archivos de la app
 Apply§Aplicar
 Apply Modifier§Aplicar modificador
 Apply Modifiers§Aplicar modificadores
 Apply Transform§Aplicar transformación
 Array§Repetición
+Audio§Audio
 Auto Keying§Claves automáticas
 Auto Keying: every move adds a keyframe§Claves automáticas: cada movimiento añade un fotograma clave
 Auto-save every§Guardar automáticamente cada
@@ -39,6 +43,7 @@ Camera View§Vista de cámara
 Camera to View§Cámara a la vista
 Camera to current view§Cámara a la vista actual
 Cancel§Cancelar
+Cannot read this folder§No se puede leer esta carpeta
 Change language§Cambiar idioma
 Choose a folder for the frames§Elige una carpeta para los fotogramas
 Circle§Círculo
@@ -64,6 +69,9 @@ Could not export§No se pudo exportar
 Could not import§No se pudo importar
 Could not open the file§No se pudo abrir el archivo
 Could not save§No se pudo guardar
+Could not make the video§No se pudo crear el vídeo
+Could not read that video§No se pudo leer ese vídeo
+Could not read the audio§No se pudo leer el audio
 Count§Cantidad
 Ctrl (while moving)§Ctrl (mientras mueves)
 Cube§Cubo
@@ -87,6 +95,7 @@ Ease In§Acelerar
 Ease Out§Frenar
 Edit§Editar
 Edit Mode§Modo Edición
+Edit Sound§Editar sonido
 Edit the object under the mouse§Editar el objeto bajo el ratón
 Edit this mesh§Editar esta malla
 Elastic§Elástico
@@ -99,6 +108,7 @@ Export§Exportar
 Export OBJ…§Exportar OBJ…
 Export STL…§Exportar STL…
 Export glTF (.glb)…§Exportar glTF (.glb)…
+Export model§Exportar modelo
 Exported§Exportado
 Extrude§Extruir
 Face§Cara
@@ -107,6 +117,7 @@ Faces§Caras
 Factor§Factor
 Field of view§Campo de visión
 File§Archivo
+File name§Nombre del archivo
 Fill (Make Face)§Rellenar (crear cara)
 Flip Normals§Invertir normales
 Frame§Fotograma
@@ -116,6 +127,7 @@ Frame all objects (Home)§Encuadrar todos los objetos (Inicio)
 Frame rate§Fotogramas por segundo
 Front View§Vista frontal
 G move · R rotate · S scale (then X/Y/Z)§G mover · R rotar · S escalar (luego X/Y/Z)
+GIF loops without sound; MP4 needs ffmpeg installed.§El GIF se repite sin sonido; el MP4 necesita ffmpeg instalado.
 Glass§Cristal
 Glow§Brillo
 Gold§Oro
@@ -128,6 +140,7 @@ I inserts a keyframe · Space plays the animation§I inserta un fotograma clave 
 Ico Sphere§Icoesfera
 Import§Importar
 Import Model…§Importar modelo…
+Import model§Importar modelo
 Imported§Importados
 In renders§En renders
 Insert Keyframe§Insertar fotograma clave
@@ -135,9 +148,12 @@ Insert a keyframe for this property on the current frame§Inserta un fotograma c
 Inset Faces§Insertar caras
 Inspired by Blender's workflow. Not affiliated with the Blender Foundation.§Inspirado en la forma de trabajar de Blender. Sin relación con la Blender Foundation.
 Interface size§Tamaño de la interfaz
+Install ffmpeg to export MP4 (ffmpeg.org)§Instala ffmpeg para exportar MP4 (ffmpeg.org)
+Install ffmpeg to use videos (ffmpeg.org)§Instala ffmpeg para usar vídeos (ffmpeg.org)
 Interpolation§Interpolación
 Invert Selection§Invertir selección
 Join Objects§Unir objetos
+Joining the video and the sound…§Uniendo el vídeo y el sonido…
 Jump to End§Ir al final
 Jump to End (Shift+→)§Ir al final (Mayús+→)
 Jump to Start§Ir al inicio
@@ -188,9 +204,11 @@ Next Frame§Fotograma siguiente
 Next Keyframe§Fotograma clave siguiente
 Next Keyframe (↑)§Fotograma clave siguiente (↑)
 Next Shading Mode§Siguiente modo de sombreado
+No audio device: sounds stay silent.§Sin dispositivo de audio: los sonidos no suenan.
 No camera in the scene: rendering from the current view§No hay cámara en la escena: se renderiza desde la vista actual
 No keyframe on this frame§No hay fotograma clave en este fotograma
 No recent files yet.§Aún no hay archivos recientes.
+No sounds yet: add one to hear it with the animation.§Aún no hay sonidos: añade uno para oírlo con la animación.
 Noise size§Tamaño del ruido
 None§Ninguno
 Nothing found§No se encontró nada
@@ -201,6 +219,7 @@ Only meshes can be edited§Solo se pueden editar mallas
 Opacity§Opacidad
 Open§Abrir
 Open Recent§Abrir reciente
+Open scene§Abrir escena
 OpenGL error§Error de OpenGL
 Opened§Abierto
 Open…§Abrir…
@@ -227,14 +246,18 @@ Previous Keyframe§Fotograma clave anterior
 Previous Keyframe (↓)§Fotograma clave anterior (↓)
 Quick tips§Consejos rápidos
 Quit§Salir
+Reading the video…§Leyendo el vídeo…
 Recalculate Normals§Recalcular normales
 Recent§Recientes
 Recover Last Session§Recuperar la última sesión
 Redo§Rehacer
 Remove§Quitar
+Remove Sound§Quitar sonido
 Rename§Renombrar
 Render§Render
 Render Again§Renderizar de nuevo
+Render Animation as GIF…§Renderizar animación como GIF…
+Render Animation as MP4…§Renderizar animación como MP4…
 Render Animation…§Renderizar animación…
 Render Image§Renderizar imagen
 Render Result§Resultado del render
@@ -255,6 +278,8 @@ Rubber§Goma
 Save§Guardar
 Save As…§Guardar como…
 Save Image…§Guardar imagen…
+Save here§Guardar aquí
+Save scene§Guardar escena
 Save the position, rotation and scale of the selection on this frame (I)§Guarda la posición, rotación y escala de la selección en este fotograma (I)
 Saved§Guardado
 Scale§Escalar
@@ -276,6 +301,7 @@ Set Active Camera§Usar como cámara activa
 Set all keys to§Poner todas las claves en
 Shade Flat§Sombreado plano
 Shade Smooth§Sombreado suave
+Shared files§Archivos compartidos
 Shift + Middle drag§Mayús + arrastrar con botón central
 Shift+A adds objects · F3 finds any command§Mayús+A añade objetos · F3 busca cualquier orden
 Show Grid§Mostrar rejilla
@@ -292,6 +318,11 @@ Smooth edges§Suavizar bordes
 Smooth shading§Sombreado suave
 Snap§Ajustar
 Snap to steps§Ajustar a pasos
+Sound added at frame§Sonido añadido en el fotograma
+Sound removed (Undo brings it back)§Sonido quitado (Deshacer lo recupera)
+Sounds§Sonidos
+Sounds play while the animation plays.§Los sonidos suenan al reproducir la animación.
+Sounds…§Sonidos…
 Solid§Sólido
 Solidify§Solidificar
 Some objects could not be parented (loop)§Algunos objetos no se pudieron emparentar (bucle)
@@ -301,6 +332,7 @@ Spot Light§Luz de foco
 Spot size§Tamaño del foco
 Start§Inicio
 Start frame§Fotograma inicial
+Start the sound on this frame§Empezar el sonido en este fotograma
 Strength§Intensidad
 Subdivide§Subdividir
 Subdivision Surface§Superficie de subdivisión
@@ -308,9 +340,11 @@ Summary§Resumen
 Sun§Sol
 Tab switches to Edit Mode to change the shape§Tab cambia a Modo Edición para cambiar la forma
 The active object must be a mesh§El objeto activo debe ser una malla
+The animation was lengthened to fit the sound§La animación se alargó para que quepa el sonido
 The scene is empty. Use ➕ Add to create an object.§La escena está vacía. Usa ➕ Añadir para crear un objeto.
 Theme§Tema
 Thickness§Grosor
+This folder is empty§Esta carpeta está vacía
 Tip: switch to Material Preview to see lights and shine.§Consejo: cambia a Vista de material para ver luces y brillos.
 Toggle Edit Mode§Cambiar a Modo Edición
 Tools§Herramientas
@@ -329,15 +363,25 @@ UV Sphere§Esfera UV
 Undo§Deshacer
 Undo steps§Pasos de deshacer
 Unsaved changes§Cambios sin guardar
+Up§Subir
+Use this folder§Usar esta carpeta
+Use a PNG, JPEG or GIF image, or a video§Usa una imagen PNG, JPEG o GIF, o un vídeo
+Use an MP3, OGG or WAV audio§Usa un audio MP3, OGG o WAV
+Use current frame§Usar el fotograma actual
 User Orthographic§Usuario ortográfica
 User Perspective§Usuario perspectiva
 Version§Versión
 Vertex§Vértice
 Vertex Select§Seleccionar vértices
 Vertices§Vértices
+Video Plane…§Plano de vídeo…
+Video plane added§Plano de vídeo añadido
+Video saved to§Vídeo guardado en
+Videos and images§Vídeos e imágenes
 View§Vista
 Visibility§Visibilidad
 Visible§Visible
+Volume§Volumen
 Wave§Onda
 Welcome Screen§Pantalla de bienvenida
 Wheel / pinch§Rueda / pellizco
@@ -356,6 +400,143 @@ vertices removed§vértices eliminados
 verts§vértices
 🖱 Click: select vertex/face · Shift: add · G/R/S: move/rotate/scale · E: extrude · Tab: back to Object Mode§🖱 Clic: seleccionar vértice/cara · Mayús: añadir · G/R/S: mover/rotar/escalar · E: extruir · Tab: volver a Modo Objeto
 🖱 Click: select · Drag empty space: box select · Middle drag / Alt+drag: orbit · Wheel: zoom · Shift+A: add · F3: search§🖱 Clic: seleccionar · Arrastrar en vacío: selección con caja · Botón central / Alt+arrastrar: girar · Rueda: zoom · Mayús+A: añadir · F3: buscar
+Active§Activo
+Add Effect§Añadir efecto
+Amount§Cantidad
+Another random look§Otro aspecto aleatorio
+Bake Physics to Keyframes§Pasar la física a claves
+Bake Physics§Pasar física a claves
+Baked§Horneados
+Bodies collide with the floor§Los cuerpos chocan con el suelo
+Bounciness§Rebote
+Bubbles§Burbujas
+Bubble§Burbuja
+Burst§Ráfaga
+Confetti§Confeti
+Custom emitter§Emisor personalizado
+Custom§Personalizado
+Dot§Punto
+Down§Abajo
+Drag§Rozamiento
+Dust§Polvo
+Effect added: move it like any object§Efecto añadido: muévelo como cualquier objeto
+Effect§Efecto
+Emitter§Emisor
+End color§Color final
+Explosion§Explosión
+Fade in/out§Fundido inicial/final
+Falls and collides; bake it to keyframes§Cae y choca; pásalo a claves
+Fire§Fuego
+Friction§Fricción
+Glow (additive)§Brillo (aditivo)
+Gravity lives in the Scene tab; baking is under Animation.§La gravedad está en la pestaña Escena; el horneado está en Animación.
+Gravity strength§Fuerza de la gravedad
+Gravity§Gravedad
+Ground plane (z = 0)§Plano del suelo (z = 0)
+Grow (end size ×)§Crecimiento (tamaño final ×)
+Import SFM Particles (.pcf)…§Importar partículas SFM (.pcf)…
+Laser§Láser
+Lifetime§Duración
+Magic§Magia
+Mark objects Active or Passive in their Physics section, then bake.§Marca objetos como Activos o Pasivos en su sección Física y hornea.
+Mass§Masa
+Max particles§Máximo de partículas
+Move, rotate and scale it like any object; what you see scrubbing is what renders.§Muévelo, gíralo y escálalo como cualquier objeto; lo que ves al moverte es lo que sale en el render.
+New variation§Otra variación
+Nothing falls: give an object physics with Active first§Nada cae: primero dale física Activa a un objeto
+One shot§Una vez
+Passive§Pasivo
+Physics and gravity§Física y gravedad
+Physics§Física
+Puff§Humo
+Rain§Lluvia
+Rate (per second)§Cantidad (por segundo)
+Ring§Anillo
+SFM (.pcf)§SFM (.pcf)
+SFM particles imported§Partículas SFM importadas
+SFM particles§Partículas SFM
+SFM systems§Sistemas SFM
+Simulate from this frame to the end; undo removes it§Simula desde este fotograma hasta el final; Deshacer lo quita
+Smoke§Humo
+Snow§Nieve
+Sparks§Chispas
+Spawn radius§Radio de salida
+Spread§Apertura
+Sprite§Partícula
+Square§Cuadrado
+Start color§Color inicial
+Start here§Empezar aquí
+Start on the current frame§Empezar en el fotograma actual
+Star§Estrella
+Stays fixed, but others collide with it§Queda fijo, pero otros chocan con él
+Streak§Chispa
+Stretch along motion§Estiramiento en movimiento
+Style§Estilo
+The simulation ignores it§La simulación lo ignora
+This .pcf emits no particles§Este .pcf no emite partículas
+Up§Arriba
+Your own settings below§Tus propios ajustes abajo
+systems§sistemas
+Box UV Unwrap§Desplegado UV en caja
+Choose image…§Elegir imagen…
+Clear Sculpt Mask§Borrar máscara de esculpido
+Clear UVs§Borrar UVs
+Click a corner or face to select · drag to move · right-drag to scale · drag empty space to box-select · Shift adds§Clic en un vértice o cara para seleccionar · arrastra para mover · arrastra con el botón derecho para escalar · arrastra en el vacío para seleccionar por rectángulo · Mayús añade
+Cylindrical UV Unwrap§Desplegado UV cilíndrico
+Drag the surface with the pointer§Arrastra la superficie con el puntero
+Draw§Dibujar
+Edit UVs§Editar UVs
+Flatten§Aplanar
+Flatten toward the hit plane (Shift: raise)§Aplana hacia el plano de contacto (Mayús: eleva)
+Grab§Agarrar
+Images§Imágenes
+Inflate§Inflar
+Invert Sculpt Mask§Invertir máscara de esculpido
+Mask§Máscara
+Mirror X§Espejo X
+Mirror every stroke on the local X axis§Refleja cada trazo en el eje X local
+Only meshes can be sculpted§Solo se pueden esculpir mallas
+Open UV Editor§Abrir editor UV
+Paint protection from other brushes (Shift: erase)§Pinta protección contra otros pinceles (Mayús: borra)
+Planar UV Unwrap§Desplegado UV plano
+Push the surface out (Shift: carve in)§Empuja la superficie hacia fuera (Mayús: excava)
+Radius§Radio
+Relax the surface (Shift: sharpen)§Suaviza la superficie (Mayús: afila)
+Remove all UVs from this mesh§Quita todas las UVs de esta malla
+Remove texture§Quitar textura
+Reset the Scale and Rotate sliders§Restablece los deslizadores de escala y rotación
+Sculpt§Esculpir
+Sculpt Brush: Draw§Pincel de esculpido: Dibujar
+Sculpt Brush: Flatten§Pincel de esculpido: Aplanar
+Sculpt Brush: Grab§Pincel de esculpido: Agarrar
+Sculpt Brush: Inflate§Pincel de esculpido: Inflar
+Sculpt Brush: Mask§Pincel de esculpido: Máscara
+Sculpt Brush: Smooth§Pincel de esculpido: Suavizar
+Sculpt Mode§Modo Esculpir
+Sculpting needs a dense mesh: subdivide in Edit Mode first.§Esculpir necesita una malla densa: subdivide en Modo Edición primero.
+Select a mesh object to edit its UVs.§Selecciona un objeto de malla para editar sus UVs.
+Show mask§Mostrar máscara
+Smart UV Unwrap§Desplegado UV inteligente
+Spherical UV Unwrap§Desplegado UV esférico
+Swell along each vertex normal (Shift: shrink)§Hincha según la normal de cada vértice (Mayús: encoge)
+Textures§Texturas
+Textures show in Material Preview and renders. Small images are embedded in the file.§Las texturas se ven en vista Material y en los renders. Las imágenes pequeñas se incrustan en el archivo.
+Toggle Sculpt Mode§Cambiar a Modo Esculpir
+UV Editor§Editor UV
+UV Unwrap§Desplegado UV
+UV corners§Vértices UV
+Unwrap the selected faces (Edit Mode) or the whole mesh§Despliega las caras seleccionadas (Modo Edición) o toda la malla
+selected§seleccionados
+🖱 Drag: sculpt · Shift+drag: invert the brush · Alt+drag / middle drag: orbit · V: back to Object Mode§🖱 Arrastra: esculpe · Mayús+arrastrar: invierte el pincel · Alt+arrastrar / botón central: orbita · V: vuelve a Modo Objeto
+Normal§Normal
+Image multiplied with the base color§Imagen multiplicada con el color base
+Normal map for small surface detail§Mapa de normales para el detalle fino
+Image multiplied with the emission§Imagen multiplicada con la emisión
+
+Properties§Propiedades
+Timeline§Línea de tiempo
+
+Touch button size§Tamaño de los botones táctiles
 A curve needs at least two points§Una curva necesita al menos dos puntos
 Add Curve Point§Añadir punto de curva
 Bezier Curve§Curva Bezier
@@ -374,7 +555,6 @@ Modifiers work on mesh, curve and text objects.§Los modificadores funcionan en 
 Only meshes and curves can be edited§Solo se pueden editar las mallas y las curvas
 Path§Trayectoria
 Points§Puntos
-Radius§Radio
 Remove Curve Point§Quitar punto de curva
 Resolution§Resolución
 Segments between points§Segmentos entre puntos

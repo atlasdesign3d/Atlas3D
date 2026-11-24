@@ -3,13 +3,20 @@
 
 pub mod anim;
 pub mod curve;
+pub mod audio;
 pub mod history;
 pub mod text3d;
 pub mod i18n;
 pub mod io;
 pub mod mesh;
 pub mod modifiers;
+pub mod particles;
+pub mod physics;
 pub mod primitives;
 pub mod scene;
+pub mod sculpt;
+pub mod texture;
+pub mod uv;
+pub mod video;
 
 pub use glam;
