@@ -607,16 +607,50 @@ impl App {
         Some((e, p, c.tint.clone()))
     }
 
+    /// Dark-red overlay over masked faces in sculpt mode (cached by mesh + mask).
+    fn sculpt_tint(&mut self) -> Option<(Arc<RenderMesh>, Mat4, [f32; 4])> {
+        let id = self.active()?;
+        let o = self.scene.get(id)?;
+        let mesh = o.mesh()?;
+        if !mesh.mask_any() {
+            return None;
+        }
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        mesh.sculpt_mask.iter().for_each(|m| ((m * 1000.0) as i32).hash(&mut h));
+        let key = h.finish();
+        let ptr = match &o.kind {
+            ObjKind::Mesh(mr) => mr.ptr(),
+            _ => 0,
+        };
+        let dirty = self.sculpt_tint.as_ref().is_none_or(|(p, k, _)| *p != ptr || *k != key);
+        if dirty {
+            let faces: Vec<Vec<u32>> = mesh
+                .faces
+                .iter()
+                .filter(|f| !f.is_empty() && f.iter().map(|&v| mesh.mask_at(v as usize)).sum::<f32>() / f.len() as f32 > 0.05)
+                .cloned()
+                .collect();
+            let built = (!faces.is_empty()).then(|| Arc::new(RenderMesh::build(&atlas_core::mesh::Mesh::new(mesh.verts.clone(), faces))));
+            self.sculpt_tint = Some((ptr, key, built));
+        }
+        let model = self.scene.world_matrix(id);
+        self.sculpt_tint.as_ref().and_then(|(_, _, b)| b.clone()).map(|b| (b, model, [0.45, 0.02, 0.02, 0.5]))
+    }
+
     /// Everything the GPU needs for one frame.
     pub fn build_desc(&mut self, eye: &Eye, for_render: bool) -> FrameDesc {
         let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| o.visible && (!for_render || o.render)).map(|o| o.id).collect();
         let active = self.active();
         let sel: HashSet<ObjId> = self.selection.iter().copied().collect();
         let shading = if for_render { Shading::Material } else { self.shading };
+        let textured = shading == Shading::Material;
+        let base_dir = self.file.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
         let mut items = Vec::new();
         let mut batches = Vec::new();
         let mut lights = Vec::new();
+        let mut quads = Vec::new();
         let mut extras = Batch::lines();
+        let mut particles = Vec::new();
         for id in ids {
             let w = self.scene.world_matrix(id);
             let selected = if for_render {
@@ -632,23 +666,50 @@ impl App {
             let ocol = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
             match &o.kind {
                 ObjKind::Mesh(_) => {
-                    let Some((_, rm)) = self.eval(id) else { continue };
+                    // Sculpting edits the base mesh, so that is what is shown (like Blender).
+                    let rm = if !for_render && self.mode == Mode::Sculpt && Some(id) == active {
+                        match self.scene.get(id).and_then(|o| o.mesh()) {
+                            Some(m) => Arc::new(RenderMesh::build(m)),
+                            None => continue,
+                        }
+                    } else {
+                        let Some((_, rm)) = self.eval(id) else { continue };
+                        rm
+                    };
                     let edit = !for_render && self.mode == Mode::Edit && Some(id) == active;
                     let mut color = o.material.base_color;
                     if shading == Shading::Solid && !for_render {
                         color[3] = color[3].max(0.999);
                     }
+                    let (bt, nt, et) = if textured {
+                        (
+                            self.tex_cache.get(&o.material.base_tex, base_dir.as_deref()),
+                            self.tex_cache.get(&o.material.normal_tex, base_dir.as_deref()),
+                            self.tex_cache.get(&o.material.emit_tex, base_dir.as_deref()),
+                        )
+                    } else {
+                        (None, None, None)
+                    };
                     items.push(DrawItem {
-                        mesh: rm,
+                        mesh: rm.clone(),
                         model: w,
                         color,
                         metallic: o.material.metallic,
                         roughness: o.material.roughness,
                         emission: o.material.emission,
                         toon: o.material.toon,
+                        base_tex: bt,
+                        norm_tex: nt,
+                        emit_tex: et,
                         selected: if edit { 0 } else { selected },
                         wire: None,
                     });
+                    if o.video.is_some() {
+                        let quad = self.eval(id).and_then(|(mesh, _)| self.video_quad(id, rm, &mesh));
+                        if let Some(q) = quad {
+                            quads.push(q);
+                        }
+                    }
                 }
                 ObjKind::Light(l) => {
                     let pos = w.w_axis.truncate();
@@ -706,6 +767,13 @@ impl App {
                 ObjKind::Armature(_) => {
                     // Bones draw in rig_batches() below (on top of meshes).
                 }
+                ObjKind::Emitter(_) => {
+                    crate::ui_fx::draw_emitter(
+                        self,
+                        id,
+                        crate::ui_fx::EmitterDraw { w: &w, eye, for_render, selected, extras: &mut extras, particles: &mut particles },
+                    );
+                }
             }
         }
         let world = self.scene.world.clone();
@@ -718,6 +786,11 @@ impl App {
                 if let Some(t) = t {
                     tint.push((t, model, [1.0, 0.55, 0.1, 0.28]));
                 }
+            }
+        }
+        if !for_render && self.mode == Mode::Sculpt && self.sculpt.show_mask {
+            if let Some(t) = self.sculpt_tint() {
+                tint.push(t);
             }
         }
         if !for_render {
@@ -751,8 +824,10 @@ impl App {
             proj: eye.proj,
             cam_pos: eye.pos,
             items,
+            quads,
             tint,
             batches,
+            particles,
             lights,
             ambient: [
                 world.color[0] + world.ambient * 0.15,
@@ -764,7 +839,7 @@ impl App {
             xray: self.xray && !for_render,
             grid: self.show_grid && !for_render && !self.camera_view,
             outline: !for_render,
-            ortho: eye.ortho,
+            grid_scale: 10.0_f32.powf(((self.view.target.length() + self.view.dist) / 30.0).max(1.0).log10().ceil()),
         }
     }
 }
@@ -799,10 +874,35 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     let (mods, pointer, primary_down) = ctx.input(|i| (i.modifiers, i.pointer.latest_pos(), i.pointer.primary_down()));
     let hovered = resp.hovered() || resp.dragged();
+    let (pinch, touches_active) = ctx.input(|i| (i.multi_touch(), i.any_touches()));
+    let pinch_id = ui.scope_id().with("pinch_owns_touch");
+    let pinch_owns_touch = ctx.data_mut(|data| {
+        let owns_touch = data.get_temp::<bool>(pinch_id).unwrap_or(false) || pinch.is_some();
+        // The first finger also produces primary-pointer events. Consume the
+        // release frame before letting a new single-finger gesture orbit.
+        data.insert_temp(pinch_id, owns_touch && touches_active);
+        owns_touch
+    });
+    if pinch_owns_touch {
+        app.sculpt_stroke = None;
+        app.box_sel = None;
+        if app.xform.as_ref().is_some_and(|xform| xform.from_gizmo) {
+            app.cancel_xform();
+        }
+    }
+    if hovered && app.xform.is_none() {
+        if let Some(pinch) = pinch {
+            if pinch.zoom_delta != 1.0 || pinch.translation_delta != egui::Vec2::ZERO {
+                leave_camera_view(app);
+                app.view.zoom(1.0 / pinch.zoom_delta);
+                app.view.pan(Vec2::new(pinch.translation_delta.x, pinch.translation_delta.y), size.y);
+            }
+        }
+    }
 
     // ---------------------------------------------------------- modal transform
     if app.xform.is_some() {
-        if let Some(p) = pointer {
+        if let Some(p) = pointer.filter(|_| !pinch_owns_touch) {
             app.xform.as_mut().unwrap().mouse = v2(p);
         }
         let mut cancel = false;
@@ -836,7 +936,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         });
         if !from_gizmo {
-            if resp.clicked() || ctx.input(|i| i.pointer.primary_pressed()) && hovered {
+            if !pinch_owns_touch && (resp.clicked() || ctx.input(|i| i.pointer.primary_pressed()) && hovered) {
                 confirm = true;
             }
             if resp.secondary_clicked() || ctx.input(|i| i.pointer.secondary_pressed()) {
@@ -854,49 +954,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         ctx.request_repaint();
+    } else if app.mode == Mode::Sculpt {
+        if !pinch_owns_touch {
+            crate::sculpt_tool::viewport_input(app, ui, &ctx, rect, &resp, &eye, size);
+        }
     } else {
-        // ------------------------------------------------------ navigation
-        let drag = resp.drag_delta();
-        if resp.dragged() && drag != egui::Vec2::ZERO {
-            let d = Vec2::new(drag.x, drag.y);
-            if resp.dragged_by(egui::PointerButton::Middle) {
-                leave_camera_view(app);
-                if mods.shift {
-                    app.view.pan(d, size.y);
-                } else if mods.ctrl || mods.command {
-                    app.view.zoom(1.0 + d.y * 0.01);
-                } else {
-                    app.view.orbit(d);
-                }
-            } else if resp.dragged_by(egui::PointerButton::Secondary) {
-                leave_camera_view(app);
-                app.view.pan(d, size.y);
-            } else if resp.dragged_by(egui::PointerButton::Primary) && (mods.alt || app.prefs.touch) && app.box_sel.is_none() {
-                leave_camera_view(app);
-                app.view.orbit(d);
-            }
-        }
-        if hovered {
-            let (scroll, zoom, multi) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta(), i.multi_touch()));
-            if scroll != 0.0 {
-                leave_camera_view(app);
-                app.view.zoom((1.0 - scroll * 0.0015).clamp(0.5, 1.5));
-            }
-            if zoom != 1.0 {
-                leave_camera_view(app);
-                app.view.zoom(1.0 / zoom);
-            }
-            if let Some(mt) = multi {
-                if mt.num_touches >= 2 {
-                    app.view.pan(Vec2::new(mt.translation_delta.x, mt.translation_delta.y), size.y);
-                }
-            }
-        }
-
         // ------------------------------------------------------ gizmo / select
         let mouse = pointer.map(v2);
         app.gizmo_hover = if hovered && !primary_down { mouse.and_then(|m| app.hit_gizmo(&eye, m)) } else { app.gizmo_hover };
-        if resp.drag_started_by(egui::PointerButton::Primary) && !mods.alt {
+        if !pinch_owns_touch && resp.drag_started_by(egui::PointerButton::Primary) && !mods.alt {
             let start = ctx.input(|i| i.pointer.press_origin()).map(v2).unwrap_or_default();
             if let Some(h) = app.hit_gizmo(&eye, start) {
                 let (kind, axis) = match h {
@@ -911,6 +977,41 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.box_sel = Some(p2(start));
             }
         }
+        if app.xform.is_none() {
+            // ------------------------------------------------------ navigation
+            let drag = resp.drag_delta();
+            if resp.dragged() && drag != egui::Vec2::ZERO {
+                let d = Vec2::new(drag.x, drag.y);
+                if resp.dragged_by(egui::PointerButton::Middle) {
+                    leave_camera_view(app);
+                    if mods.shift {
+                        app.view.pan(d, size.y);
+                    } else if mods.ctrl || mods.command {
+                        app.view.zoom(1.0 + d.y * 0.01);
+                    } else {
+                        app.view.orbit(d);
+                    }
+                } else if resp.dragged_by(egui::PointerButton::Secondary) {
+                    leave_camera_view(app);
+                    app.view.pan(d, size.y);
+                } else if !pinch_owns_touch && resp.dragged_by(egui::PointerButton::Primary) && (mods.alt || app.prefs.touch) && app.box_sel.is_none() {
+                    leave_camera_view(app);
+                    app.view.orbit(d);
+                }
+            }
+            if hovered && !pinch_owns_touch {
+                let (scroll, zoom) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+                if scroll != 0.0 {
+                    leave_camera_view(app);
+                    app.view.zoom((1.0 - scroll * 0.0015).clamp(0.5, 1.5));
+                }
+                if zoom != 1.0 {
+                    leave_camera_view(app);
+                    app.view.zoom(1.0 / zoom);
+                }
+            }
+
+        }
         if let Some(start) = app.box_sel {
             if let Some(m) = pointer {
                 let r = Rect::from_two_pos(start, m);
@@ -924,7 +1025,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 app.box_sel = None;
             }
         }
-        if resp.clicked() && !mods.alt {
+        if !pinch_owns_touch && resp.clicked() && !mods.alt {
             if let Some(m) = mouse {
                 if app.mode == Mode::Pose {
                     match app.active_armature_id().and_then(|aid| app.pick_bone(&eye, m, aid, false)) {
@@ -995,7 +1096,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if resp.secondary_clicked() {
             app.ui_state.ctx_menu_at = pointer;
         }
-        if resp.double_clicked() && app.mode == Mode::Object && app.pick_object(&eye, mouse.unwrap_or_default()).is_some() {
+        if !pinch_owns_touch && resp.double_clicked() && app.mode == Mode::Object && app.pick_object(&eye, mouse.unwrap_or_default()).is_some() {
             if app.active_object().is_some_and(|o| o.mesh().is_some()) {
                 app.toggle_edit();
             } else if app.active_object().is_some_and(|o| o.armature().is_some()) {
@@ -1061,8 +1162,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         painter.rect_stroke(fr, 0.0, Stroke::new(1.0, Color32::from_gray(200)), egui::StrokeKind::Outside);
     }
-    if app.mode == Mode::Object || app.xform.is_none() {
+    if app.mode != Mode::Sculpt && (app.mode == Mode::Object || app.xform.is_none()) {
         app.draw_gizmo(&painter, &eye);
+    }
+    if app.mode == Mode::Sculpt {
+        crate::sculpt_tool::overlay(app, &painter);
     }
     // Light icons so lights are easy to see and click.
     for o in app.scene.objects.iter().filter(|o| o.visible && matches!(o.kind, ObjKind::Light(_))) {
@@ -1085,12 +1189,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         tr("User Perspective")
     };
     let obj_name = app.active_object().map(|o| o.name.clone()).unwrap_or_default();
-    let mode_name = if app.mode == Mode::Edit {
-        format!(" · {}", tr("Edit Mode"))
-    } else if app.mode == Mode::Pose {
-        format!(" · {}", tr("Pose Mode"))
-    } else {
-        String::new()
+    let mode_name = match app.mode {
+        Mode::Edit => format!(" · {}", tr("Edit Mode")),
+        Mode::Pose => format!(" · {}", tr("Pose Mode")),
+        Mode::Sculpt => format!(" · {}", tr("Sculpt Mode")),
+        Mode::Object => String::new(),
     };
     painter.text(
         rect.min + egui::vec2(10.0, 8.0),
@@ -1129,7 +1232,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
     }
 
-    nav_gizmo(app, ui, rect, &eye);
+    nav_gizmo(app, ui, rect, &eye, !pinch_owns_touch);
 
     // Right-click menu.
     if let Some(at) = app.ui_state.ctx_menu_at {
@@ -1144,9 +1247,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 } else if arm_edit {
                     &[Grab, Rotate, Scale, AddBone, ExtrudeBone, ParentBone, Delete, ToggleEdit]
                 } else if app.mode == Mode::Edit {
-                    &[Grab, Rotate, Scale, Extrude, Inset, Subdivide, MergeCenter, Fill, FlipNormals, Delete, SelectAll, SelectLinked, ToggleEdit]
+                    &[Grab, Rotate, Scale, Extrude, Inset, Subdivide, MergeCenter, Fill, FlipNormals, Delete, SelectAll, SelectLinked, UvEditor, UnwrapSmart, ToggleEdit]
+                } else if app.mode == Mode::Sculpt {
+                    &[SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask, MaskClear, MaskInvert, UvEditor, ToggleSculpt]
                 } else {
-                    &[Grab, Rotate, Scale, Duplicate, Delete, InsertKey, ShadeSmooth, ShadeFlat, ApplyTransform, OriginToGeometry, Parent, ClearParent, ToggleEdit, AddMenu]
+                    &[Grab, Rotate, Scale, Duplicate, Delete, InsertKey, ShadeSmooth, ShadeFlat, ApplyTransform, OriginToGeometry, Parent, ClearParent, ToggleEdit, ToggleSculpt, UvEditor, AddMenu]
                 };
                 for a in list {
                     if crate::panels::act_button(ui, app, *a, true) {
@@ -1179,7 +1284,7 @@ fn leave_camera_view(app: &mut App) {
 
 /// Navigation gizmo (top-right): click an axis to look along it, drag the
 /// ball to orbit, and big buttons for zoom / pan / camera / perspective.
-fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye) {
+fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactive: bool) {
     let scale = if app.prefs.touch { 1.35 } else { 1.0 };
     let r = 42.0 * scale;
     let center = Pos2::new(rect.max.x - r - 14.0, rect.min.y + r + 14.0);
@@ -1211,7 +1316,7 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye) {
         } else {
             painter.circle(*p, 7.0 * scale, if hot { Color32::WHITE } else { col.gamma_multiply(0.35) }, Stroke::new(1.0, col));
         }
-        if hot && resp.clicked() {
+        if interactive && hot && resp.clicked() {
             clicked_axis = Some((*i, *neg));
         }
     }
@@ -1225,7 +1330,7 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye) {
             _ => (-90.0, -90.0),
         };
         app.set_view(yaw, pitch);
-    } else if resp.dragged() {
+    } else if interactive && resp.dragged() {
         leave_camera_view(app);
         let d = resp.drag_delta();
         app.view.orbit(Vec2::new(d.x, d.y));
@@ -1235,10 +1340,15 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye) {
     // Buttons under the ball.
     let bs = 30.0 * scale;
     let mut y = center.y + r + 10.0;
-    let x = center.x - bs / 2.0;
+    let horizontal = app.prefs.touch && y + 5.0 * (bs + 6.0) > rect.max.y;
+    let mut x = if horizontal { (rect.max.x - 5.0 * (bs + 6.0) - 12.0).max(rect.min.x) } else { center.x - bs / 2.0 };
     let mut button = |ui: &mut egui::Ui, icon: &str, tip: &str, sense: Sense, on: bool| -> egui::Response {
         let br = Rect::from_min_size(Pos2::new(x, y), egui::vec2(bs, bs));
-        y += bs + 6.0;
+        if horizontal {
+            x += bs + 6.0;
+        } else {
+            y += bs + 6.0;
+        }
         let resp = ui.interact(br, ui.scope_id().with(tip), sense);
         let fill = if on {
             Color32::from_rgb(70, 110, 170)
@@ -1252,18 +1362,18 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye) {
         resp.on_hover_text(tr(tip))
     };
     let z = button(ui, "🔍", "Drag up/down to zoom", Sense::drag(), false);
-    if z.dragged() {
+    if interactive && z.dragged() {
         leave_camera_view(app);
         app.view.zoom(1.0 + z.drag_delta().y * 0.01);
     }
     let p = button(ui, "✋", "Drag to pan the view", Sense::drag(), false);
-    if p.dragged() {
+    if interactive && p.dragged() {
         leave_camera_view(app);
         let d = p.drag_delta();
         app.view.pan(Vec2::new(d.x, d.y), rect.height());
     }
     let has_cam = app.scene.active_camera.is_some();
-    if button(ui, "🎥", "Look through the scene camera (0)", Sense::click(), app.camera_view).clicked() {
+    if button(ui, "🎥", "Look through the scene camera (0)", Sense::click(), app.camera_view).clicked() && interactive {
         if has_cam {
             app.camera_view = !app.camera_view;
         } else {
@@ -1271,10 +1381,10 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye) {
         }
     }
     let ortho = app.view.ortho;
-    if button(ui, if ortho { "▦" } else { "⛶" }, "Perspective / Orthographic (5)", Sense::click(), ortho).clicked() {
+    if button(ui, if ortho { "▦" } else { "⛶" }, "Perspective / Orthographic (5)", Sense::click(), ortho).clicked() && interactive {
         app.view.ortho = !app.view.ortho;
     }
-    if button(ui, "⌂", "Frame all objects (Home)", Sense::click(), false).clicked() {
+    if button(ui, "⌂", "Frame all objects (Home)", Sense::click(), false).clicked() && interactive {
         app.frame_all();
     }
 }

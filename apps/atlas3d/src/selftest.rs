@@ -82,7 +82,115 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                 "palette" => app.ui_state.palette = Some("ext".into()),
                 "add" => app.ui_state.add_menu_at = Some(egui::pos2(500.0, 300.0)),
                 "render" => app.start_render(false),
+                "media" => {
+                    // A timeline sound plus a video plane, from generated files.
+                    let dir = std::env::temp_dir().join("atlas3d-selftest-media");
+                    let _ = std::fs::create_dir_all(&dir);
+                    let wav = dir.join("tone.wav");
+                    let _ = crate::media::write_test_wav(&wav, 3.0, 440.0);
+                    app.scene.sounds.push(atlas_core::audio::AudioClip::new(wav.display().to_string(), 10));
+                    let seq = dir.join("seq");
+                    let _ = std::fs::create_dir_all(&seq);
+                    for (i, c) in [[255u8, 70, 70, 255], [70, 255, 70, 255], [70, 70, 255, 255], [255, 255, 70, 255]].into_iter().enumerate() {
+                        let img = image::RgbaImage::from_pixel(64, 64, image::Rgba(c));
+                        let _ = img.save(seq.join(format!("f_{i:05}.png")));
+                    }
+                    let mut o = atlas_core::scene::Object::new(
+                        0,
+                        "Video",
+                        atlas_core::scene::ObjKind::Mesh(atlas_core::mesh::MeshRef::new(atlas_core::primitives::plane(2.0))),
+                    );
+                    o.location = atlas_core::glam::Vec3::new(3.0, 0.0, 1.0);
+                    o.video = Some(atlas_core::video::VideoSource {
+                        path: seq.display().to_string(),
+                        kind: atlas_core::video::VideoKind::Sequence,
+                        fps: 24,
+                        start_frame: 1,
+                        prefix: "f_".into(),
+                        ext: ".png".into(),
+                    });
+                    let id = app.scene.add(o);
+                    app.selection = vec![id];
+                    app.ui_state.sounds_open = true;
+                }
                 "touch" => app.prefs.touch = true,
+                "pcf" => {
+                    let p = std::env::var("ATLAS_PCF").unwrap_or("/tmp/test.pcf".to_string());
+                    let p = std::path::PathBuf::from(p);
+                    if p.exists() {
+                        app.import_pcf(&p);
+                        app.set_frame(48.0);
+                        app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    }
+                }
+                "fx" => {
+                    use atlas_core::particles::FxPreset;
+                    app.add_effect(FxPreset::Fire);
+                    let a = app.active().unwrap();
+                    app.scene.get_mut(a).unwrap().location = atlas_core::glam::Vec3::new(-2.5, 0.0, 0.0);
+                    app.add_effect(FxPreset::Snow);
+                    let b = app.active().unwrap();
+                    app.scene.get_mut(b).unwrap().location = atlas_core::glam::Vec3::new(2.5, 0.0, 0.0);
+                    app.set_frame(30.0);
+                    app.select_only(a);
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                }
+                "phys" => {
+                    use atlas_core::physics::BodyKind;
+                    use atlas_core::primitives::Primitive;
+                    app.add_primitive(Primitive::UvSphere);
+                    let ball = app.active().unwrap();
+                    let o = app.scene.get_mut(ball).unwrap();
+                    o.location = atlas_core::glam::Vec3::new(-2.0, 0.0, 5.0);
+                    o.physics = BodyKind::Active;
+                    o.bounciness = 0.7;
+                    app.add_primitive(Primitive::Cube);
+                    let bx = app.active().unwrap();
+                    let o = app.scene.get_mut(bx).unwrap();
+                    o.location = atlas_core::glam::Vec3::new(2.0, 0.0, 6.0);
+                    o.rotation = atlas_core::glam::Vec3::new(20.0, 0.0, 30.0);
+                    o.physics = BodyKind::Active;
+                    app.add_primitive(Primitive::Plane);
+                    let fl = app.active().unwrap();
+                    let o = app.scene.get_mut(fl).unwrap();
+                    o.scale = atlas_core::glam::Vec3::new(5.0, 5.0, 1.0);
+                    o.physics = BodyKind::Passive;
+                    app.bake_physics();
+                    app.set_frame(80.0);
+                    app.select_only(bx);
+                }
+                "uv" => {
+                    app.uv_open = true;
+                    // Spread the islands so the screenshot shows more than one.
+                    let id = app.active().unwrap();
+                    if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                        m.unwrap_smart(None);
+                    }
+                    app.uv_sel = [(0, 0), (0, 1), (0, 2), (0, 3)].into_iter().collect();
+                }
+                "sculpt" => app.toggle_sculpt(),
+                "tex" => {
+                    // Procedural checker texture on the active object.
+                    let id = app.active().unwrap();
+                    let (w, h) = (128u32, 128u32);
+                    let mut rgba = vec![0u8; (w * h * 4) as usize];
+                    for y in 0..h {
+                        for x in 0..w {
+                            let c = if (x / 16 + y / 16) % 2 == 0 { 230u8 } else { 40u8 };
+                            let o = ((y * w + x) * 4) as usize;
+                            rgba[o..o + 4].copy_from_slice(&[c, (c as u16 * 180 / 230) as u8, 60, 255]);
+                        }
+                    }
+                    let mut png = Vec::new();
+                    {
+                        use image::ImageEncoder;
+                        image::codecs::png::PngEncoder::new(&mut png).write_image(&rgba, w, h, image::ExtendedColorType::Rgba8).unwrap();
+                    }
+                    let o = app.scene.get_mut(id).unwrap();
+                    o.material.base_tex = atlas_core::texture::TextureSlot::from_path("selftest-checker.png");
+                    o.material.base_tex.embed_force(&png, "image/png");
+                    app.shading = crate::render::Shading::Material;
+                }
                 _ => {}
             }
         }
@@ -181,6 +289,42 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         app.undo();
         let m = app.scene.get(id).unwrap().mesh().unwrap();
         eprintln!("SELFTEST undo x2: {} verts, {} faces (expect 8, 6)", m.verts.len(), m.faces.len());
+    }
+    if frame == 10 && setup.contains("opsuv") {
+        // Drive the UV/sculpt/texture operations headlessly and report on stderr.
+        let id = app.active().unwrap();
+        if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+            m.unwrap_smart(None);
+        }
+        let m = app.scene.get(id).unwrap().mesh().unwrap();
+        eprintln!("SELFTEST smart unwrap: has_uvs={} corners={}", m.has_uvs(), m.uvs.iter().map(|u| u.len()).sum::<usize>());
+        let before = m.verts[7].z;
+        if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+            m.sculpt_dab(
+                atlas_core::sculpt::Brush::Draw,
+                &atlas_core::sculpt::Dab {
+                    center: atlas_core::glam::Vec3::new(0.0, 0.0, 1.0),
+                    normal: atlas_core::glam::Vec3::Z,
+                    radius: 2.0,
+                    strength: 0.5,
+                    delta: atlas_core::glam::Vec3::ZERO,
+                    invert: false,
+                },
+                false,
+            );
+        }
+        let m = app.scene.get(id).unwrap().mesh().unwrap();
+        eprintln!("SELFTEST sculpt draw: top vert z {before} -> {} (must grow)", m.verts[7].z);
+        if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+            m.ensure_mask();
+            m.sculpt_mask[7] = 1.0;
+        }
+        app.commit();
+        let j = app.scene.to_json();
+        let back = atlas_core::scene::Scene::from_json(&j).unwrap();
+        eprintln!("SELFTEST save/load: {} objects, roundtrip_eq={} json_bytes={}", back.objects.len(), back == app.scene, j.len());
+        let img = app.tex_cache.get(&app.scene.get(id).unwrap().material.base_tex, None);
+        eprintln!("SELFTEST texture resolve: {} (tex setup embeds a checker)", if img.is_some() { "ok" } else { "none" });
     }
     if frame == 30 {
         let p = path.clone();

@@ -1,109 +1,12 @@
-//! ATLAS 3D — lightweight 3D modeling and animation (Rust).
+//! ATLAS 3D — desktop binary (thin wrapper over the `atlas3d` library,
+//! which also builds as the Android `cdylib`).
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 
-mod actions;
-mod app;
-mod camera;
-mod panels;
-mod render;
-mod selftest;
-mod theme;
-mod ui_rig;
-mod viewport;
-
-use std::sync::OnceLock;
-
-pub use atlas_core::i18n::tr;
-
-/// The egui context, for commands that start a modal tool from deep inside.
-pub static CTX: OnceLock<eframe::egui::Context> = OnceLock::new();
-
-fn main() -> eframe::Result {
-    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../docs/icon.png")).ok();
-    let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("ATLAS 3D")
-        .with_inner_size([1360.0, 820.0])
-        .with_min_inner_size([720.0, 480.0])
-        .with_drag_and_drop(true);
-    if let Some(i) = icon {
-        viewport = viewport.with_icon(i);
-    }
-    let options = eframe::NativeOptions {
-        viewport,
-        depth_buffer: 24,
-        stencil_buffer: 8,
-        multisampling: 4,
-        renderer: eframe::Renderer::Glow,
-        // Self-check runs keep their settings away from the user's.
-        persistence_path: std::env::var_os("ATLAS_SHOT").map(|_| std::env::temp_dir().join("atlas3d-selftest.ron")),
-        ..Default::default()
-    };
-    eframe::run_native(app::APP_NAME, options, Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
+#[cfg(not(target_os = "android"))]
+fn main() -> eframe::Result<()> {
+    atlas3d::run()
 }
 
-#[cfg(test)]
-mod tests {
-    use atlas_core::i18n::missing;
-
-    /// Text literals passed to `tr(...)`, `label(...)` and `edit_op(...)`.
-    fn literals(src: &str) -> Vec<String> {
-        let mut out = Vec::new();
-        for pat in ["tr(\"", ".label(\"", "edit_op(\""] {
-            let mut rest = src;
-            while let Some(i) = rest.find(pat) {
-                rest = &rest[i + pat.len()..];
-                if let Some(end) = rest.find('"') {
-                    out.push(rest[..end].to_string());
-                }
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn every_ui_text_is_translated() {
-        let mut keys: Vec<String> = Vec::new();
-        for src in [
-            include_str!("actions.rs"),
-            include_str!("app.rs"),
-            include_str!("panels.rs"),
-            include_str!("ui_rig.rs"),
-            include_str!("viewport.rs"),
-        ] {
-            keys.extend(literals(src));
-        }
-        keys.extend(crate::actions::Act::all().iter().map(|a| a.label().to_string()));
-        keys.extend(atlas_core::primitives::Primitive::ALL.iter().map(|p| p.name().to_string()));
-        keys.extend(atlas_core::modifiers::ModKind::TEMPLATES.iter().map(|t| t.0.to_string()));
-        keys.extend(atlas_core::anim::Interp::ALL.iter().map(|i| i.name().to_string()));
-        keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));
-        keys.sort();
-        keys.dedup();
-        let miss = missing(keys.iter().map(|s| s.as_str()));
-        assert!(miss.is_empty(), "add these to crates/atlas-core/src/lang.txt: {miss:#?}");
-    }
-
-    #[test]
-    fn shortcuts_are_unique_per_mode() {
-        use crate::actions::Act;
-        let mut seen = std::collections::HashMap::new();
-        for a in Act::all() {
-            if let Some(s) = a.shortcut() {
-                let key = format!("{:?}{:?}", s.mods, s.key);
-                if let Some(prev) = seen.insert(key.clone(), a) {
-                    // Same key is allowed only when the two never apply at once.
-                    let pairs = [
-                        (Act::InsertKey, Act::Inset),
-                        (Act::ViewFront, Act::VertexMode),
-                        (Act::ViewRight, Act::FaceMode),
-                        (Act::Extrude, Act::ExtrudeBone),
-                    ];
-                    assert!(
-                        pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),
-                        "{prev:?} and {a:?} share {key}"
-                    );
-                }
-            }
-        }
-    }
-}
+// The APK links the library; the binary entry point is desktop-only.
+#[cfg(target_os = "android")]
+fn main() {}

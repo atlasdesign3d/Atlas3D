@@ -3,6 +3,7 @@
 //! always findable in more than one way.
 
 use crate::app::{App, Mode, Tool};
+use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::LightKind;
 use eframe::egui::{Key, Modifiers};
@@ -14,6 +15,7 @@ pub enum Act {
     Save,
     SaveAs,
     Import,
+    ImportPcf,
     ExportGlb,
     ExportObj,
     ExportStl,
@@ -63,6 +65,22 @@ pub enum Act {
     Fill,
     FlipNormals,
     RecalcNormals,
+    UvEditor,
+    UnwrapSmart,
+    UnwrapBox,
+    UnwrapPlanar,
+    UnwrapCylindrical,
+    UnwrapSpherical,
+    UvClear,
+    ToggleSculpt,
+    SculptDraw,
+    SculptSmooth,
+    SculptGrab,
+    SculptInflate,
+    SculptFlatten,
+    SculptMask,
+    MaskClear,
+    MaskInvert,
     AddMenu,
     AddPrim(Primitive),
     AddLight(LightKind),
@@ -76,6 +94,7 @@ pub enum Act {
     ParentArmature,
     AddIk,
     AddShapeKey,
+    AddEffect(FxPreset),
     FrameSelected,
     FrameAll,
     ViewFront,
@@ -97,6 +116,7 @@ pub enum Act {
     InsertKey,
     DeleteKey,
     ClearAnimation,
+    BakePhysics,
     PlayPause,
     JumpStart,
     JumpEnd,
@@ -105,8 +125,13 @@ pub enum Act {
     PrevKey,
     NextKey,
     ToggleAutoKey,
+    AddSound,
+    Sounds,
+    AddVideoPlane,
     RenderImage,
     RenderAnimation,
+    RenderGif,
+    RenderMp4,
     Shortcuts,
     About,
     Welcome,
@@ -131,23 +156,27 @@ impl Act {
     pub fn all() -> Vec<Act> {
         use Act::*;
         let mut v = vec![
-            New, Open, Save, SaveAs, Import, ExportGlb, ExportObj, ExportStl, Quit, Undo, Redo, Search, Preferences,
+            New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, Quit, Undo, Redo, Search, Preferences,
             SelectAll, SelectNone, SelectInvert, SelectLinked, Duplicate, Delete, Hide, UnhideAll, Join,
             ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent,
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
             CursorToOrigin, Grab, Rotate, Scale, ToolSelect, ToolMove, ToolRotate, ToolScale, ToggleEdit,
             VertexMode, FaceMode, Extrude, Inset, Subdivide, MergeCenter, MergeByDistance, Fill, FlipNormals,
-            RecalcNormals, AddMenu,
+            RecalcNormals, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
+            UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
+            MaskClear, MaskInvert, AddMenu,
         ];
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddArmature]);
         v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey]);
+        v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty]);
+        v.extend(FxPreset::MENU.iter().map(|p| AddEffect(*p)));
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
             ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
-            ToggleSidebar, ToggleTimeline, InsertKey, DeleteKey, ClearAnimation, PlayPause, JumpStart, JumpEnd,
-            PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, RenderImage, RenderAnimation, Shortcuts, About,
-            Welcome, ToggleLanguage,
+            ToggleSidebar, ToggleTimeline, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
+            PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, Sounds, AddVideoPlane, RenderImage,
+            RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage,
         ]);
         v
     }
@@ -161,6 +190,7 @@ impl Act {
             Save => "Save",
             SaveAs => "Save As…",
             Import => "Import Model…",
+            ImportPcf => "Import SFM Particles (.pcf)…",
             ExportGlb => "Export glTF (.glb)…",
             ExportObj => "Export OBJ…",
             ExportStl => "Export STL…",
@@ -210,6 +240,22 @@ impl Act {
             Fill => "Fill (Make Face)",
             FlipNormals => "Flip Normals",
             RecalcNormals => "Recalculate Normals",
+            UvEditor => "UV Editor",
+            UnwrapSmart => "Smart UV Unwrap",
+            UnwrapBox => "Box UV Unwrap",
+            UnwrapPlanar => "Planar UV Unwrap",
+            UnwrapCylindrical => "Cylindrical UV Unwrap",
+            UnwrapSpherical => "Spherical UV Unwrap",
+            UvClear => "Clear UVs",
+            ToggleSculpt => "Toggle Sculpt Mode",
+            SculptDraw => "Sculpt Brush: Draw",
+            SculptSmooth => "Sculpt Brush: Smooth",
+            SculptGrab => "Sculpt Brush: Grab",
+            SculptInflate => "Sculpt Brush: Inflate",
+            SculptFlatten => "Sculpt Brush: Flatten",
+            SculptMask => "Sculpt Brush: Mask",
+            MaskClear => "Clear Sculpt Mask",
+            MaskInvert => "Invert Sculpt Mask",
             AddMenu => "Add…",
             AddPrim(p) => p.name(),
             AddLight(LightKind::Point) => "Point Light",
@@ -225,6 +271,7 @@ impl Act {
             ParentArmature => "Parent to Armature (Automatic Weights)",
             AddIk => "Add IK Constraint",
             AddShapeKey => "Add Shape Key",
+            AddEffect(p) => p.name(),
             FrameSelected => "Frame Selected",
             FrameAll => "Frame All",
             ViewFront => "Front View",
@@ -246,6 +293,7 @@ impl Act {
             InsertKey => "Insert Keyframe",
             DeleteKey => "Delete Keyframe",
             ClearAnimation => "Clear Animation",
+            BakePhysics => "Bake Physics to Keyframes",
             PlayPause => "Play / Pause",
             JumpStart => "Jump to Start",
             JumpEnd => "Jump to End",
@@ -254,8 +302,13 @@ impl Act {
             PrevKey => "Previous Keyframe",
             NextKey => "Next Keyframe",
             ToggleAutoKey => "Auto Keying",
+            AddSound => "Add Sound…",
+            Sounds => "Sounds…",
+            AddVideoPlane => "Video Plane…",
             RenderImage => "Render Image",
             RenderAnimation => "Render Animation…",
+            RenderGif => "Render Animation as GIF…",
+            RenderMp4 => "Render Animation as MP4…",
             Shortcuts => "Keyboard Shortcuts",
             About => "About ATLAS 3D",
             Welcome => "Welcome Screen",
@@ -269,7 +322,7 @@ impl Act {
             New => "🗋",
             Open => "🗁",
             Save | SaveAs => "💾",
-            Import => "📥",
+            Import | ImportPcf => "📥",
             ExportGlb | ExportObj | ExportStl => "📤",
             Quit => "⏻",
             Undo => "⟲",
@@ -290,6 +343,9 @@ impl Act {
             MergeCenter | MergeByDistance => "⊕",
             Fill => "◼",
             FlipNormals | RecalcNormals => "⇅",
+            UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
+            ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask => "✎",
+            MaskClear | MaskInvert => "◍",
             AddMenu => "➕",
             AddPrim(p) => p.icon(),
             AddLight(_) => "💡",
@@ -301,6 +357,8 @@ impl Act {
             ParentBone | ParentArmature => "»",
             AddIk => "🎯",
             AddShapeKey => "◉",
+            AddEffect(_) => "◎",
+            BakePhysics => "↓",
             FrameSelected | FrameAll => "⛶",
             InsertKey => "◆",
             DeleteKey => "◇",
@@ -310,7 +368,11 @@ impl Act {
             PrevFrame => "◀",
             NextFrame => "▶",
             ToggleAutoKey => "⏺",
+            AddSound | Sounds => "♪",
+            AddVideoPlane => "🎬",
             RenderImage | RenderAnimation => "📷",
+            RenderGif => "🎞",
+            RenderMp4 => "🎥",
             Shortcuts | About | Welcome => "❓",
             ToggleLanguage => "🌐",
             ShadingWire => "◯",
@@ -363,6 +425,9 @@ impl Act {
             MergeCenter => sc(NONE, Key::M),
             Fill => sc(NONE, Key::F),
             RecalcNormals => sc(SHIFT, Key::N),
+            UvEditor => sc(NONE, Key::U),
+            UnwrapSmart => sc(SHIFT, Key::U),
+            ToggleSculpt => sc(NONE, Key::V),
             AddMenu => sc(SHIFT, Key::A),
             FrameSelected => sc(NONE, Key::Period),
             FrameAll => sc(NONE, Key::Home),
@@ -433,7 +498,28 @@ impl Act {
         let arm_edit = edit && app.active_object().is_some_and(|o| o.armature().is_some());
         let mesh_edit = edit && !arm_edit;
         let bone_sel = pose && (!app.pose_sel.is_empty() || app.active_bone.is_some());
+        let sculpt = app.mode == Mode::Sculpt;
+        // Sculpt mode keeps brushes, masks and UV tools; object/edit
+        // transforms are disabled while a stroke could be in flight.
+        if sculpt {
+            return match self {
+                UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
+                    app.active_object().is_some_and(|o| o.mesh().is_some())
+                }
+                ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => true,
+                Duplicate | Delete | Hide | Join | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat
+                | ApplyModifiers | Parent | ClearParent | SetActiveCamera | ClearLocation | ClearRotation | ClearScale
+                | CursorToSelected | SelectionToCursor | Grab | Rotate | Scale | ToolSelect | ToolMove | ToolRotate
+                | ToolScale | VertexMode | FaceMode | Extrude | Inset | Subdivide | MergeCenter | MergeByDistance
+                | Fill | FlipNormals | RecalcNormals | SelectLinked | TogglePose | AddBone | ExtrudeBone | ParentBone
+                | ParentArmature | AddIk | AddShapeKey => false,
+                _ => true,
+            };
+        }
         match self {
+            UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
+                app.active_object().is_some_and(|o| o.mesh().is_some())
+            }
             Undo => app.history.can_undo(),
             Redo => app.history.can_redo(),
             Duplicate | Hide | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat | ApplyModifiers | ClearParent | ClearAnimation => {
@@ -490,6 +576,10 @@ impl Act {
             AddShapeKey => app.active_object().is_some_and(|o| o.mesh().is_some()),
             ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
             AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddArmature | AddMenu => true,
+            AddEffect(_) => !edit,
+            BakePhysics => {
+                !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.mesh().is_some())
+            }
             _ => true,
         }
     }
@@ -517,13 +607,18 @@ impl Act {
             Save => app.save(false),
             SaveAs => app.save(true),
             Import => app.import_dialog(),
+            ImportPcf => app.import_pcf_dialog(),
             ExportGlb => app.export_dialog("glb"),
             ExportObj => app.export_dialog("obj"),
             ExportStl => app.export_dialog("stl"),
             Quit => ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close),
             Undo => app.undo(),
             Redo => app.redo(),
-            Search => app.ui_state.palette = Some(String::new()),
+            Search => {
+                app.ui_state.palette = Some(String::new());
+                app.ui_state.palette_sel = 0;
+                app.ui_state.palette_focus_pending = true;
+            }
             Preferences => app.ui_state.prefs_open = true,
             SelectAll => app.select_all(),
             SelectNone => app.select_none(),
@@ -577,6 +672,44 @@ impl Act {
             }),
             FlipNormals => app.edit_op("Flip Normals", |m, sel| m.flip_faces(sel)),
             RecalcNormals => app.recalc_normals(),
+            UvEditor => app.uv_open = !app.uv_open,
+            UnwrapSmart => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Smart),
+            UnwrapBox => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Box),
+            UnwrapPlanar => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Planar),
+            UnwrapCylindrical => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Cylindrical),
+            UnwrapSpherical => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Spherical),
+            UvClear => {
+                if let Some(id) = app.active() {
+                    if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                        m.clear_uvs();
+                    }
+                    app.label("Clear UVs");
+                    app.uv_sel.clear();
+                }
+            }
+            ToggleSculpt => app.toggle_sculpt(),
+            SculptDraw => app.set_brush(atlas_core::sculpt::Brush::Draw),
+            SculptSmooth => app.set_brush(atlas_core::sculpt::Brush::Smooth),
+            SculptGrab => app.set_brush(atlas_core::sculpt::Brush::Grab),
+            SculptInflate => app.set_brush(atlas_core::sculpt::Brush::Inflate),
+            SculptFlatten => app.set_brush(atlas_core::sculpt::Brush::Flatten),
+            SculptMask => app.set_brush(atlas_core::sculpt::Brush::Mask),
+            MaskClear => {
+                if let Some(id) = app.active() {
+                    if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                        m.mask_clear();
+                    }
+                    app.label("Clear Sculpt Mask");
+                }
+            }
+            MaskInvert => {
+                if let Some(id) = app.active() {
+                    if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                        m.mask_invert();
+                    }
+                    app.label("Invert Sculpt Mask");
+                }
+            }
             AddMenu => app.ui_state.add_menu_at = ctx.pointer_latest_pos().or(Some(ctx.content_rect().center())),
             AddPrim(p) => app.add_primitive(p),
             AddLight(k) => app.add_light(k),
@@ -590,6 +723,7 @@ impl Act {
             ParentArmature => app.parent_selection_to_armature(),
             AddIk => app.add_ik(),
             AddShapeKey => app.add_shape_key(),
+            AddEffect(p) => app.add_effect(p),
             FrameSelected => app.frame_selected(),
             FrameAll => app.frame_all(),
             ViewFront => app.set_view(-90.0, 0.0),
@@ -621,6 +755,7 @@ impl Act {
             InsertKey => app.insert_key(),
             DeleteKey => app.delete_key(),
             ClearAnimation => app.clear_animation(),
+            BakePhysics => app.bake_physics(),
             PlayPause => app.playing = !app.playing,
             JumpStart => app.set_frame(app.scene.frame_start as f32),
             JumpEnd => app.set_frame(app.scene.frame_end as f32),
@@ -629,8 +764,13 @@ impl Act {
             PrevKey => app.jump_key(false),
             NextKey => app.jump_key(true),
             ToggleAutoKey => app.auto_key = !app.auto_key,
+            AddSound => app.add_sound_dialog(),
+            Sounds => app.ui_state.sounds_open = true,
+            AddVideoPlane => app.add_video_plane_dialog(),
             RenderImage => app.start_render(false),
             RenderAnimation => app.start_render(true),
+            RenderGif => app.start_render_gif(),
+            RenderMp4 => app.start_render_mp4(),
             Shortcuts => app.ui_state.help_open = true,
             About => app.ui_state.about_open = true,
             Welcome => app.ui_state.welcome = true,

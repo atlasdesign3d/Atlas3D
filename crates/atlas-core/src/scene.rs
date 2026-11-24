@@ -2,9 +2,13 @@
 //! Everything here is plain data saved as JSON (`.atlas` files).
 
 use crate::anim::{Action, Interp};
+use crate::audio::AudioClip;
 use crate::mesh::{Mesh, MeshRef};
+use crate::video::VideoSource;
 use crate::modifiers::{self, Modifier};
 use crate::rig::{Armature, ShapeKeyData, Skin};
+use crate::particles::Emitter;
+use crate::physics::BodyKind;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -42,6 +46,7 @@ pub enum ObjKind {
     Camera(Camera),
     Empty,
     Armature(Armature),
+    Emitter(Box<Emitter>),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -52,11 +57,27 @@ pub struct Material {
     pub emission: f32,
     #[serde(default)]
     pub toon: bool,
+    /// Image textures (multiplied with the values above).
+    #[serde(default)]
+    pub base_tex: crate::texture::TextureSlot,
+    #[serde(default)]
+    pub normal_tex: crate::texture::TextureSlot,
+    #[serde(default)]
+    pub emit_tex: crate::texture::TextureSlot,
 }
 
 impl Default for Material {
     fn default() -> Self {
-        Self { base_color: [0.8, 0.8, 0.8, 1.0], metallic: 0.0, roughness: 0.5, emission: 0.0, toon: false }
+        Self {
+            base_color: [0.8, 0.8, 0.8, 1.0],
+            metallic: 0.0,
+            roughness: 0.5,
+            emission: 0.0,
+            toon: false,
+            base_tex: Default::default(),
+            normal_tex: Default::default(),
+            emit_tex: Default::default(),
+        }
     }
 }
 
@@ -91,10 +112,39 @@ pub struct Object {
     /// Morph targets mixed on top of the mesh verts.
     #[serde(default)]
     pub shape_keys: ShapeKeyData,
+    /// Video/image shown on this object (textured plane), if any.
+    #[serde(default)]
+    pub video: Option<VideoSource>,
+    /// Rigid-body role in the physics simulation.
+    #[serde(default)]
+    pub physics: BodyKind,
+    #[serde(default = "default_mass")]
+    pub mass: f32,
+    /// Bounciness 0–1 (restitution).
+    #[serde(default = "default_bounce")]
+    pub bounciness: f32,
+    #[serde(default = "default_friction")]
+    pub friction: f32,
 }
 
 fn yes() -> bool {
     true
+}
+
+fn default_mass() -> f32 {
+    1.0
+}
+
+fn default_bounce() -> f32 {
+    0.4
+}
+
+fn default_friction() -> f32 {
+    0.5
+}
+
+fn default_gravity() -> Vec3 {
+    Vec3::new(0.0, 0.0, -9.81)
 }
 
 impl Object {
@@ -116,6 +166,11 @@ impl Object {
             collection: String::new(),
             skin: None,
             shape_keys: ShapeKeyData::default(),
+            video: None,
+            physics: BodyKind::None,
+            mass: 1.0,
+            bounciness: 0.4,
+            friction: 0.5,
         }
     }
 
@@ -189,6 +244,7 @@ impl Object {
             ObjKind::Camera(_) => "Camera",
             ObjKind::Empty => "Empty",
             ObjKind::Armature(_) => "Armature",
+            ObjKind::Emitter(_) => "Emitter",
         }
     }
 
@@ -199,6 +255,7 @@ impl Object {
             ObjKind::Camera(_) => "🎥",
             ObjKind::Empty => "✚",
             ObjKind::Armature(_) => "☠",
+            ObjKind::Emitter(_) => "◎",
         }
     }
 
@@ -413,12 +470,21 @@ pub struct Scene {
     pub frame_end: i32,
     pub fps: u32,
     pub active_camera: Option<ObjId>,
+    /// Sounds that play with the timeline (each: file, start frame, volume).
+    #[serde(default)]
+    pub sounds: Vec<AudioClip>,
     #[serde(default)]
     pub world: World,
     #[serde(default)]
     pub render: RenderSettings,
     #[serde(default)]
     pub cursor: Vec3,
+    /// Gravity used by the physics bake (metres per second squared, Z-up).
+    #[serde(default = "default_gravity")]
+    pub gravity: Vec3,
+    /// Collide with the z = 0 ground plane when baking physics.
+    #[serde(default = "yes")]
+    pub physics_ground: bool,
 }
 
 impl Default for Scene {
@@ -431,9 +497,12 @@ impl Default for Scene {
             frame_end: 120,
             fps: 24,
             active_camera: None,
+            sounds: Vec::new(),
             world: World::default(),
             render: RenderSettings::default(),
             cursor: Vec3::ZERO,
+            gravity: default_gravity(),
+            physics_ground: true,
         }
     }
 }
@@ -612,6 +681,11 @@ impl Scene {
         }
         sc.version = FILE_VERSION;
         sc.next_id = sc.next_id.max(sc.objects.iter().map(|o| o.id + 1).max().unwrap_or(1));
+        for o in &mut sc.objects {
+            if let Some(m) = o.mesh_mut() {
+                m.fix_layers();
+            }
+        }
         Ok(sc)
     }
 }
@@ -673,7 +747,7 @@ mod tests {
         let basis = s.get(mesh_id).unwrap().mesh().unwrap().verts.clone();
         let o = s.get_mut(mesh_id).unwrap();
         o.shape_keys.basis = basis;
-        o.shape_keys.capture(&vec![Vec3::Z; 8], "Up".into());
+        o.shape_keys.capture(&[Vec3::Z; 8], "Up".into());
         o.key_props(&["shape.0"], 1.0, Interp::Linear);
         o.set_prop("shape.0", 0.5);
         assert_eq!(o.get_prop("shape.0"), Some(0.5));

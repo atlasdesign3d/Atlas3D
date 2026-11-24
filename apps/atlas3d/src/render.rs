@@ -7,7 +7,7 @@ use glow::HasContext;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Triangles ready for the GPU: position, face normal, smooth normal.
+/// Triangles ready for the GPU: position, face normal, smooth normal, UV.
 pub struct RenderMesh {
     pub tris: Vec<f32>,
     pub edges: Vec<f32>,
@@ -16,18 +16,20 @@ pub struct RenderMesh {
 impl RenderMesh {
     pub fn build(m: &Mesh) -> RenderMesh {
         let vn = m.vertex_normals();
-        let mut tris = Vec::with_capacity(m.tri_count() * 27);
-        for f in &m.faces {
+        let mut tris = Vec::with_capacity(m.tri_count() * 33);
+        for (fi, f) in m.faces.iter().enumerate() {
             if f.len() < 3 {
                 continue;
             }
             let fnrm = m.face_normal(f);
             for k in 1..f.len() - 1 {
-                for &i in &[f[0], f[k], f[k + 1]] {
+                for &ci in &[0, k, k + 1] {
+                    let i = f[ci];
                     let p = m.verts[i as usize];
                     let sn = vn[i as usize];
                     let n = if m.smooth { sn } else { fnrm };
-                    tris.extend_from_slice(&[p.x, p.y, p.z, n.x, n.y, n.z, sn.x, sn.y, sn.z]);
+                    let u = m.uv_corner(fi, ci);
+                    tris.extend_from_slice(&[p.x, p.y, p.z, n.x, n.y, n.z, sn.x, sn.y, sn.z, u.x, u.y]);
                 }
             }
         }
@@ -57,10 +59,29 @@ pub struct DrawItem {
     pub roughness: f32,
     pub emission: f32,
     pub toon: bool,
+    /// Image textures (set in Material Preview and renders only).
+    pub base_tex: Option<Arc<crate::textures::TexImage>>,
+    pub norm_tex: Option<Arc<crate::textures::TexImage>>,
+    pub emit_tex: Option<Arc<crate::textures::TexImage>>,
     /// 0 = not selected, 1 = selected, 2 = active.
     pub selected: u8,
     /// Draw the wire on top (edit mode / wireframe).
     pub wire: Option<[f32; 4]>,
+}
+
+/// A mesh drawn with a video/image frame stretched over its local XY
+/// bounds (video planes; issue #3 will bring real UV textures, this is a
+/// minimal separate path for #5).
+#[derive(Clone)]
+pub struct TexturedQuad {
+    pub mesh: Arc<RenderMesh>,
+    pub model: Mat4,
+    /// Object-space bounds the frame maps to: [min_x, min_y, max_x, max_y].
+    pub bounds: [f32; 4],
+    /// Cache key: source + frame index (a new frame uploads a new texture).
+    pub tex_id: u64,
+    /// Decoded frame, shared with the video cache (no copy per draw).
+    pub pixels: Arc<crate::media::VideoFrame>,
 }
 
 /// Lines or points with per-vertex color (pos3 + rgba).
@@ -85,6 +106,15 @@ impl Batch {
     }
 }
 
+/// Camera-facing particle quads, expanded on the CPU: pos(3) + color(4) +
+/// uv(2) + sprite id(1), 6 vertices per quad. Unlike `Batch`, these are
+/// drawn in final renders too.
+#[derive(Clone, Default)]
+pub struct ParticleDraw {
+    pub data: Vec<f32>,
+    pub additive: bool,
+}
+
 #[derive(Clone, Copy)]
 pub struct GpuLight {
     /// xyz = position (point/spot) or direction toward the light (sun); w = kind (0 sun, 1 point, 2 spot)
@@ -101,9 +131,12 @@ pub struct FrameDesc {
     pub proj: Mat4,
     pub cam_pos: Vec3,
     pub items: Vec<DrawItem>,
+    /// Video planes, drawn after the meshes (also in final renders).
+    pub quads: Vec<TexturedQuad>,
     /// Faces tinted in edit mode (selected faces), drawn flat.
     pub tint: Vec<(Arc<RenderMesh>, Mat4, [f32; 4])>,
     pub batches: Vec<Batch>,
+    pub particles: Vec<ParticleDraw>,
     pub lights: Vec<GpuLight>,
     pub ambient: [f32; 3],
     pub background: [f32; 4],
@@ -111,7 +144,7 @@ pub struct FrameDesc {
     pub xray: bool,
     pub grid: bool,
     pub outline: bool,
-    pub ortho: bool,
+    pub grid_scale: f32,
 }
 
 struct GpuMesh {
@@ -125,12 +158,39 @@ struct GpuMesh {
     last_used: u64,
 }
 
+struct VideoGpuTex {
+    tex: glow::Texture,
+    last_used: u64,
+}
+
+struct GpuTex {
+    keep: Arc<crate::textures::TexImage>,
+    tex: glow::Texture,
+    last_used: u64,
+}
+
+/// Sampler + switch uniform locations for the 3 texture units.
+type TexLocs = (
+    Option<glow::UniformLocation>,
+    Option<glow::UniformLocation>,
+    Option<glow::UniformLocation>,
+    Option<glow::UniformLocation>,
+    Option<glow::UniformLocation>,
+    Option<glow::UniformLocation>,
+);
+
 pub struct Renderer {
     mesh_prog: glow::Program,
     line_prog: glow::Program,
+    tex_prog: glow::Program,
+    part_prog: glow::Program,
     cache: HashMap<usize, GpuMesh>,
+    tex_cache: HashMap<usize, GpuTex>,
+    video_cache: HashMap<u64, VideoGpuTex>,
     batch_vao: glow::VertexArray,
     batch_vbo: glow::Buffer,
+    part_vao: glow::VertexArray,
+    part_vbo: glow::Buffer,
     grid_vao: glow::VertexArray,
     grid_vbo: glow::Buffer,
     grid_count: i32,
@@ -142,6 +202,7 @@ const MESH_VS: &str = r#"
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_nrm;
 layout(location = 2) in vec3 a_snrm;
+layout(location = 3) in vec2 a_uv;
 uniform mat4 u_model;
 uniform mat4 u_nmat;
 uniform mat4 u_view;
@@ -150,9 +211,11 @@ uniform float u_outline;
 uniform vec2 u_vp;
 out vec3 v_wpos;
 out vec3 v_nrm;
+out vec2 v_uv;
 void main() {
     vec4 w = u_model * vec4(a_pos, 1.0);
     v_wpos = w.xyz;
+    v_uv = a_uv;
     v_nrm = normalize(mat3(u_nmat) * a_nrm);
     vec4 clip = u_proj * u_view * w;
     if (u_outline > 0.0) {
@@ -169,6 +232,7 @@ const MESH_FS: &str = r#"
 precision highp float;
 in vec3 v_wpos;
 in vec3 v_nrm;
+in vec2 v_uv;
 uniform vec4 u_color;
 uniform float u_metal;
 uniform float u_rough;
@@ -181,6 +245,12 @@ uniform vec4 u_lpos[8];
 uniform vec4 u_lcol[8];
 uniform vec3 u_ldir[8];
 uniform vec3 u_ambient;
+uniform sampler2D u_tex;
+uniform int u_has_tex;
+uniform sampler2D u_norm;
+uniform int u_has_norm;
+uniform sampler2D u_emit_tex;
+uniform int u_has_emit;
 out vec4 o_color;
 
 vec3 aces(vec3 x) {
@@ -193,6 +263,31 @@ void main() {
     if (!gl_FrontFacing) n = -n;
     vec3 V = normalize(u_campos - v_wpos);
     vec3 base = u_color.rgb;
+    float alpha = u_color.a;
+    vec3 emit_map = vec3(1.0);
+    if (u_mode == 1) {
+        if (u_has_tex == 1) {
+            vec4 t = texture(u_tex, v_uv);
+            base *= t.rgb;
+            alpha *= t.a;
+        }
+        if (u_has_emit == 1) emit_map = texture(u_emit_tex, v_uv).rgb;
+        if (u_has_norm == 1) {
+            // Tangent-less normal mapping (screen-space derivatives).
+            vec3 q0 = dFdx(v_wpos);
+            vec3 q1 = dFdy(v_wpos);
+            vec2 st0 = dFdx(v_uv);
+            vec2 st1 = dFdy(v_uv);
+            vec3 S = q0 * st1.t - q1 * st0.t;
+            vec3 T = -q0 * st1.s + q1 * st0.s;
+            float lS = length(S);
+            float lT = length(T);
+            if (lS > 1e-8 && lT > 1e-8) {
+                vec3 mapN = texture(u_norm, v_uv).xyz * 2.0 - 1.0;
+                n = normalize(S * (mapN.x / lS) + T * (mapN.y / lT) + n * mapN.z);
+            }
+        }
+    }
     vec3 col;
     if (u_mode == 0) {
         // Studio lighting (like Blender's Solid view): light follows the view.
@@ -231,10 +326,37 @@ void main() {
             vec3 F = f0 + (1.0 - f0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
             col += u_lcol[i].rgb * att * ndl * (diff + F * spec * 0.25);
         }
-        col += base * u_emit;
+        col += base * u_emit * emit_map;
         col = aces(col);
     }
-    o_color = vec4(pow(col, vec3(1.0 / 2.2)), u_color.a);
+    o_color = vec4(pow(col, vec3(1.0 / 2.2)), alpha);
+}
+"#;
+
+const TEX_VS: &str = r#"
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec3 a_nrm;
+layout(location = 2) in vec3 a_snrm;
+uniform mat4 u_model;
+uniform mat4 u_view;
+uniform mat4 u_proj;
+uniform vec4 u_bounds;
+out vec2 v_uv;
+void main() {
+    vec2 size = max(u_bounds.zw - u_bounds.xy, vec2(1e-6));
+    v_uv = vec2((a_pos.x - u_bounds.x) / size.x, (a_pos.y - u_bounds.y) / size.y);
+    gl_Position = u_proj * u_view * u_model * vec4(a_pos, 1.0);
+}
+"#;
+
+const TEX_FS: &str = r#"
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_tex;
+out vec4 o_color;
+void main() {
+    // Pixels are display-ready sRGB: no lighting, no gamma curve.
+    o_color = texture(u_tex, vec2(v_uv.x, 1.0 - v_uv.y));
 }
 "#;
 
@@ -265,6 +387,65 @@ void main() {
     float a = v_col.a;
     if (u_fade > 0.0) a *= clamp(1.0 - length(v_wpos.xy - u_campos.xy) / u_fade, 0.0, 1.0);
     o_color = vec4(v_col.rgb, a);
+}
+"#;
+
+const PART_VS: &str = r#"
+layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec4 a_col;
+layout(location = 2) in vec2 a_uv;
+layout(location = 3) in float a_tex;
+uniform mat4 u_mvp;
+out vec4 v_col;
+out vec2 v_uv;
+out float v_tex;
+void main() {
+    v_col = a_col;
+    v_uv = a_uv;
+    v_tex = a_tex;
+    gl_Position = u_mvp * vec4(a_pos, 1.0);
+}
+"#;
+
+// Procedural particle sprites (ids must match ParticleTex::shader_id):
+// 0 dot, 1 puff, 2 streak, 3 star, 4 ring, 5 square, 6 bubble.
+const PART_FS: &str = r#"
+precision highp float;
+in vec4 v_col;
+in vec2 v_uv;
+in float v_tex;
+out vec4 o_color;
+void main() {
+    vec2 p = v_uv * 2.0 - 1.0;
+    float r = length(p);
+    float a = 1.0;
+    int t = int(v_tex + 0.5);
+    if (t == 0) {
+        a = clamp(1.0 - r, 0.0, 1.0);
+        a *= a;
+    } else if (t == 1) {
+        a = clamp(1.0 - r, 0.0, 1.0);
+        a = a * a * (0.75 + 0.25 * sin(v_uv.x * 23.0) * sin(v_uv.y * 19.0));
+    } else if (t == 2) {
+        a = clamp(1.0 - abs(p.x), 0.0, 1.0);
+        a = a * a * clamp(1.0 - abs(p.y) * 0.9, 0.0, 1.0);
+    } else if (t == 3) {
+        a = clamp(1.0 - r * 1.6, 0.0, 1.0)
+            + clamp(1.0 - abs(p.x) * 14.0, 0.0, 1.0) * clamp(1.0 - abs(p.y), 0.0, 1.0)
+            + clamp(1.0 - abs(p.y) * 14.0, 0.0, 1.0) * clamp(1.0 - abs(p.x), 0.0, 1.0);
+        a = clamp(a, 0.0, 1.0);
+    } else if (t == 4) {
+        a = clamp(1.0 - abs(r - 0.68) * 4.5, 0.0, 1.0);
+        a = a * a + clamp(1.0 - r, 0.0, 1.0) * 0.15;
+    } else if (t == 5) {
+        a = (abs(p.x) < 0.8 && abs(p.y) < 0.5) ? 1.0 : 0.0;
+    } else {
+        a = r < 1.0 ? clamp((r - 0.78) * 6.0, 0.0, 1.0) * clamp((1.0 - r) * 12.0, 0.0, 1.0) + 0.12 : 0.0;
+        float hl = clamp(1.0 - length(vec2(p.x + 0.35, p.y - 0.4)) * 5.0, 0.0, 1.0);
+        a = clamp(a + hl, 0.0, 1.0);
+    }
+    if (a < 0.004) discard;
+    o_color = vec4(v_col.rgb, v_col.a * a);
 }
 "#;
 
@@ -315,8 +496,9 @@ fn bytes(d: &[f32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(d.as_ptr() as *const u8, std::mem::size_of_val(d)) }
 }
 
-const MESH_LAYOUT: [(u32, i32); 3] = [(0, 3), (1, 3), (2, 3)];
+const MESH_LAYOUT: [(u32, i32); 4] = [(0, 3), (1, 3), (2, 3), (3, 2)];
 const LINE_LAYOUT: [(u32, i32); 2] = [(0, 3), (1, 4)];
+const PART_LAYOUT: [(u32, i32); 4] = [(0, 3), (1, 4), (2, 2), (3, 1)];
 
 impl Renderer {
     pub fn new(gl: &glow::Context) -> Result<Self, String> {
@@ -324,7 +506,10 @@ impl Renderer {
         unsafe {
             let mesh_prog = compile(gl, embedded, MESH_VS, MESH_FS)?;
             let line_prog = compile(gl, embedded, LINE_VS, LINE_FS)?;
+            let tex_prog = compile(gl, embedded, TEX_VS, TEX_FS)?;
+            let part_prog = compile(gl, embedded, PART_VS, PART_FS)?;
             let (batch_vao, batch_vbo) = upload(gl, &[], &LINE_LAYOUT)?;
+            let (part_vao, part_vbo) = upload(gl, &[], &PART_LAYOUT)?;
             let mut grid = Batch::lines();
             let n = 60;
             for i in -n..=n {
@@ -340,9 +525,15 @@ impl Renderer {
             Ok(Self {
                 mesh_prog,
                 line_prog,
+                tex_prog,
+                part_prog,
                 cache: HashMap::new(),
+                tex_cache: HashMap::new(),
+                video_cache: HashMap::new(),
                 batch_vao,
                 batch_vbo,
+                part_vao,
+                part_vbo,
                 grid_vao,
                 grid_vbo,
                 grid_count: (grid.data.len() / 7) as i32,
@@ -357,10 +548,20 @@ impl Renderer {
             for (_, m) in self.cache.drain() {
                 Self::free(gl, &m);
             }
+            for (_, t) in self.video_cache.drain() {
+                gl.delete_texture(t.tex);
+            }
+            for (_, t) in self.tex_cache.drain() {
+                gl.delete_texture(t.tex);
+            }
             gl.delete_program(self.mesh_prog);
             gl.delete_program(self.line_prog);
+            gl.delete_program(self.tex_prog);
+            gl.delete_program(self.part_prog);
             gl.delete_vertex_array(self.batch_vao);
             gl.delete_buffer(self.batch_vbo);
+            gl.delete_vertex_array(self.part_vao);
+            gl.delete_buffer(self.part_vbo);
             gl.delete_vertex_array(self.grid_vao);
             gl.delete_buffer(self.grid_vbo);
         }
@@ -389,7 +590,7 @@ impl Renderer {
                 keep: mesh.clone(),
                 vao,
                 vbo,
-                count: (mesh.tris.len() / 9) as i32,
+                count: (mesh.tris.len() / 11) as i32,
                 evao,
                 evbo,
                 ecount: (mesh.edges.len() / 3) as i32,
@@ -410,6 +611,122 @@ impl Renderer {
             if let Some(g) = self.cache.remove(&k) {
                 unsafe { Self::free(gl, &g) };
             }
+        }
+        let stale_video: Vec<u64> = self.video_cache.iter().filter(|(_, t)| frame - t.last_used > 3).map(|(k, _)| *k).collect();
+        for key in stale_video {
+            if let Some(t) = self.video_cache.remove(&key) {
+                unsafe { gl.delete_texture(t.tex) };
+            }
+        }
+        let stale_tex: Vec<usize> = self.tex_cache.iter().filter(|(_, g)| frame - g.last_used > 30).map(|(k, _)| *k).collect();
+        for k in stale_tex {
+            if let Some(t) = self.tex_cache.remove(&k) {
+                unsafe { gl.delete_texture(t.tex) };
+            }
+        }
+    }
+
+    fn tex(&mut self, gl: &glow::Context, id: u64, px: &crate::media::VideoFrame) -> Option<glow::Texture> {
+        let frame = self.frame;
+        if let Some(t) = self.video_cache.get_mut(&id) {
+            t.last_used = frame;
+            return Some(t.tex);
+        }
+        unsafe {
+            let tex = gl.create_texture().ok()?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                px.width as i32,
+                px.height as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&px.rgba)),
+            );
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+            gl.generate_mipmap(glow::TEXTURE_2D);
+            gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+            self.video_cache.insert(id, VideoGpuTex { tex, last_used: frame });
+            Some(tex)
+        }
+    }
+
+    fn get_tex(&mut self, gl: &glow::Context, img: &Arc<crate::textures::TexImage>, srgb: bool) -> Option<glow::Texture> {
+        let key = Arc::as_ptr(img) as usize;
+        if let Some(g) = self.tex_cache.get_mut(&key) {
+            if Arc::ptr_eq(&g.keep, img) {
+                g.last_used = self.frame;
+                return Some(g.tex);
+            }
+        }
+        if img.width == 0 || img.height == 0 || img.rgba.len() != (img.width * img.height * 4) as usize {
+            return None;
+        }
+        unsafe {
+            let t = gl.create_texture().ok()?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(t));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
+            // Pixels arrive rows top-first; GL row 0 is the bottom (V = 0).
+            let w = img.width as usize;
+            let h = img.height as usize;
+            let mut flipped = vec![0u8; img.rgba.len()];
+            for y in 0..h {
+                flipped[y * w * 4..(y + 1) * w * 4].copy_from_slice(&img.rgba[(h - 1 - y) * w * 4..(h - y) * w * 4]);
+            }
+            let internal = if srgb { glow::SRGB8_ALPHA8 } else { glow::RGBA8 };
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                internal as i32,
+                img.width as i32,
+                img.height as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(Some(&flipped)),
+            );
+            gl.generate_mipmap(glow::TEXTURE_2D);
+            if let Some(old) = self.tex_cache.insert(key, GpuTex { keep: img.clone(), tex: t, last_used: self.frame }) {
+                gl.delete_texture(old.tex);
+            }
+            Some(t)
+        }
+    }
+
+    fn tex_unit(
+        &mut self,
+        gl: &glow::Context,
+        unit: u32,
+        sampler: &Option<glow::UniformLocation>,
+        has: &Option<glow::UniformLocation>,
+        img: &Option<Arc<crate::textures::TexImage>>,
+        srgb: bool,
+    ) {
+        let t = img.as_ref().and_then(|im| self.get_tex(gl, im, srgb));
+        unsafe {
+            gl.active_texture(glow::TEXTURE0 + unit);
+            gl.bind_texture(glow::TEXTURE_2D, t);
+            gl.uniform_1_i32(sampler.as_ref(), unit as i32);
+            gl.uniform_1_i32(has.as_ref(), t.is_some() as i32);
+        }
+    }
+
+    fn bind_item_tex(&mut self, gl: &glow::Context, locs: &TexLocs, it: &DrawItem) {
+        self.tex_unit(gl, 0, &locs.0, &locs.1, &it.base_tex, true);
+        self.tex_unit(gl, 1, &locs.2, &locs.3, &it.norm_tex, false);
+        self.tex_unit(gl, 2, &locs.4, &locs.5, &it.emit_tex, true);
+        unsafe {
+            gl.active_texture(glow::TEXTURE0);
         }
     }
 
@@ -432,6 +749,8 @@ impl Renderer {
         gl.disable(glow::STENCIL_TEST);
         gl.disable(glow::CULL_FACE);
         gl.disable(glow::POLYGON_OFFSET_FILL);
+        gl.active_texture(glow::TEXTURE0);
+        gl.bind_texture(glow::TEXTURE_2D, None);
         gl.depth_mask(true);
         gl.stencil_mask(0xff);
         gl.color_mask(true, true, true, true);
@@ -454,7 +773,7 @@ impl Renderer {
         }
 
         if overlays && d.grid {
-            self.draw_lines(gl, self.grid_vao, self.grid_count, vp, Mat4::IDENTITY, false, 1.0, d.cam_pos, if d.ortho { 0.0 } else { 60.0 });
+            self.draw_lines(gl, self.grid_vao, self.grid_count, vp, Mat4::from_scale(Vec3::splat(d.grid_scale)), false, 1.0, d.cam_pos, 0.0);
         }
 
         // --- meshes
@@ -489,6 +808,7 @@ impl Renderer {
             u("u_toon"),
             u("u_outline"),
         );
+        let tex_locs: TexLocs = (u("u_tex"), u("u_has_tex"), u("u_norm"), u("u_has_norm"), u("u_emit_tex"), u("u_has_emit"));
         let set_item = |it: &DrawItem, alpha: f32| {
             gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &it.model.to_cols_array());
             gl.uniform_matrix_4_f32_slice(u_nmat.as_ref(), false, &it.model.inverse().transpose().to_cols_array());
@@ -518,6 +838,7 @@ impl Renderer {
                     gl.stencil_func(glow::ALWAYS, if it.selected > 0 { 1 } else { 0 }, 0xff);
                     gl.stencil_mask(if it.selected > 0 { 0xff } else { 0x00 });
                     set_item(it, xray_a);
+                    self.bind_item_tex(gl, &tex_locs, it);
                     gl.bind_vertex_array(Some(vao));
                     gl.draw_arrays(glow::TRIANGLES, 0, count);
                 }
@@ -568,6 +889,28 @@ impl Renderer {
             gl.disable(glow::STENCIL_TEST);
         }
 
+        // Video planes: the frame stretched over each mesh's local XY.
+        if d.shading != Shading::Wireframe && !d.quads.is_empty() {
+            let p = self.tex_prog;
+            gl.use_program(Some(p));
+            gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_view").as_ref(), false, &d.view.to_cols_array());
+            gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_proj").as_ref(), false, &d.proj.to_cols_array());
+            gl.uniform_1_i32(gl.get_uniform_location(p, "u_tex").as_ref(), 0);
+            gl.active_texture(glow::TEXTURE0);
+            gl.enable(glow::DEPTH_TEST);
+            gl.depth_func(glow::LEQUAL);
+            for q in &d.quads {
+                let Some(tex) = self.tex(gl, q.tex_id, &q.pixels) else { continue };
+                let Some((vao, count, _, _)) = self.gpu(gl, &q.mesh) else { continue };
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_model").as_ref(), false, &q.model.to_cols_array());
+                gl.uniform_4_f32_slice(gl.get_uniform_location(p, "u_bounds").as_ref(), &q.bounds);
+                gl.bind_vertex_array(Some(vao));
+                gl.draw_arrays(glow::TRIANGLES, 0, count);
+            }
+            gl.bind_texture(glow::TEXTURE_2D, None);
+        }
+
         // Wires (wireframe mode, edit mode cage, selected in wireframe).
         let wire_all = d.shading == Shading::Wireframe;
         if overlays || wire_all {
@@ -584,6 +927,31 @@ impl Renderer {
                 };
                 self.draw_mesh_wire(gl, evao, ecount, vp * it.model, color, d.xray || wire_all);
             }
+        }
+
+        // Particles (viewport and renders alike): depth-tested against the
+        // scene, but they never write depth themselves.
+        if !d.particles.is_empty() {
+            gl.depth_mask(false);
+            let p = self.part_prog;
+            gl.use_program(Some(p));
+            gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_mvp").as_ref(), false, &vp.to_cols_array());
+            for b in &d.particles {
+                if b.data.is_empty() {
+                    continue;
+                }
+                if b.additive {
+                    gl.blend_func(glow::ONE, glow::ONE);
+                } else {
+                    gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                }
+                gl.bind_buffer(glow::ARRAY_BUFFER, Some(self.part_vbo));
+                gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(&b.data), glow::STREAM_DRAW);
+                gl.bind_vertex_array(Some(self.part_vao));
+                gl.draw_arrays(glow::TRIANGLES, 0, (b.data.len() / 10) as i32);
+            }
+            gl.depth_mask(true);
+            gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
         }
 
         if overlays {

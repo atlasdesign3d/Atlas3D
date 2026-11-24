@@ -16,6 +16,21 @@ cargo test --workspace                    # core tests (no GPU needed)
 
 Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 
+## Android (APK)
+
+```bash
+cargo install cargo-apk --version 0.10   # once
+export ANDROID_HOME=$HOME/Android/Sdk ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358
+cargo apk build --lib -p atlas3d        # debug-signed APK at target/debug/apk/atlas3d.apk
+```
+
+Needs the Android SDK (a platform + build-tools), NDK 28, and the
+`aarch64-linux-android` / `armv7-linux-androideabi` Rust targets. CI
+publishes the APK as the `ATLAS3D-Android` artifact. On the phone, files
+live in the app's own storage and are picked with an in-app browser
+(native file dialogs don't exist on Android), so no storage permission
+is needed.
+
 ## What is in it
 
 | Area | Features |
@@ -25,11 +40,12 @@ Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 | Transform | Move / Rotate / Scale gizmo, Blender-style G/R/S with X/Y/Z axis lock, typed values, Ctrl snapping, Esc/right-click cancel |
 | Edit Mode | Vertex / face select, extrude (along normal), inset, subdivide, merge (center / by distance), fill, flip/recalculate normals, delete, select linked, add shapes into a mesh |
 | Modifiers | Subdivision Surface (Catmull-Clark), Mirror, Array, Solidify, Smooth, Displace, Wave (animated), Twist, Triangulate — reorder, toggle, apply |
-| Materials | Base color, opacity, metallic, roughness, emission, toon; one-click presets |
-| Animation | Keyframes for location / rotation / scale / color / light power / camera FOV, auto keying, 7 interpolations, timeline with draggable keys, playback |
-| Rigging | Armatures and bones (add, extrude, parent), Pose Mode with bone keyframes, automatic skin weights, IK chains (CCD), animatable shape keys |
-| Render | PNG image or PNG sequence from the scene camera, supersampled, transparent background option |
-| Files | `.atlas` scenes (JSON), import OBJ / STL / PLY / glTF / GLB, export GLB / OBJ / STL, drag-and-drop, recent files, auto-save + recover |
+| Materials | Base color, opacity, metallic, roughness, emission, toon; one-click presets; image textures (base color, normal, emission) |
+| UV & sculpt | Per-face UVs, unwrap (smart/box/planar/cylindrical/spherical), UV editor, sculpt mode (draw, smooth, grab, inflate, flatten, mask) |
+| Animation | Keyframes for location / rotation / scale / color / light power / camera FOV, auto keying, 7 interpolations, timeline with draggable keys, playback, timeline sounds |
+| Rigging | Armatures and bones (add, extrude, parent), Pose Mode with bone keyframes, automatic skin weights + CPU skinning, IK chains (CCD), animatable shape keys, imported glTF/FBX/.blend skins |
+| Render | PNG image, PNG sequence, GIF or MP4 (external ffmpeg) from the scene camera, supersampled, transparent background option |
+| Files | `.atlas` scenes (JSON), import OBJ / STL / PLY / glTF / GLB / FBX / Blender / Prisma3D / Source MDL / Blockbench, export GLB / OBJ / STL, drag-and-drop, recent files, auto-save + recover |
 | UX | Welcome screen, command search, keyboard shortcut list, undo/redo with names, confirm before losing work, touch mode, interface size, dark/light theme |
 
 ## Layout
@@ -44,7 +60,10 @@ Linux needs `libxkbcommon`, `libgtk-3` and Wayland/X11 dev packages to build.
 
 ## Not ported yet from the Unity version
 
-Physics, particles (FxCustom/.pcf), textures and UV editor, sculpting,
-curves/text objects, NLA, video/audio, and the Prisma3D / Source MDL /
-Blockbench / FBX / .blend importers. Android packaging is not set up yet
-(the renderer already targets GLES 3).
+Curves/text objects and NLA.
+
+## License
+
+The ATLAS 3D Rust source code is licensed under the [GNU General Public
+License, version 3](LICENSE). Third-party materials retain their own licenses
+and notices.
