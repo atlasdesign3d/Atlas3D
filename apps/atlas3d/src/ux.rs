@@ -886,7 +886,7 @@ pub fn draw_marks(app: &App, painter: &egui::Painter, eye: &crate::camera::Eye, 
             tr("Triangles"), t
         );
         let galley = painter.layout(txt, egui::FontId::monospace(12.0), Color32::from_gray(225), 220.0);
-        let at = rect.min + Vec2::new(8.0, 8.0);
+        let at = Pos2::new(rect.min.x + 8.0, rect.max.y - galley.size().y - 18.0);
         painter.rect_filled(Rect::from_min_size(at, galley.size() + Vec2::splat(10.0)), 4.0, Color32::from_black_alpha(140));
         painter.galley(at + Vec2::splat(5.0), galley, Color32::from_gray(225));
     }

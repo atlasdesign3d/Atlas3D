@@ -233,6 +233,18 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.sounds_open = true;
                 }
                 "touch" => app.prefs.touch = true,
+                "overlays" => {
+                    app.prefs.overlays.stats = true;
+                    app.prefs.overlays.wire_on_top = true;
+                    app.prefs.overlays.matcap = 2;
+                }
+                "faceori" => app.prefs.overlays.face_orientation = true,
+                "measure" => {
+                    use atlas_core::glam::Vec3;
+                    app.ui_state.ux.tool = crate::ux::DrawTool::Ruler;
+                    app.ui_state.ux.ruler = vec![Vec3::new(-1.0, -1.0, 1.0), Vec3::new(1.0, -1.0, 1.0), Vec3::new(1.0, 1.0, 1.0)];
+                    app.scene.annotations.push((0..20).map(|i| Vec3::new(-2.0 + i as f32 * 0.2, 0.0, 2.0 + (i as f32 * 0.5).sin() * 0.3)).collect());
+                }
                 "pie" => crate::actions::Act::PieMain.run(app, ctx),
                 "pieshade" => crate::actions::Act::PieShading.run(app, ctx),
                 "pieview" => crate::actions::Act::PieView.run(app, ctx),
