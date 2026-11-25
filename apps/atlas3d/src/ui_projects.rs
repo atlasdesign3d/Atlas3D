@@ -110,7 +110,8 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
     }
 
     let screen_rect = ctx.content_rect();
-    let is_compact = screen_rect.width() < 700.0;
+    let short_screen = screen_rect.height() < 600.0;
+    let is_compact = screen_rect.width() < 800.0;
     let modal_width = (screen_rect.width() - 48.0).clamp(320.0, 920.0);
     let modal_height = (screen_rect.height() - 48.0).clamp(200.0, 680.0);
 
@@ -189,43 +190,18 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                 Act::Downloads.run(app, ctx);
             }
 
-            if ui
-                .add_sized(
-                    btn_size,
-                    egui::Button::new(format!("⚙ {}", tr("Preferences…"))),
-                )
-                .clicked()
-            {
-                Act::Preferences.run(app, ctx);
-            }
-
-            if ui
-                .add_sized(btn_size, egui::Button::new(format!("ℹ {}", tr("About"))))
-                .clicked()
-            {
-                Act::About.run(app, ctx);
+            if short_screen {
+                ui.menu_button(tr("More"), |ui| {
+                    home_secondary_actions(ui, app, ctx, &mut close);
+                });
             }
         });
 
-        ui.horizontal_wrapped(|ui| {
-            for act in [Act::Open, Act::ExportBackup, Act::ImportBackup] {
-                if ui.button(tr(act.label())).clicked() {
-                    act.run(app, ctx);
-                    close = true;
-                }
-            }
-            if let Some(path) = App::autosave_path() {
-                if ui.button(tr("Recover Last Session")).clicked() {
-                    if app.is_dirty() {
-                        app.ui_state.confirm = Some(crate::app::Confirm::OpenPath(path));
-                    } else {
-                        app.load_path(path);
-                        app.file = None;
-                    }
-                    close = true;
-                }
-            }
-        });
+        if !short_screen {
+            ui.horizontal_wrapped(|ui| {
+                home_secondary_actions(ui, app, ctx, &mut close);
+            });
+        }
         ui.add_space(12.0);
         ui.separator();
         ui.add_space(6.0);
@@ -307,7 +283,7 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                 }
 
                 let card_width = if is_compact { 180.0 } else { 220.0 };
-                let card_height = 180.0;
+                let card_height = if app.prefs.touch { 160.0 } else { 180.0 };
                 let available_width = ui.available_width();
                 let columns = ((available_width / (card_width + 24.0)).floor() as usize).max(1);
 
@@ -328,6 +304,34 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
         app.ui_state.welcome = false;
         app.ui_state.home_open = false;
         app.prefs.first_run_done = true;
+    }
+}
+
+fn home_secondary_actions(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context, close: &mut bool) {
+    for act in [
+        Act::Open,
+        Act::ExportBackup,
+        Act::ImportBackup,
+        Act::Preferences,
+        Act::About,
+    ] {
+        if ui.button(tr(act.label())).clicked() {
+            act.run(app, ctx);
+            *close = matches!(act, Act::Open | Act::ExportBackup | Act::ImportBackup);
+            ui.close();
+        }
+    }
+    if let Some(path) = App::autosave_path() {
+        if ui.button(tr("Recover Last Session")).clicked() {
+            if app.is_dirty() {
+                app.ui_state.confirm = Some(crate::app::Confirm::OpenPath(path));
+            } else {
+                app.load_path(path);
+                app.file = None;
+            }
+            *close = true;
+            ui.close();
+        }
     }
 }
 
@@ -442,7 +446,7 @@ fn render_project_card(
                 ui.label(RichText::new(time_text).weak().size(11.0));
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.menu_button("⋮", |ui| {
+                    ui.menu_button("…", |ui| {
                         if ui.button(format!("🗁  {}", tr("Open"))).clicked() {
                             app.open_project(&name);
                             *close = true;
