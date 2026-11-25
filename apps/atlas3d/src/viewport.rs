@@ -701,6 +701,9 @@ impl App {
             }
         }
         if !for_render {
+            tint.extend(crate::onion::ghosts(self));
+        }
+        if !for_render {
             // 3D cursor.
             let c = self.scene.cursor;
             let k = eye.units_per_px(c) * 12.0;

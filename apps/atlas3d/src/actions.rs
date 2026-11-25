@@ -3,6 +3,7 @@
 //! always findable in more than one way.
 
 use crate::app::{App, Mode, Tool};
+use atlas_core::anim::Interp;
 use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::LightKind;
@@ -108,6 +109,14 @@ pub enum Act {
     InsertKey,
     DeleteKey,
     ClearAnimation,
+    ToggleOnion,
+    GraphEditor,
+    GraphFrameAll,
+    GraphFrameSelected,
+    GraphSelectAll,
+    GraphDeleteKeys,
+    GraphAutoHandles,
+    GraphInterp(Interp),
     BakePhysics,
     PlayPause,
     JumpStart,
@@ -167,7 +176,9 @@ impl Act {
             ToggleSidebar, ToggleTimeline, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, Sounds, AddVideoPlane, RenderImage,
             RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage,
+            ToggleOnion, GraphEditor, GraphFrameAll, GraphFrameSelected, GraphSelectAll, GraphDeleteKeys, GraphAutoHandles,
         ]);
+        v.extend(Interp::ALL.iter().map(|i| GraphInterp(*i)));
         v
     }
 
@@ -275,6 +286,22 @@ impl Act {
             InsertKey => "Insert Keyframe",
             DeleteKey => "Delete Keyframe",
             ClearAnimation => "Clear Animation",
+            ToggleOnion => "Onion Skin",
+            GraphEditor => "Graph Editor",
+            GraphFrameAll => "Frame All Keys",
+            GraphFrameSelected => "Frame Selected Keys",
+            GraphSelectAll => "Select All Keys",
+            GraphDeleteKeys => "Delete Selected Keys",
+            GraphAutoHandles => "Auto Handles",
+            GraphInterp(i) => match i {
+                Interp::Constant => "Key Interpolation: Constant",
+                Interp::Linear => "Key Interpolation: Linear",
+                Interp::Bezier => "Key Interpolation: Bezier",
+                Interp::EaseIn => "Key Interpolation: Ease In",
+                Interp::EaseOut => "Key Interpolation: Ease Out",
+                Interp::Bounce => "Key Interpolation: Bounce",
+                Interp::Elastic => "Key Interpolation: Elastic",
+            },
             BakePhysics => "Bake Physics to Keyframes",
             PlayPause => "Play / Pause",
             JumpStart => "Jump to Start",
@@ -354,7 +381,12 @@ impl Act {
             ShadingWire => "◯",
             ShadingSolid => "⬤",
             ShadingMaterial => "🌕",
-            ToggleXray => "◐",
+            ToggleXray | ToggleOnion => "◐",
+            GraphEditor | GraphInterp(_) => "〰",
+            GraphFrameAll | GraphFrameSelected => "⛶",
+            GraphSelectAll => "⬚",
+            GraphDeleteKeys => "🗑",
+            GraphAutoHandles => "〰",
             _ => "•",
         }
     }
@@ -426,6 +458,8 @@ impl Act {
             NextFrame => sc(NONE, Key::ArrowRight),
             PrevKey => sc(NONE, Key::ArrowDown),
             NextKey => sc(NONE, Key::ArrowUp),
+            ToggleOnion => sc(SHIFT, Key::O),
+            GraphEditor => sc(SHIFT, Key::F6),
             RenderImage => sc(NONE, Key::F12),
             RenderAnimation => sc(CTRL, Key::F12),
             Shortcuts => sc(NONE, Key::F1),
@@ -509,6 +543,8 @@ impl Act {
             ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
             AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddMenu => true,
             AddEffect(_) => !edit,
+            GraphFrameAll | GraphSelectAll => crate::graph_editor::has_curves(app),
+            GraphFrameSelected | GraphDeleteKeys | GraphAutoHandles | GraphInterp(_) => !app.graph.selected.is_empty(),
             BakePhysics => {
                 !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.mesh().is_some())
             }
@@ -676,6 +712,14 @@ impl Act {
             InsertKey => app.insert_key(),
             DeleteKey => app.delete_key(),
             ClearAnimation => app.clear_animation(),
+            ToggleOnion => app.prefs.onion.enabled = !app.prefs.onion.enabled,
+            GraphEditor => app.graph.open = !app.graph.open,
+            GraphFrameAll => crate::graph_editor::frame_all(app),
+            GraphFrameSelected => crate::graph_editor::frame_selected(app),
+            GraphSelectAll => crate::graph_editor::select_all(app),
+            GraphDeleteKeys => crate::graph_editor::delete_selected(app),
+            GraphAutoHandles => crate::graph_editor::auto_handles(app),
+            GraphInterp(i) => crate::graph_editor::set_interp(app, i),
             BakePhysics => app.bake_physics(),
             PlayPause => app.playing = !app.playing,
             JumpStart => app.set_frame(app.scene.frame_start as f32),

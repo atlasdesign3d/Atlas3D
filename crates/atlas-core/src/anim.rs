@@ -45,6 +45,17 @@ pub struct Key {
     pub value: f32,
     #[serde(default)]
     pub interp: Interp,
+    /// Hand-edited Bezier handles. `None` = automatic (smooth, no overshoot).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handles: Option<Handles>,
+}
+
+/// Bezier handles of a key, as offsets `[frames, value]` from the key.
+/// `left` points back in time (`left[0] <= 0`), `right` forward.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Handles {
+    pub left: [f32; 2],
+    pub right: [f32; 2],
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -61,7 +72,7 @@ impl FCurve {
                 k.interp = interp;
             }
             None => {
-                self.keys.push(Key { frame, value, interp });
+                self.keys.push(Key { frame, value, interp, handles: None });
                 self.keys.sort_by(|a, b| a.frame.total_cmp(&b.frame));
             }
         }
@@ -102,6 +113,11 @@ impl FCurve {
                 };
                 lerp(e)
             }
+            Interp::Bezier if a.handles.is_some() || b.handles.is_some() => {
+                let (_, r) = self.handles_at(i);
+                let (l, _) = self.handles_at(i + 1);
+                bezier_segment([a.frame, a.value], r, l, [b.frame, b.value], f)
+            }
             Interp::Bezier => {
                 // Cubic Hermite with Catmull-Rom slopes; flat at extremes so
                 // the curve does not overshoot (like Blender's Auto Clamped).
@@ -126,6 +142,106 @@ impl FCurve {
             }
         })
     }
+}
+
+impl FCurve {
+    /// Slope of the automatic handles at key `j` (value per frame): flat at
+    /// the ends and at peaks/valleys, Catmull-Rom elsewhere.
+    pub fn auto_slope(&self, j: usize) -> f32 {
+        let ks = &self.keys;
+        if j == 0 || j + 1 >= ks.len() {
+            return 0.0;
+        }
+        let (p, n) = (ks[j - 1], ks[j + 1]);
+        let c = ks[j].value;
+        if (c - p.value) * (n.value - c) <= 0.0 {
+            0.0
+        } else {
+            (n.value - p.value) / (n.frame - p.frame).max(1e-6)
+        }
+    }
+
+    /// Automatic handles of key `j` (a third of the way to each neighbour),
+    /// the same curve `eval` draws when no handle was edited.
+    pub fn auto_handles(&self, j: usize) -> Handles {
+        let ks = &self.keys;
+        let s = self.auto_slope(j);
+        let back = if j > 0 { (ks[j].frame - ks[j - 1].frame) / 3.0 } else { 0.0 };
+        let fwd = if j + 1 < ks.len() { (ks[j + 1].frame - ks[j].frame) / 3.0 } else { 0.0 };
+        // End keys mirror the side they have, so their handle is still visible.
+        let (back, fwd) = match (back > 0.0, fwd > 0.0) {
+            (false, false) => (2.0, 2.0),
+            (false, true) => (fwd, fwd),
+            (true, false) => (back, back),
+            _ => (back, fwd),
+        };
+        Handles { left: [-back, -s * back], right: [fwd, s * fwd] }
+    }
+
+    /// Handles used by key `j`: the edited ones or the automatic ones.
+    pub fn handles_at(&self, j: usize) -> ([f32; 2], [f32; 2]) {
+        let h = self.keys[j].handles.unwrap_or_else(|| self.auto_handles(j));
+        (h.left, h.right)
+    }
+
+    /// Sort keys by frame after editing; returns `new_index[old_index]`.
+    pub fn sort_keys(&mut self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.keys.len()).collect();
+        order.sort_by(|&a, &b| self.keys[a].frame.total_cmp(&self.keys[b].frame));
+        let keys = order.iter().map(|&i| self.keys[i]).collect();
+        self.keys = keys;
+        let mut map = vec![0; order.len()];
+        for (new, &old) in order.iter().enumerate() {
+            map[old] = new;
+        }
+        map
+    }
+
+    /// Lowest and highest value the curve reaches between its first and
+    /// last key (sampled, includes handle overshoot).
+    pub fn value_range(&self) -> Option<(f32, f32)> {
+        let (a, b) = (self.keys.first()?.frame, self.keys.last()?.frame);
+        let n = (((b - a) * 2.0) as usize).clamp(1, 2000);
+        let mut lo = f32::INFINITY;
+        let mut hi = f32::NEG_INFINITY;
+        for i in 0..=n {
+            let v = self.eval(a + (b - a) * i as f32 / n as f32).unwrap_or(0.0);
+            lo = lo.min(v);
+            hi = hi.max(v);
+        }
+        for k in &self.keys {
+            lo = lo.min(k.value);
+            hi = hi.max(k.value);
+        }
+        Some((lo, hi))
+    }
+}
+
+/// One cubic Bezier segment from `p0` to `p3` with handle offsets `r`
+/// (from `p0`) and `l` (from `p3`), evaluated at frame `f`. Handles that
+/// reach past each other in time are shortened, so the curve never loops.
+fn bezier_segment(p0: [f32; 2], r: [f32; 2], l: [f32; 2], p3: [f32; 2], f: f32) -> f32 {
+    let span = (p3[0] - p0[0]).max(1e-6);
+    let (rx, lx) = (r[0].max(0.0), (-l[0]).max(0.0));
+    let k = if rx + lx > span { span / (rx + lx) } else { 1.0 };
+    let p1 = [p0[0] + rx * k, p0[1] + r[1] * k];
+    let p2 = [p3[0] - lx * k, p3[1] + l[1] * k];
+    let bz = |a: f32, b: f32, c: f32, d: f32, t: f32| {
+        let u = 1.0 - t;
+        u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
+    };
+    // x(t) is monotonic with these handles: bisection finds t for frame f.
+    let (mut lo, mut hi) = (0.0f32, 1.0f32);
+    for _ in 0..30 {
+        let mid = 0.5 * (lo + hi);
+        if bz(p0[0], p1[0], p2[0], p3[0], mid) < f {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let t = 0.5 * (lo + hi);
+    bz(p0[1], p1[1], p2[1], p3[1], t)
 }
 
 fn bounce(t: f32) -> f32 {
@@ -178,6 +294,9 @@ impl Action {
             if let Some(k) = c.keys.iter().find(|k| (k.frame - from).abs() < 0.5).copied() {
                 c.remove_at(from);
                 c.insert(to, k.value, k.interp);
+                if let Some(n) = c.keys.iter_mut().find(|n| (n.frame - to).abs() < 0.5) {
+                    n.handles = k.handles;
+                }
             }
         }
     }
@@ -201,6 +320,68 @@ mod tests {
         assert_eq!(c.eval(5.0), Some(5.0));
         assert_eq!(c.eval(-3.0), Some(0.0));
         assert_eq!(c.eval(30.0), Some(10.0));
+    }
+
+    fn three_keys() -> FCurve {
+        let mut c = FCurve::default();
+        c.insert(0.0, 0.0, Interp::Bezier);
+        c.insert(10.0, 4.0, Interp::Bezier);
+        c.insert(30.0, 10.0, Interp::Bezier);
+        c
+    }
+
+    #[test]
+    fn explicit_auto_handles_match_automatic_curve() {
+        let auto = three_keys();
+        let mut manual = auto.clone();
+        for j in 0..manual.keys.len() {
+            manual.keys[j].handles = Some(auto.auto_handles(j));
+        }
+        for f in 0..=30 {
+            let (a, m) = (auto.eval(f as f32).unwrap(), manual.eval(f as f32).unwrap());
+            assert!((a - m).abs() < 1e-3, "frame {f}: {a} vs {m}");
+        }
+    }
+
+    #[test]
+    fn handles_shape_the_curve() {
+        let mut c = FCurve::default();
+        c.insert(0.0, 0.0, Interp::Bezier);
+        c.insert(10.0, 0.0, Interp::Bezier);
+        // Both handles pulled up: the middle rises, the ends stay put.
+        c.keys[0].handles = Some(Handles { left: [-3.0, 0.0], right: [3.0, 3.0] });
+        c.keys[1].handles = Some(Handles { left: [-3.0, 3.0], right: [3.0, 0.0] });
+        assert!(c.eval(5.0).unwrap() > 1.5);
+        assert!(c.eval(0.0).unwrap().abs() < 1e-4);
+        assert!(c.eval(10.0).unwrap().abs() < 1e-4);
+        // Handles reaching past each other are shortened: still a function of time.
+        c.keys[0].handles = Some(Handles { left: [-3.0, 0.0], right: [40.0, 5.0] });
+        let v: Vec<f32> = (0..=10).map(|f| c.eval(f as f32).unwrap()).collect();
+        assert!(v.iter().all(|x| x.is_finite()));
+    }
+
+    #[test]
+    fn old_keys_load_without_handles_and_moves_keep_them() {
+        let k: Key = serde_json::from_str(r#"{"frame":1.0,"value":2.0}"#).unwrap();
+        assert_eq!(k.handles, None);
+        assert_eq!(k.interp, Interp::Bezier);
+        let mut a = Action::default();
+        let mut c = three_keys();
+        c.keys[1].handles = Some(Handles { left: [-1.0, 1.0], right: [1.0, -1.0] });
+        a.curves.insert("location.0".into(), c);
+        a.move_frame(10.0, 12.0);
+        let k = a.curves["location.0"].keys[1];
+        assert_eq!(k.frame, 12.0);
+        assert!(k.handles.is_some());
+    }
+
+    #[test]
+    fn sort_keys_reports_new_positions() {
+        let mut c = three_keys();
+        c.keys[0].frame = 20.0;
+        let map = c.sort_keys();
+        assert_eq!(map, vec![1, 0, 2]);
+        assert_eq!(c.keys[1].frame, 20.0);
     }
 
     #[test]

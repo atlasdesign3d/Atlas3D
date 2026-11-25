@@ -62,6 +62,8 @@ pub struct Prefs {
     pub toolbar_labels: bool,
     pub recent: Vec<String>,
     pub first_run_done: bool,
+    /// Onion skin ghosts in the viewport.
+    pub onion: atlas_core::onion::OnionSettings,
 }
 
 impl Default for Prefs {
@@ -80,6 +82,7 @@ impl Default for Prefs {
             toolbar_labels: true,
             recent: Vec::new(),
             first_run_done: false,
+            onion: Default::default(),
         }
     }
 }
@@ -186,6 +189,8 @@ pub struct App {
     pub box_sel: Option<egui::Pos2>,
     pub edit_cache: Option<crate::viewport::EditCache>,
     pub drag_key: Option<(f32, f32)>,
+    /// Graph Editor (animation curves) state.
+    pub graph: crate::graph_editor::GraphState,
     pub uv_open: bool,
     /// Selected UV corners (face, corner).
     pub uv_sel: HashSet<(u32, u32)>,
@@ -272,6 +277,7 @@ impl App {
             box_sel: None,
             edit_cache: None,
             drag_key: None,
+            graph: Default::default(),
             uv_open: false,
             uv_sel: HashSet::new(),
             uv_drag: None,
