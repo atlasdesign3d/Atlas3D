@@ -59,6 +59,9 @@ pub struct DrawItem {
     pub roughness: f32,
     pub emission: f32,
     pub toon: bool,
+    pub pure_emission: bool,
+    pub uv_transform: [f32; 4],
+    pub bump: f32,
     /// Image textures (set in Material Preview and renders only).
     pub base_tex: Option<Arc<crate::textures::TexImage>>,
     pub norm_tex: Option<Arc<crate::textures::TexImage>>,
@@ -80,6 +83,7 @@ pub struct TexturedQuad {
     pub bounds: [f32; 4],
     /// Cache key: source + frame index (a new frame uploads a new texture).
     pub tex_id: u64,
+    pub opacity: f32,
     /// Decoded frame, shared with the video cache (no copy per draw).
     pub pixels: Arc<crate::media::VideoFrame>,
 }
@@ -237,6 +241,9 @@ uniform vec4 u_color;
 uniform float u_metal;
 uniform float u_rough;
 uniform float u_emit;
+uniform int u_pure_emission;
+uniform vec4 u_uv;
+uniform float u_bump;
 uniform int u_mode;     // 0 solid, 1 material, 2 flat color
 uniform int u_toon;
 uniform vec3 u_campos;
@@ -265,28 +272,36 @@ void main() {
     vec3 base = u_color.rgb;
     float alpha = u_color.a;
     vec3 emit_map = vec3(1.0);
+    vec2 uv = v_uv * u_uv.xy + u_uv.zw;
     if (u_mode == 1) {
         if (u_has_tex == 1) {
-            vec4 t = texture(u_tex, v_uv);
+            vec4 t = texture(u_tex, uv);
             base *= t.rgb;
             alpha *= t.a;
         }
-        if (u_has_emit == 1) emit_map = texture(u_emit_tex, v_uv).rgb;
+        if (u_has_emit == 1) emit_map = texture(u_emit_tex, uv).rgb;
         if (u_has_norm == 1) {
             // Tangent-less normal mapping (screen-space derivatives).
             vec3 q0 = dFdx(v_wpos);
             vec3 q1 = dFdy(v_wpos);
-            vec2 st0 = dFdx(v_uv);
-            vec2 st1 = dFdy(v_uv);
-            vec3 S = q0 * st1.t - q1 * st0.t;
-            vec3 T = -q0 * st1.s + q1 * st0.s;
+            vec2 st0 = dFdx(uv);
+            vec2 st1 = dFdy(uv);
+            float handed = sign(st0.s * st1.t - st0.t * st1.s);
+            vec3 S = (q0 * st1.t - q1 * st0.t) * handed;
+            vec3 T = (-q0 * st1.s + q1 * st0.s) * handed;
             float lS = length(S);
             float lT = length(T);
             if (lS > 1e-8 && lT > 1e-8) {
-                vec3 mapN = texture(u_norm, v_uv).xyz * 2.0 - 1.0;
+                vec3 mapN = texture(u_norm, uv).xyz * 2.0 - 1.0;
+                mapN.xy *= u_bump;
                 n = normalize(S * (mapN.x / lS) + T * (mapN.y / lT) + n * mapN.z);
             }
         }
+    }
+    if (alpha <= 0.0) discard;
+    if (u_pure_emission == 1 && u_mode == 1) {
+        o_color = vec4(pow(aces(base * max(u_emit, 1.0) * emit_map), vec3(1.0 / 2.2)), alpha);
+        return;
     }
     vec3 col;
     if (u_mode == 0) {
@@ -353,10 +368,13 @@ const TEX_FS: &str = r#"
 precision highp float;
 in vec2 v_uv;
 uniform sampler2D u_tex;
+uniform float u_opacity;
 out vec4 o_color;
 void main() {
     // Pixels are display-ready sRGB: no lighting, no gamma curve.
     o_color = texture(u_tex, vec2(v_uv.x, 1.0 - v_uv.y));
+    o_color.a *= u_opacity;
+    if (o_color.a <= 0.0) discard;
 }
 "#;
 
@@ -809,6 +827,9 @@ impl Renderer {
             u("u_outline"),
         );
         let tex_locs: TexLocs = (u("u_tex"), u("u_has_tex"), u("u_norm"), u("u_has_norm"), u("u_emit_tex"), u("u_has_emit"));
+        let u_uv = u("u_uv");
+        let u_bump = u("u_bump");
+        let u_pure = u("u_pure_emission");
         let set_item = |it: &DrawItem, alpha: f32| {
             gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &it.model.to_cols_array());
             gl.uniform_matrix_4_f32_slice(u_nmat.as_ref(), false, &it.model.inverse().transpose().to_cols_array());
@@ -817,6 +838,9 @@ impl Renderer {
             gl.uniform_1_f32(u_metal.as_ref(), it.metallic);
             gl.uniform_1_f32(u_rough.as_ref(), it.roughness);
             gl.uniform_1_f32(u_emit.as_ref(), it.emission);
+            gl.uniform_4_f32_slice(u_uv.as_ref(), &it.uv_transform);
+            gl.uniform_1_f32(u_bump.as_ref(), it.bump);
+            gl.uniform_1_i32(u_pure.as_ref(), it.pure_emission as i32);
             gl.uniform_1_i32(u_toon.as_ref(), it.toon as i32);
         };
         let gpu: Vec<_> = d.items.iter().map(|it| self.gpu(gl, &it.mesh)).collect();
@@ -905,6 +929,7 @@ impl Renderer {
                 gl.bind_texture(glow::TEXTURE_2D, Some(tex));
                 gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_model").as_ref(), false, &q.model.to_cols_array());
                 gl.uniform_4_f32_slice(gl.get_uniform_location(p, "u_bounds").as_ref(), &q.bounds);
+                gl.uniform_1_f32(gl.get_uniform_location(p, "u_opacity").as_ref(), q.opacity);
                 gl.bind_vertex_array(Some(vao));
                 gl.draw_arrays(glow::TRIANGLES, 0, count);
             }

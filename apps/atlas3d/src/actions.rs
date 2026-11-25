@@ -66,6 +66,7 @@ pub enum Act {
     FlipNormals,
     RecalcNormals,
     UvEditor,
+    MaterialEditor,
     UnwrapSmart,
     UnwrapBox,
     UnwrapPlanar,
@@ -154,7 +155,7 @@ impl Act {
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
             CursorToOrigin, Grab, Rotate, Scale, ToolSelect, ToolMove, ToolRotate, ToolScale, ToggleEdit,
             VertexMode, FaceMode, Extrude, Inset, Subdivide, MergeCenter, MergeByDistance, Fill, FlipNormals,
-            RecalcNormals, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
+            RecalcNormals, MaterialEditor, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
             UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
             MaskClear, MaskInvert, AddMenu,
         ];
@@ -230,6 +231,7 @@ impl Act {
             Fill => "Fill (Make Face)",
             FlipNormals => "Flip Normals",
             RecalcNormals => "Recalculate Normals",
+            MaterialEditor => "Material Editor",
             UvEditor => "UV Editor",
             UnwrapSmart => "Smart UV Unwrap",
             UnwrapBox => "Box UV Unwrap",
@@ -325,7 +327,7 @@ impl Act {
             MergeCenter | MergeByDistance => "⊕",
             Fill => "◼",
             FlipNormals | RecalcNormals => "⇅",
-            UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
+            MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
             ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask => "✎",
             MaskClear | MaskInvert => "◍",
             AddMenu => "➕",
@@ -399,6 +401,7 @@ impl Act {
             MergeCenter => sc(NONE, Key::M),
             Fill => sc(NONE, Key::F),
             RecalcNormals => sc(SHIFT, Key::N),
+            MaterialEditor => sc(ALT, Key::M),
             UvEditor => sc(NONE, Key::U),
             UnwrapSmart => sc(SHIFT, Key::U),
             ToggleSculpt => sc(NONE, Key::V),
@@ -473,7 +476,7 @@ impl Act {
         // transforms are disabled while a stroke could be in flight.
         if sculpt {
             return match self {
-                UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
+                MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
                     app.active_object().is_some_and(|o| o.mesh().is_some())
                 }
                 ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => true,
@@ -486,7 +489,7 @@ impl Act {
             };
         }
         match self {
-            UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
+            MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
                 app.active_object().is_some_and(|o| o.mesh().is_some())
             }
             Undo => app.history.can_undo(),
@@ -601,6 +604,7 @@ impl Act {
             }),
             FlipNormals => app.edit_op("Flip Normals", |m, sel| m.flip_faces(sel)),
             RecalcNormals => app.recalc_normals(),
+            MaterialEditor => { app.material_editor.open = !app.material_editor.open; },
             UvEditor => app.uv_open = !app.uv_open,
             UnwrapSmart => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Smart),
             UnwrapBox => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Box),

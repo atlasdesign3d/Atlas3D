@@ -537,3 +537,39 @@ Properties§Propiedades
 Timeline§Línea de tiempo
 
 Touch button size§Tamaño de los botones táctiles
+
+Material Editor§Editor de materiales
+Select a mesh object to edit its material.§Selecciona una malla para editar su material.
+Pure emission§Emisión pura
+Bump strength§Fuerza del relieve
+Texture coordinates§Coordenadas de textura
+Repeat X§Repetir X
+Repeat Y§Repetir Y
+Offset X§Desplazar X
+Offset Y§Desplazar Y
+Flip normal green channel§Invertir canal verde del relieve
+Procedural textures§Texturas procedurales
+Pattern repeats§Repeticiones del patrón
+Two colors§Dos colores
+Use as texture§Usar como textura
+Use as relief§Usar como relieve
+Use as emission§Usar como emisión
+My materials§Mis materiales
+Material name§Nombre del material
+Save material§Guardar material
+Delete material§Eliminar material
+Could not save material textures§No se pudieron guardar las texturas del material
+Material library unavailable§Biblioteca de materiales no disponible
+Sphere§Esfera
+Rotate preview§Girar vista previa
+Gradient§Degradado
+Noise§Ruido
+Clouds§Nubes
+Checks§Cuadros
+Stripes§Rayas
+Dots§Puntos
+Wood§Madera
+Marble§Mármol
+Bricks§Ladrillos
+Tiles§Baldosas
+HEX§HEX

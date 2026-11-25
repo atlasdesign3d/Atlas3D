@@ -19,6 +19,7 @@ mod textures;
 mod theme;
 mod ui_fx;
 mod ui_uv;
+mod ui_material;
 mod viewport;
 
 use std::sync::OnceLock;
@@ -99,6 +100,7 @@ mod tests {
             include_str!("panels.rs"),
             include_str!("viewport.rs"),
             include_str!("ui_uv.rs"),
+            include_str!("ui_material.rs"),
             include_str!("ui_fx.rs"),
             include_str!("sculpt_tool.rs"),
             include_str!("textures.rs"),
@@ -113,6 +115,7 @@ mod tests {
         keys.extend(atlas_core::particles::FxPreset::MENU.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::physics::BodyKind::ALL.iter().map(|b| b.name().to_string()));
         keys.extend(atlas_core::particles::ParticleTex::ALL.iter().map(|t| t.name().to_string()));
+        keys.extend(atlas_core::pattern::PatternKind::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(["Down", "Up", "Emitter"].iter().map(|s| s.to_string()));
         keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));
         keys.sort();

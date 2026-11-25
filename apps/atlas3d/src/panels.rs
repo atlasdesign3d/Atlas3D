@@ -222,7 +222,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     ui.separator();
                     menu_acts(ui, app, &[Act::MaskClear, Act::MaskInvert]);
                     ui.separator();
-                    menu_acts(ui, app, &[Act::UvEditor, Act::ToggleSculpt]);
+                    menu_acts(ui, app, &[Act::MaterialEditor, Act::UvEditor, Act::ToggleSculpt]);
                 });
             } else if app.mode == Mode::Object {
                 ui.menu_button(tr("Object"), |ui| {
@@ -235,7 +235,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     ui.separator();
                     menu_acts(ui, app, &[Act::ShadeSmooth, Act::ShadeFlat]);
                     ui.separator();
-                    menu_acts(ui, app, &[Act::ToggleSculpt, Act::UvEditor]);
+                    menu_acts(ui, app, &[Act::MaterialEditor, Act::ToggleSculpt, Act::UvEditor]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::Parent, Act::ClearParent, Act::SetActiveCamera]);
                     ui.separator();
@@ -253,7 +253,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     menu_acts(ui, app, &[Act::FlipNormals, Act::RecalcNormals]);
                     ui.separator();
                     ui.menu_button(format!("◩  {}", tr("UV Unwrap")), |ui| {
-                        menu_acts(ui, app, &[Act::UvEditor, Act::UnwrapSmart, Act::UnwrapBox, Act::UnwrapPlanar, Act::UnwrapCylindrical, Act::UnwrapSpherical, Act::UvClear]);
+                        menu_acts(ui, app, &[Act::MaterialEditor, Act::UvEditor, Act::UnwrapSmart, Act::UnwrapBox, Act::UnwrapPlanar, Act::UnwrapCylindrical, Act::UnwrapSpherical, Act::UvClear]);
                     });
                     ui.separator();
                     menu_acts(ui, app, &[Act::CursorToSelected, Act::SelectionToCursor]);
@@ -619,6 +619,7 @@ fn properties(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn object_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
+    crate::ui_material::opacity_ui(app, ui, id);
     let frame = app.frame.round();
     let Some(o) = app.scene.get(id).cloned() else { return };
     ui.heading(format!("{} {}", o.icon(), o.name));
@@ -854,6 +855,7 @@ fn material_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         ui.label(RichText::new(tr("Materials work on mesh objects.")).weak());
         return;
     }
+    if ui.button(tr("Material Editor")).clicked() { crate::actions::Act::MaterialEditor.run(app, ui.ctx()); }
     let mut m = o.material.clone();
     let frame = app.frame.round();
     if app.shading != Shading::Material {
@@ -1406,6 +1408,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
 
     palette(app, ctx);
     crate::ui_uv::uv_window(app, ctx);
+    crate::ui_material::window(app, ctx);
 
     if app.ui_state.welcome {
         welcome(app, ctx);

@@ -282,9 +282,9 @@ pub fn tune_normal_map(rgba: &mut [u8], width: u32, height: u32, flip_green: boo
         }
     }
 
-    let avg_b = if sampled > 0 { sum_b / sampled } else { 0 };
-    let avg_r = if sampled > 0 { sum_r / sampled } else { 0 };
-    let avg_g = if sampled > 0 { sum_g / sampled } else { 0 };
+    let avg_b = sum_b.checked_div(sampled).unwrap_or(0);
+    let avg_r = sum_r.checked_div(sampled).unwrap_or(0);
+    let avg_g = sum_g.checked_div(sampled).unwrap_or(0);
 
     let is_normal = sampled > 0
         && avg_b > 170
@@ -293,7 +293,7 @@ pub fn tune_normal_map(rgba: &mut [u8], width: u32, height: u32, flip_green: boo
         && (grey_count as f64) < (sampled as f64 * 0.6);
 
     if is_normal {
-        for chunk in rgba.chunks_exact_mut(4) {
+        for chunk in rgba.as_chunks_mut::<4>().0.iter_mut() {
             if flip_green {
                 chunk[1] = 255 - chunk[1];
             }
@@ -302,7 +302,7 @@ pub fn tune_normal_map(rgba: &mut [u8], width: u32, height: u32, flip_green: boo
     } else {
         // Height map (grayscale/bump): convert to normal map
         let mut heights = Vec::with_capacity(pixel_count);
-        for chunk in rgba.chunks_exact(4) {
+        for chunk in rgba.as_chunks::<4>().0.iter() {
             let h =
                 (chunk[0] as f32 * 0.3 + chunk[1] as f32 * 0.59 + chunk[2] as f32 * 0.11) / 255.0;
             heights.push(h);
