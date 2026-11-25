@@ -132,6 +132,17 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.uv_sel = [(0, 0), (0, 1), (0, 2), (0, 3)].into_iter().collect();
                 }
                 "sculpt" => app.toggle_sculpt(),
+                "paint" | "paintvtx" => {
+                    // A dense mesh to paint on (a cube would have 8 vertices).
+                    let id = app.active().unwrap();
+                    if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                        for _ in 0..3 {
+                            *m = m.subdivide(false);
+                        }
+                    }
+                    let t = if part == "paintvtx" { crate::paint_tool::PaintTarget::Vertex } else { crate::paint_tool::PaintTarget::Texture };
+                    app.toggle_paint(t);
+                }
                 "tex" => {
                     // Procedural checker texture on the active object.
                     let id = app.active().unwrap();
@@ -189,6 +200,26 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         app.undo();
         let m = app.scene.get(id).unwrap().mesh().unwrap();
         eprintln!("SELFTEST undo x2: {} verts, {} faces (expect 8, 6)", m.verts.len(), m.faces.len());
+    }
+    if frame == 12 && setup.contains("paint") {
+        // Real strokes through the viewport code path.
+        let eye = app.last_eye.unwrap();
+        let c = eye.project(atlas_core::glam::Vec3::ZERO).unwrap_or_default();
+        app.paint.size = 9.0;
+        for (i, col) in [[0.9, 0.1, 0.1, 1.0], [0.1, 0.5, 0.95, 1.0], [0.95, 0.85, 0.1, 1.0]].into_iter().enumerate() {
+            app.paint.color = col;
+            let y = c.y - 16.0 + i as f32 * 16.0;
+            crate::paint_tool::debug_stroke(app, &eye, atlas_core::glam::Vec2::new(c.x - 28.0, y), atlas_core::glam::Vec2::new(c.x + 12.0, y + 8.0));
+            app.commit();
+        }
+        let id = app.active().unwrap();
+        let o = app.scene.get(id).unwrap();
+        eprintln!(
+            "SELFTEST paint: texture={} vertex_colors={} undo_steps={}",
+            !o.material.base_tex.empty(),
+            o.mesh().unwrap().has_vcolors(),
+            app.history.can_undo()
+        );
     }
     if frame == 10 && setup.contains("opsuv") {
         // Drive the UV/sculpt/texture operations headlessly and report on stderr.

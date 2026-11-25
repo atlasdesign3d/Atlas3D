@@ -25,6 +25,8 @@ pub enum Mode {
     Object,
     Edit,
     Sculpt,
+    /// Texture paint and vertex paint (see `paint_tool`).
+    Paint,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -197,6 +199,7 @@ pub struct App {
     pub sculpt: crate::sculpt_tool::SculptState,
     pub sculpt_stroke: Option<crate::sculpt_tool::SculptStroke>,
     pub sculpt_ring: Option<(egui::Pos2, f32)>,
+    pub paint: crate::paint_tool::PaintState,
     /// (mesh identity, mask hash, overlay mesh) for the sculpt mask tint.
     pub sculpt_tint: Option<(usize, u64, Option<std::sync::Arc<crate::render::RenderMesh>>)>,
     frames: u64,
@@ -281,6 +284,7 @@ impl App {
             sculpt: crate::sculpt_tool::SculptState::default(),
             sculpt_stroke: None,
             sculpt_ring: None,
+            paint: crate::paint_tool::PaintState::default(),
             sculpt_tint: None,
             frames: 0,
             #[cfg(target_os = "android")]
@@ -348,6 +352,7 @@ impl App {
                 None => self.mode = Mode::Object,
             }
             self.sculpt_stroke = None;
+            self.paint.stroke = None;
         }
         let what = if undo { tr("Undo") } else { tr("Redo") };
         self.toast(format!("{what}: {}", tr(&label)));
@@ -601,6 +606,15 @@ impl App {
         if p.extension().is_none() {
             p.set_extension(ext);
         }
+        if ext == "png" {
+            // The active object's (painted) base texture.
+            match crate::paint_tool::texture_png(self).map(|b| std::fs::write(&p, b).map_err(|e| e.to_string())) {
+                Some(Ok(())) => self.toast(format!("{} {}", tr("Exported"), p.display())),
+                Some(Err(e)) => self.toast(format!("{}: {e}", tr("Could not export"))),
+                None => self.toast(tr("This object has no texture to export")),
+            }
+            return;
+        }
         let ids: Vec<ObjId> = {
             let sel: Vec<ObjId> = self.selection.iter().copied().filter(|id| self.scene.get(*id).is_some_and(|o| o.mesh().is_some())).collect();
             if sel.is_empty() {
@@ -646,6 +660,16 @@ impl App {
                 std::fs::write(&p, atlas_core::io::gltf::write_glb(&objs)).map_err(|e| e.to_string())
             }
             "obj" => self.export_obj(&p, &items, base_dir.as_deref()),
+            "ply" => {
+                let world: Vec<Mesh> = items
+                    .into_iter()
+                    .map(|(_, mut m, w, _)| {
+                        m.transform(w);
+                        m
+                    })
+                    .collect();
+                std::fs::write(&p, atlas_core::io::ply::write(&world)).map_err(|e| e.to_string())
+            }
             _ => {
                 let world: Vec<Mesh> = items
                     .into_iter()
@@ -780,6 +804,9 @@ impl App {
 
     pub fn set_object_mode(&mut self) {
         if self.mode != Mode::Object {
+            if self.mode == Mode::Paint {
+                crate::paint_tool::leave(self);
+            }
             self.mode = Mode::Object;
             self.edit_cache = None;
             self.sculpt_stroke = None;
@@ -798,6 +825,9 @@ impl App {
         };
         self.edit_sel = (0..m.verts.len() as u32).collect();
         self.selection = vec![id];
+        if self.mode == Mode::Paint {
+            crate::paint_tool::leave(self);
+        }
         self.mode = Mode::Edit;
     }
 
@@ -863,6 +893,9 @@ impl App {
             self.toast(tr("Only meshes can be sculpted"));
             return;
         }
+        if self.mode == Mode::Paint {
+            crate::paint_tool::leave(self);
+        }
         self.edit_cache = None;
         self.selection = vec![id];
         self.mode = Mode::Sculpt;
@@ -875,6 +908,42 @@ impl App {
         }
         if self.mode == Mode::Sculpt {
             self.sculpt.brush = b;
+        }
+    }
+
+    /// Enter paint mode on `target`, or leave it when already painting that.
+    pub fn toggle_paint(&mut self, target: crate::paint_tool::PaintTarget) {
+        if self.mode == Mode::Paint && self.paint.target == target {
+            self.set_object_mode();
+            return;
+        }
+        let Some(id) = self.active() else { return };
+        if self.scene.get(id).and_then(|o| o.mesh()).is_none() {
+            self.toast(tr("Only meshes can be painted"));
+            return;
+        }
+        if self.mode == Mode::Paint {
+            crate::paint_tool::leave(self);
+        }
+        self.edit_cache = None;
+        self.sculpt_stroke = None;
+        self.selection = vec![id];
+        self.mode = Mode::Paint;
+        self.paint.target = target;
+        if target == crate::paint_tool::PaintTarget::Texture {
+            // Textures only show in Material Preview.
+            self.shading = Shading::Material;
+        }
+    }
+
+    /// Enter paint mode (if needed) and pick a brush (F3 / menus).
+    pub fn set_paint_brush(&mut self, b: atlas_core::paint::PaintBrush) {
+        if self.mode != Mode::Paint {
+            let t = self.paint.target;
+            self.toggle_paint(t);
+        }
+        if self.mode == Mode::Paint {
+            self.paint.brush = b;
         }
     }
 

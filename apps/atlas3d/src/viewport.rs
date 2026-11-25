@@ -556,6 +556,9 @@ impl App {
         let textured = shading == Shading::Material;
         let base_dir = self.file.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
         let mut items = Vec::new();
+        if self.mode == Mode::Paint {
+            crate::paint_tool::validate(self);
+        }
         let mut batches = Vec::new();
         let mut lights = Vec::new();
         let mut quads = Vec::new();
@@ -577,7 +580,8 @@ impl App {
             match &o.kind {
                 ObjKind::Mesh(_) => {
                     // Sculpting edits the base mesh, so that is what is shown (like Blender).
-                    let rm = if !for_render && self.mode == Mode::Sculpt && Some(id) == active {
+                    let base_view = self.mode == Mode::Sculpt || (self.mode == Mode::Paint && self.paint.target == crate::paint_tool::PaintTarget::Vertex);
+                    let rm = if !for_render && base_view && Some(id) == active {
                         match self.scene.get(id).and_then(|o| o.mesh()) {
                             Some(m) => Arc::new(RenderMesh::build(m)),
                             None => continue,
@@ -592,8 +596,10 @@ impl App {
                         color[3] = color[3].max(0.999);
                     }
                     let (bt, nt, et) = if textured {
+                        // A texture being painted is shown straight from its canvas.
+                        let live = if for_render { None } else { self.paint.live_image(id, &o.material.base_tex.key()) };
                         (
-                            self.tex_cache.get(&o.material.base_tex, base_dir.as_deref()),
+                            live.or_else(|| self.tex_cache.get(&o.material.base_tex, base_dir.as_deref())),
                             self.tex_cache.get(&o.material.normal_tex, base_dir.as_deref()),
                             self.tex_cache.get(&o.material.emit_tex, base_dir.as_deref()),
                         )
@@ -791,6 +797,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     });
     if pinch_owns_touch {
         app.sculpt_stroke = None;
+        crate::paint_tool::cancel_stroke(app);
         app.box_sel = None;
         if app.xform.as_ref().is_some_and(|xform| xform.from_gizmo) {
             app.cancel_xform();
@@ -863,6 +870,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     } else if app.mode == Mode::Sculpt {
         if !pinch_owns_touch {
             crate::sculpt_tool::viewport_input(app, ui, &ctx, rect, &resp, &eye, size);
+        }
+    } else if app.mode == Mode::Paint {
+        if !pinch_owns_touch {
+            crate::paint_tool::viewport_input(app, &ctx, rect, &resp, &eye, size);
         }
     } else {
         // ------------------------------------------------------ gizmo / select
@@ -1027,11 +1038,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         painter.rect_stroke(fr, 0.0, Stroke::new(1.0, Color32::from_gray(200)), egui::StrokeKind::Outside);
     }
-    if app.mode != Mode::Sculpt && (app.mode == Mode::Object || app.xform.is_none()) {
+    if !matches!(app.mode, Mode::Sculpt | Mode::Paint) && (app.mode == Mode::Object || app.xform.is_none()) {
         app.draw_gizmo(&painter, &eye);
     }
     if app.mode == Mode::Sculpt {
         crate::sculpt_tool::overlay(app, &painter);
+    }
+    if app.mode == Mode::Paint {
+        crate::paint_tool::overlay(app, &painter);
     }
     // Light icons so lights are easy to see and click.
     for o in app.scene.objects.iter().filter(|o| o.visible && matches!(o.kind, ObjKind::Light(_))) {
@@ -1057,6 +1071,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let mode_name = match app.mode {
         Mode::Edit => format!(" · {}", tr("Edit Mode")),
         Mode::Sculpt => format!(" · {}", tr("Sculpt Mode")),
+        Mode::Paint if app.paint.target == crate::paint_tool::PaintTarget::Vertex => format!(" · {}", tr("Vertex Paint Mode")),
+        Mode::Paint => format!(" · {}", tr("Texture Paint Mode")),
         Mode::Object => String::new(),
     };
     painter.text(
@@ -1107,10 +1123,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 use crate::actions::Act::*;
                 let list: &[crate::actions::Act] = if app.mode == Mode::Edit {
                     &[Grab, Rotate, Scale, Extrude, Inset, Subdivide, MergeCenter, Fill, FlipNormals, Delete, SelectAll, SelectLinked, UvEditor, UnwrapSmart, ToggleEdit]
+                } else if app.mode == Mode::Paint {
+                    &[PaintDraw, PaintErase, PaintBlur, PaintClone, PaintFill, PaintNewTexture, PaintExportPng, PaintFillAll, PaintClearColors, UvEditor, TogglePaintTexture, TogglePaintVertex]
                 } else if app.mode == Mode::Sculpt {
                     &[SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask, MaskClear, MaskInvert, UvEditor, ToggleSculpt]
                 } else {
-                    &[Grab, Rotate, Scale, Duplicate, Delete, InsertKey, ShadeSmooth, ShadeFlat, ApplyTransform, OriginToGeometry, Parent, ClearParent, ToggleEdit, ToggleSculpt, UvEditor, AddMenu]
+                    &[Grab, Rotate, Scale, Duplicate, Delete, InsertKey, ShadeSmooth, ShadeFlat, ApplyTransform, OriginToGeometry, Parent, ClearParent, ToggleEdit, ToggleSculpt, TogglePaintTexture, TogglePaintVertex, UvEditor, AddMenu]
                 };
                 for a in list {
                     if crate::panels::act_button(ui, app, *a, true) {

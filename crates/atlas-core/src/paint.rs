@@ -824,3 +824,4 @@ mod tests {
         assert!(back.objects[0].mesh().unwrap().vcolors.is_empty());
     }
 }
+

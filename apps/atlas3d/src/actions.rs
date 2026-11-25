@@ -19,6 +19,7 @@ pub enum Act {
     ExportGlb,
     ExportObj,
     ExportStl,
+    ExportPly,
     Quit,
     Undo,
     Redo,
@@ -81,6 +82,17 @@ pub enum Act {
     SculptMask,
     MaskClear,
     MaskInvert,
+    TogglePaintTexture,
+    TogglePaintVertex,
+    PaintDraw,
+    PaintErase,
+    PaintBlur,
+    PaintClone,
+    PaintFill,
+    PaintNewTexture,
+    PaintExportPng,
+    PaintFillAll,
+    PaintClearColors,
     AddMenu,
     AddPrim(Primitive),
     AddLight(LightKind),
@@ -148,7 +160,7 @@ impl Act {
     pub fn all() -> Vec<Act> {
         use Act::*;
         let mut v = vec![
-            New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, Quit, Undo, Redo, Search, Preferences,
+            New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, Quit, Undo, Redo, Search, Preferences,
             SelectAll, SelectNone, SelectInvert, SelectLinked, Duplicate, Delete, Hide, UnhideAll, Join,
             ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent,
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
@@ -156,7 +168,8 @@ impl Act {
             VertexMode, FaceMode, Extrude, Inset, Subdivide, MergeCenter, MergeByDistance, Fill, FlipNormals,
             RecalcNormals, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
             UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
-            MaskClear, MaskInvert, AddMenu,
+            MaskClear, MaskInvert, TogglePaintTexture, TogglePaintVertex, PaintDraw, PaintErase, PaintBlur,
+            PaintClone, PaintFill, PaintNewTexture, PaintExportPng, PaintFillAll, PaintClearColors, AddMenu,
         ];
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty]);
@@ -184,6 +197,7 @@ impl Act {
             ExportGlb => "Export glTF (.glb)…",
             ExportObj => "Export OBJ…",
             ExportStl => "Export STL…",
+            ExportPly => "Export PLY (with vertex colors)…",
             Quit => "Quit",
             Undo => "Undo",
             Redo => "Redo",
@@ -246,6 +260,17 @@ impl Act {
             SculptMask => "Sculpt Brush: Mask",
             MaskClear => "Clear Sculpt Mask",
             MaskInvert => "Invert Sculpt Mask",
+            TogglePaintTexture => "Toggle Texture Paint Mode",
+            TogglePaintVertex => "Toggle Vertex Paint Mode",
+            PaintDraw => "Paint Brush: Draw",
+            PaintErase => "Paint Brush: Erase",
+            PaintBlur => "Paint Brush: Blur",
+            PaintClone => "Paint Brush: Clone",
+            PaintFill => "Paint Brush: Fill",
+            PaintNewTexture => "New Paint Texture",
+            PaintExportPng => "Export Texture as PNG…",
+            PaintFillAll => "Fill All Vertices",
+            PaintClearColors => "Clear Vertex Colors",
             AddMenu => "Add…",
             AddPrim(p) => p.name(),
             AddLight(LightKind::Point) => "Point Light",
@@ -305,7 +330,7 @@ impl Act {
             Open => "🗁",
             Save | SaveAs => "💾",
             Import | ImportPcf => "📥",
-            ExportGlb | ExportObj | ExportStl => "📤",
+            ExportGlb | ExportObj | ExportStl | ExportPly | PaintExportPng => "📤",
             Quit => "⏻",
             Undo => "⟲",
             Redo => "⟳",
@@ -328,6 +353,10 @@ impl Act {
             UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
             ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask => "✎",
             MaskClear | MaskInvert => "◍",
+            TogglePaintTexture | TogglePaintVertex | PaintDraw | PaintErase | PaintBlur | PaintClone | PaintFill => "🖌",
+            PaintNewTexture => "➕",
+            PaintFillAll => "▣",
+            PaintClearColors => "⟲",
             AddMenu => "➕",
             AddPrim(p) => p.icon(),
             AddLight(_) => "💡",
@@ -402,6 +431,8 @@ impl Act {
             UvEditor => sc(NONE, Key::U),
             UnwrapSmart => sc(SHIFT, Key::U),
             ToggleSculpt => sc(NONE, Key::V),
+            TogglePaintTexture => sc(NONE, Key::P),
+            TogglePaintVertex => sc(SHIFT, Key::P),
             AddMenu => sc(SHIFT, Key::A),
             FrameSelected => sc(NONE, Key::Period),
             FrameAll => sc(NONE, Key::Home),
@@ -466,7 +497,8 @@ impl Act {
     pub fn enabled(self, app: &App) -> bool {
         use Act::*;
         let edit = app.mode == Mode::Edit;
-        let sculpt = app.mode == Mode::Sculpt;
+        // Sculpt and paint modes share the "brush modes" rules below.
+        let sculpt = matches!(app.mode, Mode::Sculpt | Mode::Paint);
         let has_sel = !app.selection.is_empty();
         let edit_sel = edit && !app.edit_sel.is_empty();
         // Sculpt mode keeps brushes, masks and UV tools; object/edit
@@ -477,6 +509,9 @@ impl Act {
                     app.active_object().is_some_and(|o| o.mesh().is_some())
                 }
                 ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => true,
+                TogglePaintTexture | TogglePaintVertex | PaintDraw | PaintErase | PaintBlur | PaintClone | PaintFill | PaintNewTexture => true,
+                PaintExportPng => crate::paint_tool::has_texture(app),
+                PaintFillAll | PaintClearColors => app.active_object().is_some_and(|o| o.mesh().is_some()),
                 Duplicate | Delete | Hide | Join | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat
                 | ApplyModifiers | Parent | ClearParent | SetActiveCamera | ClearLocation | ClearRotation | ClearScale
                 | CursorToSelected | SelectionToCursor | Grab | Rotate | Scale | ToolSelect | ToolMove | ToolRotate
@@ -489,6 +524,10 @@ impl Act {
             UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
                 app.active_object().is_some_and(|o| o.mesh().is_some())
             }
+            TogglePaintTexture | TogglePaintVertex | PaintDraw | PaintErase | PaintBlur | PaintClone | PaintFill | PaintNewTexture | PaintFillAll | PaintClearColors => {
+                app.active_object().is_some_and(|o| o.mesh().is_some())
+            }
+            PaintExportPng => crate::paint_tool::has_texture(app),
             Undo => app.history.can_undo(),
             Redo => app.history.can_redo(),
             Duplicate | Hide | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat | ApplyModifiers
@@ -540,6 +579,7 @@ impl Act {
             ExportGlb => app.export_dialog("glb"),
             ExportObj => app.export_dialog("obj"),
             ExportStl => app.export_dialog("stl"),
+            ExportPly => app.export_dialog("ply"),
             Quit => ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close),
             Undo => app.undo(),
             Redo => app.redo(),
@@ -639,6 +679,24 @@ impl Act {
                     app.label("Invert Sculpt Mask");
                 }
             }
+            TogglePaintTexture => app.toggle_paint(crate::paint_tool::PaintTarget::Texture),
+            TogglePaintVertex => app.toggle_paint(crate::paint_tool::PaintTarget::Vertex),
+            PaintDraw => app.set_paint_brush(atlas_core::paint::PaintBrush::Draw),
+            PaintErase => app.set_paint_brush(atlas_core::paint::PaintBrush::Erase),
+            PaintBlur => app.set_paint_brush(atlas_core::paint::PaintBrush::Blur),
+            PaintClone => app.set_paint_brush(atlas_core::paint::PaintBrush::Clone),
+            PaintFill => app.set_paint_brush(atlas_core::paint::PaintBrush::Fill),
+            PaintNewTexture => {
+                if app.mode != Mode::Paint {
+                    app.toggle_paint(crate::paint_tool::PaintTarget::Texture);
+                }
+                if let Some(id) = app.active() {
+                    crate::paint_tool::new_texture(app, id);
+                }
+            }
+            PaintExportPng => app.export_dialog("png"),
+            PaintFillAll => crate::paint_tool::fill_all_vertices(app),
+            PaintClearColors => crate::paint_tool::clear_vertex_colors(app),
             AddMenu => app.ui_state.add_menu_at = ctx.pointer_latest_pos().or(Some(ctx.content_rect().center())),
             AddPrim(p) => app.add_primitive(p),
             AddLight(k) => app.add_light(k),

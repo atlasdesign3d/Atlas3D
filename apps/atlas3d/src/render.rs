@@ -7,16 +7,21 @@ use glow::HasContext;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// Triangles ready for the GPU: position, face normal, smooth normal, UV.
+/// Triangles ready for the GPU: position, face normal, smooth normal, UV,
+/// and (only when the mesh has vertex colors) an RGBA color.
 pub struct RenderMesh {
     pub tris: Vec<f32>,
     pub edges: Vec<f32>,
+    /// Floats per vertex in `tris`: 11, or 15 with colors.
+    pub stride: usize,
 }
 
 impl RenderMesh {
     pub fn build(m: &Mesh) -> RenderMesh {
         let vn = m.vertex_normals();
-        let mut tris = Vec::with_capacity(m.tri_count() * 33);
+        let colored = m.has_vcolors();
+        let stride = if colored { 15 } else { 11 };
+        let mut tris = Vec::with_capacity(m.tri_count() * 3 * stride);
         for (fi, f) in m.faces.iter().enumerate() {
             if f.len() < 3 {
                 continue;
@@ -30,6 +35,12 @@ impl RenderMesh {
                     let n = if m.smooth { sn } else { fnrm };
                     let u = m.uv_corner(fi, ci);
                     tris.extend_from_slice(&[p.x, p.y, p.z, n.x, n.y, n.z, sn.x, sn.y, sn.z, u.x, u.y]);
+                    if colored {
+                        // Painted colors are display values, like texture
+                        // bytes (which the GPU decodes from sRGB).
+                        let c = m.vcolor_at(i as usize);
+                        tris.extend_from_slice(&[c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2), c[3]]);
+                    }
                 }
             }
         }
@@ -38,7 +49,7 @@ impl RenderMesh {
             let (p, q) = (m.verts[a as usize], m.verts[b as usize]);
             edges.extend_from_slice(&[p.x, p.y, p.z, q.x, q.y, q.z]);
         }
-        RenderMesh { tris, edges }
+        RenderMesh { tris, edges, stride }
     }
 }
 
@@ -203,6 +214,7 @@ layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec3 a_nrm;
 layout(location = 2) in vec3 a_snrm;
 layout(location = 3) in vec2 a_uv;
+layout(location = 4) in vec4 a_col;
 uniform mat4 u_model;
 uniform mat4 u_nmat;
 uniform mat4 u_view;
@@ -212,10 +224,12 @@ uniform vec2 u_vp;
 out vec3 v_wpos;
 out vec3 v_nrm;
 out vec2 v_uv;
+out vec4 v_col;
 void main() {
     vec4 w = u_model * vec4(a_pos, 1.0);
     v_wpos = w.xyz;
     v_uv = a_uv;
+    v_col = a_col;
     v_nrm = normalize(mat3(u_nmat) * a_nrm);
     vec4 clip = u_proj * u_view * w;
     if (u_outline > 0.0) {
@@ -233,6 +247,7 @@ precision highp float;
 in vec3 v_wpos;
 in vec3 v_nrm;
 in vec2 v_uv;
+in vec4 v_col;
 uniform vec4 u_color;
 uniform float u_metal;
 uniform float u_rough;
@@ -262,7 +277,7 @@ void main() {
     vec3 n = normalize(v_nrm);
     if (!gl_FrontFacing) n = -n;
     vec3 V = normalize(u_campos - v_wpos);
-    vec3 base = u_color.rgb;
+    vec3 base = u_color.rgb * v_col.rgb;
     float alpha = u_color.a;
     vec3 emit_map = vec3(1.0);
     if (u_mode == 1) {
@@ -497,6 +512,7 @@ fn bytes(d: &[f32]) -> &[u8] {
 }
 
 const MESH_LAYOUT: [(u32, i32); 4] = [(0, 3), (1, 3), (2, 3), (3, 2)];
+const MESH_LAYOUT_COLOR: [(u32, i32); 5] = [(0, 3), (1, 3), (2, 3), (3, 2), (4, 4)];
 const LINE_LAYOUT: [(u32, i32); 2] = [(0, 3), (1, 4)];
 const PART_LAYOUT: [(u32, i32); 4] = [(0, 3), (1, 4), (2, 2), (3, 1)];
 
@@ -584,13 +600,14 @@ impl Renderer {
             }
         }
         unsafe {
-            let (vao, vbo) = upload(gl, &mesh.tris, &MESH_LAYOUT).ok()?;
+            let layout: &[(u32, i32)] = if mesh.stride == 15 { &MESH_LAYOUT_COLOR } else { &MESH_LAYOUT };
+            let (vao, vbo) = upload(gl, &mesh.tris, layout).ok()?;
             let (evao, evbo) = upload(gl, &mesh.edges, &[(0, 3)]).ok()?;
             let g = GpuMesh {
                 keep: mesh.clone(),
                 vao,
                 vbo,
-                count: (mesh.tris.len() / 11) as i32,
+                count: (mesh.tris.len() / mesh.stride) as i32,
                 evao,
                 evbo,
                 ecount: (mesh.edges.len() / 3) as i32,
@@ -659,7 +676,8 @@ impl Renderer {
     }
 
     fn get_tex(&mut self, gl: &glow::Context, img: &Arc<crate::textures::TexImage>, srgb: bool) -> Option<glow::Texture> {
-        let key = Arc::as_ptr(img) as usize;
+        // A texture being painted keeps one GPU texture that is refreshed in place.
+        let key = if img.live { usize::MAX - srgb as usize } else { Arc::as_ptr(img) as usize };
         if let Some(g) = self.tex_cache.get_mut(&key) {
             if Arc::ptr_eq(&g.keep, img) {
                 g.last_used = self.frame;
@@ -669,20 +687,42 @@ impl Renderer {
         if img.width == 0 || img.height == 0 || img.rgba.len() != (img.width * img.height * 4) as usize {
             return None;
         }
+        // Pixels arrive rows top-first; GL row 0 is the bottom (V = 0).
+        let w = img.width as usize;
+        let h = img.height as usize;
+        let mut flipped = vec![0u8; img.rgba.len()];
+        for y in 0..h {
+            flipped[y * w * 4..(y + 1) * w * 4].copy_from_slice(&img.rgba[(h - 1 - y) * w * 4..(h - y) * w * 4]);
+        }
         unsafe {
+            if img.live {
+                if let Some(g) = self.tex_cache.get_mut(&key) {
+                    if g.keep.width == img.width && g.keep.height == img.height {
+                        gl.bind_texture(glow::TEXTURE_2D, Some(g.tex));
+                        gl.tex_sub_image_2d(
+                            glow::TEXTURE_2D,
+                            0,
+                            0,
+                            0,
+                            img.width as i32,
+                            img.height as i32,
+                            glow::RGBA,
+                            glow::UNSIGNED_BYTE,
+                            glow::PixelUnpackData::Slice(Some(&flipped)),
+                        );
+                        gl.generate_mipmap(glow::TEXTURE_2D);
+                        g.keep = img.clone();
+                        g.last_used = self.frame;
+                        return Some(g.tex);
+                    }
+                }
+            }
             let t = gl.create_texture().ok()?;
             gl.bind_texture(glow::TEXTURE_2D, Some(t));
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
-            // Pixels arrive rows top-first; GL row 0 is the bottom (V = 0).
-            let w = img.width as usize;
-            let h = img.height as usize;
-            let mut flipped = vec![0u8; img.rgba.len()];
-            for y in 0..h {
-                flipped[y * w * 4..(y + 1) * w * 4].copy_from_slice(&img.rgba[(h - 1 - y) * w * 4..(h - y) * w * 4]);
-            }
             let internal = if srgb { glow::SRGB8_ALPHA8 } else { glow::RGBA8 };
             gl.tex_image_2d(
                 glow::TEXTURE_2D,
@@ -779,6 +819,8 @@ impl Renderer {
         // --- meshes
         let p = self.mesh_prog;
         gl.use_program(Some(p));
+        // Meshes without vertex colors leave attribute 4 disabled: white.
+        gl.vertex_attrib_4_f32(4, 1.0, 1.0, 1.0, 1.0);
         let u = |n: &str| gl.get_uniform_location(p, n);
         gl.uniform_matrix_4_f32_slice(u("u_view").as_ref(), false, &d.view.to_cols_array());
         gl.uniform_matrix_4_f32_slice(u("u_proj").as_ref(), false, &d.proj.to_cols_array());

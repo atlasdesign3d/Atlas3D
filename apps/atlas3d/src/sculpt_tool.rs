@@ -71,12 +71,11 @@ fn dab_at(app: &mut App, id: ObjId, hit_world: Vec3, n_world: Vec3, delta_world:
     }
 }
 
-/// Input for sculpt mode: navigation plus strokes (the primary button sculpts,
-/// even in touch mode — orbit with Alt+drag, the middle button or the gizmo).
-pub fn viewport_input(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, rect: Rect, resp: &egui::Response, eye: &Eye, size: Vec2) {
-    let (mods, pointer) = ctx.input(|i| (i.modifiers, i.pointer.latest_pos()));
+/// Navigation shared by the brush modes: middle/right drag, Alt+drag,
+/// wheel and pinch. `stroke_active` stops Alt+drag from orbiting mid-stroke.
+pub fn navigate(app: &mut App, ctx: &egui::Context, resp: &egui::Response, size: Vec2, stroke_active: bool) {
+    let mods = ctx.input(|i| i.modifiers);
     let hovered = resp.hovered() || resp.dragged();
-    // --- navigation
     let drag = resp.drag_delta();
     if resp.dragged() && drag != egui::Vec2::ZERO {
         let d = Vec2::new(drag.x, drag.y);
@@ -90,7 +89,7 @@ pub fn viewport_input(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, rec
             }
         } else if resp.dragged_by(egui::PointerButton::Secondary) {
             app.view.pan(d, size.y);
-        } else if resp.dragged_by(egui::PointerButton::Primary) && mods.alt && app.sculpt_stroke.is_none() {
+        } else if resp.dragged_by(egui::PointerButton::Primary) && mods.alt && !stroke_active {
             app.view.orbit(d);
         }
     }
@@ -103,6 +102,13 @@ pub fn viewport_input(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, rec
             app.view.zoom(1.0 / zoom);
         }
     }
+}
+
+/// Input for sculpt mode: navigation plus strokes (the primary button sculpts,
+/// even in touch mode — orbit with Alt+drag, the middle button or the gizmo).
+pub fn viewport_input(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, rect: Rect, resp: &egui::Response, eye: &Eye, size: Vec2) {
+    let (mods, pointer) = ctx.input(|i| (i.modifiers, i.pointer.latest_pos()));
+    navigate(app, ctx, resp, size, app.sculpt_stroke.is_some());
     // --- strokes (not on the navigation gizmo, top-right)
     let nav_zone = Rect::from_min_max(Pos2::new(rect.max.x - 150.0, rect.min.y), Pos2::new(rect.max.x, rect.min.y + 340.0));
     if resp.drag_started_by(egui::PointerButton::Primary) && !mods.alt {

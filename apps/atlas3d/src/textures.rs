@@ -12,6 +12,9 @@ pub struct TexImage {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// Being painted right now: the renderer updates one GPU texture in
+    /// place instead of uploading a new one per frame.
+    pub live: bool,
 }
 
 pub struct TextureCache {
@@ -39,6 +42,16 @@ impl TextureCache {
         }
         self.map.insert(key, img.clone());
         img
+    }
+
+    /// Seed the cache with pixels we already have (a just-painted texture),
+    /// so they are not decoded again from the PNG.
+    pub fn insert(&mut self, slot: &TextureSlot, base_dir: Option<&Path>, img: Arc<TexImage>) {
+        let key = format!("{}|{}", base_dir.map(|p| p.display().to_string()).unwrap_or_default(), slot.key());
+        if self.map.len() > 64 {
+            self.map.clear();
+        }
+        self.map.insert(key, Some(img));
     }
 
     fn load(slot: &TextureSlot, base_dir: Option<&Path>) -> Option<TexImage> {
@@ -104,5 +117,5 @@ impl TextureCache {
 
 fn decode(img: image::DynamicImage) -> TexImage {
     let r = img.to_rgba8();
-    TexImage { width: r.width(), height: r.height(), rgba: r.into_raw() }
+    TexImage { width: r.width(), height: r.height(), rgba: r.into_raw(), live: false }
 }
