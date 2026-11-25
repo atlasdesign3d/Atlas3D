@@ -15,6 +15,7 @@ mod platform;
 mod render;
 mod sculpt_tool;
 mod selftest;
+mod stability;
 mod textures;
 mod theme;
 mod ui_fx;
@@ -57,6 +58,7 @@ pub(crate) fn native_options() -> eframe::NativeOptions {
 /// Desktop entry point (see `src/main.rs`).
 #[cfg(not(target_os = "android"))]
 pub fn run() -> eframe::Result {
+    stability::install();
     eframe::run_native(app::APP_NAME, native_options(), Box::new(|cc| Ok(Box::new(app::App::new(cc)))))
 }
 
@@ -101,6 +103,7 @@ mod tests {
             include_str!("ui_uv.rs"),
             include_str!("ui_fx.rs"),
             include_str!("sculpt_tool.rs"),
+            include_str!("stability.rs"),
             include_str!("textures.rs"),
         ] {
             keys.extend(literals(src));
@@ -113,6 +116,8 @@ mod tests {
         keys.extend(atlas_core::particles::FxPreset::MENU.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::physics::BodyKind::ALL.iter().map(|b| b.name().to_string()));
         keys.extend(atlas_core::particles::ParticleTex::ALL.iter().map(|t| t.name().to_string()));
+        keys.extend(atlas_core::perf::Profile::ALL.iter().map(|p| p.name().to_string()));
+        keys.extend(atlas_core::report::TAGS.iter().map(|t| t.to_string()));
         keys.extend(["Down", "Up", "Emitter"].iter().map(|s| s.to_string()));
         keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));
         keys.sort();

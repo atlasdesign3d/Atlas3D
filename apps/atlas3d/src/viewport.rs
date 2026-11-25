@@ -3,7 +3,7 @@
 
 use crate::app::{App, Mode, Tool};
 use crate::camera::Eye;
-use crate::render::{Batch, DrawItem, FrameDesc, GpuLight, RenderMesh, Renderer, Shading};
+use crate::render::{Batch, DrawItem, FrameDesc, GpuLight, PaintOpts, RenderMesh, Renderer, Shading};
 use crate::tr;
 use atlas_core::glam::{Mat4, Quat, Vec2, Vec3};
 use atlas_core::scene::{LightKind, ObjId, ObjKind, Scene};
@@ -988,7 +988,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     // ---------------------------------------------------------- paint
-    let desc = app.build_desc(&eye, false);
+    let mut desc = app.build_desc(&eye, false);
+    if !app.prefs.view_effects {
+        desc.particles.clear();
+    }
+    app.health.drawn = crate::stability::Drawn {
+        items: desc.items.len(),
+        triangles: desc.items.iter().map(|i| i.mesh.tris.len() / 33).sum(),
+        particles: desc.particles.iter().map(|p| p.data.len() / 60).sum(),
+    };
+    let scale = crate::stability::view_scale(app);
+    let trim = app.health.trim_gpu.clone();
+    let gpu_name = app.health.gpu.clone();
     let renderer = app.renderer.clone();
     let slot = app.render_slot.clone();
     let cb = egui_glow::CallbackFn::new(move |info, painter| {
@@ -1004,12 +1015,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         let r = r.as_mut().unwrap();
+        if let Ok(mut g) = gpu_name.try_lock() {
+            if g.is_empty() {
+                *g = r.gpu_name.clone();
+            }
+        }
         if let Some((d, w, h, s)) = &render_req {
             let res = r.render_image(gl, d, *w, *h, *s).map(|px| (*w, *h, px));
             *slot.lock().unwrap() = Some(res);
         }
         let vp = info.viewport_in_pixels();
-        r.paint(gl, &desc, [vp.width_px as f32, vp.height_px as f32]);
+        let opts = PaintOpts {
+            scale,
+            dest: [vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px],
+            trim: trim.swap(false, std::sync::atomic::Ordering::Relaxed),
+        };
+        r.paint(gl, &desc, [vp.width_px as f32, vp.height_px as f32], opts);
     });
     ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
 
@@ -1066,6 +1087,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         egui::FontId::proportional(13.0),
         Color32::from_gray(225),
     );
+    let ppp = ctx.pixels_per_point();
+    crate::stability::stats_overlay(app, &painter, rect, [rect.width() * ppp, rect.height() * ppp]);
 
     // Modal transform help line.
     if let Some(x) = &app.xform {

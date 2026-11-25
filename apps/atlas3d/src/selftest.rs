@@ -77,6 +77,10 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.sounds_open = true;
                 }
                 "touch" => app.prefs.touch = true,
+                "stats" => app.prefs.show_stats = true,
+                "lowres" => app.prefs.view_res = 0.5,
+                "prefs" => app.ui_state.prefs_open = true,
+                "report" => app.open_bug_report(ctx),
                 "pcf" => {
                     let p = std::env::var("ATLAS_PCF").unwrap_or("/tmp/test.pcf".to_string());
                     let p = std::path::PathBuf::from(p);
@@ -158,6 +162,9 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
             }
         }
         crate::theme::apply(ctx, &app.prefs);
+    }
+    if frame == 12 && setup.contains("reportsave") {
+        crate::stability::save_report_file(app, ctx);
     }
     if frame == 10 && setup.contains("ops") {
         // Drive real operations and report the results on stderr.

@@ -3,6 +3,7 @@
 //! always findable in more than one way.
 
 use crate::app::{App, Mode, Tool};
+use crate::tr;
 use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::LightKind;
@@ -128,6 +129,9 @@ pub enum Act {
     About,
     Welcome,
     ToggleLanguage,
+    ReportBug,
+    ToggleStats,
+    FreeMemory,
 }
 
 pub struct Shortcut {
@@ -167,6 +171,7 @@ impl Act {
             ToggleSidebar, ToggleTimeline, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, Sounds, AddVideoPlane, RenderImage,
             RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage,
+            ReportBug, ToggleStats, FreeMemory,
         ]);
         v
     }
@@ -295,6 +300,9 @@ impl Act {
             About => "About ATLAS 3D",
             Welcome => "Welcome Screen",
             ToggleLanguage => "Language: English / Español",
+            ReportBug => "Report a Bug…",
+            ToggleStats => "Show Statistics",
+            FreeMemory => "Free Memory",
         }
     }
 
@@ -351,6 +359,9 @@ impl Act {
             RenderMp4 => "🎥",
             Shortcuts | About | Welcome => "❓",
             ToggleLanguage => "🌐",
+            ReportBug => "🐞",
+            ToggleStats => "📊",
+            FreeMemory => "🧹",
             ShadingWire => "◯",
             ShadingSolid => "⬤",
             ShadingMaterial => "🌕",
@@ -702,6 +713,12 @@ impl Act {
                 };
                 app.prefs.lang = next;
                 atlas_core::i18n::set_lang(next);
+            }
+            ReportBug => app.open_bug_report(ctx),
+            ToggleStats => app.prefs.show_stats = !app.prefs.show_stats,
+            FreeMemory => {
+                crate::stability::free_memory(app, ctx);
+                app.toast(tr("Memory freed. Your work was auto-saved."));
             }
         }
     }
