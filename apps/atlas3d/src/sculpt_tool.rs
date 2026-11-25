@@ -205,21 +205,25 @@ pub fn toolbar(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     ui.separator();
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+    ui.spacing_mut().slider_width = if labels { 50.0 } else { 30.0 };
     ui.add(egui::Slider::new(&mut app.sculpt.radius, 0.05..=5.0).logarithmic(true).text(tr("Radius")));
     ui.add(egui::Slider::new(&mut app.sculpt.strength, 0.0..=1.0).text(tr("Strength")));
     ui.checkbox(&mut app.sculpt.mirror_x, tr("Mirror X")).on_hover_text(tr("Mirror every stroke on the local X axis"));
     ui.checkbox(&mut app.sculpt.mirror_y, tr("Mirror Y"));
     ui.checkbox(&mut app.sculpt.mirror_z, tr("Mirror Z"));
-    egui::ComboBox::from_label(tr("Falloff")).selected_text(tr(curve_name(app.sculpt.falloff))).show_ui(ui, |ui| {
+    ui.label(tr("Falloff"));
+    egui::ComboBox::from_id_salt("falloff").selected_text(tr(curve_name(app.sculpt.falloff))).show_ui(ui, |ui| {
         for curve in [Falloff::Smooth, Falloff::Linear, Falloff::Sharp, Falloff::Constant] {
             ui.selectable_value(&mut app.sculpt.falloff, curve, tr(curve_name(curve)));
         }
     });
     ui.checkbox(&mut app.sculpt.show_mask, tr("Show mask"));
     ui.separator();
-    ui.add(egui::Slider::new(&mut app.sculpt.voxel, 0.02..=1.0).logarithmic(true).text(tr("Voxel size")));
+    ui.label(tr("Voxel size"));
+    ui.add(egui::Slider::new(&mut app.sculpt.voxel, 0.02..=1.0).logarithmic(true));
     for a in [Act::SculptRemesh, Act::SculptDynamic, Act::MultiresAdd, Act::MultiresLower, Act::MultiresHigher, Act::SculptRadius, Act::SculptStrength] {
-        if ui.add_enabled(a.enabled(app), egui::Button::new(tr(a.label())).min_size(big)).clicked() { a.run(app, ui.ctx()); }
+        if ui.add_enabled(a.enabled(app), egui::Button::new(tr(a.label())).wrap().min_size(big)).clicked() { a.run(app, ui.ctx()); }
     }
     if let Some(o) = app.active_object() {
         ui.label(format!("{}: {} / {}", tr("Multires level"), o.multires.level, o.multires.levels.len().saturating_sub(1)));
