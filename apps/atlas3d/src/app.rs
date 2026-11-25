@@ -96,6 +96,9 @@ pub struct UiState {
     pub palette_sel: usize,
     pub palette_focus_pending: bool,
     pub prefs_open: bool,
+    /// Export format (`fbx`, `usda`, `usdz`) whose options window is open.
+    pub export_for: Option<&'static str>,
+    pub export: atlas_core::io::scene_export::ExportOptions,
     pub help_open: bool,
     pub about_open: bool,
     pub welcome: bool,
@@ -239,6 +242,8 @@ impl App {
                 palette_sel: 0,
                 palette_focus_pending: false,
                 prefs_open: false,
+                export_for: None,
+                export: Default::default(),
                 help_open: false,
                 about_open: false,
                 welcome,
@@ -601,6 +606,10 @@ impl App {
         if p.extension().is_none() {
             p.set_extension(ext);
         }
+        if matches!(ext, "fbx" | "usda" | "usdz") {
+            self.export_scene_format(ext, p);
+            return;
+        }
         let ids: Vec<ObjId> = {
             let sel: Vec<ObjId> = self.selection.iter().copied().filter(|id| self.scene.get(*id).is_some_and(|o| o.mesh().is_some())).collect();
             if sel.is_empty() {
@@ -659,6 +668,45 @@ impl App {
         };
         match result {
             Ok(()) => self.toast(format!("{} {} ({} {})", tr("Exported"), p.display(), ids.len(), tr("objects"))),
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not export"))),
+        }
+    }
+
+    /// FBX / USD: built from the scene with the options of the export window.
+    fn export_scene_format(&mut self, ext: &str, p: PathBuf) {
+        use atlas_core::io::{fbx_export, scene_export, usd};
+        let base_dir = self.file.as_ref().and_then(|f| f.parent().map(|q| q.to_path_buf()));
+        let tex = |slot: &atlas_core::texture::TextureSlot| {
+            crate::textures::TextureCache::raw_bytes(slot, base_dir.as_deref())
+                .map(|(bytes, mime)| scene_export::ExTexture { bytes, ext: if mime == "image/jpeg" { "jpg" } else { "png" } })
+        };
+        let ex = scene_export::build(&self.scene, &self.selection, &self.ui_state.export, self.frame, &tex);
+        if ex.nodes.is_empty() {
+            self.toast(tr("Nothing to export"));
+            return;
+        }
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("scene").to_string();
+        let result: Result<(), String> = match ext {
+            "fbx" => std::fs::write(&p, fbx_export::write(&ex)).map_err(|e| e.to_string()),
+            "usdz" => std::fs::write(&p, usd::write_usdz(&ex, &stem)).map_err(|e| e.to_string()),
+            _ => {
+                // Plain text layer, with the textures in a folder next to it.
+                let pkg = usd::build(&ex, &stem);
+                let dir = p.parent().map(|d| d.to_path_buf()).unwrap_or_default();
+                std::fs::write(&p, pkg.usda).map_err(|e| e.to_string()).and_then(|()| {
+                    for (name, bytes) in &pkg.files {
+                        let path = dir.join(name);
+                        if let Some(d) = path.parent() {
+                            std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+                        }
+                        std::fs::write(path, bytes).map_err(|e| e.to_string())?;
+                    }
+                    Ok(())
+                })
+            }
+        };
+        match result {
+            Ok(()) => self.toast(format!("{} {} ({} {})", tr("Exported"), p.display(), ex.nodes.len(), tr("objects"))),
             Err(e) => self.toast(format!("{}: {e}", tr("Could not export"))),
         }
     }

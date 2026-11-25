@@ -19,6 +19,9 @@ pub enum Act {
     ExportGlb,
     ExportObj,
     ExportStl,
+    ExportFbx,
+    ExportUsd,
+    ExportUsdz,
     Quit,
     Undo,
     Redo,
@@ -148,7 +151,7 @@ impl Act {
     pub fn all() -> Vec<Act> {
         use Act::*;
         let mut v = vec![
-            New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, Quit, Undo, Redo, Search, Preferences,
+            New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
             SelectAll, SelectNone, SelectInvert, SelectLinked, Duplicate, Delete, Hide, UnhideAll, Join,
             ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent,
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
@@ -184,6 +187,9 @@ impl Act {
             ExportGlb => "Export glTF (.glb)…",
             ExportObj => "Export OBJ…",
             ExportStl => "Export STL…",
+            ExportFbx => "Export FBX…",
+            ExportUsd => "Export USD (.usda)…",
+            ExportUsdz => "Export USDZ (iOS / AR)…",
             Quit => "Quit",
             Undo => "Undo",
             Redo => "Redo",
@@ -305,7 +311,7 @@ impl Act {
             Open => "🗁",
             Save | SaveAs => "💾",
             Import | ImportPcf => "📥",
-            ExportGlb | ExportObj | ExportStl => "📤",
+            ExportGlb | ExportObj | ExportStl | ExportFbx | ExportUsd | ExportUsdz => "📤",
             Quit => "⏻",
             Undo => "⟲",
             Redo => "⟳",
@@ -540,6 +546,10 @@ impl Act {
             ExportGlb => app.export_dialog("glb"),
             ExportObj => app.export_dialog("obj"),
             ExportStl => app.export_dialog("stl"),
+            // These formats first ask for their options (see panels.rs).
+            ExportFbx => app.ui_state.export_for = Some("fbx"),
+            ExportUsd => app.ui_state.export_for = Some("usda"),
+            ExportUsdz => app.ui_state.export_for = Some("usdz"),
             Quit => ctx.send_viewport_cmd(eframe::egui::ViewportCommand::Close),
             Undo => app.undo(),
             Redo => app.redo(),

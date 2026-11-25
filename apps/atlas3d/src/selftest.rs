@@ -25,6 +25,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.edit_sel = [4, 5, 6, 7].into_iter().collect();
                 }
                 "material" => app.shading = crate::render::Shading::Material,
+                "export" => app.ui_state.export_for = Some("fbx"),
                 "mods" => {
                     app.add_primitive(atlas_core::primitives::Primitive::Cube);
                     let id = app.active().unwrap();
