@@ -169,7 +169,7 @@ fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
         ui.label(RichText::new(tr("Light")).weak());
         menu_acts(ui, app, &[Act::AddLight(LightKind::Point), Act::AddLight(LightKind::Sun), Act::AddLight(LightKind::Spot)]);
         ui.separator();
-        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty, Act::AddVideoPlane]);
+        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty, Act::AddVideoPlane, Act::AddInstance]);
         ui.separator();
         ui.menu_button(format!("◎  {}", tr("Effect")), |ui| {
             for p in FxPreset::MENU {
@@ -209,6 +209,9 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 menu_acts(ui, app, &[Act::Undo, Act::Redo]);
                 ui.separator();
                 menu_acts(ui, app, &[Act::SelectAll, Act::SelectNone, Act::SelectInvert]);
+                if app.mode == Mode::Object {
+                    menu_acts(ui, app, &[Act::SelectParent, Act::SelectChildren, Act::SelectDescendants]);
+                }
                 if app.mode == Mode::Edit {
                     menu_acts(ui, app, &[Act::SelectLinked]);
                 }
@@ -228,7 +231,9 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.menu_button(tr("Object"), |ui| {
                     menu_acts(ui, app, &[Act::Grab, Act::Rotate, Act::Scale]);
                     ui.separator();
-                    menu_acts(ui, app, &[Act::Duplicate, Act::Delete, Act::Join]);
+                    menu_acts(ui, app, &[Act::Duplicate, Act::DuplicateLinked, Act::Delete, Act::Join, Act::MakeSingleUser]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::Rename, Act::MoveToCollection, Act::NewCollection]);
                     ui.separator();
                     ui.menu_button(format!("⟲  {}", tr("Clear")), |ui| menu_acts(ui, app, &[Act::ClearLocation, Act::ClearRotation, Act::ClearScale]));
                     menu_acts(ui, app, &[Act::ApplyTransform, Act::OriginToGeometry, Act::ApplyModifiers]);
@@ -452,7 +457,7 @@ fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
 fn sidebar(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::right("sidebar").resizable(true).default_size(310.0).min_size(240.0).show(ui, |ui| {
         let h = ui.available_height();
-        egui::Panel::top("outliner").resizable(true).default_size(h * 0.32).min_size(80.0).show(ui, |ui| {
+        egui::Panel::top("outliner").resizable(true).default_size(h * 0.38).min_size(80.0).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(format!("☰ {}", tr("Scene Objects"))).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -466,89 +471,7 @@ fn sidebar(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn outliner(app: &mut App, ui: &mut egui::Ui) {
-    // Roots first, children indented under their parent.
-    let mut order: Vec<(ObjId, usize)> = Vec::new();
-    fn walk(s: &Scene, parent: Option<ObjId>, depth: usize, out: &mut Vec<(ObjId, usize)>) {
-        for o in s.objects.iter().filter(|o| o.parent == parent || (depth == 0 && o.parent.is_some_and(|p| s.get(p).is_none()))) {
-            if out.iter().any(|(id, _)| *id == o.id) || depth > 32 {
-                continue;
-            }
-            out.push((o.id, depth));
-            walk(s, Some(o.id), depth + 1, out);
-        }
-    }
-    walk(&app.scene, None, 0, &mut order);
-    for (id, depth) in order {
-        let Some(o) = app.scene.get(id) else { continue };
-        let (name, icon, mut visible, mut render, mut locked) = (o.name.clone(), o.icon(), o.visible, o.render, o.locked);
-        let is_cam = app.scene.active_camera == Some(id);
-        let selected = app.selection.contains(&id);
-        let active = app.active() == Some(id);
-        ui.horizontal(|ui| {
-            ui.add_space(depth as f32 * 14.0);
-            if let Some((rid, buf)) = &mut app.ui_state.rename {
-                if *rid == id {
-                    let r = ui.text_edit_singleline(buf);
-                    r.request_focus();
-                    if r.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        let n = buf.trim().to_string();
-                        app.ui_state.rename = None;
-                        if !n.is_empty() && n != name {
-                            let unique = app.scene.unique_name(&n);
-                            if let Some(o) = app.scene.get_mut(id) {
-                                o.name = unique;
-                            }
-                            app.label("Rename");
-                        }
-                    }
-                    return;
-                }
-            }
-            let mut text = RichText::new(format!("{icon} {name}{}", if is_cam { " 🎥" } else { "" }));
-            if active {
-                text = text.color(Color32::from_rgb(255, 175, 70)).strong();
-            } else if selected {
-                text = text.color(Color32::from_rgb(240, 130, 40));
-            }
-            if !visible {
-                text = text.weak();
-            }
-            let r = ui.add(egui::Button::selectable(selected, text).frame_when_inactive(false));
-            if r.clicked() {
-                if app.mode == Mode::Edit {
-                    app.set_object_mode();
-                }
-                if ui.input(|i| i.modifiers.shift || i.modifiers.command) {
-                    app.toggle_select(id);
-                } else {
-                    app.select_only(id);
-                }
-            }
-            if r.double_clicked() {
-                app.ui_state.rename = Some((id, name.clone()));
-            }
-            r.on_hover_text(tr("Click to select · Shift+click to add · double-click to rename"));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let changed_l = { let ic = if locked { "🔒" } else { "🔓" }; ui.toggle_value(&mut locked, ic) }.on_hover_text(tr("Lock (cannot be selected or moved)")).changed();
-                let changed_r = ui.toggle_value(&mut render, "📷").on_hover_text(tr("Show in renders")).changed();
-                let changed_v = { let ic = if visible { "👁" } else { "—" }; ui.toggle_value(&mut visible, ic) }.on_hover_text(tr("Show in viewport")).changed();
-                if changed_l || changed_r || changed_v {
-                    if let Some(o) = app.scene.get_mut(id) {
-                        o.locked = locked;
-                        o.render = render;
-                        o.visible = visible;
-                    }
-                    if !visible || locked {
-                        app.selection.retain(|&x| x != id);
-                    }
-                    app.label("Visibility");
-                }
-            });
-        });
-    }
-    if app.scene.objects.is_empty() {
-        ui.label(RichText::new(tr("The scene is empty. Use ➕ Add to create an object.")).weak());
-    }
+    crate::ui_outliner::outliner(app, ui);
 }
 
 fn keyed_button(ui: &mut egui::Ui, o: &Object, props: &[&str], frame: f32) -> bool {
@@ -935,6 +858,12 @@ fn material_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
 fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let Some(o) = app.scene.get(id).cloned() else { return };
     match &o.kind {
+        ObjKind::CollectionInstance(name) => {
+            ui.heading(tr("Collection Instance"));
+            ui.label(format!("{}: {name}", tr("Collection")));
+            let n = app.scene.collection(name).map(|_| app.scene.instance_items(id).len()).unwrap_or(0);
+            ui.label(format!("{}: {n}", tr("Objects")));
+        }
         ObjKind::Mesh(m) => {
             let m = m.get();
             ui.heading(tr("Mesh"));
@@ -1405,6 +1334,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     }
 
     palette(app, ctx);
+    crate::ui_outliner::col_pick_window(app, ctx);
     crate::ui_uv::uv_window(app, ctx);
 
     if app.ui_state.welcome {

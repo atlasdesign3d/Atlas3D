@@ -367,10 +367,23 @@ impl App {
     fn pick_object(&mut self, eye: &Eye, m: Vec2) -> Option<ObjId> {
         let (o, d) = eye.ray(m);
         let mut best: Option<(f32, ObjId)> = None;
-        let ids: Vec<(ObjId, bool)> = self.scene.objects.iter().filter(|o| o.visible && !o.locked).map(|o| (o.id, o.mesh().is_some())).collect();
+        let ids: Vec<(ObjId, bool)> = self.scene.objects.iter().filter(|o| self.scene.is_obj_visible(o) && !o.locked).map(|o| (o.id, o.mesh().is_some())).collect();
         for (id, is_mesh) in ids {
             let w = self.scene.world_matrix(id);
-            let t = if is_mesh {
+            let t = if matches!(self.scene.get(id).map(|o| &o.kind), Some(ObjKind::CollectionInstance(_))) {
+                // Click the instanced geometry itself; the origin works too.
+                let mut hit: Option<f32> = None;
+                for (mid, mm) in self.scene.instance_items(id) {
+                    let Some((mesh, _)) = self.eval(mid) else { continue };
+                    let inv = mm.inverse();
+                    if let Some((t, _)) = mesh.raycast(inv.transform_point3(o), inv.transform_vector3(d)) {
+                        hit = Some(hit.map_or(t, |h| h.min(t)));
+                    }
+                }
+                let pos = w.w_axis.truncate();
+                let lim = if self.prefs.touch { 26.0 } else { 16.0 };
+                hit.or_else(|| eye.project(pos).filter(|s| s.distance(m) < lim).map(|_| (pos - o).length() * 0.5))
+            } else if is_mesh {
                 let Some((mesh, _)) = self.eval(id) else { continue };
                 let inv = w.inverse();
                 mesh.raycast(inv.transform_point3(o), inv.transform_vector3(d)).map(|h| h.0)
@@ -442,7 +455,7 @@ impl App {
             }
             return;
         }
-        let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| o.visible && !o.locked).map(|o| o.id).collect();
+        let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| self.scene.is_obj_visible(o) && !o.locked).map(|o| o.id).collect();
         let mut hits = Vec::new();
         for id in ids {
             let w = self.scene.world_matrix(id);
@@ -549,7 +562,7 @@ impl App {
 
     /// Everything the GPU needs for one frame.
     pub fn build_desc(&mut self, eye: &Eye, for_render: bool) -> FrameDesc {
-        let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| o.visible && (!for_render || o.render)).map(|o| o.id).collect();
+        let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| self.scene.shows(o, for_render)).map(|o| o.id).collect();
         let active = self.active();
         let sel: HashSet<ObjId> = self.selection.iter().copied().collect();
         let shading = if for_render { Shading::Material } else { self.shading };
@@ -671,6 +684,49 @@ impl App {
                         let c = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
                         for a in Vec3::AXES {
                             extras.line(w.transform_point3(-a), w.transform_point3(a), c);
+                        }
+                    }
+                }
+                ObjKind::CollectionInstance(_) => {
+                    // The members of the collection, drawn again at this transform.
+                    for (mid, mw) in self.scene.instance_items(id) {
+                        let Some(mo) = self.scene.get(mid).cloned() else { continue };
+                        if for_render && !mo.render {
+                            continue;
+                        }
+                        let Some((_, rm)) = self.eval(mid) else { continue };
+                        let mut color = mo.material.base_color;
+                        if shading == Shading::Solid && !for_render {
+                            color[3] = color[3].max(0.999);
+                        }
+                        let (bt, nt, et) = if textured {
+                            (
+                                self.tex_cache.get(&mo.material.base_tex, base_dir.as_deref()),
+                                self.tex_cache.get(&mo.material.normal_tex, base_dir.as_deref()),
+                                self.tex_cache.get(&mo.material.emit_tex, base_dir.as_deref()),
+                            )
+                        } else {
+                            (None, None, None)
+                        };
+                        items.push(DrawItem {
+                            mesh: rm,
+                            model: mw,
+                            color,
+                            metallic: mo.material.metallic,
+                            roughness: mo.material.roughness,
+                            emission: mo.material.emission,
+                            toon: mo.material.toon,
+                            base_tex: bt,
+                            norm_tex: nt,
+                            emit_tex: et,
+                            selected,
+                            wire: None,
+                        });
+                    }
+                    if !for_render {
+                        let c = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
+                        for a in Vec3::AXES {
+                            extras.line(w.transform_point3(-a * 0.5), w.transform_point3(a * 0.5), c);
                         }
                     }
                 }
@@ -1034,7 +1090,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         crate::sculpt_tool::overlay(app, &painter);
     }
     // Light icons so lights are easy to see and click.
-    for o in app.scene.objects.iter().filter(|o| o.visible && matches!(o.kind, ObjKind::Light(_))) {
+    for o in app.scene.objects.iter().filter(|o| app.scene.is_obj_visible(o) && matches!(o.kind, ObjKind::Light(_))) {
         if let Some(s) = eye.project(app.scene.world_matrix(o.id).w_axis.truncate()) {
             let sel = app.selection.contains(&o.id);
             painter.circle(p2(s), 9.0, Color32::from_black_alpha(120), Stroke::new(1.5, if sel { Color32::from_rgb(255, 150, 40) } else { Color32::from_gray(30) }));
@@ -1110,7 +1166,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 } else if app.mode == Mode::Sculpt {
                     &[SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask, MaskClear, MaskInvert, UvEditor, ToggleSculpt]
                 } else {
-                    &[Grab, Rotate, Scale, Duplicate, Delete, InsertKey, ShadeSmooth, ShadeFlat, ApplyTransform, OriginToGeometry, Parent, ClearParent, ToggleEdit, ToggleSculpt, UvEditor, AddMenu]
+                    &[Grab, Rotate, Scale, Duplicate, DuplicateLinked, Delete, Rename, MoveToCollection, InsertKey, ShadeSmooth, ShadeFlat, ApplyTransform, OriginToGeometry, Parent, ClearParent, ToggleEdit, ToggleSculpt, UvEditor, AddMenu]
                 };
                 for a in list {
                     if crate::panels::act_button(ui, app, *a, true) {

@@ -37,6 +37,7 @@ is needed.
 |---|---|
 | Viewport | Orbit / pan / zoom (mouse, trackpad, touch), navigation gizmo with clickable axes and zoom/pan/camera buttons, front/right/top views, ortho, camera view with render frame, grid, 3D cursor, Wireframe / Solid / Material Preview, X-Ray, orange selection outline |
 | Objects | Cube, plane, grid, circle, UV/ico sphere, cylinder, cone, torus, point/sun/spot lights, camera, empty; select (click, Shift, box), duplicate, delete, hide, join, parent, apply transform, origin to geometry, smooth/flat shading, 3D cursor snapping |
+| Scene panel | Collections (nested; hide in viewport / render, exclude), move objects with **M** or drag & drop, drag onto an object to parent, rename with F2 or double-click, filter box, long-press / right-click menus, linked duplicates (**Alt+D**, shared mesh), collection instances, select parent / children (`[` `]`, **Shift+G**) |
 | Transform | Move / Rotate / Scale gizmo, Blender-style G/R/S with X/Y/Z axis lock, typed values, Ctrl snapping, Esc/right-click cancel |
 | Edit Mode | Vertex / face select, extrude (along normal), inset, subdivide, merge (center / by distance), fill, flip/recalculate normals, delete, select linked, add shapes into a mesh |
 | Modifiers | Subdivision Surface (Catmull-Clark), Mirror, Array, Solidify, Smooth, Displace, Wave (animated), Twist, Triangulate — reorder, toggle, apply |

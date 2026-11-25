@@ -18,6 +18,7 @@ mod selftest;
 mod textures;
 mod theme;
 mod ui_fx;
+mod ui_outliner;
 mod ui_uv;
 mod viewport;
 
@@ -134,6 +135,7 @@ mod tests {
                         (Act::InsertKey, Act::Inset),
                         (Act::ViewFront, Act::VertexMode),
                         (Act::ViewRight, Act::FaceMode),
+                        (Act::MoveToCollection, Act::MergeCenter),
                     ];
                     assert!(
                         pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),

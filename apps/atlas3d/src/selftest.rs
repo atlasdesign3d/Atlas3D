@@ -42,6 +42,23 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.insert_key();
                     app.set_frame(20.0);
                 }
+                "collections" => {
+                    // Props collection with a linked pair, an instance and a hidden collection.
+                    app.new_collection(Some("Props"), Some(String::new()));
+                    app.add_primitive(atlas_core::primitives::Primitive::Cube);
+                    app.duplicate_linked();
+                    app.xform = None;
+                    let id = app.active().unwrap();
+                    app.scene.get_mut(id).unwrap().location = atlas_core::glam::Vec3::new(-2.5, 0.0, 0.0);
+                    app.add_collection_instance("Props");
+                    let inst = app.active().unwrap();
+                    app.scene.get_mut(inst).unwrap().location = atlas_core::glam::Vec3::new(0.0, 4.0, 0.0);
+                    app.scene.get_mut(inst).unwrap().collection = String::new();
+                    app.new_collection(Some("Hidden"), Some(String::new()));
+                    app.scene.collection_mut("Hidden").unwrap().visible = false;
+                    app.ui_state.active_col = "Props".into();
+                    app.shading = crate::render::Shading::Material;
+                }
                 "palette" => app.ui_state.palette = Some("ext".into()),
                 "add" => app.ui_state.add_menu_at = Some(egui::pos2(500.0, 300.0)),
                 "render" => app.start_render(false),

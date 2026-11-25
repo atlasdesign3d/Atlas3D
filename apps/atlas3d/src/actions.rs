@@ -28,8 +28,17 @@ pub enum Act {
     SelectNone,
     SelectInvert,
     SelectLinked,
+    SelectParent,
+    SelectChildren,
+    SelectDescendants,
+    MakeSingleUser,
+    AddInstance,
     Duplicate,
+    DuplicateLinked,
     Delete,
+    Rename,
+    MoveToCollection,
+    NewCollection,
     Hide,
     UnhideAll,
     Join,
@@ -149,7 +158,7 @@ impl Act {
         use Act::*;
         let mut v = vec![
             New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, Quit, Undo, Redo, Search, Preferences,
-            SelectAll, SelectNone, SelectInvert, SelectLinked, Duplicate, Delete, Hide, UnhideAll, Join,
+            SelectAll, SelectNone, SelectInvert, SelectLinked, SelectParent, SelectChildren, SelectDescendants, Duplicate, DuplicateLinked, MakeSingleUser, AddInstance, Delete, Rename, MoveToCollection, NewCollection, Hide, UnhideAll, Join,
             ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent,
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
             CursorToOrigin, Grab, Rotate, Scale, ToolSelect, ToolMove, ToolRotate, ToolScale, ToggleEdit,
@@ -193,8 +202,17 @@ impl Act {
             SelectNone => "Select None",
             SelectInvert => "Invert Selection",
             SelectLinked => "Select Linked",
+            SelectParent => "Select Parent",
+            SelectChildren => "Select Children",
+            SelectDescendants => "Select All Children",
+            MakeSingleUser => "Make Single User",
+            AddInstance => "Collection Instance…",
             Duplicate => "Duplicate",
+            DuplicateLinked => "Duplicate Linked",
             Delete => "Delete",
+            Rename => "Rename",
+            MoveToCollection => "Move to Collection",
+            NewCollection => "New Collection",
             Hide => "Hide Selected",
             UnhideAll => "Show Hidden",
             Join => "Join Objects",
@@ -312,7 +330,16 @@ impl Act {
             Search => "🔍",
             Preferences => "⚙",
             Duplicate => "❐",
+            DuplicateLinked => "⎘",
             Delete => "🗑",
+            Rename => "✏",
+            MoveToCollection => "🗀",
+            NewCollection => "🗀",
+            SelectParent => "▲",
+            SelectChildren => "⏷",
+            SelectDescendants => "⏬",
+            MakeSingleUser => "✂",
+            AddInstance => "📦",
             Hide => "👁",
             Grab | ToolMove => "✥",
             Rotate | ToolRotate => "⟳",
@@ -376,8 +403,14 @@ impl Act {
             SelectNone => sc(ALT, Key::A),
             SelectInvert => sc(CTRL, Key::I),
             SelectLinked => sc(CTRL, Key::L),
+            SelectParent => sc(NONE, Key::OpenBracket),
+            SelectChildren => sc(NONE, Key::CloseBracket),
+            SelectDescendants => sc(SHIFT, Key::G),
             Duplicate => sc(SHIFT, Key::D),
+            DuplicateLinked => sc(ALT, Key::D),
             Delete => sc(NONE, Key::X),
+            Rename => sc(NONE, Key::F2),
+            MoveToCollection => sc(NONE, Key::M),
             Hide => sc(NONE, Key::H),
             UnhideAll => sc(ALT, Key::H),
             Join => sc(CTRL, Key::J),
@@ -477,11 +510,11 @@ impl Act {
                     app.active_object().is_some_and(|o| o.mesh().is_some())
                 }
                 ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => true,
-                Duplicate | Delete | Hide | Join | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat
+                Duplicate | DuplicateLinked | Delete | Rename | MoveToCollection | NewCollection | Hide | Join | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat
                 | ApplyModifiers | Parent | ClearParent | SetActiveCamera | ClearLocation | ClearRotation | ClearScale
                 | CursorToSelected | SelectionToCursor | Grab | Rotate | Scale | ToolSelect | ToolMove | ToolRotate
                 | ToolScale | VertexMode | FaceMode | Extrude | Inset | Subdivide | MergeCenter | MergeByDistance
-                | Fill | FlipNormals | RecalcNormals | SelectLinked => false,
+                | Fill | FlipNormals | RecalcNormals | SelectLinked | SelectParent | SelectChildren | SelectDescendants | MakeSingleUser | AddInstance => false,
                 _ => true,
             };
         }
@@ -491,7 +524,7 @@ impl Act {
             }
             Undo => app.history.can_undo(),
             Redo => app.history.can_redo(),
-            Duplicate | Hide | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat | ApplyModifiers
+            Duplicate | DuplicateLinked | MoveToCollection | Hide | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat | ApplyModifiers
             | ClearLocation | ClearRotation | ClearScale | CursorToSelected | SelectionToCursor | ClearParent
             | InsertKey | DeleteKey | ClearAnimation => {
                 if matches!(self, CursorToSelected | SelectionToCursor) && edit {
@@ -500,6 +533,12 @@ impl Act {
                     !edit && has_sel
                 }
             }
+            Rename => !edit && app.active().is_some(),
+            NewCollection => true,
+            SelectParent => !edit && app.active_object().is_some_and(|o| o.parent.is_some()),
+            SelectChildren | SelectDescendants => !edit && app.active().is_some_and(|id| app.scene.objects.iter().any(|o| o.parent == Some(id))),
+            MakeSingleUser => !edit && app.active().is_some_and(|id| app.scene.mesh_users(id) > 1),
+            AddInstance => !edit && !app.scene.collections.is_empty(),
             Delete | Grab | Rotate | Scale => if edit { edit_sel } else { has_sel },
             Join | Parent => !edit && app.selection.len() >= 2,
             SetActiveCamera => !edit && app.active_object().is_some_and(|o| matches!(o.kind, atlas_core::scene::ObjKind::Camera(_))),
@@ -521,7 +560,7 @@ impl Act {
         use Act::*;
         let edit = app.mode == Mode::Edit;
         match self {
-            InsertKey | ViewFront | ViewRight => !edit,
+            InsertKey | ViewFront | ViewRight | MoveToCollection | DuplicateLinked => !edit,
             Inset | VertexMode | FaceMode | MergeCenter | Fill | Extrude | RecalcNormals => edit,
             SelectInvert => true,
             _ => true,
@@ -553,8 +592,17 @@ impl Act {
             SelectNone => app.select_none(),
             SelectInvert => app.select_invert(),
             SelectLinked => app.select_linked(),
+            SelectParent => app.select_parent(),
+            SelectChildren => app.select_children(false),
+            SelectDescendants => app.select_children(true),
+            MakeSingleUser => app.make_single_user(),
+            AddInstance => app.ui_state.col_pick = Some(crate::app::ColPick::Instance),
             Duplicate => app.duplicate(),
+            DuplicateLinked => app.duplicate_linked(),
             Delete => app.delete(),
+            Rename => app.start_rename(),
+            MoveToCollection => app.ui_state.col_pick = Some(crate::app::ColPick::Move),
+            NewCollection => app.new_collection(None, None),
             Hide => app.hide_selected(),
             UnhideAll => app.unhide_all(),
             Join => app.join(),
