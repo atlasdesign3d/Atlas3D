@@ -42,6 +42,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.insert_key();
                     app.set_frame(20.0);
                 }
+                "glb" => app.glb_export_dialog(),
                 "palette" => app.ui_state.palette = Some("ext".into()),
                 "add" => app.ui_state.add_menu_at = Some(egui::pos2(500.0, 300.0)),
                 "render" => app.start_render(false),

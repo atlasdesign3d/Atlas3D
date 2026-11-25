@@ -537,3 +537,10 @@ Properties§Propiedades
 Timeline§Línea de tiempo
 
 Touch button size§Tamaño de los botones táctiles
+Export glTF (.glb)§Exportar glTF (.glb)
+Selection only§Solo la selección
+Apply modifiers§Aplicar modificadores
+Include animation§Incluir animación
+Frame range§Rango de fotogramas
+Cameras, lights and parents are kept. Animation is sampled once per frame.§Se conservan cámaras, luces y jerarquía. La animación se muestrea una vez por fotograma.
+Nothing to export§No hay nada que exportar

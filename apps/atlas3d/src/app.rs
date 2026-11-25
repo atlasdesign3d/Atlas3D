@@ -108,6 +108,10 @@ pub struct UiState {
     pub help_filter: String,
     pub allow_close: bool,
     pub sounds_open: bool,
+    /// GLB export options window (open while `Some`).
+    pub glb_dialog: Option<atlas_core::io::gltf::GlbOptions>,
+    /// Options confirmed in that window, used by the next GLB export.
+    pub glb_opts: Option<atlas_core::io::gltf::GlbOptions>,
 }
 
 /// What an animation render produces (PNG sequence, GIF or MP4).
@@ -251,6 +255,8 @@ impl App {
                 help_filter: String::new(),
                 allow_close: false,
                 sounds_open: false,
+                glb_dialog: None,
+                glb_opts: None,
             },
             prefs,
             toasts: Vec::new(),
@@ -563,29 +569,55 @@ impl App {
             }
             return;
         }
-        match atlas_core::io::import_path(p) {
+        let tm = atlas_core::io::AnimTiming::of(&self.scene);
+        match atlas_core::io::import_nodes_path(p, tm) {
             Ok(list) => {
                 self.set_object_mode();
-                self.selection.clear();
-                let n = list.len();
-                for imp in list {
-                    let mut o = Object::new(0, imp.name, ObjKind::Mesh(MeshRef::new(imp.mesh)));
-                    o.set_local_matrix(imp.matrix);
-                    o.location += self.scene.cursor;
-                    if let Some(m) = imp.material {
-                        o.material = m;
-                    } else if let Some(c) = imp.color {
-                        o.material.base_color = c;
+                let cursor = self.scene.cursor;
+                let ids = atlas_core::io::add_to_scene(&mut self.scene, list, cursor);
+                let n = ids.len();
+                // Imported animation shows its pose at the current frame.
+                for &id in &ids {
+                    if let Some(o) = self.scene.get_mut(id) {
+                        if !o.action.curves.is_empty() {
+                            o.apply_animation(self.frame);
+                        }
                     }
-                    let id = self.scene.add(o);
-                    self.selection.push(id);
                 }
+                self.selection = ids;
                 self.label("Import");
                 self.frame_selected();
                 self.toast(format!("{} {n} {}", tr("Imported"), tr("objects")));
             }
             Err(e) => self.toast(format!("{}: {e}", tr("Could not import"))),
         }
+    }
+
+    /// Open the GLB options window (export → file dialog from there).
+    pub fn glb_export_dialog(&mut self) {
+        let mut o = self.ui_state.glb_opts.clone().unwrap_or_else(|| atlas_core::io::gltf::GlbOptions::for_scene(&self.scene));
+        if self.ui_state.glb_opts.is_none() {
+            o.selection_only = !self.selection.is_empty();
+        }
+        self.ui_state.glb_dialog = Some(o);
+    }
+
+    /// GLB with hierarchy, cameras, lights and animation.
+    fn export_glb(&mut self, p: &std::path::Path) -> Result<usize, String> {
+        let opts = self.ui_state.glb_opts.clone().unwrap_or_else(|| atlas_core::io::gltf::GlbOptions::for_scene(&self.scene));
+        let ids: Vec<ObjId> = if opts.selection_only {
+            self.selection.iter().copied().filter(|id| self.scene.get(*id).is_some()).collect()
+        } else {
+            self.scene.objects.iter().filter(|o| o.visible).map(|o| o.id).collect()
+        };
+        if ids.is_empty() {
+            return Err(tr("Nothing to export").to_string());
+        }
+        let base_dir = self.file.as_ref().and_then(|f| f.parent().map(|q| q.to_path_buf()));
+        let lookup = |slot: &atlas_core::texture::TextureSlot| crate::textures::TextureCache::raw_bytes(slot, base_dir.as_deref());
+        let glb = atlas_core::io::gltf::export_scene(&self.scene, &ids, self.frame, &opts, &lookup);
+        std::fs::write(p, glb).map_err(|e| e.to_string())?;
+        Ok(ids.len())
     }
 
     pub fn export_dialog(&mut self, ext: &str) {
@@ -600,6 +632,13 @@ impl App {
     pub fn export_to(&mut self, ext: &str, mut p: PathBuf) {
         if p.extension().is_none() {
             p.set_extension(ext);
+        }
+        if ext == "glb" {
+            match self.export_glb(&p) {
+                Ok(n) => self.toast(format!("{} {} ({n} {})", tr("Exported"), p.display(), tr("objects"))),
+                Err(e) => self.toast(format!("{}: {e}", tr("Could not export"))),
+            }
+            return;
         }
         let ids: Vec<ObjId> = {
             let sel: Vec<ObjId> = self.selection.iter().copied().filter(|id| self.scene.get(*id).is_some_and(|o| o.mesh().is_some())).collect();
@@ -619,32 +658,6 @@ impl App {
             .collect();
         let base_dir = self.file.as_ref().and_then(|f| f.parent().map(|q| q.to_path_buf()));
         let result: Result<(), String> = match ext {
-            "glb" => {
-                let tex: Vec<ExportTexSet> = items
-                    .iter()
-                    .map(|(_, _, _, mat)| {
-                        [
-                            crate::textures::TextureCache::raw_bytes(&mat.base_tex, base_dir.as_deref()),
-                            crate::textures::TextureCache::raw_bytes(&mat.normal_tex, base_dir.as_deref()),
-                            crate::textures::TextureCache::raw_bytes(&mat.emit_tex, base_dir.as_deref()),
-                        ]
-                    })
-                    .collect();
-                let objs: Vec<_> = items
-                    .iter()
-                    .zip(&tex)
-                    .map(|((n, m, w, mat), t)| atlas_core::io::gltf::ExportObject {
-                        name: n,
-                        mesh: m.clone(),
-                        world: *w,
-                        material: mat,
-                        tex_base: export_tex(&t[0]),
-                        tex_normal: export_tex(&t[1]),
-                        tex_emit: export_tex(&t[2]),
-                    })
-                    .collect();
-                std::fs::write(&p, atlas_core::io::gltf::write_glb(&objs)).map_err(|e| e.to_string())
-            }
             "obj" => self.export_obj(&p, &items, base_dir.as_deref()),
             _ => {
                 let world: Vec<Mesh> = items
@@ -1441,13 +1454,6 @@ impl App {
             Err(e) => self.toast(format!("{}: {e}", tr("Could not save"))),
         }
     }
-}
-
-/// Resolved texture bytes + mime per material slot (base, normal, emission).
-type ExportTexSet = [Option<(Vec<u8>, String)>; 3];
-
-fn export_tex(s: &Option<(Vec<u8>, String)>) -> Option<atlas_core::io::gltf::ExportTex<'_>> {
-    s.as_ref().map(|(b, mime)| atlas_core::io::gltf::ExportTex { bytes: b, mime })
 }
 
 fn write_atomic(p: &std::path::Path, data: &[u8]) -> std::io::Result<()> {

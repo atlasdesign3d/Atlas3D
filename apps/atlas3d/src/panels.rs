@@ -1457,6 +1457,8 @@ fn windows(app: &mut App, ctx: &egui::Context) {
         app.ui_state.help_open = open;
     }
 
+    glb_export_window(app, ctx);
+
     if app.ui_state.about_open {
         let mut open = true;
         egui::Window::new(tr("About ATLAS 3D")).open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
@@ -1843,5 +1845,38 @@ fn palette(app: &mut App, ctx: &egui::Context) {
     }
     if keep && app.ui_state.palette.is_none() {
         app.ui_state.palette = Some(q);
+    }
+}
+
+/// GLB export options: what to include, then the file dialog.
+fn glb_export_window(app: &mut App, ctx: &egui::Context) {
+    let Some(mut o) = app.ui_state.glb_dialog.take() else { return };
+    let mut open = true;
+    let mut go = false;
+    let mut cancel = false;
+    egui::Window::new(format!("📤 {}", tr("Export glTF (.glb)"))).open(&mut open).default_width(380.0).resizable(false).collapsible(false).show(ctx, |ui| {
+        ui.checkbox(&mut o.selection_only, tr("Selection only"));
+        ui.checkbox(&mut o.apply_modifiers, tr("Apply modifiers"));
+        ui.checkbox(&mut o.animation, tr("Include animation"));
+        ui.add_enabled_ui(o.animation, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(tr("Frame range"));
+                ui.add(egui::DragValue::new(&mut o.frame_start).prefix(format!("{} ", tr("Start"))));
+                ui.add(egui::DragValue::new(&mut o.frame_end).prefix(format!("{} ", tr("End"))));
+            });
+        });
+        o.frame_end = o.frame_end.max(o.frame_start);
+        ui.add(egui::Label::new(RichText::new(tr("Cameras, lights and parents are kept. Animation is sampled once per frame.")).weak().small()).wrap());
+        ui.separator();
+        ui.horizontal(|ui| {
+            go = ui.button(format!("📤 {}", tr("Export"))).clicked();
+            cancel = ui.button(tr("Cancel")).clicked();
+        });
+    });
+    if go {
+        app.ui_state.glb_opts = Some(o);
+        app.export_dialog("glb");
+    } else if open && !cancel {
+        app.ui_state.glb_dialog = Some(o);
     }
 }
