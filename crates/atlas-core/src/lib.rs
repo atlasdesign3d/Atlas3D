@@ -3,6 +3,8 @@
 
 pub mod anim;
 pub mod audio;
+pub mod camera_fx;
+pub mod constraints;
 pub mod history;
 pub mod i18n;
 pub mod io;

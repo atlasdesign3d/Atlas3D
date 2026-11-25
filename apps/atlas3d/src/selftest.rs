@@ -14,6 +14,9 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
             app.prefs.lang = if l == "es" { atlas_core::i18n::Lang::Es } else { atlas_core::i18n::Lang::En };
             atlas_core::i18n::set_lang(app.prefs.lang);
         }
+        if let Some(z) = std::env::var("ATLAS_ZOOM").ok().and_then(|z| z.parse::<f32>().ok()) {
+            ctx.set_zoom_factor(z); // small tiled windows: zoom out to see the whole layout
+        }
         if !setup.contains("welcome") {
             app.ui_state.welcome = false;
         }
@@ -85,6 +88,20 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                         app.set_frame(48.0);
                         app.ui_state.props_tab = crate::app::PropsTab::Data;
                     }
+                }
+                "cinema" => {
+                    // Camera looks at the cube with an earthquake shake, plus a dust cloud.
+                    use atlas_core::camera_fx::ShakeStyle;
+                    let cube = app.scene.objects.first().map(|o| o.id).unwrap();
+                    let cam = app.scene.active_camera.unwrap();
+                    app.scene.get_mut(cube).unwrap().location = atlas_core::glam::Vec3::new(1.5, 1.0, 0.5);
+                    app.add_effect(atlas_core::particles::FxPreset::DustCloud);
+                    app.select_only(cube);
+                    app.camera_rig_to_active(false);
+                    app.select_only(cam);
+                    app.set_shake(Some(ShakeStyle::Earthquake));
+                    app.set_frame(36.0);
+                    app.camera_view = std::env::var("ATLAS_CAMVIEW").is_ok();
                 }
                 "fx" => {
                     use atlas_core::particles::FxPreset;

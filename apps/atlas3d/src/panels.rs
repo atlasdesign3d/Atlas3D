@@ -238,6 +238,13 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     menu_acts(ui, app, &[Act::ToggleSculpt, Act::UvEditor]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::Parent, Act::ClearParent, Act::SetActiveCamera]);
+                    ui.menu_button(format!("🎬  {}", tr("Camera Motion")), |ui| {
+                        let shakes: Vec<Act> = atlas_core::camera_fx::ShakeStyle::ALL.iter().map(|s| Act::CameraShake(*s)).collect();
+                        menu_acts(ui, app, &shakes);
+                        menu_acts(ui, app, &[Act::ShakeOff]);
+                        ui.separator();
+                        menu_acts(ui, app, &[Act::LookAtSelected, Act::FollowSelected, Act::ClearLookFollow]);
+                    });
                     ui.separator();
                     ui.menu_button(format!("✛  {}", tr("Snap")), |ui| menu_acts(ui, app, &[Act::CursorToSelected, Act::SelectionToCursor, Act::CursorToOrigin]));
                     menu_acts(ui, app, &[Act::Hide, Act::UnhideAll]);
@@ -551,7 +558,7 @@ fn outliner(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-fn keyed_button(ui: &mut egui::Ui, o: &Object, props: &[&str], frame: f32) -> bool {
+pub(crate) fn keyed_button(ui: &mut egui::Ui, o: &Object, props: &[&str], frame: f32) -> bool {
     let has = props.iter().any(|p| o.action.curves.contains_key(*p));
     let on_frame = props.iter().any(|p| o.action.curves.get(*p).is_some_and(|c| c.keys.iter().any(|k| (k.frame - frame).abs() < 0.5)));
     let (sym, col) = if on_frame {
@@ -735,6 +742,7 @@ fn object_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         }
     }
     crate::ui_fx::physics_props(app, ui, id);
+    crate::ui_cinema::cinema_props(app, ui, id);
 }
 
 fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {

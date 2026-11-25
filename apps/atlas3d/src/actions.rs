@@ -3,6 +3,7 @@
 //! always findable in more than one way.
 
 use crate::app::{App, Mode, Tool};
+use atlas_core::camera_fx::ShakeStyle;
 use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::LightKind;
@@ -109,6 +110,11 @@ pub enum Act {
     DeleteKey,
     ClearAnimation,
     BakePhysics,
+    CameraShake(ShakeStyle),
+    ShakeOff,
+    LookAtSelected,
+    FollowSelected,
+    ClearLookFollow,
     PlayPause,
     JumpStart,
     JumpEnd,
@@ -161,6 +167,8 @@ impl Act {
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty]);
         v.extend(FxPreset::MENU.iter().map(|p| AddEffect(*p)));
+        v.extend(ShakeStyle::ALL.iter().map(|s| CameraShake(*s)));
+        v.extend([ShakeOff, LookAtSelected, FollowSelected, ClearLookFollow]);
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
             ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
@@ -276,6 +284,14 @@ impl Act {
             DeleteKey => "Delete Keyframe",
             ClearAnimation => "Clear Animation",
             BakePhysics => "Bake Physics to Keyframes",
+            CameraShake(ShakeStyle::Handheld) => "Camera Shake: Handheld",
+            CameraShake(ShakeStyle::Walking) => "Camera Shake: Walking",
+            CameraShake(ShakeStyle::Earthquake) => "Camera Shake: Earthquake",
+            CameraShake(ShakeStyle::Explosion) => "Camera Shake: Explosion",
+            ShakeOff => "Remove Camera Shake",
+            LookAtSelected => "Camera Looks at Selected",
+            FollowSelected => "Camera Follows Selected",
+            ClearLookFollow => "Clear Look At / Follow",
             PlayPause => "Play / Pause",
             JumpStart => "Jump to Start",
             JumpEnd => "Jump to End",
@@ -335,6 +351,10 @@ impl Act {
             AddEmpty => "✚",
             AddEffect(_) => "◎",
             BakePhysics => "↓",
+            CameraShake(_) | ShakeOff => "🎬",
+            LookAtSelected => "👁",
+            FollowSelected => "→",
+            ClearLookFollow => "×",
             FrameSelected | FrameAll => "⛶",
             InsertKey => "◆",
             DeleteKey => "◇",
@@ -509,6 +529,10 @@ impl Act {
             ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
             AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddMenu => true,
             AddEffect(_) => !edit,
+            CameraShake(_) | ShakeOff | ClearLookFollow => !edit && (has_sel || app.scene.active_camera.is_some()),
+            LookAtSelected | FollowSelected => {
+                !edit && app.scene.active_camera.is_some_and(|c| app.active().is_some_and(|a| a != c))
+            }
             BakePhysics => {
                 !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.mesh().is_some())
             }
@@ -677,6 +701,11 @@ impl Act {
             DeleteKey => app.delete_key(),
             ClearAnimation => app.clear_animation(),
             BakePhysics => app.bake_physics(),
+            CameraShake(s) => app.set_shake(Some(s)),
+            ShakeOff => app.set_shake(None),
+            LookAtSelected => app.camera_rig_to_active(false),
+            FollowSelected => app.camera_rig_to_active(true),
+            ClearLookFollow => app.clear_look_follow(),
             PlayPause => app.playing = !app.playing,
             JumpStart => app.set_frame(app.scene.frame_start as f32),
             JumpEnd => app.set_frame(app.scene.frame_end as f32),

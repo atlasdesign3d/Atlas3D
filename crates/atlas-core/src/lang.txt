@@ -537,3 +537,41 @@ Properties§Propiedades
 Timeline§Línea de tiempo
 
 Touch button size§Tamaño de los botones táctiles
+Camera Shake: Handheld§Sacudida de cámara: En mano
+Camera Shake: Walking§Sacudida de cámara: Caminando
+Camera Shake: Earthquake§Sacudida de cámara: Terremoto
+Camera Shake: Explosion§Sacudida de cámara: Explosión
+Remove Camera Shake§Quitar sacudida de cámara
+Camera Looks at Selected§La cámara mira a lo seleccionado
+Camera Follows Selected§La cámara sigue a lo seleccionado
+Clear Look At / Follow§Quitar Mirar a / Seguir a
+Camera Motion§Movimiento de cámara
+Camera Shake§Sacudida de cámara
+Shake§Sacudida
+Off§Apagada
+Intensity§Intensidad
+Variation§Variación
+Another number gives another, repeatable motion§Otro número da otro movimiento, siempre repetible
+Blast frame§Fotograma de la explosión
+This frame§Este fotograma
+Look at§Mirar a
+Look At§Mirar a
+Follow§Seguir a
+Keep current distance§Mantener la distancia actual
+Use where it is now as the offset§Usar la posición actual como distancia
+Shake, Look At and Follow are added when the scene plays or renders: your keys stay as they are.§La sacudida, Mirar a y Seguir a se añaden al reproducir o renderizar: tus claves no cambian.
+Handheld§En mano
+Walking§Caminando
+Earthquake§Terremoto
+Soft drift, like a camera held in the hands§Vaivén suave, como una cámara sujeta con las manos
+Steps: the view bobs up and down and sways§Pasos: la vista sube, baja y se balancea
+Strong rumble that never stops§Temblor fuerte que no se detiene
+A big jolt at the blast frame that fades out§Un golpe fuerte en el fotograma de la explosión que se va apagando
+Select an object or add a camera first§Selecciona un objeto o añade una cámara primero
+Explosion shake starts on this frame§La sacudida de explosión empieza en este fotograma
+Shake added: play the timeline to see it§Sacudida añadida: reproduce la línea de tiempo para verla
+Shake removed§Sacudida quitada
+That would make a loop: the object already depends on the camera§Eso haría un bucle: el objeto ya depende de la cámara
+The camera travels with§La cámara viaja con
+The camera always looks at§La cámara mira siempre a
+Dust Cloud§Polvareda

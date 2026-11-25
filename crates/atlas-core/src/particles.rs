@@ -19,6 +19,8 @@ pub enum FxPreset {
     Rain,
     Snow,
     Dust,
+    /// Ground-hugging cloud of kicked-up dust (impacts, cars, earthquakes).
+    DustCloud,
     Smoke,
     Sparks,
     Fire,
@@ -30,10 +32,11 @@ pub enum FxPreset {
 }
 
 impl FxPreset {
-    pub const MENU: [FxPreset; 11] = [
+    pub const MENU: [FxPreset; 12] = [
         FxPreset::Rain,
         FxPreset::Snow,
         FxPreset::Dust,
+        FxPreset::DustCloud,
         FxPreset::Smoke,
         FxPreset::Sparks,
         FxPreset::Fire,
@@ -49,6 +52,7 @@ impl FxPreset {
             FxPreset::Rain => "rain",
             FxPreset::Snow => "snow",
             FxPreset::Dust => "dust",
+            FxPreset::DustCloud => "dust_cloud",
             FxPreset::Smoke => "smoke",
             FxPreset::Sparks => "sparks",
             FxPreset::Fire => "fire",
@@ -66,6 +70,7 @@ impl FxPreset {
             FxPreset::Rain => "Rain",
             FxPreset::Snow => "Snow",
             FxPreset::Dust => "Dust",
+            FxPreset::DustCloud => "Dust Cloud",
             FxPreset::Smoke => "Smoke",
             FxPreset::Sparks => "Sparks",
             FxPreset::Fire => "Fire",
@@ -403,6 +408,37 @@ impl FxPreset {
                 p.tex = ParticleTex::Dot;
                 p.additive = true;
                 p.max_particles = 800;
+            }
+            FxPreset::DustCloud => {
+                // Puffs roll out low over the ground, grow, drift up a little
+                // and settle; earthy, soft and not glowing.
+                p.rate = 22.0;
+                p.life_min = 2.5;
+                p.life_max = 4.5;
+                p.speed_min = 0.6;
+                p.speed_max = 1.6;
+                p.spread_deg = 80.0;
+                p.shape = EmitShape::Disc { radius: 1.2 };
+                p.vel_min = [-0.3, -0.3, 0.0];
+                p.vel_max = [0.3, 0.3, 0.25];
+                p.gravity = Vec3::new(0.0, 0.0, -0.25);
+                p.drag = 1.4;
+                p.size_min = 0.6;
+                p.size_max = 1.1;
+                p.size_start = 0.4;
+                p.size_end = 2.8;
+                p.size_end_time = 0.8;
+                p.random_rotation = true;
+                p.spin_min = -0.3;
+                p.spin_max = 0.3;
+                p.color1 = [0.62, 0.52, 0.4, 0.5];
+                p.color2 = [0.72, 0.63, 0.5, 0.45];
+                p.noise = 0.6;
+                p.fade_in = 0.12;
+                p.fade_out = 0.55;
+                p.tex = ParticleTex::Puff;
+                p.additive = false;
+                p.max_particles = 400;
             }
             FxPreset::Smoke => {
                 p.rate = 14.0;
@@ -1025,6 +1061,34 @@ mod tests {
             assert!(d.max_particles > 0, "{:?} max", p);
             assert!(d.color1.iter().all(|c| c.is_finite()), "{:?} color", p);
         }
+    }
+
+    #[test]
+    fn rain_smoke_and_dust_are_ready_to_use() {
+        // Added with one click, each preset shows particles within a couple of
+        // seconds, stays near its emitter and keeps a visible size and color.
+        for p in [FxPreset::Rain, FxPreset::Smoke, FxPreset::Dust, FxPreset::DustCloud] {
+            let d = p.defaults();
+            let s = state_at(&d, 1, Mat4::IDENTITY, 1.0, 3.0);
+            assert!(s.live.len() > 10, "{p:?} shows only {} particles", s.live.len());
+            assert!(s.live.len() <= d.max_particles as usize);
+            for l in &s.live {
+                assert!(l.pos.is_finite() && l.pos.length() < 30.0, "{p:?} particle far away: {}", l.pos);
+                assert!(l.size > 0.0);
+            }
+            assert!(d.color1[3] > 0.2, "{p:?} is invisible");
+            assert_eq!(FxPreset::from_id(p.id()), Some(p));
+        }
+        // Rain falls; smoke and the dust cloud rise from the ground.
+        let mean_vz = |p: FxPreset| {
+            let s = state_at(&p.defaults(), 1, Mat4::IDENTITY, 1.0, 3.0);
+            s.live.iter().map(|l| l.vel.z).sum::<f32>() / s.live.len() as f32
+        };
+        assert!(mean_vz(FxPreset::Rain) < -5.0);
+        assert!(mean_vz(FxPreset::Smoke) > 0.0);
+        let cloud = state_at(&FxPreset::DustCloud.defaults(), 1, Mat4::IDENTITY, 1.0, 3.0);
+        let top = cloud.live.iter().map(|l| l.pos.z).fold(f32::MIN, f32::max);
+        assert!(top < 4.0, "the dust cloud stays low ({top} m)");
     }
 
     #[test]
