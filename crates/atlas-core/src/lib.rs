@@ -14,6 +14,7 @@ pub mod primitives;
 pub mod scene;
 pub mod sculpt;
 pub mod texture;
+pub mod ux;
 pub mod uv;
 pub mod video;
 

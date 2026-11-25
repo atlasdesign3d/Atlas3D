@@ -19,6 +19,7 @@ mod textures;
 mod theme;
 mod ui_fx;
 mod ui_uv;
+mod ux;
 mod viewport;
 
 use std::sync::OnceLock;
@@ -89,6 +90,29 @@ mod tests {
     }
 
     #[test]
+    fn command_ids_and_shortcut_names_roundtrip() {
+        use crate::actions::{combo_to_shortcut, shortcut_to_combo, Act};
+        for a in Act::all() {
+            assert_eq!(Act::from_id(&a.id()), Some(a), "{a:?} cannot be found by its id");
+            if let Some(s) = a.default_shortcut() {
+                let back = combo_to_shortcut(&shortcut_to_combo(&s)).unwrap_or_else(|| panic!("{a:?}: key name does not parse"));
+                assert_eq!((back.key, back.mods.shift, back.mods.alt, back.mods.command), (s.key, s.mods.shift, s.mods.alt, s.mods.command));
+            }
+        }
+    }
+
+    #[test]
+    fn new_commands_have_clear_names_and_shortcuts() {
+        use crate::actions::Act;
+        use atlas_core::ux::Workspace;
+        assert_eq!(Act::all().iter().filter(|a| matches!(a, Act::Workspace(_))).count(), Workspace::ALL.len());
+        for (a, key) in [(Act::PieShading, "Z"), (Act::PieView, "`"), (Act::Favorites, "Q"), (Act::ToggleEdit, "Tab")] {
+            assert_eq!(a.shortcut_text(), key, "{a:?}");
+        }
+        assert_eq!(Act::CycleShading.shortcut_text(), "Shift+Z");
+    }
+
+    #[test]
     fn every_ui_text_is_translated() {
         let mut keys: Vec<String> = Vec::new();
         for src in [
@@ -102,6 +126,7 @@ mod tests {
             include_str!("ui_fx.rs"),
             include_str!("sculpt_tool.rs"),
             include_str!("textures.rs"),
+            include_str!("ux.rs"),
         ] {
             keys.extend(literals(src));
         }
@@ -113,6 +138,7 @@ mod tests {
         keys.extend(atlas_core::particles::FxPreset::MENU.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::physics::BodyKind::ALL.iter().map(|b| b.name().to_string()));
         keys.extend(atlas_core::particles::ParticleTex::ALL.iter().map(|t| t.name().to_string()));
+        keys.extend(atlas_core::ux::Workspace::ALL.iter().flat_map(|w| [w.name().to_string(), w.tip().to_string()]));
         keys.extend(["Down", "Up", "Emitter"].iter().map(|s| s.to_string()));
         keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));
         keys.sort();

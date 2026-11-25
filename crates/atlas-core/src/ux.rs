@@ -1,0 +1,353 @@
+//! Comfort features that need no GUI: workspaces (which panels to show for a
+//! task), editable keyboard shortcuts, quick favorites and pie-menu geometry.
+//! The app draws them; the rules live here so they can be tested.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+// ------------------------------------------------------------- workspaces
+
+/// A ready-made arrangement of panels for one kind of task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Workspace {
+    #[default]
+    Layout,
+    Modeling,
+    Sculpting,
+    Animation,
+    Render,
+}
+
+/// Which mode a workspace switches to when it opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WsMode {
+    Object,
+    Edit,
+    Sculpt,
+}
+
+/// Properties tab a workspace brings to the front.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WsTab {
+    Object,
+    Modifiers,
+    Material,
+    Data,
+    Scene,
+    Render,
+}
+
+/// Viewport shading a workspace prefers (`None` keeps the current one).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WsShading {
+    Solid,
+    Material,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WsLayout {
+    pub toolbar: bool,
+    pub sidebar: bool,
+    pub timeline: bool,
+    pub mode: WsMode,
+    pub tab: WsTab,
+    pub shading: Option<WsShading>,
+}
+
+impl Workspace {
+    pub const ALL: [Workspace; 5] = [Workspace::Layout, Workspace::Modeling, Workspace::Sculpting, Workspace::Animation, Workspace::Render];
+
+    /// English name (translate with `tr` when shown).
+    pub fn name(self) -> &'static str {
+        match self {
+            Workspace::Layout => "Layout",
+            Workspace::Modeling => "Modeling",
+            Workspace::Sculpting => "Sculpting",
+            Workspace::Animation => "Animation",
+            Workspace::Render => "Render",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Workspace::Layout => "▦",
+            Workspace::Modeling => "✏",
+            Workspace::Sculpting => "✎",
+            Workspace::Animation => "▶",
+            Workspace::Render => "📷",
+        }
+    }
+
+    /// One line that says what the workspace is for.
+    pub fn tip(self) -> &'static str {
+        match self {
+            Workspace::Layout => "General work: tools, properties and timeline",
+            Workspace::Modeling => "Edit Mode with the modifiers tab; no timeline",
+            Workspace::Sculpting => "Sculpt Mode with brushes; no timeline",
+            Workspace::Animation => "Timeline first, keyframes and playback",
+            Workspace::Render => "Material preview and render settings; wide viewport",
+        }
+    }
+
+    pub fn layout(self) -> WsLayout {
+        use WsMode::*;
+        let base = WsLayout { toolbar: true, sidebar: true, timeline: true, mode: Object, tab: WsTab::Object, shading: None };
+        match self {
+            Workspace::Layout => base,
+            Workspace::Modeling => WsLayout { timeline: false, mode: Edit, tab: WsTab::Modifiers, shading: Some(WsShading::Solid), ..base },
+            Workspace::Sculpting => WsLayout { timeline: false, mode: Sculpt, tab: WsTab::Data, shading: Some(WsShading::Solid), ..base },
+            Workspace::Animation => WsLayout { toolbar: false, mode: Object, tab: WsTab::Object, shading: Some(WsShading::Solid), ..base },
+            Workspace::Render => WsLayout { toolbar: false, timeline: false, tab: WsTab::Render, shading: Some(WsShading::Material), ..base },
+        }
+    }
+}
+
+// ------------------------------------------------------------- shortcuts
+
+/// A key combination as text, e.g. `Ctrl+Shift+Z`. The key part is the
+/// egui key name, so the app can turn it back into a key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Combo {
+    pub ctrl: bool,
+    pub shift: bool,
+    pub alt: bool,
+    pub key: String,
+}
+
+impl Combo {
+    pub fn new(ctrl: bool, shift: bool, alt: bool, key: &str) -> Self {
+        Self { ctrl, shift, alt, key: key.to_string() }
+    }
+
+    pub fn parse(text: &str) -> Option<Combo> {
+        let mut c = Combo { ctrl: false, shift: false, alt: false, key: String::new() };
+        // The key can itself be "+" or end with it, so split on "+" only for
+        // the modifier prefixes.
+        let mut rest = text.trim();
+        loop {
+            if let Some(r) = rest.strip_prefix("Ctrl+") {
+                c.ctrl = true;
+                rest = r;
+            } else if let Some(r) = rest.strip_prefix("Shift+") {
+                c.shift = true;
+                rest = r;
+            } else if let Some(r) = rest.strip_prefix("Alt+") {
+                c.alt = true;
+                rest = r;
+            } else {
+                break;
+            }
+        }
+        if rest.is_empty() {
+            return None;
+        }
+        c.key = rest.to_string();
+        Some(c)
+    }
+
+    pub fn text(&self) -> String {
+        let mut t = String::new();
+        if self.ctrl {
+            t += "Ctrl+";
+        }
+        if self.shift {
+            t += "Shift+";
+        }
+        if self.alt {
+            t += "Alt+";
+        }
+        t + &self.key
+    }
+}
+
+/// The user's shortcut changes, keyed by command id. A value of `""` means
+/// the command has no shortcut; a missing entry means "use the default".
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Keymap {
+    pub overrides: BTreeMap<String, String>,
+}
+
+impl Keymap {
+    pub fn is_empty(&self) -> bool {
+        self.overrides.is_empty()
+    }
+
+    /// `None`: no change, use the default. `Some(None)`: removed.
+    /// `Some(Some(c))`: a custom combination.
+    pub fn get(&self, id: &str) -> Option<Option<Combo>> {
+        self.overrides.get(id).map(|t| Combo::parse(t))
+    }
+
+    pub fn set(&mut self, id: &str, combo: &Combo) {
+        self.overrides.insert(id.to_string(), combo.text());
+    }
+
+    pub fn clear(&mut self, id: &str) {
+        self.overrides.insert(id.to_string(), String::new());
+    }
+
+    pub fn restore(&mut self, id: &str) {
+        self.overrides.remove(id);
+    }
+
+    pub fn restore_all(&mut self) {
+        self.overrides.clear();
+    }
+
+    pub fn is_changed(&self, id: &str) -> bool {
+        self.overrides.contains_key(id)
+    }
+}
+
+// ------------------------------------------------------------- favorites
+
+/// Add `id` to the favorites, or remove it if it is already there.
+/// Returns true when it is a favorite afterwards.
+pub fn toggle_favorite(list: &mut Vec<String>, id: &str) -> bool {
+    if let Some(i) = list.iter().position(|f| f == id) {
+        list.remove(i);
+        false
+    } else {
+        list.push(id.to_string());
+        true
+    }
+}
+
+pub fn is_favorite(list: &[String], id: &str) -> bool {
+    list.iter().any(|f| f == id)
+}
+
+/// Move a favorite one place up (`-1`) or down (`1`).
+pub fn move_favorite(list: &mut [String], index: usize, delta: i32) {
+    let j = index as i32 + delta;
+    if index < list.len() && j >= 0 && (j as usize) < list.len() {
+        list.swap(index, j as usize);
+    }
+}
+
+// ------------------------------------------------------------- pie menus
+
+/// Number of slots of a pie menu (compass points, starting at the top).
+pub const PIE_SLOTS: usize = 8;
+
+/// Slot under a pointer offset `(dx, dy)` from the pie center (y grows
+/// downwards). Slot 0 is straight up and they go clockwise: N, NE, E, SE,
+/// S, SW, W, NW. Inside `dead` distance nothing is picked, so a small
+/// movement never chooses by accident.
+pub fn pie_slot(dx: f32, dy: f32, dead: f32) -> Option<usize> {
+    if dx * dx + dy * dy < dead * dead {
+        return None;
+    }
+    // Angle clockwise from "up", in turns.
+    let turns = dx.atan2(-dy) / std::f32::consts::TAU;
+    let turns = if turns < 0.0 { turns + 1.0 } else { turns };
+    Some(((turns * PIE_SLOTS as f32 + 0.5).floor() as usize) % PIE_SLOTS)
+}
+
+/// Direction (unit vector, y down) of a slot.
+pub fn pie_dir(slot: usize) -> (f32, f32) {
+    let a = slot as f32 / PIE_SLOTS as f32 * std::f32::consts::TAU;
+    (a.sin(), -a.cos())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_workspace_has_a_distinct_purpose() {
+        let mut seen = Vec::new();
+        for w in Workspace::ALL {
+            let l = w.layout();
+            let key = (l.toolbar, l.sidebar, l.timeline, l.mode, l.tab);
+            assert!(!seen.contains(&key), "{:?} repeats another workspace", w);
+            seen.push(key);
+            assert!(!w.name().is_empty() && !w.tip().is_empty());
+        }
+        assert_eq!(Workspace::Modeling.layout().mode, WsMode::Edit);
+        assert_eq!(Workspace::Sculpting.layout().mode, WsMode::Sculpt);
+        assert!(Workspace::Animation.layout().timeline);
+        assert!(!Workspace::Render.layout().timeline);
+        assert_eq!(Workspace::default(), Workspace::Layout);
+    }
+
+    #[test]
+    fn combo_roundtrip() {
+        for t in ["Ctrl+Z", "Ctrl+Shift+S", "Shift+Alt+Tab", "F3", "Space", "."] {
+            assert_eq!(Combo::parse(t).unwrap().text(), t);
+        }
+        let c = Combo::parse("Ctrl+Alt+Num1").unwrap();
+        assert!(c.ctrl && c.alt && !c.shift);
+        assert_eq!(c.key, "Num1");
+        assert!(Combo::parse("").is_none());
+        assert!(Combo::parse("Ctrl+").is_none());
+    }
+
+    #[test]
+    fn keymap_overrides_and_restore() {
+        let mut k = Keymap::default();
+        assert_eq!(k.get("Save"), None);
+        k.set("Save", &Combo::new(true, false, false, "W"));
+        assert_eq!(k.get("Save"), Some(Some(Combo::new(true, false, false, "W"))));
+        k.clear("Save");
+        assert_eq!(k.get("Save"), Some(None));
+        assert!(k.is_changed("Save"));
+        k.restore("Save");
+        assert_eq!(k.get("Save"), None);
+        k.clear("A");
+        k.clear("B");
+        k.restore_all();
+        assert!(k.is_empty());
+    }
+
+    #[test]
+    fn keymap_survives_json_and_old_files() {
+        let mut k = Keymap::default();
+        k.set("Undo", &Combo::new(true, false, false, "U"));
+        let j = serde_json::to_string(&k).unwrap();
+        assert_eq!(serde_json::from_str::<Keymap>(&j).unwrap(), k);
+        assert!(serde_json::from_str::<Keymap>("{}").unwrap().is_empty());
+    }
+
+    #[test]
+    fn favorites_toggle_and_reorder() {
+        let mut f = Vec::new();
+        assert!(toggle_favorite(&mut f, "Undo"));
+        assert!(toggle_favorite(&mut f, "Redo"));
+        assert!(toggle_favorite(&mut f, "Save"));
+        assert!(is_favorite(&f, "Redo"));
+        move_favorite(&mut f, 2, -1);
+        assert_eq!(f, ["Undo", "Save", "Redo"]);
+        move_favorite(&mut f, 0, -1); // already first: nothing happens
+        move_favorite(&mut f, 2, 1);
+        assert_eq!(f, ["Undo", "Save", "Redo"]);
+        assert!(!toggle_favorite(&mut f, "Save"));
+        assert_eq!(f, ["Undo", "Redo"]);
+    }
+
+    #[test]
+    fn pie_slots_follow_the_compass() {
+        let r = 60.0;
+        assert_eq!(pie_slot(0.0, -r, 10.0), Some(0)); // up
+        assert_eq!(pie_slot(r, -r, 10.0), Some(1));
+        assert_eq!(pie_slot(r, 0.0, 10.0), Some(2)); // right
+        assert_eq!(pie_slot(r, r, 10.0), Some(3));
+        assert_eq!(pie_slot(0.0, r, 10.0), Some(4)); // down
+        assert_eq!(pie_slot(-r, r, 10.0), Some(5));
+        assert_eq!(pie_slot(-r, 0.0, 10.0), Some(6)); // left
+        assert_eq!(pie_slot(-r, -r, 10.0), Some(7));
+        // Just left of "up" is still the top slot, further is the NW one.
+        assert_eq!(pie_slot(-5.0, -r, 10.0), Some(0));
+        assert_eq!(pie_slot(-r * 0.6, -r, 10.0), Some(7));
+        assert_eq!(pie_slot(3.0, 4.0, 10.0), None); // dead zone
+    }
+
+    #[test]
+    fn pie_dir_matches_pie_slot() {
+        for s in 0..PIE_SLOTS {
+            let (x, y) = pie_dir(s);
+            assert_eq!(pie_slot(x * 50.0, y * 50.0, 10.0), Some(s));
+        }
+    }
+}

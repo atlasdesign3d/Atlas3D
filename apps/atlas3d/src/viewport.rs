@@ -777,6 +777,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.view.eye(rmin, size)
     };
     app.last_eye = Some(eye);
+    app.ui_state.ux.viewport = Some(rect);
 
     let (mods, pointer, primary_down) = ctx.input(|i| (i.modifiers, i.pointer.latest_pos(), i.pointer.primary_down()));
     let hovered = resp.hovered() || resp.dragged();
@@ -962,7 +963,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
         }
-        if resp.secondary_clicked() {
+        if resp.long_touched() && !pinch_owns_touch {
+            // Press and hold on a touch screen: pie menu under the finger.
+            if let Some(p) = pointer {
+                crate::ux::open_pie_touch(app, &ctx, p);
+            }
+        } else if resp.secondary_clicked() {
             app.ui_state.ctx_menu_at = pointer;
         }
         if !pinch_owns_touch && resp.double_clicked() && app.mode == Mode::Object && app.active_object().is_some_and(|o| o.mesh().is_some()) && app.pick_object(&eye, mouse.unwrap_or_default()).is_some() {
@@ -1119,7 +1125,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
             });
         });
-        if close || ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if close || ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer() && !egui::Popup::is_any_open(&ctx) || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             app.ui_state.ctx_menu_at = None;
         }
     }

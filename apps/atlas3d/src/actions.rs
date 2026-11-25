@@ -6,7 +6,11 @@ use crate::app::{App, Mode, Tool};
 use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::LightKind;
+use atlas_core::ux::{Combo, Keymap, Workspace as Ws};
 use eframe::egui::{Key, Modifiers};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{OnceLock, RwLock};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
@@ -128,8 +132,17 @@ pub enum Act {
     About,
     Welcome,
     ToggleLanguage,
+    ObjectMode,
+    PieMain,
+    PieMode,
+    PieShading,
+    PieView,
+    Favorites,
+    UndoHistory,
+    Workspace(Ws),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Shortcut {
     pub mods: Modifiers,
     pub key: Key,
@@ -166,9 +179,30 @@ impl Act {
             ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
             ToggleSidebar, ToggleTimeline, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, Sounds, AddVideoPlane, RenderImage,
-            RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage,
+            RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage, ObjectMode,
+            PieMain, PieMode, PieShading, PieView, Favorites, UndoHistory,
         ]);
+        v.extend(Ws::ALL.iter().map(|w| Workspace(*w)));
         v
+    }
+
+    /// Stable name of the command, used to save favorites and shortcuts.
+    pub fn id(self) -> String {
+        format!("{self:?}")
+    }
+
+    pub fn from_id(id: &str) -> Option<Act> {
+        static MAP: OnceLock<HashMap<String, Act>> = OnceLock::new();
+        MAP.get_or_init(|| Act::all().into_iter().map(|a| (a.id(), a)).collect()).get(id).copied()
+    }
+
+    /// Two commands may use the same key when they never apply at once
+    /// (I is Inset in Edit Mode and Insert Keyframe in Object Mode).
+    pub fn may_share_key(self, other: Act) -> bool {
+        use Act::*;
+        [(InsertKey, Inset), (ViewFront, VertexMode), (ViewRight, FaceMode)]
+            .iter()
+            .any(|(x, y)| (*x == self && *y == other) || (*x == other && *y == self))
     }
 
     /// English label (translated with `tr` when shown).
@@ -295,6 +329,20 @@ impl Act {
             About => "About ATLAS 3D",
             Welcome => "Welcome Screen",
             ToggleLanguage => "Language: English / Español",
+            ObjectMode => "Object Mode",
+            PieMain => "Quick Menu (Pie)",
+            PieMode => "Mode Menu (Pie)",
+            PieShading => "Shading Menu (Pie)",
+            PieView => "View Menu (Pie)",
+            Favorites => "Favorites",
+            UndoHistory => "Undo History…",
+            Workspace(w) => match w {
+                Ws::Layout => "Workspace: Layout",
+                Ws::Modeling => "Workspace: Modeling",
+                Ws::Sculpting => "Workspace: Sculpting",
+                Ws::Animation => "Workspace: Animation",
+                Ws::Render => "Workspace: Render",
+            },
         }
     }
 
@@ -355,11 +403,26 @@ impl Act {
             ShadingSolid => "⬤",
             ShadingMaterial => "🌕",
             ToggleXray => "◐",
+            ObjectMode => "⬢",
+            PieMain | PieMode | PieShading | PieView => "◔",
+            Favorites => "★",
+            UndoHistory => "🕘",
+            Workspace(w) => w.icon(),
             _ => "•",
         }
     }
 
+    /// The shortcut in use: the user's own if they changed it, else the default.
     pub fn shortcut(self) -> Option<Shortcut> {
+        if HAS_CUSTOM.load(Ordering::Relaxed) {
+            if let Some(custom) = KEYMAP.read().ok().and_then(|k| k.get(&self.id())) {
+                return custom.and_then(|c| combo_to_shortcut(&c));
+            }
+        }
+        self.default_shortcut()
+    }
+
+    pub fn default_shortcut(self) -> Option<Shortcut> {
         use Act::*;
         match self {
             New => sc(CTRL, Key::N),
@@ -414,7 +477,11 @@ impl Act {
             ViewCamera => sc(NONE, Key::Num0),
             ToggleOrtho => sc(NONE, Key::Num5),
             ToggleXray => sc(ALT, Key::Z),
-            CycleShading => sc(NONE, Key::Z),
+            CycleShading => sc(SHIFT, Key::Z),
+            PieShading => sc(NONE, Key::Z),
+            PieView => sc(NONE, Key::Backtick),
+            PieMode => sc(CTRL, Key::Tab),
+            Favorites => sc(NONE, Key::Q),
             ToggleToolbar => sc(NONE, Key::T),
             ToggleSidebar => sc(NONE, Key::N),
             InsertKey => sc(NONE, Key::I),
@@ -457,6 +524,7 @@ impl Act {
             Key::ArrowRight => "→",
             Key::ArrowUp => "↑",
             Key::ArrowDown => "↓",
+            Key::Backtick => "`",
             k => k.name(),
         };
         t
@@ -703,13 +771,44 @@ impl Act {
                 app.prefs.lang = next;
                 atlas_core::i18n::set_lang(next);
             }
+            ObjectMode => app.set_object_mode(),
+            PieMain => crate::ux::open_pie(app, ctx, crate::ux::PieKind::Main, None),
+            PieMode => crate::ux::open_pie(app, ctx, crate::ux::PieKind::Mode, None),
+            PieShading => crate::ux::open_pie(app, ctx, crate::ux::PieKind::Shading, None),
+            PieView => crate::ux::open_pie(app, ctx, crate::ux::PieKind::View, None),
+            Favorites => app.ui_state.ux.favorites_at = Some(crate::ux::popup_pos(app, ctx)),
+            UndoHistory => app.ui_state.ux.history_open = true,
+            Workspace(w) => crate::ux::apply_workspace(app, w),
         }
     }
 }
 
+static KEYMAP: RwLock<Keymap> = RwLock::new(Keymap { overrides: std::collections::BTreeMap::new() });
+static HAS_CUSTOM: AtomicBool = AtomicBool::new(false);
+
+/// Make `keymap` (from the preferences) the one the shortcuts follow.
+pub fn set_keymap(keymap: &Keymap) {
+    HAS_CUSTOM.store(!keymap.is_empty(), Ordering::Relaxed);
+    if let Ok(mut k) = KEYMAP.write() {
+        *k = keymap.clone();
+    }
+}
+
+pub fn combo_to_shortcut(c: &Combo) -> Option<Shortcut> {
+    let key = Key::from_name(&c.key)?;
+    let mods = Modifiers { alt: c.alt, ctrl: false, shift: c.shift, mac_cmd: false, command: c.ctrl };
+    Some(Shortcut { mods, key })
+}
+
+pub fn shortcut_to_combo(s: &Shortcut) -> Combo {
+    Combo::new(s.mods.command || s.mods.ctrl, s.mods.shift, s.mods.alt, s.key.name())
+}
+
 /// Run shortcuts for this frame (skipped while typing in a text field).
 pub fn handle_shortcuts(app: &mut App, ctx: &eframe::egui::Context) {
-    if ctx.egui_wants_keyboard_input() || app.xform.is_some() || app.ui_state.palette.is_some() {
+    crate::ux::tab_hold_step(app, ctx);
+    if ctx.input(|i| i.key_pressed(Key::Q)) { eprintln!("DBG q: kb={} x={} pal={} blocked={}", ctx.egui_wants_keyboard_input(), app.xform.is_some(), app.ui_state.palette.is_some(), crate::ux::shortcuts_blocked(app, ctx)); }
+    if ctx.egui_wants_keyboard_input() || app.xform.is_some() || app.ui_state.palette.is_some() || crate::ux::shortcuts_blocked(app, ctx) {
         return;
     }
     let mut acts: Vec<Act> = Act::all().into_iter().filter(|a| a.shortcut().is_some()).collect();
@@ -724,7 +823,13 @@ pub fn handle_shortcuts(app: &mut App, ctx: &eframe::egui::Context) {
         }
         let s = a.shortcut().unwrap();
         if ctx.input_mut(|i| i.consume_key(s.mods, s.key)) {
-            a.run(app, ctx);
+            if a == Act::ToggleEdit {
+                // Tap: Edit Mode. Hold: the Mode pie menu.
+                crate::ux::start_tab_hold(app, ctx, s.key);
+            } else {
+                a.run(app, ctx);
+                crate::ux::after_shortcut(app, a, s.key);
+            }
             break;
         }
     }

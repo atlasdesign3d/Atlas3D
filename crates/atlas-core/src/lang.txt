@@ -537,3 +537,54 @@ Properties§Propiedades
 Timeline§Línea de tiempo
 
 Touch button size§Tamaño de los botones táctiles
+Add a few useful commands§Añadir algunos comandos útiles
+Add to Favorites§Añadir a favoritos
+Added to Favorites§Añadido a favoritos
+Clear favorites§Vaciar favoritos
+Click a shortcut, then press the new keys. Esc cancels.§Pulsa un atajo y luego las teclas nuevas. Esc cancela.
+Click a step to go back or forward to that point.§Pulsa un paso para ir a ese punto, hacia atrás o hacia delante.
+Edit favorites…§Editar favoritos…
+Favorites§Favoritos
+Keyboard shortcuts§Atajos de teclado
+Layout§Disposición
+Mode§Modo
+Mode Menu (Pie)§Menú circular de modo
+Modeling§Modelado
+No favorites yet.§Aún no hay favoritos.
+Nothing here yet. Right-click any command and choose “Add to Favorites”.§Aquí no hay nada todavía. Haz clic derecho en cualquier comando y elige «Añadir a favoritos».
+Original§Original
+Pie menus: hold Z (shading), ` (view) or Tab (mode); long-press on a touch screen.§Menús circulares: mantén Z (sombreado), ` (vista) o Tab (modo); en pantalla táctil, pulsación larga.
+Press the new keys…§Pulsa las teclas nuevas…
+Quick Menu§Menú rápido
+Quick Menu (Pie)§Menú rápido (circular)
+Quick commands on the Q key. Right-click any command to add it.§Comandos rápidos en la tecla Q. Haz clic derecho en un comando para añadirlo.
+Remove from Favorites§Quitar de favoritos
+Removed from Favorites§Quitado de favoritos
+Remove the shortcut§Quitar el atajo
+Restore all§Restaurar todo
+Restore the default shortcut§Restaurar el atajo original
+Sculpting§Escultura
+Search commands…§Buscar comandos…
+Select a mesh object to model it§Selecciona un objeto de malla para modelarlo
+Select a mesh object to sculpt it§Selecciona un objeto de malla para esculpirlo
+Shading§Sombreado
+Shading Menu (Pie)§Menú circular de sombreado
+Shortcut§Atajo
+Undo History§Historial de deshacer
+Undo History…§Historial de deshacer…
+Undone: click to redo§Deshecho: pulsa para rehacer
+View Menu (Pie)§Menú circular de vista
+Workspace§Espacio de trabajo
+Workspace: Animation§Espacio de trabajo: Animación
+Workspace: Layout§Espacio de trabajo: Disposición
+Workspace: Modeling§Espacio de trabajo: Modelado
+Workspace: Render§Espacio de trabajo: Render
+Workspace: Sculpting§Espacio de trabajo: Escultura
+General work: tools, properties and timeline§Trabajo general: herramientas, propiedades y línea de tiempo
+Edit Mode with the modifiers tab; no timeline§Modo Edición con la pestaña de modificadores; sin línea de tiempo
+Sculpt Mode with brushes; no timeline§Modo Escultura con pinceles; sin línea de tiempo
+Timeline first, keyframes and playback§Primero la línea de tiempo: fotogramas clave y reproducción
+Material preview and render settings; wide viewport§Vista de material y ajustes de render; visor amplio
+lost this shortcut§perdió este atajo
+not set§sin atajo
+General§General
