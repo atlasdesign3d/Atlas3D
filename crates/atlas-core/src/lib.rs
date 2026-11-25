@@ -18,3 +18,6 @@ pub mod uv;
 pub mod video;
 
 pub use glam;
+
+pub mod remesh;
+pub mod multires;

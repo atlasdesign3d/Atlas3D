@@ -537,3 +537,36 @@ Properties§Propiedades
 Timeline§Línea de tiempo
 
 Touch button size§Tamaño de los botones táctiles
+
+Clay Strips§Arcilla en tiras
+Pinch§Pellizcar
+Crease§Pliegue
+Snake Hook§Gancho serpiente
+Layer§Capa
+Scrape§Alisar plano
+Alpha Stamp§Estampar alfa
+Voxel size§Tamaño del vóxel
+Falloff§Caída del pincel
+Sharp§Aguda
+Multires level§Nivel multirresolución
+Dynamic topology enabled§Topología dinámica activada
+Dynamic topology disabled§Topología dinámica desactivada
+Sculpt Settings§Ajustes de escultura
+Remesh closed meshes. Remeshing and dynamic topology discard UVs; multires protects topology.§Remalla mallas cerradas. Remallar y la topología dinámica eliminan UV; multirresolución protege la topología.
+Sculpt operation unavailable: increase voxel size or check topology and level limits§Operación no disponible: aumenta el vóxel o revisa la topología y los límites de niveles
+Voxel Remesh§Remallar por vóxeles
+Toggle Dynamic Topology§Alternar topología dinámica
+Add Multires Level§Añadir nivel multirresolución
+Lower Multires Level§Bajar nivel multirresolución
+Higher Multires Level§Subir nivel multirresolución
+Adjust Brush Radius§Ajustar radio del pincel
+Adjust Brush Strength§Ajustar fuerza del pincel
+Sculpt Brush: Clay Strips§Pincel de escultura: Arcilla en tiras
+Sculpt Brush: Pinch§Pincel de escultura: Pellizcar
+Sculpt Brush: Crease§Pincel de escultura: Pliegue
+Sculpt Brush: Snake Hook§Pincel de escultura: Gancho serpiente
+Sculpt Brush: Layer§Pincel de escultura: Capa
+Sculpt Brush: Scrape§Pincel de escultura: Alisar plano
+Sculpt Brush: Alpha Stamp§Pincel de escultura: Estampar alfa
+Mirror Y§Simetría Y
+Mirror Z§Simetría Z

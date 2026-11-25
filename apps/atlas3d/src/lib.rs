@@ -134,6 +134,7 @@ mod tests {
                         (Act::InsertKey, Act::Inset),
                         (Act::ViewFront, Act::VertexMode),
                         (Act::ViewRight, Act::FaceMode),
+                        (Act::Fill, Act::SculptRadius),
                     ];
                     assert!(
                         pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),

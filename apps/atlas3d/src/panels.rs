@@ -218,7 +218,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
             ui.menu_button(tr("Add"), |ui| add_menu_items(ui, app));
             if app.mode == Mode::Sculpt {
                 ui.menu_button(tr("Sculpt"), |ui| {
-                    menu_acts(ui, app, &[Act::SculptDraw, Act::SculptSmooth, Act::SculptGrab, Act::SculptInflate, Act::SculptFlatten, Act::SculptMask]);
+                    menu_acts(ui, app, &[Act::SculptDraw, Act::SculptSmooth, Act::SculptGrab, Act::SculptInflate, Act::SculptFlatten, Act::SculptMask, Act::SculptClayStrips, Act::SculptPinch, Act::SculptCrease, Act::SculptSnakeHook, Act::SculptLayer, Act::SculptScrape, Act::SculptStamp, Act::SculptRemesh, Act::SculptDynamic, Act::MultiresAdd, Act::MultiresLower, Act::MultiresHigher, Act::SculptRadius, Act::SculptStrength]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::MaskClear, Act::MaskInvert]);
                     ui.separator();
@@ -410,6 +410,10 @@ fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
         egui::ScrollArea::horizontal().id_salt("touch_actions").show(ui, |ui| {
             ui.horizontal(|ui| {
                 if app.mode == Mode::Sculpt {
+                    ui.menu_button(tr("Sculpt Settings"), |ui| {
+                        ui.set_width(240.0);
+                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| crate::sculpt_tool::toolbar(app, ui));
+                    });
                     for action in [Act::SculptDraw, Act::SculptSmooth, Act::SculptGrab, Act::SculptInflate, Act::SculptFlatten, Act::SculptMask, Act::ToggleSculpt] {
                         act_button(ui, app, action, false);
                     }

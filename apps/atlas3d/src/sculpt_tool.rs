@@ -7,7 +7,7 @@ use crate::camera::Eye;
 use crate::tr;
 use atlas_core::glam::{Vec2, Vec3};
 use atlas_core::scene::ObjId;
-use atlas_core::sculpt::{Brush, Dab};
+use atlas_core::sculpt::{Brush, Dab, Falloff};
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
 
 #[derive(Clone, Debug)]
@@ -17,12 +17,18 @@ pub struct SculptState {
     pub radius: f32,
     pub strength: f32,
     pub mirror_x: bool,
+    pub mirror_y: bool,
+    pub mirror_z: bool,
+    pub falloff: Falloff,
+    pub voxel: f32,
+    pub dynamic: bool,
+    pub adjust: Option<(bool, f32, f32)>,
     pub show_mask: bool,
 }
 
 impl Default for SculptState {
     fn default() -> Self {
-        Self { brush: Brush::Draw, radius: 0.5, strength: 0.5, mirror_x: false, show_mask: true }
+        Self { brush: Brush::Draw, radius: 0.5, strength: 0.5, mirror_x: false, mirror_y: false, mirror_z: false, falloff: Falloff::Smooth, voxel: 0.15, dynamic: false, adjust: None, show_mask: true }
     }
 }
 
@@ -56,7 +62,7 @@ fn raycast_active(app: &App, eye: &Eye, m: Vec2) -> Option<(ObjId, Vec3, Vec3)> 
 fn dab_at(app: &mut App, id: ObjId, hit_world: Vec3, n_world: Vec3, delta_world: Vec3, invert: bool) {
     let w = app.scene.world_matrix(id);
     let inv = w.inverse();
-    let s = w.to_scale_rotation_translation().2;
+    let s = w.to_scale_rotation_translation().0;
     let scale = ((s.x.abs() + s.y.abs() + s.z.abs()) / 3.0).max(1e-6);
     let dab = Dab {
         center: inv.transform_point3(hit_world),
@@ -66,8 +72,15 @@ fn dab_at(app: &mut App, id: ObjId, hit_world: Vec3, n_world: Vec3, delta_world:
         delta: inv.transform_vector3(delta_world),
         invert,
     };
+    let dynamic = app.sculpt.dynamic && app.scene.get(id).is_some_and(|o| o.multires.levels.is_empty());
     if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
-        m.sculpt_dab(app.sculpt.brush, &dab, app.sculpt.mirror_x);
+        let axes = [app.sculpt.mirror_x, app.sculpt.mirror_y, app.sculpt.mirror_z];
+        if dynamic {
+            let centers: Vec<Vec3> = (0..8).filter(|bits| (0..3).all(|a| bits & (1<<a) == 0 || axes[a]))
+                .map(|bits| dab.center * Vec3::new(if bits&1 == 0 {1.0} else {-1.0}, if bits&2 == 0 {1.0} else {-1.0}, if bits&4 == 0 {1.0} else {-1.0})).collect();
+            m.sculpt_refine(&centers, dab.radius, app.sculpt.voxel);
+        }
+        m.sculpt_dab_axes(app.sculpt.brush, &dab, axes, app.sculpt.falloff);
     }
 }
 
@@ -76,6 +89,17 @@ fn dab_at(app: &mut App, id: ObjId, hit_world: Vec3, n_world: Vec3, delta_world:
 pub fn viewport_input(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, rect: Rect, resp: &egui::Response, eye: &Eye, size: Vec2) {
     let (mods, pointer) = ctx.input(|i| (i.modifiers, i.pointer.latest_pos()));
     let hovered = resp.hovered() || resp.dragged();
+    if let Some((strength, start_x, original)) = app.sculpt.adjust {
+        let x = pointer.map_or(start_x, |p| p.x);
+        let value = if strength { (original+(x-start_x)*0.005).clamp(0.0,1.0) } else { (original*((x-start_x)*0.01).exp()).clamp(0.01,10.0) };
+        if strength { app.sculpt.strength = value; } else { app.sculpt.radius = value; }
+        let cancel = ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.pointer.secondary_clicked());
+        if cancel {
+            if strength { app.sculpt.strength = original; } else { app.sculpt.radius = original; }
+        }
+        if cancel || ctx.input(|i| i.pointer.primary_clicked() || i.key_pressed(egui::Key::Enter)) { app.sculpt.adjust = None; }
+        return;
+    }
     // --- navigation
     let drag = resp.drag_delta();
     if resp.dragged() && drag != egui::Vec2::ZERO {
@@ -122,7 +146,7 @@ pub fn viewport_input(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, rec
         if resp.dragged_by(egui::PointerButton::Primary) {
             if let Some(p) = pointer {
                 let m = v2(p);
-                if app.sculpt.brush == Brush::Grab {
+                if matches!(app.sculpt.brush, Brush::Grab | Brush::SnakeHook) {
                     let delta = eye.screen_delta_to_world(st.last_world, m - st.last_screen);
                     dab_at(app, st.id, st.last_world, st.normal_world, delta, mods.shift);
                     if let Some(s) = app.sculpt_stroke.as_mut() {
@@ -177,14 +201,30 @@ pub fn toolbar(app: &mut App, ui: &mut egui::Ui) {
     for b in Brush::ALL {
         let text = if labels { format!("✎  {}", tr(b.name())) } else { "✎".to_string() };
         if ui.add_sized(big, egui::Button::selectable(app.sculpt.brush == b, text)).on_hover_text(tr(b.tip())).clicked() {
-            app.sculpt.brush = b;
+            brush_action(b).run(app, ui.ctx());
         }
     }
     ui.separator();
     ui.add(egui::Slider::new(&mut app.sculpt.radius, 0.05..=5.0).logarithmic(true).text(tr("Radius")));
     ui.add(egui::Slider::new(&mut app.sculpt.strength, 0.0..=1.0).text(tr("Strength")));
     ui.checkbox(&mut app.sculpt.mirror_x, tr("Mirror X")).on_hover_text(tr("Mirror every stroke on the local X axis"));
+    ui.checkbox(&mut app.sculpt.mirror_y, tr("Mirror Y"));
+    ui.checkbox(&mut app.sculpt.mirror_z, tr("Mirror Z"));
+    egui::ComboBox::from_label(tr("Falloff")).selected_text(tr(curve_name(app.sculpt.falloff))).show_ui(ui, |ui| {
+        for curve in [Falloff::Smooth, Falloff::Linear, Falloff::Sharp, Falloff::Constant] {
+            ui.selectable_value(&mut app.sculpt.falloff, curve, tr(curve_name(curve)));
+        }
+    });
     ui.checkbox(&mut app.sculpt.show_mask, tr("Show mask"));
+    ui.separator();
+    ui.add(egui::Slider::new(&mut app.sculpt.voxel, 0.02..=1.0).logarithmic(true).text(tr("Voxel size")));
+    for a in [Act::SculptRemesh, Act::SculptDynamic, Act::MultiresAdd, Act::MultiresLower, Act::MultiresHigher, Act::SculptRadius, Act::SculptStrength] {
+        if ui.add_enabled(a.enabled(app), egui::Button::new(tr(a.label())).min_size(big)).clicked() { a.run(app, ui.ctx()); }
+    }
+    if let Some(o) = app.active_object() {
+        ui.label(format!("{}: {} / {}", tr("Multires level"), o.multires.level, o.multires.levels.len().saturating_sub(1)));
+    }
+    ui.label(if app.sculpt.dynamic { tr("Dynamic topology enabled") } else { tr("Dynamic topology disabled") });
     ui.separator();
     for a in [Act::MaskClear, Act::MaskInvert] {
         let en = a.enabled(app);
@@ -194,10 +234,49 @@ pub fn toolbar(app: &mut App, ui: &mut egui::Ui) {
         }
     }
     ui.add_space(6.0);
-    ui.label(egui::RichText::new(tr("Sculpting needs a dense mesh: subdivide in Edit Mode first.")).weak().small());
+    ui.label(egui::RichText::new(tr("Remesh closed meshes. Remeshing and dynamic topology discard UVs; multires protects topology.")).weak().small());
     ui.add_space(8.0);
     let t = if labels { "«" } else { "»" };
     if ui.small_button(t).on_hover_text(tr("Show or hide button names")).clicked() {
         app.prefs.toolbar_labels = !labels;
     }
+}
+
+fn curve_name(curve: Falloff) -> &'static str {
+    match curve { Falloff::Smooth => "Smooth", Falloff::Linear => "Linear", Falloff::Sharp => "Sharp", Falloff::Constant => "Constant" }
+}
+pub fn brush_action(brush: Brush) -> Act {
+    match brush {
+        Brush::Draw => Act::SculptDraw,
+        Brush::Smooth => Act::SculptSmooth,
+        Brush::Grab => Act::SculptGrab,
+        Brush::Inflate => Act::SculptInflate,
+        Brush::Flatten => Act::SculptFlatten,
+        Brush::Mask => Act::SculptMask,
+        Brush::ClayStrips => Act::SculptClayStrips,
+        Brush::Pinch => Act::SculptPinch,
+        Brush::Crease => Act::SculptCrease,
+        Brush::SnakeHook => Act::SculptSnakeHook,
+        Brush::Layer => Act::SculptLayer,
+        Brush::Scrape => Act::SculptScrape,
+        Brush::Stamp => Act::SculptStamp,
+    }
+}
+
+pub fn topology_action(app: &mut App, action: Act) {
+    let voxel = app.sculpt.voxel;
+    let Some(id) = app.active() else { return; };
+    let Some(object) = app.scene.get_mut(id) else { return; };
+    let mut mr = std::mem::take(&mut object.multires);
+    let success = if let Some(mesh) = object.mesh_mut() {
+        match action {
+            Act::SculptRemesh => match mesh.voxel_remesh(voxel) { Ok(result) => { *mesh = result; true }, Err(_) => false },
+            Act::MultiresAdd => mr.add(mesh),
+            Act::MultiresLower => mr.switch(mesh, mr.level.saturating_sub(1)),
+            Act::MultiresHigher => mr.switch(mesh, mr.level+1),
+            _ => false,
+        }
+    } else { false };
+    object.multires = mr;
+    if success { app.label(action.label()); } else { app.toast(tr("Sculpt operation unavailable: increase voxel size or check topology and level limits")); }
 }

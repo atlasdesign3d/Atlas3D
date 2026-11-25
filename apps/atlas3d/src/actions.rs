@@ -79,6 +79,21 @@ pub enum Act {
     SculptInflate,
     SculptFlatten,
     SculptMask,
+    SculptClayStrips,
+    SculptPinch,
+    SculptCrease,
+    SculptSnakeHook,
+    SculptLayer,
+    SculptScrape,
+    SculptStamp,
+    SculptRemesh,
+    SculptDynamic,
+    MultiresAdd,
+    MultiresLower,
+    MultiresHigher,
+    SculptRadius,
+    SculptStrength,
+
     MaskClear,
     MaskInvert,
     AddMenu,
@@ -156,6 +171,7 @@ impl Act {
             VertexMode, FaceMode, Extrude, Inset, Subdivide, MergeCenter, MergeByDistance, Fill, FlipNormals,
             RecalcNormals, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
             UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
+            SculptClayStrips, SculptPinch, SculptCrease, SculptSnakeHook, SculptLayer, SculptScrape, SculptStamp, SculptRemesh, SculptDynamic, MultiresAdd, MultiresLower, MultiresHigher, SculptRadius, SculptStrength,
             MaskClear, MaskInvert, AddMenu,
         ];
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
@@ -244,6 +260,21 @@ impl Act {
             SculptInflate => "Sculpt Brush: Inflate",
             SculptFlatten => "Sculpt Brush: Flatten",
             SculptMask => "Sculpt Brush: Mask",
+            SculptClayStrips => "Sculpt Brush: Clay Strips",
+            SculptPinch => "Sculpt Brush: Pinch",
+            SculptCrease => "Sculpt Brush: Crease",
+            SculptSnakeHook => "Sculpt Brush: Snake Hook",
+            SculptLayer => "Sculpt Brush: Layer",
+            SculptScrape => "Sculpt Brush: Scrape",
+            SculptStamp => "Sculpt Brush: Alpha Stamp",
+            SculptRemesh => "Voxel Remesh",
+            SculptDynamic => "Toggle Dynamic Topology",
+            MultiresAdd => "Add Multires Level",
+            MultiresLower => "Lower Multires Level",
+            MultiresHigher => "Higher Multires Level",
+            SculptRadius => "Adjust Brush Radius",
+            SculptStrength => "Adjust Brush Strength",
+
             MaskClear => "Clear Sculpt Mask",
             MaskInvert => "Invert Sculpt Mask",
             AddMenu => "Add…",
@@ -327,6 +358,7 @@ impl Act {
             FlipNormals | RecalcNormals => "⇅",
             UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
             ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask => "✎",
+            SculptClayStrips | SculptPinch | SculptCrease | SculptSnakeHook | SculptLayer | SculptScrape | SculptStamp | SculptRemesh | SculptDynamic | MultiresAdd | MultiresLower | MultiresHigher | SculptRadius | SculptStrength => "✎",
             MaskClear | MaskInvert => "◍",
             AddMenu => "➕",
             AddPrim(p) => p.icon(),
@@ -401,6 +433,9 @@ impl Act {
             RecalcNormals => sc(SHIFT, Key::N),
             UvEditor => sc(NONE, Key::U),
             UnwrapSmart => sc(SHIFT, Key::U),
+            SculptRemesh => sc(CTRL, Key::R),
+            SculptRadius => sc(NONE, Key::F),
+            SculptStrength => sc(SHIFT, Key::F),
             ToggleSculpt => sc(NONE, Key::V),
             AddMenu => sc(SHIFT, Key::A),
             FrameSelected => sc(NONE, Key::Period),
@@ -465,6 +500,18 @@ impl Act {
     /// Can it run right now? Disabled commands are greyed out, never hidden.
     pub fn enabled(self, app: &App) -> bool {
         use Act::*;
+        if matches!(self, SculptClayStrips | SculptPinch | SculptCrease | SculptSnakeHook | SculptLayer | SculptScrape | SculptStamp | SculptRemesh | SculptDynamic | MultiresAdd | MultiresLower | MultiresHigher | SculptRadius | SculptStrength) {
+            if app.mode != Mode::Sculpt || app.sculpt_stroke.is_some() { return false; }
+            let Some(o) = app.active_object() else { return false; };
+            if o.mesh().is_none() { return false; }
+            return match self {
+                SculptRemesh | SculptDynamic => o.multires.levels.is_empty(),
+                MultiresAdd => !app.sculpt.dynamic,
+                MultiresLower => o.multires.level > 0,
+                MultiresHigher => o.multires.level+1 < o.multires.levels.len(),
+                _ => true,
+            };
+        }
         let edit = app.mode == Mode::Edit;
         let sculpt = app.mode == Mode::Sculpt;
         let has_sel = !app.selection.is_empty();
@@ -523,6 +570,7 @@ impl Act {
         match self {
             InsertKey | ViewFront | ViewRight => !edit,
             Inset | VertexMode | FaceMode | MergeCenter | Fill | Extrude | RecalcNormals => edit,
+            SculptRadius | SculptStrength => app.mode == Mode::Sculpt,
             SelectInvert => true,
             _ => true,
         }
@@ -623,6 +671,20 @@ impl Act {
             SculptInflate => app.set_brush(atlas_core::sculpt::Brush::Inflate),
             SculptFlatten => app.set_brush(atlas_core::sculpt::Brush::Flatten),
             SculptMask => app.set_brush(atlas_core::sculpt::Brush::Mask),
+            SculptClayStrips => app.set_brush(atlas_core::sculpt::Brush::ClayStrips),
+            SculptPinch => app.set_brush(atlas_core::sculpt::Brush::Pinch),
+            SculptCrease => app.set_brush(atlas_core::sculpt::Brush::Crease),
+            SculptSnakeHook => app.set_brush(atlas_core::sculpt::Brush::SnakeHook),
+            SculptLayer => app.set_brush(atlas_core::sculpt::Brush::Layer),
+            SculptScrape => app.set_brush(atlas_core::sculpt::Brush::Scrape),
+            SculptStamp => app.set_brush(atlas_core::sculpt::Brush::Stamp),
+            SculptRemesh | MultiresAdd | MultiresLower | MultiresHigher => crate::sculpt_tool::topology_action(app, self),
+            SculptDynamic => app.sculpt.dynamic = !app.sculpt.dynamic,
+            SculptRadius | SculptStrength => {
+                let strength = self == SculptStrength;
+                app.sculpt.adjust = Some((strength, ctx.input(|i| i.pointer.latest_pos().map_or(0.0, |p| p.x)), if strength { app.sculpt.strength } else { app.sculpt.radius }));
+            }
+
             MaskClear => {
                 if let Some(id) = app.active() {
                     if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
