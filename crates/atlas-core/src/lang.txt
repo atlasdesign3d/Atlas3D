@@ -537,3 +537,24 @@ Properties§Propiedades
 Timeline§Línea de tiempo
 
 Touch button size§Tamaño de los botones táctiles
+
+Bend§Doblar
+Taper§Estrechar
+Weld§Soldar
+Decimate§Diezmar
+Boolean§Booleana
+Curve§Seguir curva
+Union§Unión
+Difference§Diferencia
+Intersection§Intersección
+Boolean Union§Unión booleana
+Boolean Difference§Diferencia booleana
+Boolean Intersection§Intersección booleana
+Reduce polygons§Reducir polígonos
+Original triangles§Triángulos originales
+Result triangles§Triángulos resultantes
+0% restores the original mesh§0% recupera la malla original
+Path follows target vertices in order; no target uses the default curve.§El recorrido sigue los vértices del destino en orden; sin destino usa la curva predeterminada.
+Ratio§Proporción
+Distance§Distancia
+Boolean failed: reduce polygons first§Falló la booleana: reduce los polígonos primero

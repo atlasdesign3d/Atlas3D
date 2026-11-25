@@ -373,6 +373,19 @@ impl App {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         m.ptr().hash(&mut h);
         format!("{:?}", o.modifiers).hash(&mut h);
+        o.reduction.to_bits().hash(&mut h);
+        // References also depend on target geometry and relative transforms.
+        for md in &o.modifiers {
+            use atlas_core::modifiers::ModKind;
+            if let ModKind::Boolean { target: Some(t), .. } | ModKind::Curve { target: Some(t), .. } = md.kind {
+                self.scene.world_matrix(id).to_cols_array().map(f32::to_bits).hash(&mut h);
+                self.scene.world_matrix(t).to_cols_array().map(f32::to_bits).hash(&mut h);
+                if let Some(target) = self.scene.get(t) {
+                    if let ObjKind::Mesh(mesh) = &target.kind { mesh.ptr().hash(&mut h); }
+                    target.reduction.to_bits().hash(&mut h);
+                }
+            }
+        }
         if o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) {
             self.frame.to_bits().hash(&mut h);
         }
@@ -382,7 +395,7 @@ impl App {
                 return Some((e.mesh.clone(), e.render.clone()));
             }
         }
-        let mesh = Arc::new(if o.modifiers.is_empty() { m.get().clone() } else { o.evaluated_mesh(self.frame).unwrap() });
+        let mesh = Arc::new(self.scene.evaluated_mesh(id, self.frame)?);
         let render = Arc::new(RenderMesh::build(&mesh));
         self.eval.insert(id, EvalEntry { key, mesh: mesh.clone(), render: render.clone() });
         Some((mesh, render))
@@ -614,7 +627,7 @@ impl App {
             .iter()
             .filter_map(|&id| {
                 let o = self.scene.get(id)?;
-                Some((o.name.clone(), o.evaluated_mesh(frame)?, self.scene.world_matrix(id), o.material.clone()))
+                Some((o.name.clone(), self.scene.evaluated_mesh(id, frame)?, self.scene.world_matrix(id), o.material.clone()))
             })
             .collect();
         let base_dir = self.file.as_ref().and_then(|f| f.parent().map(|q| q.to_path_buf()));
@@ -1030,8 +1043,7 @@ impl App {
         let others: Vec<ObjId> = self.selection.iter().copied().filter(|&id| id != target && self.scene.get(id).is_some_and(|o| o.mesh().is_some())).collect();
         let mut parts = Vec::new();
         for &id in &others {
-            let o = self.scene.get(id).unwrap();
-            let mut m = o.evaluated_mesh(self.frame).unwrap();
+            let mut m = self.scene.evaluated_mesh(id, self.frame).unwrap();
             m.transform(inv * self.scene.world_matrix(id));
             parts.push(m);
         }
@@ -1098,17 +1110,38 @@ impl App {
         self.label(if smooth { "Shade Smooth" } else { "Shade Flat" });
     }
 
-    pub fn apply_modifiers(&mut self) {
-        let frame = self.frame;
-        self.for_selected_meshes(|o| {
-            if o.modifiers.is_empty() {
-                return;
-            }
-            if let Some(m) = o.evaluated_mesh(frame) {
-                o.kind = ObjKind::Mesh(MeshRef::new(m));
+    pub fn add_modifier(&mut self, index: usize) {
+        let Some((_, make)) = atlas_core::modifiers::ModKind::TEMPLATES.get(index) else { return };
+        self.for_selected_meshes(|o| { if o.mesh().is_some() { o.modifiers.push(atlas_core::modifiers::Modifier { kind: make(), enabled: true }); } });
+        self.ui_state.props_tab = PropsTab::Modifiers;
+        self.label("Add Modifier");
+    }
+
+    pub fn boolean_operation(&mut self, op: atlas_core::csg::BooleanOp) {
+        let Some(id) = self.active() else { return };
+        let Some(target) = self.selection.iter().copied().find(|&t| t != id && self.scene.get(t).is_some_and(|o| o.mesh().is_some())) else { return };
+        let Some(a) = self.scene.evaluated_mesh(id, self.frame) else { return };
+        let Some(b) = self.scene.modifier_target(id, target) else { return };
+        match atlas_core::csg::boolean(&a, &b, op) {
+            Ok(mesh) => {
+                let o = self.scene.get_mut(id).unwrap();
+                o.kind = ObjKind::Mesh(MeshRef::new(mesh));
                 o.modifiers.clear();
+                o.reduction = 0.0;
+                self.label("Boolean");
             }
-        });
+            Err(_) => self.toast(tr("Boolean failed: reduce polygons first")),
+        }
+    }
+
+    pub fn apply_modifiers(&mut self) {
+        let baked: Vec<_> = self.selection.iter().filter_map(|&id| self.scene.evaluated_mesh(id, self.frame).map(|m| (id, m))).collect();
+        for (id, mesh) in baked {
+            let o = self.scene.get_mut(id).unwrap();
+            o.kind = ObjKind::Mesh(MeshRef::new(mesh));
+            o.modifiers.clear();
+            o.reduction = 0.0;
+        }
         self.label("Apply Modifiers");
     }
 

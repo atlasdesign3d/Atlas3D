@@ -34,6 +34,17 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     o.modifiers.push(atlas_core::modifiers::Modifier { kind: atlas_core::modifiers::ModKind::Subdivision { levels: 2 }, enabled: true });
                     app.ui_state.props_tab = crate::app::PropsTab::Modifiers;
                 }
+                "boolean" => {
+                    use atlas_core::{csg::BooleanOp, modifiers::{Modifier, ModKind}};
+                    let owner = app.active().unwrap();
+                    app.add_primitive(atlas_core::primitives::Primitive::Cube);
+                    let target = app.active().unwrap();
+                    app.scene.get_mut(target).unwrap().location = atlas_core::glam::Vec3::new(0.7, 0.3, 0.5);
+                    let o = app.scene.get_mut(owner).unwrap();
+                    o.modifiers.push(Modifier { enabled: true, kind: ModKind::Boolean { target: Some(target), op: BooleanOp::Difference } });
+                    app.select_only(owner);
+                    app.ui_state.props_tab = crate::app::PropsTab::Modifiers;
+                }
                 "anim" => {
                     app.select_all();
                     app.set_frame(1.0);
