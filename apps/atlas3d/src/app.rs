@@ -374,16 +374,16 @@ impl App {
         m.ptr().hash(&mut h);
         format!("{:?}", o.modifiers).hash(&mut h);
         o.reduction.to_bits().hash(&mut h);
-        // References also depend on target geometry and relative transforms.
-        for md in &o.modifiers {
-            use atlas_core::modifiers::ModKind;
-            if let ModKind::Boolean { target: Some(t), .. } | ModKind::Curve { target: Some(t), .. } = md.kind {
-                self.scene.world_matrix(id).to_cols_array().map(f32::to_bits).hash(&mut h);
-                self.scene.world_matrix(t).to_cols_array().map(f32::to_bits).hash(&mut h);
-                if let Some(target) = self.scene.get(t) {
-                    if let ObjKind::Mesh(mesh) = &target.kind { mesh.ptr().hash(&mut h); }
-                    target.reduction.to_bits().hash(&mut h);
-                }
+        // A referenced stack may itself depend on another object. Hash the
+        // scene's mesh inputs conservatively so nested targets never go stale.
+        if o.modifiers.iter().any(|m| matches!(m.kind, atlas_core::modifiers::ModKind::Boolean { .. } | atlas_core::modifiers::ModKind::Curve { .. })) {
+            self.frame.to_bits().hash(&mut h);
+            for target in &self.scene.objects {
+                target.id.hash(&mut h);
+                if let ObjKind::Mesh(mesh) = &target.kind { mesh.ptr().hash(&mut h); }
+                format!("{:?}", target.modifiers).hash(&mut h);
+                target.reduction.to_bits().hash(&mut h);
+                self.scene.world_matrix(target.id).to_cols_array().map(f32::to_bits).hash(&mut h);
             }
         }
         if o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) {
@@ -1121,7 +1121,7 @@ impl App {
         let Some(id) = self.active() else { return };
         let Some(target) = self.selection.iter().copied().find(|&t| t != id && self.scene.get(t).is_some_and(|o| o.mesh().is_some())) else { return };
         let Some(a) = self.scene.evaluated_mesh(id, self.frame) else { return };
-        let Some(b) = self.scene.modifier_target(id, target) else { return };
+        let Some(b) = self.scene.modifier_target(id, target, self.frame) else { return };
         match atlas_core::csg::boolean(&a, &b, op) {
             Ok(mesh) => {
                 let o = self.scene.get_mut(id).unwrap();

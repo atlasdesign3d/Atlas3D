@@ -391,24 +391,34 @@ impl Default for Scene {
 }
 
 impl Scene {
-    /// Target geometry is read before its modifier stack, preventing cycles.
-    /// All targets are converted to the owner’s local space, including parents.
-    pub fn modifier_target(&self, owner: ObjId, target: ObjId) -> Option<Mesh> {
-        if owner == target { return None; }
+    /// Resolve targets in the owner's local space, including their stack.
+    /// Cycles and excessively deep dependency chains leave that modifier inert.
+    pub fn modifier_target(&self, owner: ObjId, target: ObjId, frame: f32) -> Option<Mesh> {
+        self.resolve_modifier_target(owner, target, frame, &[owner])
+    }
+
+    fn resolve_modifier_target(&self, owner: ObjId, target: ObjId, frame: f32, path: &[ObjId]) -> Option<Mesh> {
+        if path.contains(&target) || path.len() >= 32 { return None; }
         let inv = self.world_matrix(owner).inverse();
         if !inv.is_finite() { return None; }
         let o = self.get(target)?;
-        let mut m = crate::decimate::decimate(o.mesh()?, 1.0 - o.reduction.clamp(0.0, 0.95));
+        let mut m = self.evaluate_stack(target, &o.modifiers, frame, path)?;
         m.transform(inv * self.world_matrix(target));
         Some(m)
     }
 
-    pub fn evaluate_modifiers(&self, id: ObjId, mods: &[Modifier], frame: f32) -> Option<Mesh> {
+    fn evaluate_stack(&self, id: ObjId, mods: &[Modifier], frame: f32, path: &[ObjId]) -> Option<Mesh> {
         let o = self.get(id)?;
         let base = crate::decimate::decimate(o.mesh()?, 1.0 - o.reduction.clamp(0.0, 0.95));
+        let mut path = path.to_vec();
+        path.push(id);
         Some(modifiers::evaluate_with(&base, mods, frame,
-            &|target| self.modifier_target(id, target),
-            &|target| self.modifier_target(id, target).map(|m| m.verts)))
+            &|target| self.resolve_modifier_target(id, target, frame, &path),
+            &|target| self.resolve_modifier_target(id, target, frame, &path).map(|m| m.verts)))
+    }
+
+    pub fn evaluate_modifiers(&self, id: ObjId, mods: &[Modifier], frame: f32) -> Option<Mesh> {
+        self.evaluate_stack(id, mods, frame, &[])
     }
 
     pub fn evaluated_mesh(&self, id: ObjId, frame: f32) -> Option<Mesh> {
@@ -640,6 +650,20 @@ mod modeling_tests {
         old["objects"][0].as_object_mut().unwrap().remove("reduction");
         let old: Scene = serde_json::from_value(old).unwrap();
         assert_eq!(old.get(id).unwrap().reduction, 0.0);
+    }
+
+    #[test]
+    fn targets_evaluate_their_stacks_and_cycles_terminate() {
+        let mut scene = Scene::default();
+        let a = scene.add(Object::new(0, "A", ObjKind::Mesh(MeshRef::new(primitives::cube(2.0)))));
+        let b = scene.add(Object::new(0, "B", ObjKind::Mesh(MeshRef::new(primitives::cube(1.0)))));
+        scene.get_mut(b).unwrap().modifiers.push(Modifier { enabled: true, kind: ModKind::Array { count: 2, offset: Vec3::X * 3.0 } });
+        let target = scene.modifier_target(a, b, 0.0).unwrap();
+        assert_eq!(target.tri_count(), 24);
+        for (id, target) in [(a,b), (b,a)] {
+            scene.get_mut(id).unwrap().modifiers.push(Modifier { enabled: true, kind: ModKind::Boolean { target: Some(target), op: BooleanOp::Union } });
+        }
+        assert!(!scene.evaluated_mesh(a, 0.0).unwrap().faces.is_empty());
     }
 
     #[test]
