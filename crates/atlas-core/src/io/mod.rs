@@ -12,6 +12,7 @@ pub mod ply;
 pub mod prisma;
 pub mod source_mdl;
 pub mod stl;
+pub mod threeds;
 
 use crate::mesh::Mesh;
 use crate::scene::Material;
@@ -70,8 +71,8 @@ pub(crate) fn files_below(dir: &std::path::Path, max: usize) -> Vec<std::path::P
     out
 }
 
-pub const IMPORT_EXTS: [&str; 16] =
-    ["obj", "stl", "ply", "gltf", "glb", "atlas", "bbmodel", "json", "fbx", "mdl", "gma", "blend", "prisma", "proj", "pobject", "pcf"];
+pub const IMPORT_EXTS: [&str; 17] =
+    ["obj", "stl", "ply", "gltf", "glb", "atlas", "bbmodel", "json", "fbx", "mdl", "gma", "blend", "prisma", "proj", "pobject", "pcf", "3ds"];
 
 /// Read any supported model file.
 pub fn import_path(path: &std::path::Path) -> Result<Vec<Imported>, String> {
@@ -88,6 +89,7 @@ pub fn import_path(path: &std::path::Path) -> Result<Vec<Imported>, String> {
         "mdl" | "gma" => source_mdl::read(&bytes, path.parent(), &name),
         "blend" => blend::read(&bytes, path.parent(), &name),
         "prisma" | "proj" | "pobject" => prisma::read(&bytes, path.parent(), &name),
+        "3ds" => threeds::read(&bytes, path.parent(), &name),
         _ => Err(format!("unsupported format: .{ext}")),
     }?;
     if out.is_empty() {
