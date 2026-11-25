@@ -513,8 +513,8 @@ impl Mesh {
             let avg = |ids: &[u32]| {
                 let mut c = [0.0f32; 4];
                 for &i in ids {
-                    for k in 0..4 {
-                        c[k] += self.vcolors[i as usize][k] / ids.len() as f32;
+                    for (k, c) in c.iter_mut().enumerate() {
+                        *c += self.vcolors[i as usize][k] / ids.len() as f32;
                     }
                 }
                 c
