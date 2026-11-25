@@ -8,6 +8,7 @@ pub mod i18n;
 pub mod io;
 pub mod mesh;
 pub mod modifiers;
+pub mod paint;
 pub mod particles;
 pub mod physics;
 pub mod primitives;

@@ -151,7 +151,7 @@ pub fn apply(m: &Mesh, kind: &ModKind, frame: f32) -> Mesh {
                     })
                     .collect()
             };
-            Mesh { verts: m.verts.clone(), faces, smooth: m.smooth, uvs, sculpt_mask: m.sculpt_mask.clone() }
+            Mesh { verts: m.verts.clone(), faces, smooth: m.smooth, uvs, sculpt_mask: m.sculpt_mask.clone(), vcolors: m.vcolors.clone() }
         }
     }
 }

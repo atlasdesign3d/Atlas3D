@@ -118,6 +118,9 @@ impl Mesh {
         if !self.sculpt_mask.is_empty() && self.sculpt_mask.len() != self.verts.len() {
             self.sculpt_mask.clear();
         }
+        if !self.vcolors.is_empty() && self.vcolors.len() != self.verts.len() {
+            self.vcolors.clear();
+        }
     }
 
     /// Apply one brush stamp, optionally mirrored on X (local space).

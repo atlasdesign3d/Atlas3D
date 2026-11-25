@@ -57,6 +57,8 @@ pub fn read(bytes: &[u8], dir: Option<&Path>) -> Result<Vec<Imported>, String> {
             let mut mesh = Mesh::default();
             let mut color = None;
             let mut material = None;
+            // COLOR_0 per vertex (None while no primitive carries colors).
+            let mut vcols: Option<Vec<[f32; 4]>> = None;
             for prim in mdoc["primitives"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
                 if prim["mode"].as_u64().unwrap_or(4) != 4 {
                     continue;
@@ -64,6 +66,12 @@ pub fn read(bytes: &[u8], dir: Option<&Path>) -> Result<Vec<Imported>, String> {
                 let Some(pa) = prim["attributes"]["POSITION"].as_u64() else { continue };
                 let pos = read_accessor(&doc, &buffers, pa as usize)?;
                 let base = mesh.verts.len() as u32;
+                let col = prim["attributes"]["COLOR_0"].as_u64().and_then(|ca| read_colors(&doc, &buffers, ca as usize, pos.len() / 3));
+                if let Some(col) = col {
+                    let c = vcols.get_or_insert_with(Vec::new);
+                    c.resize(base as usize, [1.0; 4]);
+                    c.extend(col);
+                }
                 mesh.verts.extend(pos.chunks(3).map(|p| c.transform_point3(Vec3::new(p[0], p[1], p[2]))));
                 let n = (pos.len() / 3) as u32;
                 let idx: Vec<u32> = match prim["indices"].as_u64() {
@@ -102,6 +110,10 @@ pub fn read(bytes: &[u8], dir: Option<&Path>) -> Result<Vec<Imported>, String> {
                         material = mat;
                     }
                 }
+            }
+            if let Some(mut c) = vcols {
+                c.resize(mesh.verts.len(), [1.0; 4]);
+                mesh.vcolors = c;
             }
             if !mesh.faces.is_empty() {
                 // glTF meshes often come split per triangle corner: weld them
@@ -192,6 +204,22 @@ fn read_accessor(doc: &Value, buffers: &[Vec<u8>], i: usize) -> Result<Vec<f32>,
         }
     }
     Ok(out)
+}
+
+/// COLOR_0 as RGBA 0..1 (VEC3 or VEC4; normalized ubyte/ushort or float).
+fn read_colors(doc: &Value, buffers: &[Vec<u8>], i: usize, count: usize) -> Option<Vec<[f32; 4]>> {
+    let a = &doc["accessors"][i];
+    let comps = if a["type"].as_str() == Some("VEC3") { 3 } else { 4 };
+    let raw = read_accessor(doc, buffers, i).ok()?;
+    let scale = match a["componentType"].as_u64().unwrap_or(5126) {
+        5121 => 1.0 / 255.0,
+        5123 => 1.0 / 65535.0,
+        _ => 1.0,
+    };
+    if raw.len() != count * comps {
+        return None;
+    }
+    Some(raw.chunks(comps).map(|c| [c[0] * scale, c[1] * scale, c[2] * scale, if comps == 4 { c[3] * scale } else { 1.0 }]).collect())
 }
 
 fn floats(v: &Value) -> Vec<f32> {
@@ -342,9 +370,11 @@ pub fn write_glb(objects: &[ExportObject]) -> Vec<u8> {
         let mut pos: Vec<f32> = Vec::new();
         let mut nrm: Vec<f32> = Vec::new();
         let mut tuv: Vec<f32> = Vec::new();
+        let mut cols: Vec<f32> = Vec::new();
         let mut idx: Vec<u32> = Vec::new();
         let m = &o.mesh;
         let has_uv = m.has_uvs();
+        let has_col = m.has_vcolors();
         // glTF V = 0 is the top: flip ours.
         let flip = |u: Vec2| [u.x, 1.0 - u.y];
         if m.smooth && (!has_uv || uvs_welded(m)) {
@@ -359,7 +389,10 @@ pub fn write_glb(objects: &[ExportObject]) -> Vec<u8> {
                     }
                 }
             }
-            for ((v, n), u) in m.verts.iter().zip(&vn).zip(&vuv) {
+            for (vi, ((v, n), u)) in m.verts.iter().zip(&vn).zip(&vuv).enumerate() {
+                if has_col {
+                    cols.extend(m.vcolor_at(vi));
+                }
                 pos.extend(c.transform_point3(*v).to_array());
                 nrm.extend(c.transform_vector3(*n).to_array());
                 tuv.extend(flip(*u));
@@ -372,6 +405,9 @@ pub fn write_glb(objects: &[ExportObject]) -> Vec<u8> {
                 let n = c.transform_vector3(m.face_normal(f));
                 let base = (pos.len() / 3) as u32;
                 for (k, &v) in f.iter().enumerate() {
+                    if has_col {
+                        cols.extend(m.vcolor_at(v as usize));
+                    }
                     pos.extend(c.transform_point3(m.verts[v as usize]).to_array());
                     nrm.extend(n.to_array());
                     tuv.extend(flip(m.uv_corner(fi, k)));
@@ -404,6 +440,11 @@ pub fn write_glb(objects: &[ExportObject]) -> Vec<u8> {
             let tv = push_view(&mut bin, &mut views, &as_bytes(&tuv), Some(34962));
             accessors.push(json!({"bufferView": tv, "componentType": 5126, "count": tuv.len()/2, "type": "VEC2"}));
             attrs["TEXCOORD_0"] = json!(a0 + 3);
+        }
+        if has_col {
+            let cv = push_view(&mut bin, &mut views, &as_bytes(&cols), Some(34962));
+            accessors.push(json!({"bufferView": cv, "componentType": 5126, "count": cols.len()/4, "type": "VEC4"}));
+            attrs["COLOR_0"] = json!(accessors.len() - 1);
         }
         // Identical images (same bytes + mime) share one buffer view.
         let mut seen: HashMap<u64, usize> = HashMap::new();
@@ -543,6 +584,24 @@ mod tests {
         let glb2 = write_glb(&[plain("Smooth", smooth, Mat4::IDENTITY, &mat)]);
         let m2 = &read(&glb2, None).unwrap()[0].mesh;
         assert!(m2.has_uvs());
+    }
+
+    #[test]
+    fn glb_vertex_colors_roundtrip() {
+        let mat = Material::default();
+        let mut cube = crate::primitives::cube(2.0);
+        cube.fill_all_vertices([1.0, 0.0, 0.0, 1.0]);
+        cube.vcolors[0] = [0.0, 0.0, 1.0, 1.0];
+        for smooth in [false, true] {
+            cube.smooth = smooth;
+            let glb = write_glb(&[plain("Cube", cube.clone(), Mat4::IDENTITY, &mat)]);
+            let m = &read(&glb, None).unwrap()[0].mesh;
+            assert!(m.has_vcolors(), "colors must survive (smooth = {smooth})");
+            assert!(m.vcolors.iter().any(|c| c[2] > 0.9 && c[0] < 0.1), "the blue vertex is kept");
+            assert!(m.vcolors.iter().filter(|c| c[0] > 0.9).count() >= 6, "the red ones too");
+        }
+        let plain_glb = write_glb(&[plain("Cube", crate::primitives::cube(2.0), Mat4::IDENTITY, &mat)]);
+        assert!(read(&plain_glb, None).unwrap()[0].mesh.vcolors.is_empty());
     }
 
     #[test]

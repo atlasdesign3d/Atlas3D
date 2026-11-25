@@ -22,6 +22,10 @@ pub struct Mesh {
     /// Sculpt mask per vertex (0 = free, 1 = locked). Empty means "no mask".
     #[serde(default)]
     pub sculpt_mask: Vec<f32>,
+    /// Vertex colors (RGBA, 0..1, display values like a texture). Empty
+    /// means "no colors" (white). See `paint.rs`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vcolors: Vec<[f32; 4]>,
 }
 
 /// Shared, copy-on-write mesh. Cloning a scene (undo history) is cheap.
@@ -62,7 +66,7 @@ pub(crate) fn ekey(a: u32, b: u32) -> (u32, u32) {
 
 impl Mesh {
     pub fn new(verts: Vec<Vec3>, faces: Vec<Vec<u32>>) -> Self {
-        Self { verts, faces, smooth: false, uvs: Vec::new(), sculpt_mask: Vec::new() }
+        Self { verts, faces, smooth: false, uvs: Vec::new(), sculpt_mask: Vec::new(), vcolors: Vec::new() }
     }
 
     pub fn tri_count(&self) -> usize {
@@ -290,6 +294,7 @@ impl Mesh {
         }
         self.verts = nv;
         self.compact_mask(keep);
+        self.compact_vcolors(keep);
         for f in &mut self.faces {
             for v in f.iter_mut() {
                 *v = remap[*v as usize];
@@ -503,7 +508,26 @@ impl Mesh {
         } else {
             Vec::new()
         };
-        Mesh { verts, faces, smooth: self.smooth, uvs, sculpt_mask }
+        // New edge/face points take the average color of their neighbours.
+        let vcolors = if self.vcolors.len() == nv {
+            let avg = |ids: &[u32]| {
+                let mut c = [0.0f32; 4];
+                for &i in ids {
+                    for k in 0..4 {
+                        c[k] += self.vcolors[i as usize][k] / ids.len() as f32;
+                    }
+                }
+                c
+            };
+            let mut c = self.vcolors.clone();
+            c.extend(edge_verts.iter().map(|&(a, b)| avg(&[a, b])));
+            c.extend(self.faces.iter().map(|f| avg(f)));
+            c.resize(verts.len(), [1.0; 4]);
+            c
+        } else {
+            Vec::new()
+        };
+        Mesh { verts, faces, smooth: self.smooth, uvs, sculpt_mask, vcolors }
     }
 
     /// Ray hit against all triangles. Returns (distance, face index).
