@@ -1082,11 +1082,7 @@ mod scene_exchange {
             for (k, &t) in tr.times.iter().enumerate() {
                 set.insert(to_frame(t));
                 let Some(&t1) = tr.times.get(k + 1) else { continue };
-                let dense = match (tr.sampling, tr.ch) {
-                    (Sampling::Cubic, _) => true,
-                    (Sampling::Linear, Channel::Rotation) => true,
-                    _ => false,
-                };
+                let dense = matches!((tr.sampling, tr.ch), (Sampling::Cubic, _) | (Sampling::Linear, Channel::Rotation));
                 if dense {
                     let (f0, f1) = (to_frame(t), to_frame(t1));
                     set.extend((f0 + 1..f1).take(MAX_FRAMES as usize));
