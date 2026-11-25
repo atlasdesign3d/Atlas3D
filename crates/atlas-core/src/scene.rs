@@ -3,6 +3,7 @@
 
 use crate::anim::{Action, Interp};
 use crate::audio::AudioClip;
+use crate::constraints::{Constraint, ConstraintState, Driver};
 use crate::mesh::{Mesh, MeshRef};
 use crate::video::VideoSource;
 use crate::modifiers::{self, Modifier};
@@ -117,6 +118,12 @@ pub struct Object {
     pub bounciness: f32,
     #[serde(default = "default_friction")]
     pub friction: f32,
+    #[serde(default)]
+    pub constraints: Vec<Constraint>,
+    #[serde(default)]
+    pub drivers: Vec<Driver>,
+    #[serde(skip)]
+    pub constraint_state: ConstraintState,
 }
 
 fn yes() -> bool {
@@ -161,6 +168,9 @@ impl Object {
             mass: 1.0,
             bounciness: 0.4,
             friction: 0.5,
+            constraints: Vec::new(),
+            drivers: Vec::new(),
+            constraint_state: ConstraintState::default(),
         }
     }
 
@@ -521,6 +531,11 @@ impl Scene {
                 o.apply_animation(frame);
             }
         }
+        crate::constraints::evaluate_scene(self, frame);
+    }
+
+    pub fn apply_constraints_and_drivers(&mut self, frame: f32) {
+        crate::constraints::evaluate_scene(self, frame);
     }
 
     pub fn stats(&self) -> (usize, usize, usize) {

@@ -1,0 +1,922 @@
+//! Object constraints and drivers.
+//!
+//! Constraints tie an object's transform to another object or keep it within limits.
+//! Applied after keyframe animation in each frame.
+//! Drivers link any object property to another object's property (or time) via safe formulas.
+
+use crate::expr::Expr;
+use crate::scene::{ObjId, Object, Scene};
+use glam::{EulerRot, Mat3, Mat4, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum AimAxis {
+    #[default]
+    PosZ = 0, // +Z
+    NegZ = 1, // -Z
+    PosY = 2, // +Y
+    NegY = 3, // -Y
+    PosX = 4, // +X
+    NegX = 5, // -X
+}
+
+impl AimAxis {
+    pub const ALL: [AimAxis; 6] = [
+        AimAxis::PosZ,
+        AimAxis::NegZ,
+        AimAxis::PosY,
+        AimAxis::NegY,
+        AimAxis::PosX,
+        AimAxis::NegX,
+    ];
+
+    pub fn to_vec3(self) -> Vec3 {
+        match self {
+            AimAxis::PosZ => Vec3::Z,
+            AimAxis::NegZ => -Vec3::Z,
+            AimAxis::PosY => Vec3::Y,
+            AimAxis::NegY => -Vec3::Y,
+            AimAxis::PosX => Vec3::X,
+            AimAxis::NegX => -Vec3::X,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            AimAxis::PosZ => "+Z",
+            AimAxis::NegZ => "-Z",
+            AimAxis::PosY => "+Y",
+            AimAxis::NegY => "-Y",
+            AimAxis::PosX => "+X",
+            AimAxis::NegX => "-X",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ConstraintKind {
+    CopyLocation {
+        target: Option<ObjId>,
+        axes: [bool; 3],
+    },
+    CopyRotation {
+        target: Option<ObjId>,
+        axes: [bool; 3],
+    },
+    CopyScale {
+        target: Option<ObjId>,
+        axes: [bool; 3],
+    },
+    TrackTo {
+        target: Option<ObjId>,
+        axis: AimAxis,
+    },
+    DampedTrack {
+        target: Option<ObjId>,
+        axis: AimAxis,
+    },
+    ChildOf {
+        target: Option<ObjId>,
+        rel_pos: Vec3,
+        rel_rot: [f32; 4], // Quat [x, y, z, w]
+        rel_scale: Vec3,
+    },
+    LimitLocation {
+        axes: [bool; 3],
+        min: Vec3,
+        max: Vec3,
+    },
+    LimitRotation {
+        axes: [bool; 3],
+        min_deg: Vec3,
+        max_deg: Vec3,
+    },
+    LimitScale {
+        axes: [bool; 3],
+        min: Vec3,
+        max: Vec3,
+    },
+    KeepVolume {
+        axis: usize, // 0 X, 1 Y, 2 Z
+    },
+}
+
+impl ConstraintKind {
+    pub fn name(&self) -> &'static str {
+        match self {
+            ConstraintKind::CopyLocation { .. } => "Copy Location",
+            ConstraintKind::CopyRotation { .. } => "Copy Rotation",
+            ConstraintKind::CopyScale { .. } => "Copy Scale",
+            ConstraintKind::TrackTo { .. } => "Track To",
+            ConstraintKind::DampedTrack { .. } => "Damped Track",
+            ConstraintKind::ChildOf { .. } => "Child Of",
+            ConstraintKind::LimitLocation { .. } => "Limit Location",
+            ConstraintKind::LimitRotation { .. } => "Limit Rotation",
+            ConstraintKind::LimitScale { .. } => "Limit Scale",
+            ConstraintKind::KeepVolume { .. } => "Keep Volume",
+        }
+    }
+
+    pub fn help(&self) -> &'static str {
+        match self {
+            ConstraintKind::CopyLocation { .. } => "Copies the position of another object along chosen axes.",
+            ConstraintKind::CopyRotation { .. } => "Copies the rotation of another object along chosen axes.",
+            ConstraintKind::CopyScale { .. } => "Copies the scale of another object along chosen axes.",
+            ConstraintKind::TrackTo { .. } => "Points a chosen axis towards the target while keeping the world up direction.",
+            ConstraintKind::DampedTrack { .. } => "Rotates the smallest amount to point a chosen axis towards the target.",
+            ConstraintKind::ChildOf { .. } => "Follows another object as if it were parented to it.",
+            ConstraintKind::LimitLocation { .. } => "Keeps the position within minimum and maximum bounds per axis.",
+            ConstraintKind::LimitRotation { .. } => "Keeps the rotation within minimum and maximum degree bounds per axis.",
+            ConstraintKind::LimitScale { .. } => "Keeps the scale within minimum and maximum bounds per axis.",
+            ConstraintKind::KeepVolume { .. } => "Stretching one axis squashes the other two to preserve volume.",
+        }
+    }
+
+    pub fn has_target(&self) -> bool {
+        matches!(
+            self,
+            ConstraintKind::CopyLocation { .. }
+                | ConstraintKind::CopyRotation { .. }
+                | ConstraintKind::CopyScale { .. }
+                | ConstraintKind::TrackTo { .. }
+                | ConstraintKind::DampedTrack { .. }
+                | ConstraintKind::ChildOf { .. }
+        )
+    }
+
+    pub fn target(&self) -> Option<ObjId> {
+        match self {
+            ConstraintKind::CopyLocation { target, .. }
+            | ConstraintKind::CopyRotation { target, .. }
+            | ConstraintKind::CopyScale { target, .. }
+            | ConstraintKind::TrackTo { target, .. }
+            | ConstraintKind::DampedTrack { target, .. }
+            | ConstraintKind::ChildOf { target, .. } => *target,
+            _ => None,
+        }
+    }
+
+    pub fn set_target(&mut self, new_target: Option<ObjId>) {
+        match self {
+            ConstraintKind::CopyLocation { target, .. }
+            | ConstraintKind::CopyRotation { target, .. }
+            | ConstraintKind::CopyScale { target, .. }
+            | ConstraintKind::TrackTo { target, .. }
+            | ConstraintKind::DampedTrack { target, .. }
+            | ConstraintKind::ChildOf { target, .. } => *target = new_target,
+            _ => {}
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Constraint {
+    pub kind: ConstraintKind,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_one")]
+    pub influence: f32,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+
+impl Constraint {
+    pub fn new(kind: ConstraintKind) -> Self {
+        Self {
+            kind,
+            enabled: true,
+            influence: 1.0,
+        }
+    }
+
+    pub fn default_for(type_id: &str) -> Self {
+        let kind = match type_id {
+            "copy_location" => ConstraintKind::CopyLocation {
+                target: None,
+                axes: [true, true, true],
+            },
+            "copy_rotation" => ConstraintKind::CopyRotation {
+                target: None,
+                axes: [true, true, true],
+            },
+            "copy_scale" => ConstraintKind::CopyScale {
+                target: None,
+                axes: [true, true, true],
+            },
+            "track_to" => ConstraintKind::TrackTo {
+                target: None,
+                axis: AimAxis::PosZ,
+            },
+            "damped_track" => ConstraintKind::DampedTrack {
+                target: None,
+                axis: AimAxis::PosZ,
+            },
+            "child_of" => ConstraintKind::ChildOf {
+                target: None,
+                rel_pos: Vec3::ZERO,
+                rel_rot: [0.0, 0.0, 0.0, 1.0],
+                rel_scale: Vec3::ONE,
+            },
+            "limit_location" => ConstraintKind::LimitLocation {
+                axes: [true, true, true],
+                min: Vec3::new(-5.0, -5.0, 0.0),
+                max: Vec3::new(5.0, 5.0, 5.0),
+            },
+            "limit_rotation" => ConstraintKind::LimitRotation {
+                axes: [true, true, true],
+                min_deg: Vec3::new(-45.0, -45.0, -45.0),
+                max_deg: Vec3::new(45.0, 45.0, 45.0),
+            },
+            "limit_scale" => ConstraintKind::LimitScale {
+                axes: [true, true, true],
+                min: Vec3::new(0.5, 0.5, 0.5),
+                max: Vec3::new(2.0, 2.0, 2.0),
+            },
+            "keep_volume" => ConstraintKind::KeepVolume { axis: 2 }, // Z axis
+            _ => ConstraintKind::CopyLocation {
+                target: None,
+                axes: [true, true, true],
+            },
+        };
+        Self::new(kind)
+    }
+}
+
+/// Runtime tracking of the base unconstrained transform so constraints do not drift.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConstraintState {
+    pub base_location: Vec3,
+    pub base_rotation: Vec3,
+    pub base_scale: Vec3,
+    pub out_location: Vec3,
+    pub out_rotation: Vec3,
+    pub out_scale: Vec3,
+    pub applied: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Driver {
+    pub prop: String,
+    #[serde(default)]
+    pub source: Option<ObjId>,
+    #[serde(default = "default_source_prop")]
+    pub source_prop: String,
+    #[serde(default = "default_expr")]
+    pub expr: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+fn default_source_prop() -> String {
+    "rotation.1".to_string()
+}
+
+fn default_expr() -> String {
+    "x".to_string()
+}
+
+impl Default for Driver {
+    fn default() -> Self {
+        Self {
+            prop: "rotation.1".to_string(),
+            source: None,
+            source_prop: "rotation.0".to_string(),
+            expr: "x".to_string(),
+            enabled: true,
+        }
+    }
+}
+
+pub const DRIVER_PROPS: [&str; 14] = [
+    "location.0",
+    "location.1",
+    "location.2",
+    "rotation.0",
+    "rotation.1",
+    "rotation.2",
+    "scale",
+    "scale.0",
+    "scale.1",
+    "scale.2",
+    "color.3",
+    "emission",
+    "power",
+    "fov",
+];
+
+pub fn prop_label(prop: &str) -> &'static str {
+    match prop {
+        "location.0" | "posX" => "Location X",
+        "location.1" | "posY" => "Location Y",
+        "location.2" | "posZ" => "Location Z",
+        "rotation.0" | "rotX" => "Rotation X",
+        "rotation.1" | "rotY" => "Rotation Y",
+        "rotation.2" | "rotZ" => "Rotation Z",
+        "scale" => "Scale (Uniform)",
+        "scale.0" | "scaleX" => "Scale X",
+        "scale.1" | "scaleY" => "Scale Y",
+        "scale.2" | "scaleZ" => "Scale Z",
+        "color.3" | "opacity" => "Opacity",
+        "emission" | "glow" => "Emission",
+        "power" | "light" => "Light Power",
+        "fov" => "Camera FOV",
+        _ => "Property",
+    }
+}
+
+pub fn canonical_prop(prop: &str) -> &'static str {
+    match prop {
+        "posX" => "location.0",
+        "posY" => "location.1",
+        "posZ" => "location.2",
+        "rotX" => "rotation.0",
+        "rotY" => "rotation.1",
+        "rotZ" => "rotation.2",
+        "scaleX" => "scale.0",
+        "scaleY" => "scale.1",
+        "scaleZ" => "scale.2",
+        "opacity" => "color.3",
+        "glow" => "emission",
+        "light" => "power",
+        _ => {
+            for p in DRIVER_PROPS {
+                if p == prop {
+                    return p;
+                }
+            }
+            "rotation.1"
+        }
+    }
+}
+
+pub fn signed_deg(deg: f32) -> f32 {
+    ((deg + 180.0).rem_euclid(360.0)) - 180.0
+}
+
+pub fn euler_deg_to_quat(deg: Vec3) -> Quat {
+    let r = deg * (std::f32::consts::PI / 180.0);
+    Quat::from_euler(EulerRot::ZYX, r.z, r.y, r.x)
+}
+
+pub fn quat_to_euler_deg(q: Quat) -> Vec3 {
+    let (z, y, x) = q.to_euler(EulerRot::ZYX);
+    Vec3::new(x, y, z) * (180.0 / std::f32::consts::PI)
+}
+
+pub fn read_object_prop(o: &Object, prop: &str) -> f32 {
+    match canonical_prop(prop) {
+        "location.0" => o.location.x,
+        "location.1" => o.location.y,
+        "location.2" => o.location.z,
+        "rotation.0" => signed_deg(o.rotation.x),
+        "rotation.1" => signed_deg(o.rotation.y),
+        "rotation.2" => signed_deg(o.rotation.z),
+        "scale" => (o.scale.x + o.scale.y + o.scale.z) / 3.0,
+        "scale.0" => o.scale.x,
+        "scale.1" => o.scale.y,
+        "scale.2" => o.scale.z,
+        "color.3" => o.material.base_color[3],
+        "emission" => o.material.emission,
+        "power" => o.get_prop("power").unwrap_or(0.0),
+        "fov" => o.get_prop("fov").unwrap_or(0.0),
+        _ => 0.0,
+    }
+}
+
+pub fn write_object_prop(o: &mut Object, prop: &str, val: f32) {
+    match canonical_prop(prop) {
+        "location.0" => o.location.x = val,
+        "location.1" => o.location.y = val,
+        "location.2" => o.location.z = val,
+        "rotation.0" => o.rotation.x = val,
+        "rotation.1" => o.rotation.y = val,
+        "rotation.2" => o.rotation.z = val,
+        "scale" => o.scale = Vec3::splat(val.max(0.0001)),
+        "scale.0" => o.scale.x = val,
+        "scale.1" => o.scale.y = val,
+        "scale.2" => o.scale.z = val,
+        "color.3" => o.material.base_color[3] = val.clamp(0.0, 1.0),
+        "emission" => o.material.emission = val.max(0.0),
+        "power" => o.set_prop("power", val.max(0.0)),
+        "fov" => o.set_prop("fov", val.clamp(1.0, 179.0)),
+        _ => {}
+    }
+}
+
+/// Sets the initial offset for a ChildOf constraint so the object doesn't jump.
+pub fn set_child_of_offset(child: &mut Constraint, child_obj: &Object, target_obj: &Object) {
+    if let ConstraintKind::ChildOf {
+        rel_pos,
+        rel_rot,
+        rel_scale,
+        ..
+    } = &mut child.kind
+    {
+        let t_quat = target_obj.quat();
+        let t_scale = target_obj.scale.max(Vec3::splat(1e-5));
+        let t_inv_mat = Mat4::from_scale_rotation_translation(t_scale, t_quat, target_obj.location).inverse();
+
+        *rel_pos = t_inv_mat.transform_point3(child_obj.location);
+        let r = t_quat.inverse() * child_obj.quat();
+        *rel_rot = [r.x, r.y, r.z, r.w];
+        *rel_scale = child_obj.scale / t_scale;
+    }
+}
+
+/// Applies all constraints and drivers to the scene.
+pub fn evaluate_scene(scene: &mut Scene, frame: f32) {
+    evaluate_constraints(scene);
+    evaluate_drivers(scene, frame);
+}
+
+/// Applies constraints to all objects in the scene.
+pub fn evaluate_constraints(scene: &mut Scene) {
+    let ids: Vec<ObjId> = scene.objects.iter().map(|o| o.id).collect();
+
+    for id in ids {
+        let (has_active, constraints) = {
+            let Some(o) = scene.get(id) else { continue };
+            let has = o.constraints.iter().any(|c| c.enabled && c.influence > 0.0);
+            (has, o.constraints.clone())
+        };
+
+        let Some(o) = scene.get_mut(id) else { continue };
+        if !has_active {
+            if o.constraint_state.applied {
+                o.location = o.constraint_state.base_location;
+                o.rotation = o.constraint_state.base_rotation;
+                o.scale = o.constraint_state.base_scale;
+                o.constraint_state.applied = false;
+            }
+            continue;
+        }
+
+        // Restore unconstrained base if not moved externally since last evaluation
+        let loc_diff = (o.location - o.constraint_state.out_location).length_squared();
+        let rot_diff = (o.rotation - o.constraint_state.out_rotation).length_squared();
+        let scale_diff = (o.scale - o.constraint_state.out_scale).length_squared();
+        if o.constraint_state.applied && loc_diff < 1e-6 && rot_diff < 1e-4 && scale_diff < 1e-6 {
+            o.location = o.constraint_state.base_location;
+            o.rotation = o.constraint_state.base_rotation;
+            o.scale = o.constraint_state.base_scale;
+        } else {
+            o.constraint_state.base_location = o.location;
+            o.constraint_state.base_rotation = o.rotation;
+            o.constraint_state.base_scale = o.scale;
+        }
+
+        let mut pos = o.location;
+        let mut quat = o.quat();
+        let mut scale = o.scale;
+
+        for c in &constraints {
+            if !c.enabled || c.influence <= 0.0 {
+                continue;
+            }
+            let w = c.influence.clamp(0.0, 1.0);
+
+            let target_transform = match c.kind.target() {
+                Some(tid) if tid != id => scene.get(tid).map(|t| (t.location, t.quat(), t.scale)),
+                _ => None,
+            };
+
+            match &c.kind {
+                ConstraintKind::CopyLocation { axes, .. } => {
+                    if let Some((t_pos, _, _)) = target_transform {
+                        let picked = Vec3::new(
+                            if axes[0] { t_pos.x } else { pos.x },
+                            if axes[1] { t_pos.y } else { pos.y },
+                            if axes[2] { t_pos.z } else { pos.z },
+                        );
+                        pos = pos.lerp(picked, w);
+                    }
+                }
+                ConstraintKind::CopyRotation { axes, .. } => {
+                    if let Some((_, t_quat, _)) = target_transform {
+                        let target_q = if axes[0] && axes[1] && axes[2] {
+                            t_quat
+                        } else {
+                            let t_euler = quat_to_euler_deg(t_quat);
+                            let own_euler = quat_to_euler_deg(quat);
+                            let picked_euler = Vec3::new(
+                                if axes[0] { t_euler.x } else { own_euler.x },
+                                if axes[1] { t_euler.y } else { own_euler.y },
+                                if axes[2] { t_euler.z } else { own_euler.z },
+                            );
+                            euler_deg_to_quat(picked_euler)
+                        };
+                        quat = quat.slerp(target_q, w);
+                    }
+                }
+                ConstraintKind::CopyScale { axes, .. } => {
+                    if let Some((_, _, t_scale)) = target_transform {
+                        let picked = Vec3::new(
+                            if axes[0] { t_scale.x } else { scale.x },
+                            if axes[1] { t_scale.y } else { scale.y },
+                            if axes[2] { t_scale.z } else { scale.z },
+                        );
+                        scale = scale.lerp(picked, w);
+                    }
+                }
+                ConstraintKind::TrackTo { axis, .. } => {
+                    if let Some((t_pos, _, _)) = target_transform {
+                        let d = t_pos - pos;
+                        if d.length_squared() >= 1e-10 {
+                            let dir = d.normalize();
+                            let up_ref = if dir.dot(Vec3::Z).abs() > 0.999 {
+                                Vec3::Y
+                            } else {
+                                Vec3::Z
+                            };
+                            let right = up_ref.cross(dir).normalize();
+                            let up = dir.cross(right).normalize();
+                            let look_mat = Mat3::from_cols(right, up, dir);
+                            let look_q = Quat::from_mat3(&look_mat);
+                            let fix = Quat::from_rotation_arc(axis.to_vec3(), Vec3::Z);
+                            let target_q = look_q * fix;
+                            quat = quat.slerp(target_q, w);
+                        }
+                    }
+                }
+                ConstraintKind::DampedTrack { axis, .. } => {
+                    if let Some((t_pos, _, _)) = target_transform {
+                        let d = t_pos - pos;
+                        if d.length_squared() >= 1e-10 {
+                            let dir = d.normalize();
+                            let cur_dir = (quat * axis.to_vec3()).normalize();
+                            let rot = Quat::from_rotation_arc(cur_dir, dir);
+                            let target_q = rot * quat;
+                            quat = quat.slerp(target_q, w);
+                        }
+                    }
+                }
+                ConstraintKind::ChildOf {
+                    rel_pos,
+                    rel_rot,
+                    rel_scale,
+                    ..
+                } => {
+                    if let Some((t_pos, t_quat, t_scale)) = target_transform {
+                        let t_mat = Mat4::from_scale_rotation_translation(t_scale, t_quat, t_pos);
+                        let p = t_mat.transform_point3(*rel_pos);
+                        let r = t_quat * Quat::from_array(*rel_rot);
+                        let s = t_scale * *rel_scale;
+                        pos = pos.lerp(p, w);
+                        quat = quat.slerp(r, w);
+                        scale = scale.lerp(s, w);
+                    }
+                }
+                ConstraintKind::LimitLocation { axes, min, max } => {
+                    let mut q = pos;
+                    if axes[0] {
+                        q.x = q.x.clamp(min.x, max.x);
+                    }
+                    if axes[1] {
+                        q.y = q.y.clamp(min.y, max.y);
+                    }
+                    if axes[2] {
+                        q.z = q.z.clamp(min.z, max.z);
+                    }
+                    pos = pos.lerp(q, w);
+                }
+                ConstraintKind::LimitRotation {
+                    axes,
+                    min_deg,
+                    max_deg,
+                } => {
+                    let euler = quat_to_euler_deg(quat);
+                    let mut q = Vec3::new(
+                        signed_deg(euler.x),
+                        signed_deg(euler.y),
+                        signed_deg(euler.z),
+                    );
+                    if axes[0] {
+                        q.x = q.x.clamp(min_deg.x, max_deg.x);
+                    }
+                    if axes[1] {
+                        q.y = q.y.clamp(min_deg.y, max_deg.y);
+                    }
+                    if axes[2] {
+                        q.z = q.z.clamp(min_deg.z, max_deg.z);
+                    }
+                    let target_q = euler_deg_to_quat(q);
+                    quat = quat.slerp(target_q, w);
+                }
+                ConstraintKind::LimitScale { axes, min, max } => {
+                    let mut q = scale;
+                    if axes[0] {
+                        q.x = q.x.clamp(min.x, max.x);
+                    }
+                    if axes[1] {
+                        q.y = q.y.clamp(min.y, max.y);
+                    }
+                    if axes[2] {
+                        q.z = q.z.clamp(min.z, max.z);
+                    }
+                    scale = scale.lerp(q, w);
+                }
+                ConstraintKind::KeepVolume { axis } => {
+                    let a = (*axis).min(2);
+                    let main = (match a {
+                        0 => scale.x,
+                        1 => scale.y,
+                        _ => scale.z,
+                    })
+                    .abs()
+                    .max(1e-4);
+                    let other = 1.0 / main.sqrt();
+                    let q = match a {
+                        0 => Vec3::new(scale.x, other, other),
+                        1 => Vec3::new(other, scale.y, other),
+                        _ => Vec3::new(other, other, scale.z),
+                    };
+                    scale = scale.lerp(q, w);
+                }
+            }
+        }
+
+        let Some(o) = scene.get_mut(id) else { continue };
+        o.location = pos;
+        o.set_quat(quat);
+        o.scale = scale;
+
+        o.constraint_state.out_location = o.location;
+        o.constraint_state.out_rotation = o.rotation;
+        o.constraint_state.out_scale = o.scale;
+        o.constraint_state.applied = true;
+    }
+}
+
+/// Applies drivers to all objects in the scene.
+pub fn evaluate_drivers(scene: &mut Scene, frame: f32) {
+    let fps = scene.fps.max(1) as f32;
+    let seconds = frame / fps;
+
+    let ids: Vec<ObjId> = scene.objects.iter().map(|o| o.id).collect();
+
+    for id in ids {
+        let drivers = {
+            let Some(o) = scene.get(id) else { continue };
+            if o.drivers.is_empty() {
+                continue;
+            }
+            o.drivers.clone()
+        };
+
+        for d in drivers {
+            if !d.enabled {
+                continue;
+            }
+            let x = match d.source {
+                Some(src_id) => scene.get(src_id).map(|src| read_object_prop(src, &d.source_prop)).unwrap_or(0.0),
+                None => 0.0,
+            };
+
+            let Ok(expr) = Expr::parse(&d.expr) else {
+                continue;
+            };
+
+            let val = expr.eval_f32(x, seconds);
+
+            if let Some(o) = scene.get_mut(id) {
+                write_object_prop(o, &d.prop, val);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::MeshRef;
+    use crate::primitives::cube;
+    use crate::scene::ObjKind;
+
+    fn make_test_scene() -> (Scene, ObjId, ObjId) {
+        let mut s = Scene::default();
+        let a = s.add(Object::new(
+            0,
+            "ObjectA",
+            ObjKind::Mesh(MeshRef::new(cube(1.0))),
+        ));
+        let b = s.add(Object::new(
+            0,
+            "ObjectB",
+            ObjKind::Mesh(MeshRef::new(cube(1.0))),
+        ));
+        (s, a, b)
+    }
+
+    #[test]
+    fn copy_location_constraint() {
+        let (mut s, a, b) = make_test_scene();
+        s.get_mut(b).unwrap().location = Vec3::new(10.0, 20.0, 30.0);
+
+        let c = Constraint::new(ConstraintKind::CopyLocation {
+            target: Some(b),
+            axes: [true, true, false],
+        });
+        s.get_mut(a).unwrap().constraints.push(c);
+
+        evaluate_constraints(&mut s);
+
+        let oa = s.get(a).unwrap();
+        assert_eq!(oa.location.x, 10.0);
+        assert_eq!(oa.location.y, 20.0);
+        assert_eq!(oa.location.z, 0.0); // Z not copied
+    }
+
+    #[test]
+    fn copy_location_influence() {
+        let (mut s, a, b) = make_test_scene();
+        s.get_mut(a).unwrap().location = Vec3::ZERO;
+        s.get_mut(b).unwrap().location = Vec3::new(10.0, 0.0, 0.0);
+
+        let mut c = Constraint::new(ConstraintKind::CopyLocation {
+            target: Some(b),
+            axes: [true, true, true],
+        });
+        c.influence = 0.5;
+        s.get_mut(a).unwrap().constraints.push(c);
+
+        evaluate_constraints(&mut s);
+
+        let oa = s.get(a).unwrap();
+        assert!((oa.location.x - 5.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn limit_location_constraint() {
+        let (mut s, a, _) = make_test_scene();
+        s.get_mut(a).unwrap().location = Vec3::new(15.0, -10.0, 3.0);
+
+        let c = Constraint::new(ConstraintKind::LimitLocation {
+            axes: [true, true, true],
+            min: Vec3::new(-5.0, -5.0, 0.0),
+            max: Vec3::new(5.0, 5.0, 10.0),
+        });
+        s.get_mut(a).unwrap().constraints.push(c);
+
+        evaluate_constraints(&mut s);
+
+        let oa = s.get(a).unwrap();
+        assert_eq!(oa.location, Vec3::new(5.0, -5.0, 3.0));
+    }
+
+    #[test]
+    fn damped_track_aims_axis() {
+        let (mut s, a, b) = make_test_scene();
+        s.get_mut(a).unwrap().location = Vec3::ZERO;
+        s.get_mut(b).unwrap().location = Vec3::new(10.0, 0.0, 0.0); // +X direction
+
+        let c = Constraint::new(ConstraintKind::DampedTrack {
+            target: Some(b),
+            axis: AimAxis::PosZ,
+        });
+        s.get_mut(a).unwrap().constraints.push(c);
+
+        evaluate_constraints(&mut s);
+
+        let oa = s.get(a).unwrap();
+        let aimed = oa.quat() * AimAxis::PosZ.to_vec3();
+        assert!((aimed.x - 1.0).abs() < 1e-3, "aimed={aimed:?}");
+    }
+
+    #[test]
+    fn driver_evaluation() {
+        let (mut s, a, b) = make_test_scene();
+        s.get_mut(b).unwrap().rotation.y = 45.0; // lever rotated 45 deg
+
+        let d = Driver {
+            prop: "location.2".to_string(), // door opens along Z
+            source: Some(b),
+            source_prop: "rotation.1".to_string(),
+            expr: "x * 2".to_string(),
+            enabled: true,
+        };
+        s.get_mut(a).unwrap().drivers.push(d);
+
+        evaluate_drivers(&mut s, 0.0);
+
+        let oa = s.get(a).unwrap();
+        assert_eq!(oa.location.z, 90.0);
+    }
+
+    #[test]
+    fn driver_with_time() {
+        let (mut s, a, _) = make_test_scene();
+        s.fps = 24;
+
+        let d = Driver {
+            prop: "rotation.2".to_string(),
+            source: None,
+            source_prop: "".to_string(),
+            expr: "t * 360".to_string(),
+            enabled: true,
+        };
+        s.get_mut(a).unwrap().drivers.push(d);
+
+        // At frame 24 (1 second)
+        evaluate_drivers(&mut s, 24.0);
+
+        let oa = s.get(a).unwrap();
+        assert_eq!(oa.rotation.z, 360.0);
+    }
+
+    #[test]
+    fn repeated_evaluation_does_not_drift() {
+        let (mut s, a, b) = make_test_scene();
+        s.get_mut(a).unwrap().location = Vec3::new(1.0, 0.0, 0.0);
+        s.get_mut(b).unwrap().location = Vec3::new(10.0, 0.0, 0.0);
+        let mut c = Constraint::new(ConstraintKind::CopyLocation { target: Some(b), axes: [true, true, true] });
+        c.influence = 0.5;
+        s.get_mut(a).unwrap().constraints.push(c);
+        for _ in 0..5 {
+            evaluate_constraints(&mut s);
+        }
+        assert!((s.get(a).unwrap().location.x - 5.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn removing_constraints_restores_base() {
+        let (mut s, a, b) = make_test_scene();
+        s.get_mut(b).unwrap().location = Vec3::new(10.0, 0.0, 0.0);
+        s.get_mut(a).unwrap().constraints.push(Constraint::new(ConstraintKind::CopyLocation { target: Some(b), axes: [true; 3] }));
+        evaluate_constraints(&mut s);
+        assert_eq!(s.get(a).unwrap().location.x, 10.0);
+        s.get_mut(a).unwrap().constraints.clear();
+        evaluate_constraints(&mut s);
+        assert_eq!(s.get(a).unwrap().location.x, 0.0);
+    }
+
+    #[test]
+    fn track_to_aims_axis_at_target() {
+        let (mut s, a, b) = make_test_scene();
+        s.get_mut(b).unwrap().location = Vec3::new(0.0, 5.0, 0.0);
+        s.get_mut(a).unwrap().constraints.push(Constraint::new(ConstraintKind::TrackTo { target: Some(b), axis: AimAxis::PosY }));
+        evaluate_constraints(&mut s);
+        let aimed = s.get(a).unwrap().quat() * Vec3::Y;
+        assert!((aimed - Vec3::Y).length() < 1e-3, "aimed={aimed:?}");
+    }
+
+    #[test]
+    fn limit_rotation_and_scale_clamp() {
+        let (mut s, a, _) = make_test_scene();
+        {
+            let o = s.get_mut(a).unwrap();
+            o.rotation = Vec3::new(0.0, 0.0, 90.0);
+            o.scale = Vec3::new(5.0, 1.0, 1.0);
+            o.constraints.push(Constraint::new(ConstraintKind::LimitRotation {
+                axes: [false, false, true],
+                min_deg: Vec3::splat(-45.0),
+                max_deg: Vec3::splat(45.0),
+            }));
+            o.constraints.push(Constraint::new(ConstraintKind::LimitScale {
+                axes: [true, true, true],
+                min: Vec3::splat(0.5),
+                max: Vec3::splat(2.0),
+            }));
+        }
+        evaluate_constraints(&mut s);
+        let o = s.get(a).unwrap();
+        assert!((signed_deg(o.rotation.z) - 45.0).abs() < 0.1, "rot={:?}", o.rotation);
+        assert_eq!(o.scale.x, 2.0);
+    }
+
+    #[test]
+    fn disabled_or_targetless_constraint_is_noop() {
+        let (mut s, a, b) = make_test_scene();
+        s.get_mut(b).unwrap().location = Vec3::new(3.0, 3.0, 3.0);
+        let mut off = Constraint::new(ConstraintKind::CopyLocation { target: Some(b), axes: [true; 3] });
+        off.enabled = false;
+        let none = Constraint::new(ConstraintKind::CopyLocation { target: None, axes: [true; 3] });
+        s.get_mut(a).unwrap().constraints.extend([off, none]);
+        evaluate_constraints(&mut s);
+        assert_eq!(s.get(a).unwrap().location, Vec3::ZERO);
+    }
+
+    #[test]
+    fn bad_formula_leaves_property_untouched() {
+        let (mut s, a, _) = make_test_scene();
+        s.get_mut(a).unwrap().location.x = 7.0;
+        s.get_mut(a).unwrap().drivers.push(Driver { prop: "location.0".into(), source: None, source_prop: String::new(), expr: "system(1)".into(), enabled: true });
+        evaluate_drivers(&mut s, 0.0);
+        assert_eq!(s.get(a).unwrap().location.x, 7.0);
+    }
+
+    #[test]
+    fn old_objects_without_constraints_still_load() {
+        let (s, a, _) = make_test_scene();
+        let mut v = serde_json::to_value(s.get(a).unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("constraints");
+        v.as_object_mut().unwrap().remove("drivers");
+        let o: Object = serde_json::from_value(v).unwrap();
+        assert!(o.constraints.is_empty() && o.drivers.is_empty());
+    }
+}

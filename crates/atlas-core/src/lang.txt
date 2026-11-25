@@ -537,3 +537,64 @@ Properties§Propiedades
 Timeline§Línea de tiempo
 
 Touch button size§Tamaño de los botones táctiles
+
+Constraints§Restricciones
+Add Constraint…§Añadir restricción…
+Clear Constraints§Quitar restricciones
+Constraint / Driver§Restricción / Driver
+Copy Location§Copiar posición
+Copy Rotation§Copiar rotación
+Copy Scale§Copiar escala
+Track To§Apuntar a
+Damped Track§Apuntar suave
+Child Of§Hijo de
+Limit Location§Límite de posición
+Limit Rotation§Límite de rotación
+Limit Scale§Límite de escala
+Keep Volume§Mantener volumen
+Copies the position of another object along chosen axes.§Copia la posición de otro objeto en los ejes elegidos.
+Copies the rotation of another object along chosen axes.§Copia la rotación de otro objeto en los ejes elegidos.
+Copies the scale of another object along chosen axes.§Copia la escala de otro objeto en los ejes elegidos.
+Points a chosen axis towards the target while keeping the world up direction.§Apunta un eje hacia el objetivo manteniendo la vertical del mundo.
+Rotates the smallest amount to point a chosen axis towards the target.§Gira lo mínimo para apuntar un eje hacia el objetivo.
+Follows another object as if it were parented to it.§Sigue a otro objeto como si fuera su hijo.
+Keeps the position within minimum and maximum bounds per axis.§Mantiene la posición entre un mínimo y un máximo por eje.
+Keeps the rotation within minimum and maximum degree bounds per axis.§Mantiene la rotación entre un mínimo y un máximo (grados) por eje.
+Keeps the scale within minimum and maximum bounds per axis.§Mantiene la escala entre un mínimo y un máximo por eje.
+Stretching one axis squashes the other two to preserve volume.§Al estirar un eje, los otros dos se comprimen para conservar el volumen.
+Rules that tie this object to another (copy, aim, child of) or keep it within limits. Applied after animation in list order.§Reglas que atan este objeto a otro (copiar, apuntar, hijo de) o lo mantienen dentro de límites. Se aplican tras la animación, en el orden de la lista.
+Target§Objetivo
+Without a target this constraint does nothing.§Sin objetivo, esta restricción no hace nada.
+Aim Axis§Eje de apuntado
+Stretch Axis§Eje de estiramiento
+Set current position relative to target§Fijar la posición actual respecto al objetivo
+Min X§Mín X
+Max X§Máx X
+Min Y§Mín Y
+Max Y§Máx Y
+Min Z§Mín Z
+Max Z§Máx Z
+Influence§Influencia
+Drivers§Drivers
+Add Driver§Añadir driver
+A property of this object follows another object's property (or time) through a safe formula: x is the other value, t is seconds. E.g. x * 2, sin(t * 3) * 0.2, clamp(x, 0, 1) * 100.§Una propiedad de este objeto sigue a la de otro objeto (o al tiempo) mediante una fórmula segura: x es el otro valor y t son los segundos. Ej.: x * 2, sin(t * 3) * 0.2, clamp(x, 0, 1) * 100.
+Driven Property§Propiedad controlada
+Source Object§Objeto de origen
+Source Property§Propiedad de origen
+None (time t only)§Ninguno (solo tiempo t)
+Formula§Fórmula
+Evaluated value§Valor calculado
+Invalid formula§Fórmula no válida
+Location X§Posición X
+Location Y§Posición Y
+Location Z§Posición Z
+Rotation X§Rotación X
+Rotation Y§Rotación Y
+Rotation Z§Rotación Z
+Scale (Uniform)§Escala (uniforme)
+Scale X§Escala X
+Scale Y§Escala Y
+Scale Z§Escala Z
+Light Power§Potencia de luz
+Camera FOV§Campo de visión de cámara
+Property§Propiedad

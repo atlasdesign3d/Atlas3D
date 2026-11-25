@@ -17,6 +17,7 @@ mod sculpt_tool;
 mod selftest;
 mod textures;
 mod theme;
+mod ui_constraints;
 mod ui_fx;
 mod ui_uv;
 mod viewport;
@@ -102,6 +103,7 @@ mod tests {
             include_str!("ui_fx.rs"),
             include_str!("sculpt_tool.rs"),
             include_str!("textures.rs"),
+            include_str!("ui_constraints.rs"),
         ] {
             keys.extend(literals(src));
         }

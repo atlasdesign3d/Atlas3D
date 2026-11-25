@@ -237,7 +237,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     ui.separator();
                     menu_acts(ui, app, &[Act::ToggleSculpt, Act::UvEditor]);
                     ui.separator();
-                    menu_acts(ui, app, &[Act::Parent, Act::ClearParent, Act::SetActiveCamera]);
+                    menu_acts(ui, app, &[Act::Parent, Act::ClearParent, Act::ClearConstraints, Act::SetActiveCamera]);
                     ui.separator();
                     ui.menu_button(format!("✛  {}", tr("Snap")), |ui| menu_acts(ui, app, &[Act::CursorToSelected, Act::SelectionToCursor, Act::CursorToOrigin]));
                     menu_acts(ui, app, &[Act::Hide, Act::UnhideAll]);
@@ -591,6 +591,7 @@ fn properties(app: &mut App, ui: &mut egui::Ui) {
         for (t, icon, name) in [
             (PropsTab::Object, "▣", "Object"),
             (PropsTab::Modifiers, "🔧", "Modifiers"),
+            (PropsTab::Constraints, "⊡", "Constraints"),
             (PropsTab::Material, "●", "Material"),
             (PropsTab::Data, data_icon, "Data"),
             (PropsTab::Scene, "🎬", "Scene"),
@@ -611,6 +612,7 @@ fn properties(app: &mut App, ui: &mut egui::Ui) {
             match tab {
                 PropsTab::Object => object_props(app, ui, id),
                 PropsTab::Modifiers => modifier_props(app, ui, id),
+                PropsTab::Constraints => crate::ui_constraints::constraint_props(app, ui, id),
                 PropsTab::Material => material_props(app, ui, id),
                 _ => data_props(app, ui, id),
             }
@@ -735,6 +737,15 @@ fn object_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         }
     }
     crate::ui_fx::physics_props(app, ui, id);
+    ui.separator();
+    ui.horizontal(|ui| {
+        if ui.button(format!("⊡ {}: {}", tr("Constraints"), o.constraints.len())).clicked() {
+            app.ui_state.props_tab = PropsTab::Constraints;
+        }
+        if ui.button(format!("f(x) {}: {}", tr("Drivers"), o.drivers.len())).clicked() {
+            app.ui_state.props_tab = PropsTab::Constraints;
+        }
+    });
 }
 
 fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {

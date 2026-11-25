@@ -40,6 +40,7 @@ pub enum Act {
     ApplyModifiers,
     Parent,
     ClearParent,
+    ClearConstraints,
     SetActiveCamera,
     ClearLocation,
     ClearRotation,
@@ -150,7 +151,7 @@ impl Act {
         let mut v = vec![
             New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, Quit, Undo, Redo, Search, Preferences,
             SelectAll, SelectNone, SelectInvert, SelectLinked, Duplicate, Delete, Hide, UnhideAll, Join,
-            ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent,
+            ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent, ClearConstraints,
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
             CursorToOrigin, Grab, Rotate, Scale, ToolSelect, ToolMove, ToolRotate, ToolScale, ToggleEdit,
             VertexMode, FaceMode, Extrude, Inset, Subdivide, MergeCenter, MergeByDistance, Fill, FlipNormals,
@@ -205,6 +206,7 @@ impl Act {
             ApplyModifiers => "Apply Modifiers",
             Parent => "Parent to Active",
             ClearParent => "Clear Parent",
+            ClearConstraints => "Clear Constraints",
             SetActiveCamera => "Set Active Camera",
             ClearLocation => "Clear Location",
             ClearRotation => "Clear Rotation",
@@ -354,6 +356,7 @@ impl Act {
             ShadingWire => "◯",
             ShadingSolid => "⬤",
             ShadingMaterial => "🌕",
+            ClearConstraints => "⊡",
             ToggleXray => "◐",
             _ => "•",
         }
@@ -478,7 +481,7 @@ impl Act {
                 }
                 ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => true,
                 Duplicate | Delete | Hide | Join | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat
-                | ApplyModifiers | Parent | ClearParent | SetActiveCamera | ClearLocation | ClearRotation | ClearScale
+                | ApplyModifiers | Parent | ClearParent | ClearConstraints | SetActiveCamera | ClearLocation | ClearRotation | ClearScale
                 | CursorToSelected | SelectionToCursor | Grab | Rotate | Scale | ToolSelect | ToolMove | ToolRotate
                 | ToolScale | VertexMode | FaceMode | Extrude | Inset | Subdivide | MergeCenter | MergeByDistance
                 | Fill | FlipNormals | RecalcNormals | SelectLinked => false,
@@ -492,7 +495,7 @@ impl Act {
             Undo => app.history.can_undo(),
             Redo => app.history.can_redo(),
             Duplicate | Hide | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat | ApplyModifiers
-            | ClearLocation | ClearRotation | ClearScale | CursorToSelected | SelectionToCursor | ClearParent
+            | ClearLocation | ClearRotation | ClearScale | CursorToSelected | SelectionToCursor | ClearParent | ClearConstraints
             | InsertKey | DeleteKey | ClearAnimation => {
                 if matches!(self, CursorToSelected | SelectionToCursor) && edit {
                     edit_sel
@@ -565,6 +568,7 @@ impl Act {
             ApplyModifiers => app.apply_modifiers(),
             Parent => app.parent_to_active(),
             ClearParent => app.clear_parent(),
+            ClearConstraints => app.clear_constraints(),
             SetActiveCamera => app.set_active_camera(),
             ClearLocation => app.clear_transform(0),
             ClearRotation => app.clear_transform(1),
