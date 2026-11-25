@@ -12,7 +12,7 @@ use crate::render::Batch;
 use crate::tr;
 use crate::viewport::XKind;
 use atlas_core::glam::{Mat4, Quat, Vec2, Vec3};
-use atlas_core::rig::{Armature, Capture, IkChain, Skin};
+use atlas_core::rig::{self, Armature, Capture, IkChain, Skin};
 use atlas_core::scene::{ObjId, ObjKind, Object};
 use eframe::egui::{self, RichText};
 use std::collections::HashSet;
@@ -55,6 +55,21 @@ pub fn hash_rig_state(h: &mut impl std::hash::Hasher, o: &Object) {
         k.name.hash(h);
         k.delta.len().hash(h);
         k.value.to_bits().hash(h);
+    }
+}
+
+/// Rig tool settings kept between frames (not saved in the scene).
+#[derive(Clone, Debug)]
+pub struct RigUi {
+    /// Bone whose weights are painted/shown in mesh Edit Mode.
+    pub weight_bone: Option<String>,
+    /// Weight given by "Assign Weight to Bone" (0–1).
+    pub weight_value: f32,
+}
+
+impl Default for RigUi {
+    fn default() -> Self {
+        Self { weight_bone: None, weight_value: 1.0 }
     }
 }
 
@@ -184,9 +199,10 @@ impl App {
         let Some(id) = self.active_armature_id() else { return };
         let mut sel: Vec<usize> = self.edit_sel.iter().map(|&v| v as usize).collect();
         sel.sort_unstable_by(|a, b| b.cmp(a));
-        if let Some(a) = self.scene.get_mut(id).and_then(|o| o.armature_mut()) {
+        if let Some(o) = self.scene.get_mut(id) {
             for b in sel {
-                a.remove(b);
+                // Also renumbers the animation of the bones after it.
+                rig::remove_bone(o, b);
             }
         }
         self.edit_sel.clear();
@@ -260,6 +276,46 @@ impl App {
         }
     }
 
+    /// Add a skeleton read from a model file: one armature at the 3D
+    /// cursor (like the imported meshes), with those meshes parented and
+    /// skinned to it. `meshes[i]` is the object made from imported mesh `i`.
+    pub fn add_imported_rig(&mut self, rig: atlas_core::io::rigged::ImportedRig, meshes: &[ObjId]) {
+        if rig.armature.bones.is_empty() {
+            return;
+        }
+        let mut o = Object::new(0, rig.name, ObjKind::Armature(rig.armature));
+        o.location = self.scene.cursor;
+        let arm = self.scene.add(o);
+        for (i, mut weights) in rig.skins {
+            let Some(&mesh_id) = meshes.get(i) else { continue };
+            let n = self.scene.get(mesh_id).and_then(|o| o.mesh()).map(|m| m.verts.len()).unwrap_or(0);
+            for w in weights.values_mut() {
+                w.resize(n, 0.0);
+            }
+            self.scene.set_parent(mesh_id, Some(arm));
+            if let Some(o) = self.scene.get_mut(mesh_id) {
+                o.skin = Some(Skin { armature: arm, weights });
+            }
+        }
+        self.selection.push(arm);
+    }
+
+    /// Give the selected vertices (mesh Edit Mode) the chosen weight of the
+    /// chosen bone (`assign`), or take that bone off them.
+    pub fn assign_weight(&mut self, assign: bool) {
+        let Some(id) = self.active() else { return };
+        let Some(bone) = self.rig_ui.weight_bone.clone() else { return };
+        let verts: Vec<usize> = self.edit_sel.iter().map(|&v| v as usize).collect();
+        let value = if assign { self.rig_ui.weight_value } else { 0.0 };
+        if let Some(o) = self.scene.get_mut(id) {
+            let n = o.mesh().map(|m| m.verts.len()).unwrap_or(0);
+            if let Some(skin) = o.skin.as_mut() {
+                skin.assign(&bone, &verts, value, n);
+            }
+        }
+        self.label(if assign { "Assign Weight" } else { "Remove Weight" });
+    }
+
     pub fn clear_skin(&mut self, mesh_id: ObjId) {
         if let Some(o) = self.scene.get_mut(mesh_id) {
             o.skin = None;
@@ -289,10 +345,8 @@ impl App {
     }
 
     pub fn remove_ik(&mut self, arm_id: ObjId, i: usize) {
-        if let Some(a) = self.scene.get_mut(arm_id).and_then(|o| o.armature_mut()) {
-            if i < a.ik.len() {
-                a.ik.remove(i);
-            }
+        if let Some(o) = self.scene.get_mut(arm_id) {
+            rig::remove_ik(o, i);
         }
         self.label("Remove IK");
     }
@@ -337,9 +391,7 @@ impl App {
 
     pub fn remove_shape_key(&mut self, mesh_id: ObjId, i: usize) {
         if let Some(o) = self.scene.get_mut(mesh_id) {
-            if i < o.shape_keys.keys.len() {
-                o.shape_keys.keys.remove(i);
-            }
+            rig::remove_shape_key(o, i);
         }
         self.label("Remove Shape Key");
     }
@@ -514,7 +566,40 @@ impl App {
                 }
             }
         }
-        vec![lines, points, sel_points]
+        let mut batches = vec![lines, points, sel_points];
+        batches.extend(self.weight_dots());
+        batches
+    }
+
+    /// Mesh Edit Mode on a skinned mesh: each vertex coloured by the weight
+    /// of the chosen bone (blue = 0, green = half, red = 1).
+    fn weight_dots(&self) -> Option<Batch> {
+        if self.mode != Mode::Edit {
+            return None;
+        }
+        let id = self.active()?;
+        let o = self.scene.get(id)?;
+        let (mesh, skin, bone) = (o.mesh()?, o.skin.as_ref()?, self.rig_ui.weight_bone.as_ref()?);
+        // Smaller than the edit-mode vertex dots, so the selection colour
+        // still shows as a ring around each weight dot.
+        let size = if self.prefs.touch { 5.0 } else { 3.5 };
+        let mut dots = Batch { points: true, point_size: size, depth_test: true, model: self.scene.world_matrix(id), ..Default::default() };
+        for (v, p) in mesh.verts.iter().enumerate() {
+            dots.point(*p, weight_color(skin.weight(bone, v)));
+        }
+        Some(dots)
+    }
+}
+
+/// Blue → green → red heat colour for a 0–1 weight.
+pub fn weight_color(w: f32) -> [f32; 4] {
+    let w = w.clamp(0.0, 1.0);
+    if w < 0.5 {
+        let t = w * 2.0;
+        [0.0, t, 1.0 - t, 1.0]
+    } else {
+        let t = (w - 0.5) * 2.0;
+        [t, 1.0 - t, 0.0, 1.0]
     }
 }
 
@@ -761,6 +846,7 @@ pub fn mesh_rig_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     app.clear_skin(id);
                 }
             });
+            weight_tools(app, ui, &s);
         }
         None => {
             let arms: Vec<(ObjId, String)> =
@@ -824,4 +910,42 @@ pub fn mesh_rig_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             app.label("Shape Key");
         }
     }
+}
+
+/// Manual weights: pick a bone, see its weights as coloured dots in Edit
+/// Mode, and assign/remove them on the selected vertices.
+fn weight_tools(app: &mut App, ui: &mut egui::Ui, skin: &Skin) {
+    let bones: Vec<String> =
+        app.scene.get(skin.armature).and_then(|a| a.armature()).map(|a| a.bones.iter().map(|b| b.name.clone()).collect()).unwrap_or_default();
+    if bones.is_empty() {
+        return;
+    }
+    if app.rig_ui.weight_bone.as_ref().is_some_and(|b| !bones.contains(b)) {
+        app.rig_ui.weight_bone = None;
+    }
+    ui.horizontal(|ui| {
+        ui.label(tr("Weight bone"));
+        let shown = app.rig_ui.weight_bone.clone().unwrap_or_else(|| tr("Choose…").to_string());
+        egui::ComboBox::from_id_salt("weight_bone").selected_text(shown).show_ui(ui, |ui| {
+            for b in &bones {
+                if ui.selectable_label(app.rig_ui.weight_bone.as_ref() == Some(b), b).clicked() {
+                    app.rig_ui.weight_bone = Some(b.clone());
+                }
+            }
+        });
+    })
+    .response
+    .on_hover_text(tr("In Edit Mode the vertices show this bone's weight: blue 0, green half, red 1"));
+    if app.mode != Mode::Edit {
+        ui.label(RichText::new(tr("Enter Edit Mode and select vertices to change their weights.")).weak());
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label(tr("Weight"));
+        ui.add(egui::Slider::new(&mut app.rig_ui.weight_value, 0.0..=1.0));
+    });
+    ui.horizontal_wrapped(|ui| {
+        act_button(ui, app, Act::AssignWeight, false);
+        act_button(ui, app, Act::RemoveWeight, false);
+    });
 }

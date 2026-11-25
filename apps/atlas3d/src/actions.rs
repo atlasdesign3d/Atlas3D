@@ -94,6 +94,8 @@ pub enum Act {
     ParentArmature,
     AddIk,
     AddShapeKey,
+    AssignWeight,
+    RemoveWeight,
     AddEffect(FxPreset),
     FrameSelected,
     FrameAll,
@@ -168,7 +170,7 @@ impl Act {
         ];
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddArmature]);
-        v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey]);
+        v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight]);
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty]);
         v.extend(FxPreset::MENU.iter().map(|p| AddEffect(*p)));
         v.extend([
@@ -271,6 +273,8 @@ impl Act {
             ParentArmature => "Parent to Armature (Automatic Weights)",
             AddIk => "Add IK Constraint",
             AddShapeKey => "Add Shape Key",
+            AssignWeight => "Assign Weight to Bone",
+            RemoveWeight => "Remove Weight from Bone",
             AddEffect(p) => p.name(),
             FrameSelected => "Frame Selected",
             FrameAll => "Frame All",
@@ -357,6 +361,8 @@ impl Act {
             ParentBone | ParentArmature => "»",
             AddIk => "🎯",
             AddShapeKey => "◉",
+            AssignWeight => "➕",
+            RemoveWeight => "➖",
             AddEffect(_) => "◎",
             BakePhysics => "↓",
             FrameSelected | FrameAll => "⛶",
@@ -512,7 +518,7 @@ impl Act {
                 | CursorToSelected | SelectionToCursor | Grab | Rotate | Scale | ToolSelect | ToolMove | ToolRotate
                 | ToolScale | VertexMode | FaceMode | Extrude | Inset | Subdivide | MergeCenter | MergeByDistance
                 | Fill | FlipNormals | RecalcNormals | SelectLinked | TogglePose | AddBone | ExtrudeBone | ParentBone
-                | ParentArmature | AddIk | AddShapeKey => false,
+                | ParentArmature | AddIk | AddShapeKey | AssignWeight | RemoveWeight => false,
                 _ => true,
             };
         }
@@ -574,6 +580,9 @@ impl Act {
                 (pose && app.active_bone.is_some()) || (arm_edit && app.edit_sel.len() == 1)
             }
             AddShapeKey => app.active_object().is_some_and(|o| o.mesh().is_some()),
+            AssignWeight | RemoveWeight => {
+                mesh_edit && edit_sel && app.rig_ui.weight_bone.is_some() && app.active_object().is_some_and(|o| o.skin.is_some())
+            }
             ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
             AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddArmature | AddMenu => true,
             AddEffect(_) => !edit,
@@ -723,6 +732,8 @@ impl Act {
             ParentArmature => app.parent_selection_to_armature(),
             AddIk => app.add_ik(),
             AddShapeKey => app.add_shape_key(),
+            AssignWeight => app.assign_weight(true),
+            RemoveWeight => app.assign_weight(false),
             AddEffect(p) => app.add_effect(p),
             FrameSelected => app.frame_selected(),
             FrameAll => app.frame_all(),

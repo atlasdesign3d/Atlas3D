@@ -592,3 +592,11 @@ Image multiplied with the emission§Imagen multiplicada con la emisión
 Properties§Propiedades
 Timeline§Línea de tiempo
 Touch button size§Tamaño de los botones táctiles
+Assign Weight to Bone§Asignar peso al hueso
+Remove Weight from Bone§Quitar peso del hueso
+Assign Weight§Asignar peso
+Remove Weight§Quitar peso
+Weight bone§Hueso del peso
+In Edit Mode the vertices show this bone's weight: blue 0, green half, red 1§En Modo Edición los vértices muestran el peso de este hueso: azul 0, verde la mitad, rojo 1
+Enter Edit Mode and select vertices to change their weights.§Entra en Modo Edición y selecciona vértices para cambiar sus pesos.
+Weight§Peso

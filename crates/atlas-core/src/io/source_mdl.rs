@@ -7,6 +7,7 @@
 //! metres (X right, Y forward), so (x, y, z) -> (-y, x, z). Bones and
 //! skins are parsed for issue #1; textures for issue #3.
 
+use super::rigged::{armature_from_joints, weights_by_name, ImportedRig, ImportedScene, Joint};
 use super::Imported;
 use crate::mesh::Mesh;
 use glam::{Mat4, Quat, Vec3};
@@ -25,22 +26,65 @@ pub fn read(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<Vec<Imported
     if bytes.starts_with(b"GMAD") {
         return read_gma(bytes, name);
     }
-    let dir = dir.map(|p| p.to_path_buf());
     let base = name.to_string();
-    let load = |ext: &str| -> Option<Vec<u8>> {
-        let d = dir.as_ref()?;
-        let exact = d.join(format!("{base}.{ext}"));
-        if let Ok(b) = std::fs::read(&exact) {
-            return Some(b);
-        }
-        // Phones keep file names but not always their case.
-        let want = format!("{base}.{ext}").to_lowercase();
-        std::fs::read_dir(d).ok()?.flatten().find_map(|e| {
-            if e.file_name().to_str().unwrap_or("").to_lowercase() == want { std::fs::read(e.path()).ok() } else { None }
-        })
-    };
-    let vfs = DiskVfs::build(dir.as_deref(), &base);
+    let load = |ext: &str| -> Option<Vec<u8>> { load_beside(dir, &base, ext) };
+    let vfs = DiskVfs::build(dir, &base);
     read_mdl(bytes, &load, &vfs, name)
+}
+
+/// A loose `.mdl` with its skeleton and per-vertex weights (issue #1).
+pub fn read_rigged(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<ImportedScene, String> {
+    if bytes.starts_with(b"GMAD") {
+        return Ok(ImportedScene { meshes: read_gma(bytes, name)?, rigs: Vec::new() });
+    }
+    let base = name.to_string();
+    let load = |ext: &str| -> Option<Vec<u8>> { load_beside(dir, &base, ext) };
+    let vfs = DiskVfs::build(dir, &base);
+    let scene = mdl_scene(bytes, &load, &vfs, name)?;
+    let parts = scene_to_parts(&scene)?;
+    let rig = mdl_rig(&scene, &parts, name);
+    Ok(ImportedScene { meshes: parts.into_iter().map(|p| p.0).collect(), rigs: rig.into_iter().collect() })
+}
+
+/// `{base}.{ext}` next to the model. Phones keep file names but not always
+/// their case, so a case-insensitive match is the fallback.
+fn load_beside(dir: Option<&Path>, base: &str, ext: &str) -> Option<Vec<u8>> {
+    let d = dir?;
+    if let Ok(b) = std::fs::read(d.join(format!("{base}.{ext}"))) {
+        return Some(b);
+    }
+    let want = format!("{base}.{ext}").to_lowercase();
+    std::fs::read_dir(d).ok()?.flatten().find_map(|e| {
+        if e.file_name().to_str().unwrap_or("").to_lowercase() == want { std::fs::read(e.path()).ok() } else { None }
+    })
+}
+
+fn mdl_rig(scene: &MdlScene, parts: &[(Imported, usize, Vec<u32>)], name: &str) -> Option<ImportedRig> {
+    if scene.bones.len() < 2 {
+        return None;
+    }
+    let joints: Vec<Joint> = scene
+        .bones
+        .iter()
+        .map(|b| Joint { name: b.name.clone(), parent: b.parent, head: b.world.transform_point3(Vec3::ZERO) })
+        .collect();
+    let armature = armature_from_joints(&joints);
+    let mut skins = Vec::new();
+    for (pi, (_, mi, verts)) in parts.iter().enumerate() {
+        let Some(skin) = &scene.meshes[*mi].skin else { continue };
+        let rows: Vec<Vec<(usize, f32)>> = verts
+            .iter()
+            .map(|&v| {
+                let o = v as usize * 4;
+                (0..4).filter_map(|k| Some((*skin.joints.get(o + k)? as usize, *skin.weights.get(o + k)?))).collect()
+            })
+            .collect();
+        let weights = weights_by_name(&armature, &rows);
+        if !weights.is_empty() {
+            skins.push((pi, weights));
+        }
+    }
+    Some(ImportedRig { name: format!("{name} Armature"), armature, skins })
 }
 
 // ---------------------------------------------------------------- checked reads
@@ -86,7 +130,6 @@ fn cstr(b: &[u8], o: usize) -> String {
 
 // ---------------------------------------------------------------- scene types
 
-#[allow(dead_code)] // TODO(#1): skeleton (names, hierarchy, bind pose).
 struct Bone {
     name: String,
     parent: Option<usize>,
@@ -94,7 +137,6 @@ struct Bone {
     world: Mat4,
 }
 
-#[allow(dead_code)] // TODO(#1): per-vertex joints + weights.
 struct MdlSkin {
     joints: Vec<u16>,
     weights: Vec<f32>,
@@ -112,7 +154,6 @@ struct MdlMesh {
     parts: Vec<MdlPart>,
     #[allow(dead_code)] // TODO(#3): per-vertex UVs.
     uv: Vec<f32>,
-    #[allow(dead_code)] // TODO(#1): skin.
     skin: Option<MdlSkin>,
 }
 
@@ -136,13 +177,16 @@ struct MdlMat {
 struct MdlScene {
     meshes: Vec<MdlMesh>,
     mats: Vec<MdlMat>,
-    #[allow(dead_code)] // TODO(#1): skeleton.
     bones: Vec<Bone>,
 }
 
 // ---------------------------------------------------------------- .mdl
 
 fn read_mdl(mdl: &[u8], load: &dyn Fn(&str) -> Option<Vec<u8>>, vfs: &dyn Vfs, base: &str) -> Result<Vec<Imported>, String> {
+    scene_to_imported(&mdl_scene(mdl, load, vfs, base)?)
+}
+
+fn mdl_scene(mdl: &[u8], load: &dyn Fn(&str) -> Option<Vec<u8>>, vfs: &dyn Vfs, base: &str) -> Result<MdlScene, String> {
     if mdl.len() < 408 || &mdl[0..4] != b"IDST" {
         return Err("not a Source model (.mdl)".into());
     }
@@ -164,8 +208,7 @@ fn read_mdl(mdl: &[u8], load: &dyn Fn(&str) -> Option<Vec<u8>>, vfs: &dyn Vfs, b
         }
     }
     let (vvd, vtx) = (vvd.unwrap(), vtx.unwrap());
-    let scene = build_mdl(mdl, &vvd, &vtx, vfs)?;
-    scene_to_imported(&scene)
+    build_mdl(mdl, &vvd, &vtx, vfs)
 }
 
 fn build_mdl(mdl: &[u8], vvd: &[u8], vtx: &[u8], vfs: &dyn Vfs) -> Result<MdlScene, String> {
@@ -666,12 +709,18 @@ fn fix_winding(pos: &[f32], nor: &[f32], tris: &mut [u32]) {
 }
 
 fn scene_to_imported(scene: &MdlScene) -> Result<Vec<Imported>, String> {
+    Ok(scene_to_parts(scene)?.into_iter().map(|p| p.0).collect())
+}
+
+/// Imported meshes with their source mesh and original vertex indices.
+fn scene_to_parts(scene: &MdlScene) -> Result<Vec<(Imported, usize, Vec<u32>)>, String> {
     let mut out = Vec::new();
-    for mesh in &scene.meshes {
+    for (mi, mesh) in scene.meshes.iter().enumerate() {
         let multi = mesh.parts.len() > 1;
         for part in &mesh.parts {
             let mut remap: HashMap<u32, u32> = HashMap::new();
             let mut m = Mesh::default();
+            let mut src = Vec::new();
             for t in part.tris.chunks(3) {
                 if t.len() < 3 {
                     continue;
@@ -680,6 +729,7 @@ fn scene_to_imported(scene: &MdlScene) -> Result<Vec<Imported>, String> {
                 for &v in t {
                     let li = *remap.entry(v).or_insert_with(|| {
                         m.verts.push(Vec3::new(mesh.pos[v as usize * 3], mesh.pos[v as usize * 3 + 1], mesh.pos[v as usize * 3 + 2]));
+                        src.push(v);
                         m.verts.len() as u32 - 1
                     });
                     f.push(li);
@@ -693,7 +743,7 @@ fn scene_to_imported(scene: &MdlScene) -> Result<Vec<Imported>, String> {
             let mat = &scene.mats[part.mat];
             let name =
                 if multi { format!("{} [{}]", mesh.name, mat.name) } else if mesh.name.is_empty() { "Mesh".into() } else { mesh.name.clone() };
-            out.push(Imported { name, mesh: m, matrix: Mat4::IDENTITY, color: Some(mat.color), material: None });
+            out.push((Imported { name, mesh: m, matrix: Mat4::IDENTITY, color: Some(mat.color), material: None }, mi, src));
         }
     }
     if out.is_empty() {
@@ -1565,4 +1615,36 @@ mod tests {
         let empty = test_gma(&[("readme.txt", b"hi")]);
         assert!(read(&empty, None, "addon").is_err());
     }
+
+    #[test]
+    fn skeleton_and_weights_become_a_rig() {
+        let bone = |name: &str, parent, z: f32| Bone {
+            name: name.into(),
+            parent,
+            local: Mat4::IDENTITY,
+            world: Mat4::from_translation(Vec3::new(0.0, 0.0, z)),
+        };
+        let scene = MdlScene {
+            meshes: vec![MdlMesh {
+                name: "body".into(),
+                pos: vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+                nor: Vec::new(),
+                parts: vec![MdlPart { mat: 0, tris: vec![2, 1, 0] }],
+                uv: Vec::new(),
+                skin: Some(MdlSkin { joints: vec![0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0], weights: vec![1.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0] }),
+            }],
+            mats: vec![MdlMat { name: "m".into(), color: [1.0; 4], texture: None, normal_tex: None, alpha_mask: false, double_sided: false }],
+            bones: vec![bone("pelvis", None, 0.0), bone("spine", Some(0), 1.0)],
+        };
+        let parts = scene_to_parts(&scene).unwrap();
+        let rig = mdl_rig(&scene, &parts, "guy").unwrap();
+        assert_eq!(rig.armature.bones.len(), 2);
+        assert_eq!(rig.armature.bones[1].parent, Some(0));
+        assert!(rig.armature.bones[0].tail.abs_diff_eq(Vec3::Z, 1e-6));
+        // Mesh verts are re-ordered by first use (2, 1, 0).
+        let (_, w) = &rig.skins[0];
+        assert_eq!(w["spine"], vec![1.0, 0.5, 0.0]);
+        assert_eq!(w["pelvis"], vec![0.0, 0.5, 1.0]);
+    }
+
 }

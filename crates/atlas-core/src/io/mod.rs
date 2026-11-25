@@ -10,6 +10,7 @@ pub mod obj;
 pub mod pcf;
 pub mod ply;
 pub mod prisma;
+pub mod rigged;
 pub mod source_mdl;
 pub mod stl;
 

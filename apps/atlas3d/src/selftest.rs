@@ -79,6 +79,26 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.props_tab = crate::app::PropsTab::Data;
                     app.frame_selected();
                 }
+                "weights" => {
+                    // Skinned cube in Edit Mode showing the weights of the top bone.
+                    let cube = app.active().unwrap();
+                    app.scene.cursor = atlas_core::glam::Vec3::new(0.0, 0.0, -1.0);
+                    app.add_armature();
+                    let aid = app.active().unwrap();
+                    app.toggle_edit();
+                    app.extrude_bone();
+                    app.set_object_mode();
+                    app.parent_mesh_to_armature(cube, aid);
+                    app.select_only(cube);
+                    let top = app.scene.get(aid).and_then(|o| o.armature()).map(|a| a.bones[1].name.clone());
+                    app.rig_ui.weight_bone = top;
+                    app.toggle_edit();
+                    app.edit_sel = [0, 1].into_iter().collect();
+                    app.rig_ui.weight_value = 0.5;
+                    app.assign_weight(true);
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    app.scene.cursor = atlas_core::glam::Vec3::ZERO;
+                }
                 "palette" => app.ui_state.palette = Some("ext".into()),
                 "add" => app.ui_state.add_menu_at = Some(egui::pos2(500.0, 300.0)),
                 "render" => app.start_render(false),
@@ -257,6 +277,14 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         }
         let v5 = app.scene.evaluated(cube, 10.0).unwrap().verts[0];
         eprintln!("RIGOPS shape 0->0.5 moves vert 0 by {:.2} (expect ~1.0)", v5.distance(v0));
+        // Deleting a bone keeps the next bone's animation on that bone.
+        app.select_only(aid);
+        app.toggle_edit();
+        app.edit_sel = [1].into_iter().collect();
+        app.delete_bones();
+        app.set_object_mode();
+        let paths: Vec<String> = app.scene.get(aid).unwrap().action.curves.keys().cloned().collect();
+        eprintln!("RIGOPS curves after deleting bone 1: {paths:?} (expect bone.1.*, no bone.2.*)");
         app.commit();
     }
     if frame == 10 && setup.contains("ops") {

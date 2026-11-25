@@ -160,6 +160,8 @@ pub struct App {
     pub pose_sel: HashSet<usize>,
     /// Active bone (Pose Mode, or armature Edit Mode).
     pub active_bone: Option<usize>,
+    /// Rig tool settings (weight brush bone and value).
+    pub rig_ui: crate::ui_rig::RigUi,
     pub view: ViewCam,
     pub camera_view: bool,
     pub shading: Shading,
@@ -231,6 +233,7 @@ impl App {
             face_mode: false,
             pose_sel: HashSet::new(),
             active_bone: None,
+            rig_ui: Default::default(),
             view,
             camera_view: false,
             shading: Shading::Solid,
@@ -618,11 +621,13 @@ impl App {
             }
             return;
         }
-        match atlas_core::io::import_path(p) {
-            Ok(list) => {
+        match atlas_core::io::rigged::import_path_rigged(p) {
+            Ok(imported) => {
                 self.set_object_mode();
                 self.selection.clear();
+                let list = imported.meshes;
                 let n = list.len();
+                let mut ids = Vec::with_capacity(n);
                 for imp in list {
                     let mut o = Object::new(0, imp.name, ObjKind::Mesh(MeshRef::new(imp.mesh)));
                     o.set_local_matrix(imp.matrix);
@@ -634,6 +639,11 @@ impl App {
                     }
                     let id = self.scene.add(o);
                     self.selection.push(id);
+                    ids.push(id);
+                }
+                // Skeletons from the file: armature + skinned meshes.
+                for rig in imported.rigs {
+                    self.add_imported_rig(rig, &ids);
                 }
                 self.label("Import");
                 self.frame_selected();

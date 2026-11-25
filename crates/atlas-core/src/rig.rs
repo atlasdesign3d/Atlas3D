@@ -1,16 +1,58 @@
 //! Armatures, bones, skinning, IK and shape keys (issue #1).
 //!
-//! Coordinates are Z-up like the rest of the scene. Bones live in the
-//! armature object's local space: `head`/`tail` are the rest pose, `loc` /
-//! `rot` / `scale` the animated pose on top of it. Rotation is Euler XYZ in
-//! degrees, like [`crate::scene::Object`].
+//! # Data model
 //!
-//! Skinning is CPU linear-blend: each mesh vertex stores one weight per
-//! bone, and [`skinning`] maps the mesh through the posed bones before the
-//! modifier stack runs (see [`crate::scene::Scene::evaluated`]).
+//! * An [`Armature`] is an object kind (`ObjKind::Armature`). Its bones live
+//!   in the armature object's local space, Z-up like the rest of the scene.
+//!   - `head` / `tail` are the **rest pose** (edited in Edit Mode). Rest
+//!     bones only translate: there is no bone roll/orientation, so a pose
+//!     rotation turns about the bone head in the parent's axes.
+//!   - `loc` / `rot` / `scale` are the **pose** on top of the rest (Pose
+//!     Mode, animated). `rot` is Euler XYZ in degrees like
+//!     [`crate::scene::Object::rotation`]; [`Bone::quat`] / [`Bone::set_quat`]
+//!     convert.
+//!   - `parent` is an index into `bones`; parents need not come first.
+//!     Bone **names are unique** per armature ([`Armature::unique_bone_name`]):
+//!     skins, retargeting and pose libraries should match bones by name.
+//! * [`IkChain`]s sit on the armature; they are solved every evaluation
+//!   (CCD) on top of the animated pose, never baked into `rot`.
+//! * A mesh follows an armature through [`crate::scene::Object::skin`]
+//!   ([`Skin`]: armature id + weight column per bone name, one value per
+//!   vertex, rows summing to 1).
+//! * [`crate::scene::Object::shape_keys`] holds morph targets ([`ShapeKeyData`]).
+//!
+//! # Evaluation order
+//!
+//! [`crate::scene::Scene::evaluated`]: base mesh → shape keys → skinning
+//! (CPU linear blend, [`skinning`], with [`Armature::skin_matrices`] = IK
+//! solved pose × rest⁻¹) → modifier stack.
+//!
+//! # Animation paths
+//!
+//! Everything animates through the object's normal `Action` F-curves:
+//! `bone.{i}.location|rotation|scale.{0..2}`, `ik.{i}.target.{0..2}` and
+//! `shape.{i}` (see `Object::get_prop`). The paths use **indices**, so always
+//! remove items with [`remove_bone`], [`remove_ik`] and [`remove_shape_key`],
+//! which renumber the curves.
+//!
+//! # Building on this
+//!
+//! * Pose library / hand sliders (#17): a pose is a map bone name →
+//!   (`loc`, `rot`, `scale`); apply it by name and key the bone paths.
+//!   A walk generator writes keys on the same paths.
+//! * Auto-rig / retargeting (#18): create bones with [`Armature::add_bone`] /
+//!   [`Armature::set_parent`], weights with [`Skin::automatic`]; map source
+//!   to target bones by name. Imported skeletons arrive via
+//!   [`crate::io::rigged`] (FBX, Source MDL).
+//! * NLA (#21): strips can blend Actions that use these same paths; nothing
+//!   here stores time, so evaluation stays "set props, then evaluate".
+//! * Jiggle bones / cloth (#22): a simulation can write `loc`/`rot` of chosen
+//!   bones after `Scene::apply_animation` and before evaluation, or deform
+//!   the skinned verts after [`skinning`].
 
+use crate::anim::Action;
 use crate::mesh::Mesh;
-use crate::scene::ObjId;
+use crate::scene::{ObjId, Object};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -472,6 +514,32 @@ impl Skin {
         }
         out
     }
+
+    /// Weight of `bone` on vertex `v` (0 when the bone has no column).
+    pub fn weight(&self, bone: &str, v: usize) -> f32 {
+        self.weights.get(bone).and_then(|w| w.get(v)).copied().unwrap_or(0.0)
+    }
+
+    /// Paint `value` (0–1) of `bone` onto the given vertices; the other
+    /// bones on those vertices share the rest, so each row still sums to 1
+    /// (a vertex with no other bone simply gets the value).
+    pub fn assign(&mut self, bone: &str, verts: &[usize], value: f32, nverts: usize) {
+        let value = value.clamp(0.0, 1.0);
+        self.weights.entry(bone.to_string()).or_default();
+        for w in self.weights.values_mut() {
+            w.resize(nverts, 0.0);
+        }
+        for &v in verts.iter().filter(|&&v| v < nverts) {
+            let others: f32 = self.weights.iter().filter(|(n, _)| n.as_str() != bone).map(|(_, w)| w[v]).sum();
+            for (n, w) in self.weights.iter_mut() {
+                if n == bone {
+                    w[v] = value;
+                } else if others > 1e-6 {
+                    w[v] = w[v] / others * (1.0 - value);
+                }
+            }
+        }
+    }
 }
 
 fn dist_to_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {
@@ -575,6 +643,80 @@ impl ShapeKeyData {
         }
         (1..).map(|i| format!("{base}.{i:03}")).find(|n| !self.keys.iter().any(|k| &k.name == n)).unwrap()
     }
+}
+
+// ---------------------------------------------------------------- editing helpers
+//
+// Bones, IK chains and shape keys are animated through index paths
+// (`bone.{i}.…`, `ik.{i}.…`, `shape.{i}`, see `Object::get_prop`). When one is
+// removed, the curves of the later ones must shift down or they would drive
+// the wrong item. Always remove rig items through these helpers.
+
+/// Drop the curves of item `removed` under `prefix` (e.g. `"bone."`) and
+/// renumber the ones above it.
+pub fn shift_indexed_curves(action: &mut Action, prefix: &str, removed: usize) {
+    let curves = std::mem::take(&mut action.curves);
+    for (path, curve) in curves {
+        let Some(rest) = path.strip_prefix(prefix) else {
+            action.curves.insert(path, curve);
+            continue;
+        };
+        let (idx, tail) = match rest.split_once('.') {
+            Some((i, t)) => (i, Some(t)),
+            None => (rest, None),
+        };
+        match idx.parse::<usize>() {
+            Ok(i) if i == removed => {}
+            Ok(i) => {
+                let i = if i > removed { i - 1 } else { i };
+                let path = match tail {
+                    Some(t) => format!("{prefix}{i}.{t}"),
+                    None => format!("{prefix}{i}"),
+                };
+                action.curves.insert(path, curve);
+            }
+            Err(_) => {
+                action.curves.insert(path, curve);
+            }
+        }
+    }
+}
+
+/// Remove IK chain `i` of an armature object, with its animation.
+pub fn remove_ik(obj: &mut Object, i: usize) {
+    let Some(a) = obj.armature_mut() else { return };
+    if i >= a.ik.len() {
+        return;
+    }
+    a.ik.remove(i);
+    shift_indexed_curves(&mut obj.action, "ik.", i);
+}
+
+/// Remove bone `idx` of an armature object: children move to its parent,
+/// IK chains ending on it go, and the animation of later bones and chains
+/// keeps pointing at the right ones.
+pub fn remove_bone(obj: &mut Object, idx: usize) {
+    let Some(a) = obj.armature() else { return };
+    if idx >= a.bones.len() {
+        return;
+    }
+    let dead_ik: Vec<usize> = a.ik.iter().enumerate().filter(|(_, c)| c.tip == idx).map(|(i, _)| i).rev().collect();
+    for i in dead_ik {
+        remove_ik(obj, i);
+    }
+    if let Some(a) = obj.armature_mut() {
+        a.remove(idx);
+    }
+    shift_indexed_curves(&mut obj.action, "bone.", idx);
+}
+
+/// Remove shape key `i` of a mesh object, with its animation.
+pub fn remove_shape_key(obj: &mut Object, i: usize) {
+    if i >= obj.shape_keys.keys.len() {
+        return;
+    }
+    obj.shape_keys.keys.remove(i);
+    shift_indexed_curves(&mut obj.action, "shape.", i);
 }
 
 #[cfg(test)]
@@ -706,4 +848,64 @@ mod tests {
         let p = Vec3::new(0.4, -0.2, 0.9).normalize();
         assert!((back * p).abs_diff_eq((Quat::from_rotation_y(1.0) * Quat::from_rotation_x(0.3)) * p, 1e-4));
     }
+
+    #[test]
+    fn removing_rig_items_shifts_their_curves() {
+        use crate::anim::Interp;
+        use crate::scene::{ObjKind, Object};
+        let mut a = two_bone_arm();
+        a.bones.push(Bone::new("Tip", Vec3::new(0.0, 0.0, 2.0), Vec3::new(0.0, 0.0, 3.0)));
+        a.bones[2].parent = Some(1);
+        a.ik.push(IkChain { tip: 1, target: Vec3::X, chain_len: 2, enabled: true });
+        a.ik.push(IkChain { tip: 2, target: Vec3::Y, chain_len: 2, enabled: true });
+        let mut o = Object::new(1, "Arm", ObjKind::Armature(a));
+        o.set_prop("bone.2.rotation.0", 45.0);
+        o.set_prop("ik.1.target.0", 3.0);
+        o.key_props(&["bone.0.rotation.0", "bone.1.rotation.0", "bone.2.rotation.0", "ik.0.target.0", "ik.1.target.0"], 1.0, Interp::Linear);
+        remove_bone(&mut o, 1);
+        let a = o.armature().unwrap();
+        assert_eq!(a.bones.len(), 2);
+        assert_eq!(a.bones[1].parent, Some(0), "Tip moves up to Root");
+        assert_eq!(a.ik.len(), 1, "the chain ending on the deleted bone goes");
+        assert_eq!(a.ik[0].tip, 1);
+        let paths: Vec<&str> = o.action.curves.keys().map(|s| s.as_str()).collect();
+        assert_eq!(paths, ["bone.0.rotation.0", "bone.1.rotation.0", "ik.0.target.0"]);
+        assert_eq!(o.action.curves["bone.1.rotation.0"].keys[0].value, 45.0, "Tip keeps its own curve");
+        assert_eq!(o.action.curves["ik.0.target.0"].keys[0].value, 3.0);
+    }
+
+    #[test]
+    fn removing_a_shape_key_shifts_curves() {
+        use crate::anim::Interp;
+        use crate::scene::{ObjKind, Object};
+        let mut o = Object::new(1, "M", ObjKind::Empty);
+        for (i, v) in [0.1, 0.2, 0.3].into_iter().enumerate() {
+            o.shape_keys.keys.push(ShapeKey { name: format!("K{i}"), delta: Vec::new(), value: v });
+        }
+        o.key_props(&["shape.0", "shape.1", "shape.2"], 1.0, Interp::Linear);
+        remove_shape_key(&mut o, 0);
+        assert_eq!(o.shape_keys.keys[0].name, "K1");
+        assert_eq!(o.action.curves["shape.0"].keys[0].value, 0.2);
+        assert_eq!(o.action.curves["shape.1"].keys[0].value, 0.3);
+        assert!(!o.action.curves.contains_key("shape.2"));
+    }
+
+    #[test]
+    fn assign_keeps_rows_normalized() {
+        let mut s = Skin { armature: 1, weights: BTreeMap::new() };
+        s.weights.insert("A".into(), vec![1.0, 0.5, 0.0]);
+        s.weights.insert("B".into(), vec![0.0, 0.5, 0.0]);
+        s.assign("C", &[0, 1, 2, 9], 0.5, 3);
+        for v in 0..3 {
+            let sum: f32 = s.weights.values().map(|w| w[v]).sum();
+            let want = if v == 2 { 0.5 } else { 1.0 };
+            assert!((sum - want).abs() < 1e-5, "row {v} sums to {sum}");
+        }
+        assert_eq!(s.weight("C", 1), 0.5);
+        assert!((s.weight("A", 1) - 0.25).abs() < 1e-6);
+        s.assign("A", &[0], 0.0, 3);
+        assert_eq!(s.weight("A", 0), 0.0);
+        assert!((s.weight("C", 0) - 1.0).abs() < 1e-6, "removing a bone gives its share to the others");
+    }
+
 }
