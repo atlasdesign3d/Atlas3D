@@ -5,7 +5,8 @@
 
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use crate::mesh_ops::VertexGroup;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -22,6 +23,15 @@ pub struct Mesh {
     /// Sculpt mask per vertex (0 = free, 1 = locked). Empty means "no mask".
     #[serde(default)]
     pub sculpt_mask: Vec<f32>,
+    /// UV seam edges (sorted vertex pairs), see `mesh_ops.rs`.
+    #[serde(default)]
+    pub seams: BTreeSet<(u32, u32)>,
+    /// Sharp edges (sorted vertex pairs).
+    #[serde(default)]
+    pub sharp_edges: BTreeSet<(u32, u32)>,
+    /// Named vertex groups with per-vertex weights.
+    #[serde(default)]
+    pub vertex_groups: Vec<VertexGroup>,
 }
 
 /// Shared, copy-on-write mesh. Cloning a scene (undo history) is cheap.
@@ -62,7 +72,7 @@ pub(crate) fn ekey(a: u32, b: u32) -> (u32, u32) {
 
 impl Mesh {
     pub fn new(verts: Vec<Vec3>, faces: Vec<Vec<u32>>) -> Self {
-        Self { verts, faces, smooth: false, uvs: Vec::new(), sculpt_mask: Vec::new() }
+        Self { verts, faces, smooth: false, uvs: Vec::new(), sculpt_mask: Vec::new(), ..Default::default() }
     }
 
     pub fn tri_count(&self) -> usize {
@@ -279,7 +289,7 @@ impl Mesh {
         self.compact(&used);
     }
 
-    fn compact(&mut self, keep: &[bool]) {
+    pub(crate) fn compact(&mut self, keep: &[bool]) {
         let mut remap = vec![u32::MAX; self.verts.len()];
         let mut nv = Vec::new();
         for (i, v) in self.verts.iter().enumerate() {
@@ -290,6 +300,7 @@ impl Mesh {
         }
         self.verts = nv;
         self.compact_mask(keep);
+        self.remap_marks(&remap);
         for f in &mut self.faces {
             for v in f.iter_mut() {
                 *v = remap[*v as usize];
@@ -503,7 +514,7 @@ impl Mesh {
         } else {
             Vec::new()
         };
-        Mesh { verts, faces, smooth: self.smooth, uvs, sculpt_mask }
+        Mesh { verts, faces, smooth: self.smooth, uvs, sculpt_mask, ..Default::default() }
     }
 
     /// Ray hit against all triangles. Returns (distance, face index).

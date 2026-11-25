@@ -250,6 +250,19 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     ui.separator();
                     menu_acts(ui, app, &[Act::MergeCenter, Act::MergeByDistance, Act::Delete]);
                     ui.separator();
+                    menu_acts(ui, app, &[Act::Spin, Act::Screw, Act::Rip]);
+                    ui.menu_button(format!("⇱  {}", tr("Separate")), |ui| menu_acts(ui, app, &[Act::SeparateSelection, Act::SeparateLoose]));
+                    ui.menu_button(format!("⇔  {}", tr("Vertex Tools")), |ui| {
+                        menu_acts(ui, app, &[Act::SlideVertex, Act::ShrinkFatten, Act::SmoothVertices]);
+                        ui.separator();
+                        menu_acts(ui, app, &[Act::FlattenX, Act::FlattenY, Act::FlattenZ]);
+                    });
+                    ui.menu_button(format!("┄  {}", tr("Edge Marks")), |ui| menu_acts(ui, app, &[Act::MarkSeam, Act::ClearSeam, Act::MarkSharp, Act::ClearSharp]));
+                    ui.menu_button(format!("▤  {}", tr("Vertex Groups")), |ui| {
+                        menu_acts(ui, app, &[Act::GroupNew, Act::GroupAssign, Act::GroupRemove, Act::GroupSelect, Act::GroupDeselect]);
+                    });
+                    menu_acts(ui, app, &[Act::ToggleProportional]);
+                    ui.separator();
                     menu_acts(ui, app, &[Act::FlipNormals, Act::RecalcNormals]);
                     ui.separator();
                     ui.menu_button(format!("◩  {}", tr("UV Unwrap")), |ui| {
@@ -307,6 +320,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 ui.selectable_value(&mut app.face_mode, false, format!("• {}", tr("Vertex"))).on_hover_text("1");
                 ui.selectable_value(&mut app.face_mode, true, format!("◼ {}", tr("Face"))).on_hover_text("3");
+                crate::mesh_tools::proportional_controls(app, ui);
             }
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -431,7 +445,8 @@ fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
                 ui.menu_button(format!("➕  {}", tr("Add")), |ui| add_menu_items(ui, app));
                 let acts: &[Act] = if app.mode == Mode::Edit {
                     &[Act::Extrude, Act::Inset, Act::Subdivide, Act::MergeCenter,
-                      Act::Fill, Act::FlipNormals, Act::Delete, Act::ToggleEdit]
+                      Act::Fill, Act::FlipNormals, Act::Rip, Act::SeparateSelection, Act::SlideVertex,
+                      Act::ToggleProportional, Act::Delete, Act::ToggleEdit]
                 } else {
                     &[Act::Duplicate, Act::Delete, Act::InsertKey, Act::ShadeSmooth,
                       Act::ToggleEdit, Act::RenderImage]
@@ -949,6 +964,9 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             if ui.button(format!("✏ {}", tr("Edit this mesh"))).on_hover_text("Tab").clicked() && app.mode == Mode::Object {
                 app.toggle_edit();
             }
+            if app.mode == Mode::Edit && app.active() == Some(id) {
+                crate::mesh_tools::group_panel(app, ui);
+            }
         }
         ObjKind::Light(l) => {
             let mut l2 = l.clone();
@@ -1373,6 +1391,7 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
 // ------------------------------------------------------------------ windows
 
 fn windows(app: &mut App, ctx: &egui::Context) {
+    crate::mesh_tools::windows(app, ctx);
     // Toasts (bottom-center, above the timeline).
     if !app.toasts.is_empty() {
         egui::Area::new(egui::Id::unique("toasts")).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -150.0)).interactable(false).show(ctx, |ui| {

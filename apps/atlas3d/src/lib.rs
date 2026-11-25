@@ -10,6 +10,7 @@ mod app;
 mod camera;
 mod file_dialog;
 mod media;
+mod mesh_tools;
 mod panels;
 mod platform;
 mod render;
@@ -102,6 +103,7 @@ mod tests {
             include_str!("ui_fx.rs"),
             include_str!("sculpt_tool.rs"),
             include_str!("textures.rs"),
+            include_str!("mesh_tools.rs"),
         ] {
             keys.extend(literals(src));
         }
@@ -113,6 +115,7 @@ mod tests {
         keys.extend(atlas_core::particles::FxPreset::MENU.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::physics::BodyKind::ALL.iter().map(|b| b.name().to_string()));
         keys.extend(atlas_core::particles::ParticleTex::ALL.iter().map(|t| t.name().to_string()));
+        keys.extend(atlas_core::mesh_ops::PropFalloff::ALL.iter().map(|f| f.name().to_string()));
         keys.extend(["Down", "Up", "Emitter"].iter().map(|s| s.to_string()));
         keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));
         keys.sort();
@@ -134,6 +137,8 @@ mod tests {
                         (Act::InsertKey, Act::Inset),
                         (Act::ViewFront, Act::VertexMode),
                         (Act::ViewRight, Act::FaceMode),
+                        (Act::ToggleSculpt, Act::Rip),
+                        (Act::ClearScale, Act::ShrinkFatten),
                     ];
                     assert!(
                         pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),

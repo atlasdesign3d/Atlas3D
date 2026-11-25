@@ -47,6 +47,12 @@ pub struct Xform {
     pub from_gizmo: bool,
     pub before: Scene,
     pub value_text: String,
+    /// Slide / Shrink-Fatten instead of a plain transform.
+    pub op: crate::mesh_tools::XOp,
+    /// Proportional editing: world positions of every vertex at the start
+    /// (empty when it is off) and the cached (radius, weights).
+    pub prop_start: Vec<Vec3>,
+    pub prop_cache: Option<(f32, Vec<(u32, f32)>)>,
 }
 
 /// A gizmo handle and its outline in screen space.
@@ -109,6 +115,12 @@ impl App {
             }
             XTargets::Objects(list)
         };
+        let prop_start = match &targets {
+            XTargets::Verts { id, world, .. } if self.mt.prop_on => {
+                self.scene.get(*id).and_then(|o| o.mesh()).map(|m| m.verts.iter().map(|v| world.transform_point3(*v)).collect()).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
         let pts = self.selected_points();
         let pivot = if pts.is_empty() { Vec3::ZERO } else { pts.iter().sum::<Vec3>() / pts.len() as f32 };
         self.xform = Some(Xform {
@@ -123,10 +135,17 @@ impl App {
             from_gizmo,
             before: self.scene.clone(),
             value_text: String::new(),
+            op: crate::mesh_tools::XOp::Transform,
+            prop_start,
+            prop_cache: None,
         });
     }
 
     fn update_xform(&mut self, snap: bool) {
+        if self.xform.as_ref().is_some_and(|x| x.op != crate::mesh_tools::XOp::Transform) {
+            self.update_special();
+            return;
+        }
         let Some(eye) = self.last_eye else { return };
         let Some(x) = self.xform.as_mut() else { return };
         let p = x.pivot;
@@ -218,7 +237,24 @@ impl App {
             XTargets::Verts { id, world, idx, start } => {
                 let inv = world.inverse();
                 let (id, idx, start) = (*id, idx.clone(), start.clone());
+                // Proportional editing: neighbours follow with a falloff weight.
+                let (radius, falloff) = (self.mt.prop_radius, self.mt.prop_falloff);
+                if !x.prop_start.is_empty() && x.prop_cache.as_ref().is_none_or(|c| (c.0 - radius).abs() > 1e-6) {
+                    let sel: HashSet<u32> = idx.iter().copied().collect();
+                    x.prop_cache = Some((radius, atlas_core::mesh_ops::proportional_weights(&x.prop_start, &sel, radius, falloff)));
+                }
+                let prop = x.prop_cache.as_ref().filter(|_| !x.prop_start.is_empty()).map(|c| (&x.prop_start, &c.1));
                 if let Some(m) = self.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                    if let Some((all, extra)) = prop {
+                        // Put every vertex back first: the radius may have shrunk.
+                        for (v, p) in m.verts.iter_mut().zip(all) {
+                            *v = inv.transform_point3(*p);
+                        }
+                        for &(i, w) in extra {
+                            let p = all[i as usize];
+                            m.verts[i as usize] = inv.transform_point3(p.lerp(d.transform_point3(p), w));
+                        }
+                    }
                     for (i, s) in idx.iter().zip(&start) {
                         m.verts[*i as usize] = inv.transform_point3(d.transform_point3(*s));
                     }
@@ -236,10 +272,11 @@ impl App {
 
     fn confirm_xform(&mut self) {
         let Some(x) = self.xform.take() else { return };
-        let label = match x.kind {
-            XKind::Move => "Move",
-            XKind::Rotate => "Rotate",
-            XKind::Scale => "Scale",
+        let label = match (x.op, x.kind) {
+            (crate::mesh_tools::XOp::Transform, XKind::Move) => "Move",
+            (crate::mesh_tools::XOp::Transform, XKind::Rotate) => "Rotate",
+            (crate::mesh_tools::XOp::Transform, XKind::Scale) => "Scale",
+            (op, _) => App::special_label(op),
         };
         if self.pending_label.is_none() {
             self.label(label);
@@ -478,6 +515,10 @@ impl App {
         s.sort_unstable();
         s.hash(&mut h);
         self.face_mode.hash(&mut h);
+        if let Some(m) = o.mesh() {
+            m.seams.hash(&mut h);
+            m.sharp_edges.hash(&mut h);
+        }
         let key = h.finish();
         let world = self.scene.world_matrix(id);
         if self.edit_cache.as_ref().is_none_or(|c| c.key != key) {
@@ -485,7 +526,16 @@ impl App {
             let mut edges = Batch::lines();
             for [a, b] in m.edges() {
                 let sel = self.edit_sel.contains(&a) && self.edit_sel.contains(&b);
-                let c = if sel { SELECT } else { [0.0, 0.0, 0.0, 0.9] };
+                // Seams are red, sharp edges cyan (like Blender).
+                let c = if sel {
+                    SELECT
+                } else if m.seams.contains(&(a.min(b), a.max(b))) {
+                    [0.95, 0.15, 0.15, 1.0]
+                } else if m.sharp_edges.contains(&(a.min(b), a.max(b))) {
+                    [0.1, 0.85, 0.95, 1.0]
+                } else {
+                    [0.0, 0.0, 0.0, 0.9]
+                };
                 edges.line(m.verts[a as usize], m.verts[b as usize], c);
             }
             let mut points = Batch { points: true, point_size: if self.face_mode { 5.0 } else if self.prefs.touch { 9.0 } else { 6.0 }, depth_test: true, ..Default::default() };
@@ -814,8 +864,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let mut cancel = false;
         let mut confirm = false;
         let from_gizmo = app.xform.as_ref().unwrap().from_gizmo;
+        let edit_mode = app.mode == Mode::Edit;
+        // Mouse wheel resizes the proportional influence while moving.
+        let wheel = ctx.input(|i| i.smooth_scroll_delta.y);
+        if wheel != 0.0 && app.xform.as_ref().is_some_and(|x| !x.prop_start.is_empty()) {
+            app.mt.prop_radius = (app.mt.prop_radius * (1.0 + wheel * 0.002).clamp(0.5, 2.0)).clamp(0.01, 1000.0);
+        }
         ctx.input_mut(|i| {
             let x = app.xform.as_mut().unwrap();
+            // G pressed again while moving vertices: slide along the edges.
+            if edit_mode && !x.from_gizmo && x.kind == XKind::Move && x.op == crate::mesh_tools::XOp::Transform && i.consume_key(egui::Modifiers::NONE, egui::Key::G) {
+                x.op = crate::mesh_tools::XOp::Slide;
+                x.start_mouse = x.mouse;
+                x.numeric.clear();
+            }
             for (k, ax) in [(egui::Key::X, 0), (egui::Key::Y, 1), (egui::Key::Z, 2)] {
                 if i.consume_key(egui::Modifiers::NONE, k) {
                     x.custom_axis = None;
@@ -1069,10 +1131,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     // Modal transform help line.
     if let Some(x) = &app.xform {
-        let what = match x.kind {
-            XKind::Move => tr("Move"),
-            XKind::Rotate => tr("Rotate"),
-            XKind::Scale => tr("Scale"),
+        let what = match (x.op, x.kind) {
+            (crate::mesh_tools::XOp::Transform, XKind::Move) => tr("Move"),
+            (crate::mesh_tools::XOp::Transform, XKind::Rotate) => tr("Rotate"),
+            (crate::mesh_tools::XOp::Transform, XKind::Scale) => tr("Scale"),
+            (op, _) => tr(App::special_label(op)),
         };
         let axis = match (x.custom_axis, x.axis) {
             (Some(_), _) => format!(" · {}", tr("along normal")),
@@ -1081,11 +1144,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         };
         let val = if x.numeric.is_empty() { x.value_text.clone() } else { format!("[{}]", x.numeric) };
         let help = if x.from_gizmo { String::new() } else { format!("   {}", tr("X/Y/Z: lock axis · type a number · Ctrl: snap · Click/Enter: confirm · Esc/Right-click: cancel")) };
-        let text = format!("{what}{axis}: {val}{help}");
+        let prop = if x.prop_start.is_empty() { String::new() } else { format!(" · {} {:.2}", tr("Proportional size"), app.mt.prop_radius) };
+        let text = format!("{what}{axis}: {val}{prop}{help}");
         let galley = painter.layout_no_wrap(text, egui::FontId::proportional(14.0), Color32::WHITE);
         let pos = Pos2::new(rect.center().x - galley.size().x / 2.0, rect.min.y + 8.0);
         painter.rect_filled(Rect::from_min_size(pos - egui::vec2(8.0, 4.0), galley.size() + egui::vec2(16.0, 8.0)), 6.0, Color32::from_black_alpha(170));
         painter.galley(pos, galley, Color32::WHITE);
+        // Proportional influence circle around the selection centre.
+        if !x.prop_start.is_empty() {
+            if let Some(c) = eye.project(x.pivot) {
+                let r = app.mt.prop_radius / eye.units_per_px(x.pivot).max(1e-6);
+                painter.circle_stroke(p2(c), r, Stroke::new(1.0, Color32::from_white_alpha(120)));
+            }
+        }
         // Constraint line through the pivot.
         if let Some(a) = x.custom_axis.or(x.axis.map(|i| Vec3::AXES[i])) {
             let k = eye.units_per_px(x.pivot) * 5000.0;
@@ -1106,7 +1177,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.set_min_width(200.0);
                 use crate::actions::Act::*;
                 let list: &[crate::actions::Act] = if app.mode == Mode::Edit {
-                    &[Grab, Rotate, Scale, Extrude, Inset, Subdivide, MergeCenter, Fill, FlipNormals, Delete, SelectAll, SelectLinked, UvEditor, UnwrapSmart, ToggleEdit]
+                    &[Grab, Rotate, Scale, Extrude, Inset, Subdivide, MergeCenter, Fill, Rip, SeparateSelection, SlideVertex, FlipNormals, Delete, SelectAll, SelectLinked, UvEditor, UnwrapSmart, ToggleEdit]
                 } else if app.mode == Mode::Sculpt {
                     &[SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask, MaskClear, MaskInvert, UvEditor, ToggleSculpt]
                 } else {

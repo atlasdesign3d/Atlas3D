@@ -24,6 +24,17 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.face_mode = true;
                     app.edit_sel = [4, 5, 6, 7].into_iter().collect();
                 }
+                "modeling" => {
+                    // Edit Mode with a vertex group, proportional editing and the Spin window.
+                    app.toggle_edit();
+                    app.edit_sel = [0, 1, 2, 3].into_iter().collect();
+                    app.mt.group_name = "Arm".into();
+                    app.group_new();
+                    app.group_assign();
+                    app.mt.prop_on = true;
+                    app.mt.spin_open = true;
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                }
                 "material" => app.shading = crate::render::Shading::Material,
                 "mods" => {
                     app.add_primitive(atlas_core::primitives::Primitive::Cube);
