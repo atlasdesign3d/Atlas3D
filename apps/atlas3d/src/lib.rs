@@ -12,6 +12,7 @@ mod file_dialog;
 mod media;
 mod panels;
 mod platform;
+mod record;
 mod render;
 mod sculpt_tool;
 mod selftest;

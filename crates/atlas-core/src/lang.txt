@@ -537,3 +537,21 @@ Properties§Propiedades
 Timeline§Línea de tiempo
 
 Touch button size§Tamaño de los botones táctiles
+
+Record Voice§Grabar voz
+Stop Recording§Parar grabación
+Record Voice: records the microphone while the animation plays from this frame§Grabar voz: graba el micrófono mientras la animación se reproduce desde este fotograma
+Allow the microphone to record your voice§Permite el micrófono para grabar tu voz
+Could not ask for the microphone permission§No se pudo pedir el permiso del micrófono
+Could not open the microphone (is one connected?)§No se pudo abrir el micrófono (¿hay alguno conectado?)
+Recording from frame§Grabando desde el fotograma
+speak along with the animation, then press Stop§habla al ritmo de la animación y pulsa Parar
+No microphone permission: allow it in the phone settings to record your voice§Sin permiso para el micrófono: actívalo en los ajustes del teléfono para grabar tu voz
+Recording too short§Grabación demasiado corta
+Could not save the voice§No se pudo guardar la voz
+Voice saved§Voz guardada
+from frame§desde el fotograma
+Recording… tap to stop§Grabando… toca para parar
+Waiting for the microphone permission…§Esperando el permiso del micrófono…
+Opening the microphone…§Abriendo el micrófono…
+Stop and put the recording on the timeline§Parar y poner la grabación en la línea de tiempo

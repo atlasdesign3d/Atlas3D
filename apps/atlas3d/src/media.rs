@@ -467,7 +467,7 @@ fn probe_duration_fast(path: &Path) -> Option<f32> {
 }
 
 /// Store `p` relative to the scene when it sits next to it.
-fn store_path(p: &Path, scene_file: Option<&Path>) -> String {
+pub(crate) fn store_path(p: &Path, scene_file: Option<&Path>) -> String {
     if let Some(dir) = scene_file.and_then(|f| f.parent()) {
         if let Ok(rel) = p.strip_prefix(dir) {
             return rel.display().to_string();
@@ -502,8 +502,14 @@ impl App {
         }
         let start = self.frame.round() as i32;
         let clip = AudioClip::new(store_path(&p, self.file.as_deref()), start);
-        // Like Unity: make room for the sound when its length is known.
-        if let Some(d) = probe_duration_fast(&p) {
+        self.push_sound(clip, probe_duration_fast(&p), "Add Sound");
+        self.toast(format!("{} {start}", tr("Sound added at frame")));
+    }
+
+    /// Put a clip on the timeline (undoable as `label`). Like Unity, make
+    /// room for it when its length in seconds is known.
+    pub(crate) fn push_sound(&mut self, clip: AudioClip, duration: Option<f32>, label: &str) {
+        if let Some(d) = duration {
             let end = clip.end_frame(self.scene.fps, d);
             if end > self.scene.frame_end {
                 self.scene.frame_end = end;
@@ -511,8 +517,7 @@ impl App {
             }
         }
         self.scene.sounds.push(clip);
-        self.label("Add Sound");
-        self.toast(format!("{} {start}", tr("Sound added at frame")));
+        self.label(label);
     }
 
     pub fn remove_sound(&mut self, i: usize) {

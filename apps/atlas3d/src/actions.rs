@@ -118,6 +118,8 @@ pub enum Act {
     NextKey,
     ToggleAutoKey,
     AddSound,
+    RecordVoice,
+    StopRecording,
     Sounds,
     AddVideoPlane,
     RenderImage,
@@ -165,7 +167,7 @@ impl Act {
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
             ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
             ToggleSidebar, ToggleTimeline, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
-            PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, Sounds, AddVideoPlane, RenderImage,
+            PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, RecordVoice, StopRecording, Sounds, AddVideoPlane, RenderImage,
             RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage,
         ]);
         v
@@ -285,6 +287,8 @@ impl Act {
             NextKey => "Next Keyframe",
             ToggleAutoKey => "Auto Keying",
             AddSound => "Add Sound…",
+            RecordVoice => "Record Voice",
+            StopRecording => "Stop Recording",
             Sounds => "Sounds…",
             AddVideoPlane => "Video Plane…",
             RenderImage => "Render Image",
@@ -345,6 +349,8 @@ impl Act {
             NextFrame => "▶",
             ToggleAutoKey => "⏺",
             AddSound | Sounds => "♪",
+            RecordVoice => "🎙",
+            StopRecording => "■",
             AddVideoPlane => "🎬",
             RenderImage | RenderAnimation => "📷",
             RenderGif => "🎞",
@@ -509,6 +515,8 @@ impl Act {
             ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
             AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddMenu => true,
             AddEffect(_) => !edit,
+            RecordVoice => !app.recorder.busy(),
+            StopRecording => app.recorder.busy(),
             BakePhysics => {
                 !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.mesh().is_some())
             }
@@ -686,6 +694,8 @@ impl Act {
             NextKey => app.jump_key(true),
             ToggleAutoKey => app.auto_key = !app.auto_key,
             AddSound => app.add_sound_dialog(),
+            RecordVoice => app.start_voice_recording(),
+            StopRecording => app.stop_voice_recording(),
             Sounds => app.ui_state.sounds_open = true,
             AddVideoPlane => app.add_video_plane_dialog(),
             RenderImage => app.start_render(false),
