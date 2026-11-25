@@ -88,6 +88,7 @@ pub enum MediaFile {
 #[cfg(target_os = "android")]
 #[derive(Clone)]
 pub enum BrowserKind {
+    Backup { export: bool },
     OpenScene,
     Texture { object: atlas_core::scene::ObjId, tag: &'static str },
     SaveScene { suggested: String },
@@ -104,6 +105,7 @@ impl BrowserKind {
     fn title(&self) -> String {
         use crate::tr;
         match self {
+            BrowserKind::Backup { export } => if *export { tr("Export Project Backup…") } else { tr("Import Project Backup…") }.into(),
             BrowserKind::OpenScene => tr("Open scene").into(),
             BrowserKind::Media { file, .. } => match file {
                 MediaFile::Sound => tr("Audio"),
@@ -124,6 +126,7 @@ impl BrowserKind {
     /// Suggested file name for the save modes.
     fn suggested(&self) -> Option<&str> {
         match self {
+            BrowserKind::Backup { export: true } => Some("ATLAS3D.zip"),
             BrowserKind::Media { suggested, .. } => suggested.as_deref(),
             BrowserKind::SaveScene { suggested } | BrowserKind::Export { suggested, .. } | BrowserKind::SavePng { suggested } => Some(suggested),
             _ => None,
@@ -139,6 +142,7 @@ impl BrowserKind {
     fn accepts(&self, path: &std::path::Path) -> bool {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         match self {
+            BrowserKind::Backup { .. } => ext.eq_ignore_ascii_case("zip"),
             BrowserKind::OpenScene => ext.eq_ignore_ascii_case("atlas"),
             BrowserKind::Texture { .. } => ["png", "jpg", "jpeg"].iter().any(|e| ext.eq_ignore_ascii_case(e)),
             BrowserKind::ImportPcf => ext.eq_ignore_ascii_case("pcf"),
@@ -159,6 +163,7 @@ impl BrowserKind {
     /// Makes sure a saved file keeps its extension, then runs the action.
     fn apply(&self, app: &mut App, mut path: std::path::PathBuf) {
         let want = match self {
+            BrowserKind::Backup { export: true } => Some("zip"),
             BrowserKind::SaveScene { .. } => Some("atlas"),
             BrowserKind::Export { ext, .. } => Some(ext.as_str()),
             BrowserKind::SavePng { .. } => Some("png"),
@@ -170,6 +175,7 @@ impl BrowserKind {
             }
         }
         match self {
+            BrowserKind::Backup { export } => if *export { app.export_backup(&path); } else { app.import_backup(&path); },
             BrowserKind::OpenScene => app.load_path(path),
             BrowserKind::Texture { object, tag } => {
                 if let Some(object) = app.scene.get_mut(*object) {
@@ -474,4 +480,16 @@ pub fn request_media(app: &mut App, file: MediaFile) {
     };
     let suggested = extension.map(|ext| format!("{}.{ext}", app.export_stem()));
     app.file_browser = Some(FileBrowser::new(BrowserKind::Media { file, suggested }));
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn request_backup(app: &mut App, export: bool) {
+    let dialog = rfd::FileDialog::new().add_filter("ZIP", &["zip"]);
+    if export {
+        if let Some(path) = dialog.set_file_name("ATLAS3D.zip").save_file() { app.export_backup(&path); }
+    } else if let Some(path) = dialog.pick_file() { app.import_backup(&path); }
+}
+#[cfg(target_os = "android")]
+pub fn request_backup(app: &mut App, export: bool) {
+    app.file_browser = Some(FileBrowser::new(BrowserKind::Backup { export }));
 }

@@ -18,6 +18,8 @@ mod selftest;
 mod textures;
 mod theme;
 mod ui_fx;
+mod ui_projects;
+mod project_workflows;
 mod ui_uv;
 mod viewport;
 
@@ -99,6 +101,8 @@ mod tests {
             include_str!("panels.rs"),
             include_str!("viewport.rs"),
             include_str!("ui_uv.rs"),
+            include_str!("ui_projects.rs"),
+            include_str!("project_workflows.rs"),
             include_str!("ui_fx.rs"),
             include_str!("sculpt_tool.rs"),
             include_str!("textures.rs"),

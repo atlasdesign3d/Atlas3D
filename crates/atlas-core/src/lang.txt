@@ -537,3 +537,72 @@ Properties§Propiedades
 Timeline§Línea de tiempo
 
 Touch button size§Tamaño de los botones táctiles
+3D creation studio · model, animate and render§Estudio de creación 3D · modela, anima y renderiza
+About§Acerca de
+All models saved in your library, ready to use across any project.§Tus modelos guardados, listos para usar en cualquier proyecto.
+Backup exported§Copia de seguridad exportada
+Could not duplicate§No se pudo duplicar
+Could not rename§No se pudo renombrar
+Create§Crear
+Current name§Nombre actual
+Delete Project§Borrar proyecto
+Delete from Library§Borrar de la biblioteca
+Deleted from library§Borrado de la biblioteca
+Direct Downloads§Descargas directas
+Download§Descargar
+Download failed§Error de descarga
+Download from Link…§Descargar desde enlace…
+Downloaded§Descargado
+Downloaded Files§Archivos descargados
+Downloading…§Descargando…
+Downloads§Descargas
+Export Project Backup…§Exportar copia de seguridad…
+Import Project Backup…§Importar copia de seguridad…
+Just now§Ahora mismo
+Keep latest:§Conservar las últimas:
+Model Library§Biblioteca de modelos
+My Models (with materials and pose)§Mis modelos (con materiales y pose)
+Name§Nombre
+Name for the object in your model library:§Nombre del objeto en tu biblioteca:
+Never§Nunca
+New Project§Nuevo proyecto
+No downloaded models found. Download or import a model to save it here.§No hay modelos descargados. Descarga un modelo para guardarlo aquí.
+No files downloaded yet.§Aún no hay archivos descargados.
+No projects match the search.§No hay proyectos que coincidan con la búsqueda.
+No projects yet. Create a new one to start.§Aún no hay proyectos. Crea uno para empezar.
+No versions yet§Aún no hay versiones
+Oldest§Más antiguos
+Open a project to see its previous versions.§Abre un proyecto para ver sus versiones anteriores.
+Order:§Orden:
+Paste a direct HTTP or HTTPS link to a 3D model.§Pega un enlace directo HTTP o HTTPS a un modelo 3D.
+Previous Versions§Versiones anteriores
+Project deleted§Proyecto borrado
+Project duplicated§Proyecto duplicado
+Project renamed§Proyecto renombrado
+Projects Home§Inicio de proyectos
+Recent Projects§Proyectos recientes
+Rename Project§Renombrar proyecto
+Restore§Restaurar
+Restore this version§Restaurar esta versión
+Restore version§Restaurar versión
+Save a version every:§Guardar una versión cada:
+Save a version now§Guardar una versión ahora
+Save to My Models§Guardar en Mis modelos
+Saved and Downloaded Models§Modelos guardados y descargados
+Saved to My Models§Guardado en Mis modelos
+Search library…§Buscar en la biblioteca…
+Search projects…§Buscar proyectos…
+Select an object in a project and click «Save to My Models» to store it here.§Selecciona un objeto y pulsa «Guardar en Mis modelos» para guardarlo aquí.
+Tap a version to restore the project to how it was:§Toca una versión para restaurar el proyecto:
+The current state is saved as a new version and can be undone.§El estado actual se guarda como otra versión y se puede deshacer.
+The project will revert to§El proyecto volverá a
+This cannot be undone.§Esta acción no se puede deshacer.
+Use§Usar
+Use a direct HTTP or HTTPS link§Usa un enlace directo HTTP o HTTPS
+Use library model§Usar modelo de la biblioteca
+Version saved§Versión guardada
+What is the name of the new project?§¿Cómo se llama el nuevo proyecto?
+saved every§se guardan cada
+versions§versiones
+Project recovered from backup§Proyecto recuperado desde una copia de seguridad
+Project§Proyecto

@@ -26,6 +26,8 @@ egui_glow = "0.37"
 glow = "0.17"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+
 rodio = { version = "0.23", default-features = false, features = ["playback", "wav", "mp3", "vorbis"] }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
@@ -37,6 +39,7 @@ rfd = "0.18"
 [target.'cfg(target_os = "android")'.dependencies]
 eframe = { version = "0.37", default-features = false, features = ["android-native-activity"] }
 android-activity = { version = "0.6", features = ["native-activity"] }
+jni = "0.21"
 android_logger = "0.15"
 log = "0.4"
 
@@ -66,3 +69,16 @@ target_sdk_version = 35
 # `[package.metadata.android.activity]` table is silently ignored!).
 [package.metadata.android.application.activity]
 orientation = "sensorLandscape"
+
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.VIEW"]
+categories = ["android.intent.category.DEFAULT", "android.intent.category.BROWSABLE"]
+data = [{ scheme = "content", mime_type = "*/*" }]
+
+[[package.metadata.android.application.activity.intent_filter]]
+actions = ["android.intent.action.SEND", "android.intent.action.SEND_MULTIPLE"]
+categories = ["android.intent.category.DEFAULT"]
+data = [{ mime_type = "*/*" }]
