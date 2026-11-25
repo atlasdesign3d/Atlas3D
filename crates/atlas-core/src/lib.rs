@@ -13,8 +13,10 @@ pub mod physics;
 pub mod primitives;
 pub mod scene;
 pub mod sculpt;
+pub mod shapegen;
 pub mod texture;
 pub mod uv;
 pub mod video;
+pub mod world;
 
 pub use glam;

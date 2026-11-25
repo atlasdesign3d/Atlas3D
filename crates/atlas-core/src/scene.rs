@@ -117,6 +117,12 @@ pub struct Object {
     pub bounciness: f32,
     #[serde(default = "default_friction")]
     pub friction: f32,
+    /// Parametric geometry parameters (if created or configured as a parametric shape).
+    #[serde(default)]
+    pub geo: Option<crate::shapegen::GeoParams>,
+    /// World piece configuration (water, terrain, etc.), if any.
+    #[serde(default)]
+    pub world: Option<crate::world::WorldPiece>,
 }
 
 fn yes() -> bool {
@@ -161,6 +167,8 @@ impl Object {
             mass: 1.0,
             bounciness: 0.4,
             friction: 0.5,
+            geo: None,
+            world: None,
         }
     }
 
@@ -233,8 +241,16 @@ impl Object {
         }
     }
 
-    /// Mesh after the modifier stack.
+    /// Mesh after the modifier stack (or procedurally animated world pieces like water).
     pub fn evaluated_mesh(&self, frame: f32) -> Option<Mesh> {
+        if let Some(crate::world::WorldPiece::Water(w)) = &self.world {
+            let base = w.evaluate_mesh(frame, 24.0);
+            return Some(if self.modifiers.is_empty() {
+                base
+            } else {
+                modifiers::evaluate(&base, &self.modifiers, frame)
+            });
+        }
         self.mesh().map(|m| modifiers::evaluate(m, &self.modifiers, frame))
     }
 

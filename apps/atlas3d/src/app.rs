@@ -108,6 +108,8 @@ pub struct UiState {
     pub help_filter: String,
     pub allow_close: bool,
     pub sounds_open: bool,
+    /// Floating "Geometry" panel of the active shape, water or terrain.
+    pub geo_open: bool,
 }
 
 /// What an animation render produces (PNG sequence, GIF or MP4).
@@ -251,6 +253,7 @@ impl App {
                 help_filter: String::new(),
                 allow_close: false,
                 sounds_open: false,
+                geo_open: false,
             },
             prefs,
             toasts: Vec::new(),
@@ -376,13 +379,19 @@ impl App {
         if o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) {
             self.frame.to_bits().hash(&mut h);
         }
+        // Water waves depend on its settings and on the frame.
+        let water = matches!(o.world, Some(atlas_core::world::WorldPiece::Water(_)));
+        if water {
+            format!("{:?}", o.world).hash(&mut h);
+            self.frame.to_bits().hash(&mut h);
+        }
         let key = h.finish();
         if let Some(e) = self.eval.get(&id) {
             if e.key == key {
                 return Some((e.mesh.clone(), e.render.clone()));
             }
         }
-        let mesh = Arc::new(if o.modifiers.is_empty() { m.get().clone() } else { o.evaluated_mesh(self.frame).unwrap() });
+        let mesh = Arc::new(if o.modifiers.is_empty() && !water { m.get().clone() } else { o.evaluated_mesh(self.frame).unwrap() });
         let render = Arc::new(RenderMesh::build(&mesh));
         self.eval.insert(id, EvalEntry { key, mesh: mesh.clone(), render: render.clone() });
         Some((mesh, render))
@@ -796,6 +805,10 @@ impl App {
             self.toast(tr("Only meshes can be edited"));
             return;
         };
+        if self.scene.get(id).is_some_and(|o| matches!(o.world, Some(atlas_core::world::WorldPiece::Water(_)))) {
+            self.toast(tr("Water is generated: change it in the Geometry panel"));
+            return;
+        }
         self.edit_sel = (0..m.verts.len() as u32).collect();
         self.selection = vec![id];
         self.mode = Mode::Edit;
@@ -863,6 +876,10 @@ impl App {
             self.toast(tr("Only meshes can be sculpted"));
             return;
         }
+        if self.scene.get(id).is_some_and(|o| matches!(o.world, Some(atlas_core::world::WorldPiece::Water(_)))) {
+            self.toast(tr("Water is generated: change it in the Geometry panel"));
+            return;
+        }
         self.edit_cache = None;
         self.selection = vec![id];
         self.mode = Mode::Sculpt;
@@ -904,7 +921,12 @@ impl App {
             });
             return;
         }
-        let o = Object::new(0, p.name(), ObjKind::Mesh(MeshRef::new(p.build())));
+        let mut o = Object::new(0, p.name(), ObjKind::Mesh(MeshRef::new(p.build())));
+        if let Some(g) = p.geo() {
+            // Shapes with settings: their mesh comes from the same numbers.
+            o.kind = ObjKind::Mesh(MeshRef::new(g.build_mesh()));
+            o.geo = Some(g);
+        }
         self.add_object(o, "Add");
     }
 
@@ -986,10 +1008,11 @@ impl App {
             });
             return;
         }
-        let ids: Vec<ObjId> = self.selection.iter().copied().filter(|id| self.scene.get(*id).is_some_and(|o| !o.locked)).collect();
+        let mut ids: Vec<ObjId> = self.selection.iter().copied().filter(|id| self.scene.get(*id).is_some_and(|o| !o.locked)).collect();
         if ids.is_empty() {
             return;
         }
+        self.with_world_children(&mut ids);
         self.scene.remove(&ids);
         for id in &ids {
             self.eval.remove(id);

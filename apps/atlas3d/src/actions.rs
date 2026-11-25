@@ -6,6 +6,7 @@ use crate::app::{App, Mode, Tool};
 use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::LightKind;
+use atlas_core::world::{TerrainPreset, WaterPreset};
 use eframe::egui::{Key, Modifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +88,9 @@ pub enum Act {
     AddCamera,
     AddEmpty,
     AddEffect(FxPreset),
+    AddWater(WaterPreset),
+    AddTerrain(TerrainPreset),
+    Geometry,
     FrameSelected,
     FrameAll,
     ViewFront,
@@ -161,6 +165,9 @@ impl Act {
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty]);
         v.extend(FxPreset::MENU.iter().map(|p| AddEffect(*p)));
+        v.extend(WaterPreset::ALL.iter().map(|p| AddWater(*p)));
+        v.extend(TerrainPreset::ALL.iter().map(|p| AddTerrain(*p)));
+        v.push(Geometry);
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
             ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
@@ -254,6 +261,15 @@ impl Act {
             AddCamera => "Camera",
             AddEmpty => "Empty",
             AddEffect(p) => p.name(),
+            AddWater(WaterPreset::Sea) => "Water: Sea",
+            AddWater(WaterPreset::Lake) => "Water: Lake",
+            AddWater(WaterPreset::Pool) => "Water: Pool",
+            AddWater(WaterPreset::Lava) => "Water: Lava",
+            AddTerrain(TerrainPreset::Hills) => "Terrain: Hills",
+            AddTerrain(TerrainPreset::Mountains) => "Terrain: Snowy Mountains",
+            AddTerrain(TerrainPreset::Desert) => "Terrain: Desert",
+            AddTerrain(TerrainPreset::Island) => "Terrain: Island",
+            Geometry => "Geometry Settings",
             FrameSelected => "Frame Selected",
             FrameAll => "Frame All",
             ViewFront => "Front View",
@@ -334,6 +350,9 @@ impl Act {
             AddCamera | SetActiveCamera | ViewCamera => "🎥",
             AddEmpty => "✚",
             AddEffect(_) => "◎",
+            AddWater(_) => "🌊",
+            AddTerrain(_) => "▲",
+            Geometry => "⚙",
             BakePhysics => "↓",
             FrameSelected | FrameAll => "⛶",
             InsertKey => "◆",
@@ -508,7 +527,8 @@ impl Act {
             Extrude | Inset | MergeCenter | Fill | FlipNormals | Subdivide => edit_sel || (edit && self == Subdivide),
             ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
             AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddMenu => true,
-            AddEffect(_) => !edit,
+            AddEffect(_) | AddWater(_) | AddTerrain(_) => !edit,
+            Geometry => !edit && crate::ui_world::has_settings(app),
             BakePhysics => {
                 !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.mesh().is_some())
             }
@@ -645,6 +665,9 @@ impl Act {
             AddCamera => app.add_camera(),
             AddEmpty => app.add_empty(),
             AddEffect(p) => app.add_effect(p),
+            AddWater(p) => app.add_water(p),
+            AddTerrain(p) => app.add_terrain(p),
+            Geometry => app.ui_state.geo_open = !app.ui_state.geo_open,
             FrameSelected => app.frame_selected(),
             FrameAll => app.frame_all(),
             ViewFront => app.set_view(-90.0, 0.0),

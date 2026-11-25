@@ -1,6 +1,7 @@
 //! Built-in shapes (Add menu). Sizes follow Blender's defaults.
 
 use crate::mesh::Mesh;
+use crate::shapegen::GeoParams;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
@@ -16,10 +17,12 @@ pub enum Primitive {
     Cylinder,
     Cone,
     Torus,
+    Capsule,
+    Pyramid,
 }
 
 impl Primitive {
-    pub const ALL: [Primitive; 9] = [
+    pub const ALL: [Primitive; 11] = [
         Primitive::Cube,
         Primitive::Plane,
         Primitive::Grid,
@@ -29,6 +32,8 @@ impl Primitive {
         Primitive::Cylinder,
         Primitive::Cone,
         Primitive::Torus,
+        Primitive::Capsule,
+        Primitive::Pyramid,
     ];
 
     /// English name (also the translation key).
@@ -43,6 +48,8 @@ impl Primitive {
             Primitive::Cylinder => "Cylinder",
             Primitive::Cone => "Cone",
             Primitive::Torus => "Torus",
+            Primitive::Capsule => "Capsule",
+            Primitive::Pyramid => "Pyramid",
         }
     }
 
@@ -56,7 +63,35 @@ impl Primitive {
             Primitive::Cylinder => "▮",
             Primitive::Cone => "▲",
             Primitive::Torus => "◎",
+            Primitive::Capsule => "💊",
+            Primitive::Pyramid => "△",
         }
+    }
+
+    /// Editable parameters ("Geometry" panel) for the shapes that have them.
+    /// Their mesh has the same size as [`Primitive::build`].
+    pub fn geo(self) -> Option<GeoParams> {
+        use crate::shapegen::ShapeKind as K;
+        let (kind, seg, rings, height) = match self {
+            Primitive::Cube => (K::Cube, 1, 1, 0.0),
+            Primitive::Plane => (K::Plane, 1, 1, 0.0),
+            Primitive::UvSphere | Primitive::IcoSphere => (K::Sphere, 32, if self == Primitive::UvSphere { 16 } else { 12 }, 0.0),
+            Primitive::Cylinder => (K::Cylinder, 32, 1, 2.0),
+            Primitive::Cone => (K::Cone, 32, 1, 2.0),
+            Primitive::Torus => (K::Torus, 48, 12, 0.0),
+            Primitive::Capsule => (K::Capsule, 32, 8, 2.0),
+            Primitive::Pyramid => (K::Pyramid, 4, 1, 2.0),
+            Primitive::Grid | Primitive::Circle => return None,
+        };
+        let mut g = GeoParams::new(kind);
+        g.seg = seg;
+        g.rings = rings;
+        g.height = height;
+        g.radius = 2.0;
+        if self == Primitive::IcoSphere {
+            g.topo = 1;
+        }
+        Some(g)
     }
 
     pub fn build(self) -> Mesh {
@@ -70,8 +105,10 @@ impl Primitive {
             Primitive::Cylinder => cylinder(32, 1.0, 2.0),
             Primitive::Cone => cone(32, 1.0, 2.0),
             Primitive::Torus => torus(48, 12, 1.0, 0.25),
+            Primitive::Capsule => capsule(32, 8, 1.0, 2.0),
+            Primitive::Pyramid => pyramid(4, 1.0, 2.0),
         };
-        m.smooth = matches!(self, Primitive::UvSphere | Primitive::IcoSphere | Primitive::Torus);
+        m.smooth = matches!(self, Primitive::UvSphere | Primitive::IcoSphere | Primitive::Torus | Primitive::Capsule);
         m
     }
 }
@@ -322,15 +359,52 @@ pub fn torus(major_seg: u32, minor_seg: u32, major_r: f32, minor_r: f32) -> Mesh
     m
 }
 
+pub fn capsule(seg: u32, rings: u32, r: f32, depth: f32) -> Mesh {
+    let mut g = crate::shapegen::GeoParams::new(crate::shapegen::ShapeKind::Capsule);
+    g.seg = seg;
+    g.rings = rings;
+    g.radius = r * 2.0;
+    g.height = depth;
+    g.build_mesh()
+}
+
+pub fn pyramid(sides: u32, r: f32, depth: f32) -> Mesh {
+    let mut g = crate::shapegen::GeoParams::new(crate::shapegen::ShapeKind::Pyramid);
+    g.seg = sides;
+    g.radius = r * 2.0;
+    g.height = depth;
+    g.build_mesh()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The editable version of each primitive has the same size as the classic one.
+    #[test]
+    fn geo_matches_classic_size() {
+        for p in Primitive::ALL {
+            let Some(g) = p.geo() else { continue };
+            let (a, b) = (p.build().bounds().unwrap(), g.build_mesh().bounds().unwrap());
+            let (da, db) = (a.1 - a.0, b.1 - b.0);
+            assert!((da - db).abs().max_element() < 0.4, "{p:?}: {da:?} vs {db:?}");
+        }
+    }
 
     /// Every primitive must be closed-ish and have outward faces: the signed
     /// volume of closed shapes is positive.
     #[test]
     fn outward_winding() {
-        for p in [Primitive::Cube, Primitive::UvSphere, Primitive::IcoSphere, Primitive::Cylinder, Primitive::Cone, Primitive::Torus] {
+        for p in [
+            Primitive::Cube,
+            Primitive::UvSphere,
+            Primitive::IcoSphere,
+            Primitive::Cylinder,
+            Primitive::Cone,
+            Primitive::Torus,
+            Primitive::Capsule,
+            Primitive::Pyramid,
+        ] {
             let m = p.build();
             let vol: f32 = m
                 .triangles()
