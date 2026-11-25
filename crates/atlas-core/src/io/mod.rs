@@ -13,8 +13,9 @@ pub mod prisma;
 pub mod source_mdl;
 pub mod stl;
 
-use crate::mesh::Mesh;
-use crate::scene::Material;
+use crate::anim::Action;
+use crate::mesh::{Mesh, MeshRef};
+use crate::scene::{Camera, Light, Material, ObjId, ObjKind, Object, Scene};
 use glam::{Mat4, Vec3};
 
 /// One mesh read from a file.
@@ -26,6 +27,117 @@ pub struct Imported {
     pub color: Option<[f32; 4]>,
     /// Full material when the file carries one (colors + textures).
     pub material: Option<Material>,
+}
+
+/// What an imported node becomes in the scene. Short-lived (one per
+/// imported object), so the big mesh variant is not boxed.
+#[allow(clippy::large_enum_variant)]
+pub enum ImportKind {
+    Mesh { mesh: Mesh, color: Option<[f32; 4]>, material: Option<Material> },
+    Camera(Camera),
+    Light(Light),
+    Empty,
+}
+
+/// One object read from a file, with its parent and animation.
+pub struct ImportNode {
+    pub name: String,
+    pub kind: ImportKind,
+    /// Index of the parent in the same list (always earlier in it).
+    pub parent: Option<usize>,
+    /// Local placement in Z-up scene space (relative to the parent).
+    pub matrix: Mat4,
+    /// Location / rotation / scale F-curves (scene frames).
+    pub action: Action,
+}
+
+impl From<Imported> for ImportNode {
+    fn from(i: Imported) -> Self {
+        ImportNode {
+            name: i.name,
+            kind: ImportKind::Mesh { mesh: i.mesh, color: i.color, material: i.material },
+            parent: None,
+            matrix: i.matrix,
+            action: Action::default(),
+        }
+    }
+}
+
+/// How file time maps to scene frames: `frame = frame_start + seconds × fps`.
+#[derive(Clone, Copy, Debug)]
+pub struct AnimTiming {
+    pub fps: f32,
+    pub frame_start: f32,
+}
+
+impl AnimTiming {
+    pub fn of(s: &Scene) -> Self {
+        Self { fps: s.fps.max(1) as f32, frame_start: s.frame_start as f32 }
+    }
+}
+
+/// Like [`import_path`] but keeps hierarchy, cameras, lights and
+/// animation where the format has them (glTF/GLB).
+pub fn import_nodes_path(path: &std::path::Path, tm: AnimTiming) -> Result<Vec<ImportNode>, String> {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let out = match ext.as_str() {
+        "gltf" | "glb" => gltf::read_nodes(&std::fs::read(path).map_err(|e| e.to_string())?, path.parent(), tm)?,
+        _ => return Ok(import_path(path)?.into_iter().map(ImportNode::from).collect()),
+    };
+    if out.is_empty() {
+        return Err("the file has no objects".into());
+    }
+    Ok(out)
+}
+
+/// Add imported nodes to `scene` (roots moved by `offset`, animation
+/// included) and return the new ids in order. Stretches the scene's frame
+/// range when the animation is longer.
+pub fn add_to_scene(scene: &mut Scene, nodes: Vec<ImportNode>, offset: Vec3) -> Vec<ObjId> {
+    let mut ids: Vec<ObjId> = Vec::with_capacity(nodes.len());
+    let mut last_key = f32::MIN;
+    for n in nodes {
+        let mut mat = None;
+        let kind = match n.kind {
+            ImportKind::Mesh { mesh, color, material } => {
+                mat = material.or_else(|| {
+                    color.map(|c| Material { base_color: c, ..Default::default() })
+                });
+                ObjKind::Mesh(MeshRef::new(mesh))
+            }
+            ImportKind::Camera(c) => ObjKind::Camera(c),
+            ImportKind::Light(l) => ObjKind::Light(l),
+            ImportKind::Empty => ObjKind::Empty,
+        };
+        let is_cam = matches!(kind, ObjKind::Camera(_));
+        let mut o = Object::new(0, n.name, kind);
+        if let Some(m) = mat {
+            o.material = m;
+        }
+        o.set_local_matrix(n.matrix);
+        o.parent = n.parent.and_then(|p| ids.get(p).copied());
+        o.action = n.action;
+        if o.parent.is_none() && offset != Vec3::ZERO {
+            o.location += offset;
+            for (k, path) in crate::scene::KEY_LOC.iter().enumerate() {
+                if let Some(c) = o.action.curves.get_mut(*path) {
+                    c.keys.iter_mut().for_each(|key| key.value += offset[k]);
+                }
+            }
+        }
+        if let Some(&f) = o.action.key_frames().last() {
+            last_key = last_key.max(f);
+        }
+        let id = scene.add(o);
+        if is_cam && scene.active_camera.is_none() {
+            scene.active_camera = Some(id);
+        }
+        ids.push(id);
+    }
+    if last_key > scene.frame_end as f32 {
+        scene.frame_end = last_key.ceil() as i32;
+    }
+    ids
 }
 
 #[inline]
