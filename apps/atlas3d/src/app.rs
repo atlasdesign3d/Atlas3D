@@ -27,6 +27,14 @@ pub enum Mode {
     Sculpt,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
+pub enum EditSelMode {
+    #[default]
+    Vertex,
+    Edge,
+    Face,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tool {
     Select,
@@ -153,7 +161,14 @@ pub struct App {
     /// Selected objects; the last one is the active object.
     pub selection: Vec<ObjId>,
     pub edit_sel: HashSet<u32>,
-    pub face_mode: bool,
+    pub sel_mode: EditSelMode,
+    pub edit_edges: HashSet<(u32, u32)>,
+    pub vert_order: Vec<u32>,
+    pub snap: bool,
+    pub multi_select: bool,
+    pub knife_active: bool,
+    pub knife_start: Option<egui::Pos2>,
+    pub delete_menu: bool,
     pub view: ViewCam,
     pub camera_view: bool,
     pub shading: Shading,
@@ -222,7 +237,14 @@ impl App {
             tool: Tool::Move,
             selection: Vec::new(),
             edit_sel: HashSet::new(),
-            face_mode: false,
+            sel_mode: EditSelMode::Vertex,
+            edit_edges: HashSet::new(),
+            vert_order: Vec::new(),
+            snap: false,
+            multi_select: false,
+            knife_active: false,
+            knife_start: None,
+            delete_menu: false,
             view,
             camera_view: false,
             shading: Shading::Solid,
@@ -348,6 +370,11 @@ impl App {
                 None => self.mode = Mode::Object,
             }
             self.sculpt_stroke = None;
+            self.edit_edges.clear();
+            self.vert_order.clear();
+            self.knife_active = false;
+            self.knife_start = None;
+            self.edit_cache = None;
         }
         let what = if undo { tr("Undo") } else { tr("Redo") };
         self.toast(format!("{what}: {}", tr(&label)));
@@ -716,22 +743,41 @@ impl App {
     // ------------------------------------------------------------ selection
 
     pub fn select_only(&mut self, id: ObjId) {
-        self.selection = vec![id];
+        let group = self.scene.get(id).map(|o| o.group.clone()).unwrap_or_default();
+        if !group.is_empty() {
+            let mut list: Vec<ObjId> = self.scene.objects.iter().filter(|o| o.group == group && o.visible && !o.locked).map(|o| o.id).collect();
+            list.retain(|&x| x != id);
+            list.push(id);
+            self.selection = list;
+        } else {
+            self.selection = vec![id];
+        }
     }
 
     pub fn toggle_select(&mut self, id: ObjId) {
-        if self.active() == Some(id) {
-            self.selection.retain(|&x| x != id);
+        let group = self.scene.get(id).map(|o| o.group.clone()).unwrap_or_default();
+        let target_ids: Vec<ObjId> = if !group.is_empty() {
+            self.scene.objects.iter().filter(|o| o.group == group && o.visible && !o.locked).map(|o| o.id).collect()
         } else {
-            self.selection.retain(|&x| x != id);
-            self.selection.push(id);
+            vec![id]
+        };
+        let is_selected = self.selection.contains(&id);
+        for tid in target_ids {
+            self.selection.retain(|&x| x != tid);
+            if !is_selected {
+                self.selection.push(tid);
+            }
         }
     }
 
     pub fn select_all(&mut self) {
         if self.mode == Mode::Edit {
             if let Some(m) = self.active_object().and_then(|o| o.mesh()) {
-                self.edit_sel = (0..m.verts.len() as u32).collect();
+                let sel = (0..m.verts.len() as u32).collect();
+                let edges = m.edges().into_iter().map(|[a, b]| atlas_core::mesh_tools::edge_key(a, b)).collect();
+                self.edit_sel = sel;
+                self.edit_edges = edges;
+                self.vert_order.clear();
             }
         } else {
             self.selection = self.scene.objects.iter().filter(|o| o.visible && !o.locked).map(|o| o.id).collect();
@@ -741,6 +787,8 @@ impl App {
     pub fn select_none(&mut self) {
         if self.mode == Mode::Edit {
             self.edit_sel.clear();
+            self.edit_edges.clear();
+            self.vert_order.clear();
         } else {
             self.selection.clear();
         }
@@ -749,7 +797,14 @@ impl App {
     pub fn select_invert(&mut self) {
         if self.mode == Mode::Edit {
             if let Some(m) = self.active_object().and_then(|o| o.mesh()) {
-                self.edit_sel = (0..m.verts.len() as u32).filter(|v| !self.edit_sel.contains(v)).collect();
+                if self.sel_mode == EditSelMode::Edge {
+                    let edges = m.edges();
+                    self.edit_edges = edges.into_iter().map(|[a,b]| atlas_core::mesh_tools::edge_key(a,b)).filter(|e| !self.edit_edges.contains(e)).collect();
+                    self.edit_sel = self.edit_edges.iter().flat_map(|&(a,b)| [a,b]).collect();
+                } else {
+                    self.edit_sel = (0..m.verts.len() as u32).filter(|v| !self.edit_sel.contains(v)).collect();
+                }
+                self.vert_order.clear();
             }
         } else {
             let cur: HashSet<ObjId> = self.selection.iter().copied().collect();
@@ -781,6 +836,8 @@ impl App {
     pub fn set_object_mode(&mut self) {
         if self.mode != Mode::Object {
             self.mode = Mode::Object;
+            self.knife_active = false;
+            self.knife_start = None;
             self.edit_cache = None;
             self.sculpt_stroke = None;
         }
@@ -797,8 +854,71 @@ impl App {
             return;
         };
         self.edit_sel = (0..m.verts.len() as u32).collect();
+        self.edit_edges = m.edges().into_iter().map(|[a, b]| atlas_core::mesh_tools::edge_key(a, b)).collect();
+        self.vert_order.clear();
         self.selection = vec![id];
         self.mode = Mode::Edit;
+    }
+
+    pub fn set_edit_sel_mode(&mut self, mode: EditSelMode) {
+        if mode == EditSelMode::Edge && self.sel_mode != mode {
+            self.edit_edges = self.active_object().and_then(|o| o.mesh()).map(|m| m.edges().into_iter().filter(|[a,b]| self.edit_sel.contains(a) && self.edit_sel.contains(b)).map(|[a,b]| atlas_core::mesh_tools::edge_key(a,b)).collect()).unwrap_or_default();
+        }
+        self.sel_mode = mode;
+        self.edit_cache = None;
+    }
+
+    pub fn group_selection(&mut self) {
+        if self.selection.len() < 2 {
+            self.toast(tr("Select two or more objects to group them"));
+            return;
+        }
+        let mut number = 1u64;
+        while self.scene.objects.iter().any(|o| o.group == number.to_string()) { number += 1; }
+        let gid = number.to_string();
+        for &id in &self.selection {
+            if let Some(o) = self.scene.get_mut(id) {
+                o.group = gid.clone();
+            }
+        }
+        self.label("Group Objects");
+        self.toast(format!("{} {}: {}", tr("Grouped"), self.selection.len(), tr("touching one selects all")));
+    }
+
+    pub fn ungroup_selection(&mut self) {
+        let mut count = 0;
+        for &id in &self.selection {
+            if let Some(o) = self.scene.get_mut(id) {
+                if !o.group.is_empty() {
+                    o.group.clear();
+                    count += 1;
+                }
+            }
+        }
+        if count == 0 {
+            self.toast(tr("No group to ungroup"));
+        } else {
+            self.label("Ungroup Objects");
+            self.toast(tr("Group removed: each object is independent again"));
+        }
+    }
+
+    pub fn toggle_snap(&mut self) {
+        self.snap = !self.snap;
+        if self.snap {
+            self.toast(tr("Snap: move 0.25 m, rotate 15°, scale 0.1"));
+        } else {
+            self.toast(tr("Snap disabled"));
+        }
+    }
+
+    pub fn toggle_multi_select(&mut self) {
+        self.multi_select = !self.multi_select;
+        if self.multi_select {
+            self.toast(tr("Multi-select: touch objects to add or remove them"));
+        } else {
+            self.toast(tr("Multi-select disabled"));
+        }
     }
 
     /// Run a mesh operation on the edited object.
@@ -812,8 +932,13 @@ impl App {
             f(m, &mut sel);
             let n = m.verts.len() as u32;
             sel.retain(|&v| v < n);
+            // Refresh edge selection to only contain existing edges
+            let valid_edges: HashSet<(u32, u32)> = m.edges().into_iter().map(|[a, b]| atlas_core::mesh_tools::edge_key(a, b)).collect();
+            self.edit_edges.retain(|e| valid_edges.contains(e));
         }
         self.edit_sel = sel;
+        self.vert_order.retain(|v| self.edit_sel.contains(v));
+        self.edit_cache = None;
         self.label(label);
     }
 
@@ -838,6 +963,163 @@ impl App {
             *m = m.subdivide(false);
             *sel = (0..m.verts.len() as u32).collect();
         });
+    }
+
+    pub fn subdivide_smooth_edit(&mut self) {
+        self.edit_op("Subdivide Smooth", |m, sel| {
+            *m = m.subdivide(true);
+            m.smooth = true;
+            *sel = (0..m.verts.len() as u32).collect();
+        });
+    }
+
+    pub fn bevel_edit(&mut self) {
+        let Some(id) = self.active() else { return };
+        let bounds_size = self.scene.get(id).and_then(|o| o.mesh()).and_then(|m| m.bounds()).map(|(lo, hi)| (hi - lo).length()).unwrap_or(1.0).max(0.001);
+        let width = bounds_size * 0.05;
+        self.edit_op("Bevel", |m, sel| {
+            atlas_core::mesh_tools::bevel_all(m, width);
+            m.sculpt_mask.clear();
+            *sel = (0..m.verts.len() as u32).collect();
+        });
+    }
+
+    pub fn loop_cut_edit(&mut self) {
+        if self.sel_mode != EditSelMode::Edge || self.edit_edges.is_empty() {
+            self.toast(tr("Switch to Edge mode and select an edge first"));
+            return;
+        }
+        let start = *self.edit_edges.iter().next().unwrap();
+        let mut cuts = 0;
+        self.edit_op("Loop Cut", |m, _| {
+            cuts = atlas_core::mesh_tools::loop_cut(m, start, 0.5);
+        });
+        if cuts == 0 {
+            self.toast(tr("That edge is not across quads: loop cut requires 4-sided faces"));
+        } else {
+            self.toast(format!("{} {}", cuts, tr("quads cut")));
+        }
+    }
+
+    pub fn connect_edit(&mut self) {
+        if self.vert_order.len() >= 2 {
+            let chain = self.vert_order.clone();
+            let mut made = 0;
+            self.edit_op("Connect Vertices", |m, _| {
+                made = atlas_core::mesh_tools::connect_chain(m, &chain);
+            });
+            if made == 0 {
+                self.toast(tr("Those vertices do not share a face (or are already connected)"));
+            }
+        } else if self.edit_sel.len() >= 2 {
+            let mut chain: Vec<u32> = self.edit_sel.iter().copied().collect();
+            chain.sort_unstable();
+            let mut made = 0;
+            self.edit_op("Connect Vertices", |m, _| {
+                made = atlas_core::mesh_tools::connect_chain(m, &chain);
+            });
+            if made == 0 {
+                self.toast(tr("Those vertices do not share a face (or are already connected)"));
+            }
+        } else {
+            self.toast(tr("Select (in order) two or more vertices in the same face"));
+        }
+    }
+
+    pub fn dissolve_edit(&mut self) {
+        if self.sel_mode == EditSelMode::Edge && !self.edit_edges.is_empty() {
+            let edges: Vec<(u32, u32)> = self.edit_edges.iter().copied().collect();
+            self.edit_op("Dissolve Edges", |m, sel| {
+                atlas_core::mesh_tools::dissolve_edges(m, &edges);
+                sel.clear();
+            });
+            self.edit_edges.clear();
+        } else if !self.edit_sel.is_empty() {
+            let verts: Vec<u32> = self.edit_sel.iter().copied().collect();
+            self.edit_op("Dissolve Vertices", |m, sel| {
+                atlas_core::mesh_tools::dissolve_verts(m, &verts);
+                sel.clear();
+            });
+            self.edit_edges.clear();
+            self.vert_order.clear();
+        } else {
+            self.toast(tr("Select vertices or edges to dissolve them"));
+        }
+    }
+
+    pub fn fill_holes_edit(&mut self) {
+        let mut count = 0;
+        let touch: Option<HashSet<u32>> = if self.sel_mode == EditSelMode::Edge && !self.edit_edges.is_empty() {
+            let mut s = HashSet::new();
+            for &(a, b) in &self.edit_edges {
+                s.insert(a);
+                s.insert(b);
+            }
+            Some(s)
+        } else if !self.edit_sel.is_empty() {
+            Some(self.edit_sel.clone())
+        } else {
+            None
+        };
+        self.edit_op("Fill Holes", |m, _| {
+            count = atlas_core::mesh_tools::fill_holes(m, touch.as_ref());
+        });
+        if count == 0 {
+            self.toast(if touch.is_some() { tr("Selection is not on a hole border") } else { tr("This shape has no holes") });
+        } else {
+            self.toast(format!("{} {}", count, tr("holes filled")));
+        }
+    }
+
+    pub fn bridge_edit(&mut self) {
+        if self.sel_mode != EditSelMode::Edge || self.edit_edges.len() < 2 {
+            self.toast(tr("Switch to Edge mode and select the borders of two holes"));
+            return;
+        }
+        let edges = self.edit_edges.clone();
+        let mut err = None;
+        self.edit_op("Bridge Edge Loops", |m, _| {
+            if let Err(e) = atlas_core::mesh_tools::bridge(m, &edges) {
+                err = Some(e);
+            }
+        });
+        if let Some(msg) = err {
+            self.toast(tr(&msg));
+        }
+    }
+
+    pub fn select_edge_loop(&mut self) {
+        if self.sel_mode != EditSelMode::Edge || self.edit_edges.is_empty() {
+            self.toast(tr("Switch to Edge mode and select an edge"));
+            return;
+        }
+        let start = *self.edit_edges.iter().next().unwrap();
+        let Some(id) = self.active() else { return };
+        let Some(m) = self.scene.get(id).and_then(|o| o.mesh()) else { return };
+        let l = atlas_core::mesh_tools::loop_edges(m, start);
+        for e in &l {
+            self.edit_edges.insert(*e);
+        }
+        self.edit_sel = self.edit_edges.iter().flat_map(|&(a,b)| [a,b]).collect();
+        self.edit_cache = None;
+        self.toast(format!("{}: {} {}", tr("Loop"), l.len(), tr("edges")));
+    }
+
+    pub fn select_edge_ring(&mut self) {
+        if self.sel_mode != EditSelMode::Edge || self.edit_edges.is_empty() {
+            self.toast(tr("Switch to Edge mode and select an edge"));
+            return;
+        }
+        let start = *self.edit_edges.iter().next().unwrap();
+        let Some(id) = self.active() else { return };
+        let Some(m) = self.scene.get(id).and_then(|o| o.mesh()) else { return };
+        let r = atlas_core::mesh_tools::ring(m, start);
+        for e in &r {
+            self.edit_edges.insert(*e);
+        }
+        self.edit_sel = self.edit_edges.iter().flat_map(|&(a,b)| [a,b]).collect();
+        self.edit_cache = None;
+        self.toast(format!("{}: {} {}", tr("Ring"), r.len(), tr("edges")));
     }
 
     pub fn recalc_normals(&mut self) {
@@ -975,7 +1257,7 @@ impl App {
 
     pub fn delete(&mut self) {
         if self.mode == Mode::Edit {
-            let face = self.face_mode;
+            let face = self.sel_mode == EditSelMode::Face;
             self.edit_op("Delete", |m, sel| {
                 if face {
                     m.delete_faces(sel)

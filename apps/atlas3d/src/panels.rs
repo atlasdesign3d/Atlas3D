@@ -2,7 +2,7 @@
 //! bar and dialogs. Every button uses the same commands as the shortcuts.
 
 use crate::actions::Act;
-use crate::app::{App, Confirm, Mode, PropsTab, Tool};
+use crate::app::{App, Confirm, EditSelMode, Mode, PropsTab, Tool};
 use crate::render::Shading;
 use crate::tr;
 use atlas_core::anim::Interp;
@@ -103,6 +103,25 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
                     if ui.add(egui::Button::selectable(panel == Some(choice), label)).clicked() {
                         panel = (panel != Some(choice)).then_some(choice);
                     }
+                }
+                if app.mode == Mode::Edit {
+                    if ui.selectable_label(app.sel_mode == EditSelMode::Vertex, format!("• {}", tr("Vertex"))).clicked() {
+                        app.set_edit_sel_mode(EditSelMode::Vertex);
+                    }
+                    if ui.selectable_label(app.sel_mode == EditSelMode::Edge, format!("╱ {}", tr("Edge"))).clicked() {
+                        app.set_edit_sel_mode(EditSelMode::Edge);
+                    }
+                    if ui.selectable_label(app.sel_mode == EditSelMode::Face, format!("◼ {}", tr("Face"))).clicked() {
+                        app.set_edit_sel_mode(EditSelMode::Face);
+                    }
+                }
+                let snap_label = if app.snap { format!("🧲 {}", tr("Snap On")) } else { format!("🧲 {}", tr("Snap")) };
+                if ui.selectable_label(app.snap, snap_label).clicked() {
+                    app.toggle_snap();
+                }
+                let multi_label = if app.multi_select { format!("☑ {}", tr("Multi-Select On")) } else { format!("☐ {}", tr("Multi-Select")) };
+                if ui.selectable_label(app.multi_select, multi_label).clicked() {
+                    app.toggle_multi_select();
                 }
                 if ui.button(tr("Search")).clicked() {
                     Act::Search.run(app, &ctx);
@@ -210,7 +229,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 menu_acts(ui, app, &[Act::SelectAll, Act::SelectNone, Act::SelectInvert]);
                 if app.mode == Mode::Edit {
-                    menu_acts(ui, app, &[Act::SelectLinked]);
+                    menu_acts(ui, app, &[Act::SelectLinked, Act::SelectEdgeLoop, Act::SelectEdgeRing]);
                 }
                 ui.separator();
                 menu_acts(ui, app, &[Act::Search, Act::Preferences]);
@@ -228,7 +247,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.menu_button(tr("Object"), |ui| {
                     menu_acts(ui, app, &[Act::Grab, Act::Rotate, Act::Scale]);
                     ui.separator();
-                    menu_acts(ui, app, &[Act::Duplicate, Act::Delete, Act::Join]);
+                    menu_acts(ui, app, &[Act::Duplicate, Act::Delete, Act::Join, Act::Group, Act::Ungroup]);
                     ui.separator();
                     ui.menu_button(format!("⟲  {}", tr("Clear")), |ui| menu_acts(ui, app, &[Act::ClearLocation, Act::ClearRotation, Act::ClearScale]));
                     menu_acts(ui, app, &[Act::ApplyTransform, Act::OriginToGeometry, Act::ApplyModifiers]);
@@ -246,7 +265,23 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.menu_button(tr("Mesh"), |ui| {
                     menu_acts(ui, app, &[Act::Grab, Act::Rotate, Act::Scale]);
                     ui.separator();
-                    menu_acts(ui, app, &[Act::Extrude, Act::Inset, Act::Subdivide, Act::Fill, Act::Duplicate]);
+                    menu_acts(ui, app, &[
+                        Act::Extrude,
+                        Act::Inset,
+                        Act::Bevel,
+                        Act::LoopCut,
+                        Act::Knife,
+                        Act::Connect,
+                        Act::Dissolve,
+                        Act::Fill,
+                        Act::FillHoles,
+                        Act::BridgeEdgeLoops,
+                        Act::Subdivide,
+                        Act::SubdivideSmooth,
+                        Act::Duplicate,
+                    ]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::SelectEdgeLoop, Act::SelectEdgeRing]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::MergeCenter, Act::MergeByDistance, Act::Delete]);
                     ui.separator();
@@ -285,7 +320,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
         });
     });
     egui::Panel::top("header").show(ui, |ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             // Mode switch: always visible.
             let edit = app.mode == Mode::Edit;
             let sculpt = app.mode == Mode::Sculpt;
@@ -305,11 +340,30 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
             }
             if edit {
                 ui.separator();
-                ui.selectable_value(&mut app.face_mode, false, format!("• {}", tr("Vertex"))).on_hover_text("1");
-                ui.selectable_value(&mut app.face_mode, true, format!("◼ {}", tr("Face"))).on_hover_text("3");
+                if ui.selectable_label(app.sel_mode == EditSelMode::Vertex, format!("• {}", tr("Vertex"))).on_hover_text("1").clicked() {
+                    app.set_edit_sel_mode(EditSelMode::Vertex);
+                }
+                if ui.selectable_label(app.sel_mode == EditSelMode::Edge, format!("╱ {}", tr("Edge"))).on_hover_text("2").clicked() {
+                    app.set_edit_sel_mode(EditSelMode::Edge);
+                }
+                if ui.selectable_label(app.sel_mode == EditSelMode::Face, format!("◼ {}", tr("Face"))).on_hover_text("3").clicked() {
+                    app.set_edit_sel_mode(EditSelMode::Face);
+                }
+            }
+            ui.separator();
+            let snap_tip = format!("{} (Shift+Tab)", tr("Toggle Snap Magnet"));
+            let snap_label = if app.snap { format!("🧲 {}", tr("Snap On")) } else { format!("🧲 {}", tr("Snap")) };
+            if ui.selectable_label(app.snap, snap_label).on_hover_text(snap_tip).clicked() {
+                app.toggle_snap();
+            }
+            let multi_tip = tr("Multi-Select (Shift)");
+            let multi_label = if app.multi_select { format!("☑ {}", tr("Multi-Select On")) } else { format!("☐ {}", tr("Multi-Select")) };
+            if ui.selectable_label(app.multi_select, multi_label).on_hover_text(multi_tip).clicked() {
+                app.toggle_multi_select();
             }
 
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let lang = match app.prefs.lang {
                     Lang::En => "🌐 EN",
                     Lang::Es => "🌐 ES",
@@ -335,7 +389,6 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 if ui.button("💾").on_hover_text(format!("{} (Ctrl+S)", tr("Save"))).clicked() {
                     app.save(false);
                 }
-            });
         });
     });
 }
@@ -378,9 +431,37 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
                 .on_hover_text(format!("{} (Shift+A)", tr("Add an object")));
             ui.separator();
             let acts: &[Act] = if app.mode == Mode::Edit {
-                &[Act::Extrude, Act::Inset, Act::Subdivide, Act::MergeCenter, Act::Fill, Act::FlipNormals, Act::Delete, Act::ToggleEdit]
+                &[
+                    Act::Extrude,
+                    Act::Inset,
+                    Act::Bevel,
+                    Act::LoopCut,
+                    Act::Knife,
+                    Act::Connect,
+                    Act::Dissolve,
+                    Act::Fill,
+                    Act::FillHoles,
+                    Act::BridgeEdgeLoops,
+                    Act::SelectEdgeLoop,
+                    Act::SelectEdgeRing,
+                    Act::Subdivide,
+                    Act::SubdivideSmooth,
+                    Act::MergeCenter,
+                    Act::FlipNormals,
+                    Act::Delete,
+                    Act::ToggleEdit,
+                ]
             } else {
-                &[Act::Duplicate, Act::Delete, Act::InsertKey, Act::ShadeSmooth, Act::ToggleEdit, Act::RenderImage]
+                &[
+                    Act::Duplicate,
+                    Act::Delete,
+                    Act::Group,
+                    Act::Ungroup,
+                    Act::InsertKey,
+                    Act::ShadeSmooth,
+                    Act::ToggleEdit,
+                    Act::RenderImage,
+                ]
             };
             for a in acts {
                 let en = a.enabled(app);
@@ -416,7 +497,7 @@ fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
                     return;
                 }
                 for (tool, icon, name) in [
-                    (Tool::Select, "⬚", "Select Box"),
+                    (Tool::Select, "⬜", "Select Box"),
                     (Tool::Move, "✥", "Move"),
                     (Tool::Rotate, "⟳", "Rotate"),
                     (Tool::Scale, "⇲", "Scale"),
@@ -430,11 +511,38 @@ fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 ui.menu_button(format!("➕  {}", tr("Add")), |ui| add_menu_items(ui, app));
                 let acts: &[Act] = if app.mode == Mode::Edit {
-                    &[Act::Extrude, Act::Inset, Act::Subdivide, Act::MergeCenter,
-                      Act::Fill, Act::FlipNormals, Act::Delete, Act::ToggleEdit]
+                    &[
+                        Act::Extrude,
+                        Act::Inset,
+                        Act::Bevel,
+                        Act::LoopCut,
+                        Act::Knife,
+                        Act::Connect,
+                        Act::Dissolve,
+                        Act::Fill,
+                        Act::FillHoles,
+                        Act::BridgeEdgeLoops,
+                        Act::SelectEdgeLoop,
+                        Act::SelectEdgeRing,
+                        Act::Subdivide,
+                        Act::SubdivideSmooth,
+                        Act::MergeCenter,
+                        Act::FlipNormals,
+                        Act::Delete,
+                        Act::ToggleEdit,
+                    ]
                 } else {
-                    &[Act::Duplicate, Act::Delete, Act::InsertKey, Act::ShadeSmooth,
-                      Act::ToggleEdit, Act::RenderImage]
+                    &[
+                        Act::Duplicate,
+                        Act::Delete,
+                        Act::Group,
+                        Act::Ungroup,
+                        Act::SubdivideSmooth,
+                        Act::InsertKey,
+                        Act::ShadeSmooth,
+                        Act::ToggleEdit,
+                        Act::RenderImage,
+                    ]
                 };
                 for action in acts {
                     act_button(ui, app, *action, false);
@@ -466,6 +574,18 @@ fn sidebar(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn outliner(app: &mut App, ui: &mut egui::Ui) {
+    if app.selection.len() > 1 {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("{} {}", app.selection.len(), tr("selected"))).strong());
+            if ui.button(format!("📁 {}", tr("Group"))).on_hover_text("Ctrl+G").clicked() {
+                app.group_selection();
+            }
+            if ui.button(format!("📂 {}", tr("Ungroup"))).on_hover_text("Ctrl+Shift+G").clicked() {
+                app.ungroup_selection();
+            }
+        });
+        ui.separator();
+    }
     // Roots first, children indented under their parent.
     let mut order: Vec<(ObjId, usize)> = Vec::new();
     fn walk(s: &Scene, parent: Option<ObjId>, depth: usize, out: &mut Vec<(ObjId, usize)>) {
@@ -480,7 +600,7 @@ fn outliner(app: &mut App, ui: &mut egui::Ui) {
     walk(&app.scene, None, 0, &mut order);
     for (id, depth) in order {
         let Some(o) = app.scene.get(id) else { continue };
-        let (name, icon, mut visible, mut render, mut locked) = (o.name.clone(), o.icon(), o.visible, o.render, o.locked);
+        let (name, group, icon, mut visible, mut render, mut locked) = (o.name.clone(), o.group.clone(), o.icon(), o.visible, o.render, o.locked);
         let is_cam = app.scene.active_camera == Some(id);
         let selected = app.selection.contains(&id);
         let active = app.active() == Some(id);
@@ -504,7 +624,8 @@ fn outliner(app: &mut App, ui: &mut egui::Ui) {
                     return;
                 }
             }
-            let mut text = RichText::new(format!("{icon} {name}{}", if is_cam { " 🎥" } else { "" }));
+            let group_tag = if !group.is_empty() { " 🔗".to_string() } else { String::new() };
+            let mut text = RichText::new(format!("{icon} {name}{}{group_tag}", if is_cam { " 🎥" } else { "" }));
             if active {
                 text = text.color(Color32::from_rgb(255, 175, 70)).strong();
             } else if selected {
@@ -518,7 +639,7 @@ fn outliner(app: &mut App, ui: &mut egui::Ui) {
                 if app.mode == Mode::Edit {
                     app.set_object_mode();
                 }
-                if ui.input(|i| i.modifiers.shift || i.modifiers.command) {
+                if ui.input(|i| i.modifiers.shift || i.modifiers.command) || app.multi_select {
                     app.toggle_select(id);
                 } else {
                     app.select_only(id);
@@ -1373,6 +1494,17 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
 // ------------------------------------------------------------------ windows
 
 fn windows(app: &mut App, ctx: &egui::Context) {
+    if app.delete_menu {
+        let mut open = true;
+        egui::Window::new(tr("Delete or dissolve")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            for action in [Act::Delete, Act::Dissolve] {
+                if act_button(ui, app, action, false) {
+                    app.delete_menu = false;
+                }
+            }
+        });
+        app.delete_menu &= open;
+    }
     // Toasts (bottom-center, above the timeline).
     if !app.toasts.is_empty() {
         egui::Area::new(egui::Id::unique("toasts")).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -150.0)).interactable(false).show(ctx, |ui| {
