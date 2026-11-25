@@ -365,6 +365,9 @@ pub struct Scene {
     /// Collide with the z = 0 ground plane when baking physics.
     #[serde(default = "yes")]
     pub physics_ground: bool,
+    /// Freehand viewport notes: each stroke is a list of world points.
+    #[serde(default)]
+    pub annotations: Vec<Vec<Vec3>>,
 }
 
 impl Default for Scene {
@@ -383,6 +386,7 @@ impl Default for Scene {
             cursor: Vec3::ZERO,
             gravity: default_gravity(),
             physics_ground: true,
+            annotations: Vec::new(),
         }
     }
 }

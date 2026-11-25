@@ -21,7 +21,8 @@ const KEYED: Color32 = Color32::from_rgb(222, 190, 40);
 /// cannot run now. Returns true if it ran.
 pub fn act_button(ui: &mut egui::Ui, app: &mut App, a: Act, menu: bool) -> bool {
     let en = a.enabled(app);
-    let text = format!("{}  {}", a.icon(), tr(a.label()));
+    let mark = if menu && crate::ux::act_active(app, a) { "✓ " } else { "" };
+    let text = format!("{mark}{}  {}", a.icon(), tr(a.label()));
     let mut b = egui::Button::new(text);
     if menu {
         b = b.shortcut_text(a.shortcut_text());
@@ -128,6 +129,9 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
                 if ui.button("★").on_hover_text(tr("Favorites")).clicked() {
                     Act::Favorites.run(app, &ctx);
                 }
+                ui.menu_button("👁", |ui| {
+                    menu_acts(ui, app, &[Act::ToggleStats, Act::ToggleFaceOrientation, Act::ToggleWireOnTop, Act::CycleMatcap, Act::ToolRuler, Act::ToolAnnotate, Act::ClearAnnotations]);
+                });
             });
         });
     });
@@ -287,6 +291,9 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 menu_acts(ui, app, &[Act::ViewFront, Act::ViewBack, Act::ViewRight, Act::ViewLeft, Act::ViewTop, Act::ViewBottom, Act::ViewCamera, Act::ToggleOrtho]);
                 ui.separator();
+                menu_acts(ui, app, &[Act::ToggleStats, Act::ToggleFaceOrientation, Act::ToggleWireOnTop, Act::CycleMatcap]);
+                menu_acts(ui, app, &[Act::ToolRuler, Act::ToolAnnotate, Act::ClearAnnotations]);
+                ui.separator();
                 ui.checkbox(&mut app.prefs.show_toolbar, tr("Show Toolbar"));
                 ui.checkbox(&mut app.prefs.show_sidebar, tr("Show Properties"));
                 ui.checkbox(&mut app.prefs.show_timeline, tr("Show Timeline"));
@@ -342,6 +349,11 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     Act::ToggleLanguage.run(app, ui.ctx());
                 }
                 ui.separator();
+                ui.menu_button(format!("👁 {}", tr("Overlays")), |ui| {
+                    menu_acts(ui, app, &[Act::ToggleStats, Act::ToggleFaceOrientation, Act::ToggleWireOnTop, Act::CycleMatcap]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::ToolRuler, Act::ToolAnnotate, Act::ClearAnnotations]);
+                });
                 ui.toggle_value(&mut app.xray, "◐").on_hover_text(format!("{} (Alt+Z)", tr("X-Ray")));
                 for (s, icon, name) in [(Shading::Material, "🌕", "Material Preview"), (Shading::Solid, "⬤", "Solid"), (Shading::Wireframe, "◯", "Wireframe")] {
                     ui.selectable_value(&mut app.shading, s, icon).on_hover_text(format!("{} (Z)", tr(name)));

@@ -13,6 +13,15 @@ use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Sense, Vec2};
 
 // ------------------------------------------------------------------ state
 
+/// What a click or drag in the 3D view does while a drawing tool is on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum DrawTool {
+    #[default]
+    None,
+    Ruler,
+    Annotate,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PieKind {
     Main,
@@ -62,15 +71,19 @@ fn pie_items(kind: PieKind) -> [Option<PieItem>; PIE_SLOTS] {
             a(Search),
         ],
         PieKind::Mode => [a(ObjectMode), None, a(ToggleSculpt), a(FaceMode), a(UvEditor), a(VertexMode), a(ToggleEdit), None],
-        PieKind::Shading => [a(ToggleXray), None, a(ShadingSolid), None, a(ShadingMaterial), None, a(ShadingWire), None],
+        PieKind::Shading => [a(ToggleXray), a(ToggleWireOnTop), a(ShadingSolid), a(CycleMatcap), a(ShadingMaterial), a(ToggleFaceOrientation), a(ShadingWire), a(ToggleStats)],
         PieKind::View => [a(ViewTop), a(ViewFront), a(ViewRight), a(ViewCamera), a(ViewBottom), a(ToggleOrtho), a(ViewLeft), a(ViewBack)],
     }
 }
 
 /// Is the item the current state (shown with a mark)?
 fn item_active(app: &App, item: PieItem) -> bool {
+    matches!(item, PieItem::Act(a) if act_active(app, a))
+}
+
+/// Is a toggle-like command currently on?
+pub fn act_active(app: &App, a: Act) -> bool {
     use Act::*;
-    let PieItem::Act(a) = item else { return false };
     match a {
         ObjectMode => app.mode == Mode::Object,
         ToggleEdit => app.mode == Mode::Edit,
@@ -81,6 +94,12 @@ fn item_active(app: &App, item: PieItem) -> bool {
         ShadingSolid => app.shading == Shading::Solid,
         ShadingMaterial => app.shading == Shading::Material,
         ToggleXray => app.xray,
+        ToggleWireOnTop => app.prefs.overlays.wire_on_top,
+        ToggleFaceOrientation => app.prefs.overlays.face_orientation,
+        ToggleStats => app.prefs.overlays.stats,
+        CycleMatcap => app.prefs.overlays.matcap > 0,
+        ToolRuler => app.ui_state.ux.tool == DrawTool::Ruler,
+        ToolAnnotate => app.ui_state.ux.tool == DrawTool::Annotate,
         ToggleOrtho => app.view.ortho,
         ViewCamera => app.camera_view,
         _ => false,
@@ -122,6 +141,10 @@ pub struct UxState {
     pub panel_hint: Option<PanelHint>,
     /// Preferences tab: 0 General, 1 Favorites, 2 Keyboard shortcuts.
     pub prefs_tab: u8,
+    pub tool: DrawTool,
+    /// Ruler points (up to 3: distance, then angle at the middle one).
+    pub ruler: Vec<glam::Vec3>,
+    pub stroke: Option<Vec<glam::Vec3>>,
 }
 
 // ------------------------------------------------------------------ pies
@@ -709,3 +732,162 @@ impl UxState {
     }
 }
 
+
+// ------------------------------------------------------------------ ruler and annotations
+
+pub fn toggle_tool(app: &mut App, t: DrawTool) {
+    let ux = &mut app.ui_state.ux;
+    ux.tool = if ux.tool == t { DrawTool::None } else { t };
+    ux.stroke = None;
+    if ux.tool != DrawTool::Ruler {
+        ux.ruler.clear();
+    }
+    app.sculpt_stroke = None;
+    match app.ui_state.ux.tool {
+        DrawTool::Ruler => app.toast(tr("Ruler: click 2 points to measure, a 3rd for the angle. Esc to leave.")),
+        DrawTool::Annotate => app.toast(tr("Annotate: drag to draw. Esc to leave.")),
+        DrawTool::None => {}
+    }
+}
+
+pub fn clear_marks(app: &mut App) {
+    app.ui_state.ux.ruler.clear();
+    app.ui_state.ux.stroke = None;
+    if !app.scene.annotations.is_empty() {
+        app.label("Clear Annotations");
+        app.scene.annotations.clear();
+    }
+}
+
+/// Where the pointer touches the model, or else the plane through the view
+/// target that faces the camera (so notes can be drawn in empty space).
+fn point_under(app: &App, eye: &crate::camera::Eye, m: glam::Vec2) -> glam::Vec3 {
+    let (ro, rd) = eye.ray(m);
+    let mut best: Option<f32> = None;
+    for o in app.scene.objects.iter().filter(|o| o.visible) {
+        if let Some(mesh) = o.mesh() {
+            let w = app.scene.world_matrix(o.id);
+            let inv = w.inverse();
+            let (lo, ld) = (inv.transform_point3(ro), inv.transform_vector3(rd));
+            if let Some((t, _)) = mesh.raycast(lo, ld) {
+                let p = w.transform_point3(lo + ld * t);
+                let d = p.distance(ro);
+                if best.is_none_or(|b| d < b) {
+                    best = Some(d);
+                }
+            }
+        }
+    }
+    let t = best.unwrap_or_else(|| {
+        let n = eye.forward();
+        let denom = rd.dot(n);
+        if denom.abs() > 1e-6 { ((app.view.target - ro).dot(n) / denom).max(0.0) } else { app.view.dist }
+    });
+    ro + rd * t
+}
+
+/// Viewport input while the ruler or the pencil is on.
+pub fn tool_input(app: &mut App, ctx: &egui::Context, resp: &egui::Response, eye: &crate::camera::Eye) {
+    if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape)) {
+        app.ui_state.ux.tool = DrawTool::None;
+        app.ui_state.ux.ruler.clear();
+        app.ui_state.ux.stroke = None;
+        return;
+    }
+    // Middle drag still orbits.
+    if resp.dragged_by(egui::PointerButton::Middle) {
+        let d = resp.drag_delta();
+        app.view.orbit(glam::Vec2::new(d.x, d.y));
+    }
+    let Some(p) = resp.interact_pointer_pos().or_else(|| ctx.pointer_latest_pos()) else { return };
+    let m = glam::Vec2::new(p.x, p.y);
+    match app.ui_state.ux.tool {
+        DrawTool::Ruler => {
+            if resp.clicked_by(egui::PointerButton::Primary) {
+                let w = point_under(app, eye, m);
+                let r = &mut app.ui_state.ux.ruler;
+                if r.len() >= 3 {
+                    r.clear();
+                }
+                r.push(w);
+            }
+            if resp.clicked_by(egui::PointerButton::Secondary) {
+                app.ui_state.ux.ruler.pop();
+            }
+        }
+        DrawTool::Annotate => {
+            if resp.drag_started_by(egui::PointerButton::Primary) {
+                app.ui_state.ux.stroke = Some(vec![point_under(app, eye, m)]);
+            }
+            let step = eye.units_per_px(app.view.target) * 3.0;
+            if resp.dragged_by(egui::PointerButton::Primary) {
+                let w = point_under(app, eye, m);
+                if let Some(s) = app.ui_state.ux.stroke.as_mut() {
+                    ux::push_stroke_point(s, w, step);
+                }
+            }
+            if resp.drag_stopped_by(egui::PointerButton::Primary) {
+                if let Some(s) = app.ui_state.ux.stroke.take().filter(|s| s.len() > 1) {
+                    app.label("Annotate");
+                    app.scene.annotations.push(s);
+                }
+            }
+        }
+        DrawTool::None => {}
+    }
+}
+
+/// Everything the ruler and pencil show over the view, plus the statistics.
+pub fn draw_marks(app: &App, painter: &egui::Painter, eye: &crate::camera::Eye, rect: Rect) {
+    let to_pos = |p: glam::Vec3| eye.project(p).map(|s| Pos2::new(s.x, s.y));
+    let pen = egui::Stroke::new(2.0, Color32::from_rgb(255, 215, 60));
+    let strokes = app.scene.annotations.iter().chain(app.ui_state.ux.stroke.iter());
+    for s in strokes {
+        let pts: Vec<Pos2> = s.iter().filter_map(|p| to_pos(*p)).collect();
+        if pts.len() > 1 {
+            painter.add(egui::Shape::line(pts, pen));
+        }
+    }
+    let r = &app.ui_state.ux.ruler;
+    let ink = Color32::from_rgb(90, 220, 255);
+    for w in r.windows(2) {
+        if let (Some(a), Some(b)) = (to_pos(w[0]), to_pos(w[1])) {
+            painter.line_segment([a, b], egui::Stroke::new(2.0, ink));
+            let label = format!("{:.3} m", ux::ruler_distance(w[0], w[1]));
+            let mid = a + (b - a) * 0.5;
+            let galley = painter.layout_no_wrap(label, egui::FontId::proportional(14.0), Color32::WHITE);
+            let box_rect = Rect::from_center_size(mid, galley.size() + Vec2::splat(8.0));
+            painter.rect_filled(box_rect, 4.0, Color32::from_black_alpha(190));
+            painter.galley(box_rect.min + Vec2::splat(4.0), galley, Color32::WHITE);
+        }
+    }
+    for p in r {
+        if let Some(s) = to_pos(*p) {
+            painter.circle_filled(s, 4.0, ink);
+        }
+    }
+    if let [a, b, c] = r[..] {
+        if let (Some(deg), Some(sb)) = (ux::ruler_angle(a, b, c), to_pos(b)) {
+            painter.text(sb + Vec2::new(8.0, -8.0), egui::Align2::LEFT_BOTTOM, format!("{deg:.1}°"), egui::FontId::proportional(14.0), Color32::from_rgb(255, 215, 60));
+        }
+    }
+    if app.ui_state.ux.tool != DrawTool::None {
+        let (icon, name) = if app.ui_state.ux.tool == DrawTool::Ruler { ("📏", "Ruler (Measure)") } else { ("✏", "Annotate (Draw)") };
+        painter.text(rect.center_top() + Vec2::new(0.0, 8.0), egui::Align2::CENTER_TOP, format!("{icon} {} · Esc", tr(name)), egui::FontId::proportional(14.0), ink);
+    }
+    if app.prefs.overlays.stats {
+        let (v, f, t) = app.scene.stats();
+        let sel = app.selection.len();
+        let txt = format!(
+            "{} {} / {}\n{} {}\n{} {}\n{} {}",
+            tr("Selected"), sel, app.scene.objects.len(),
+            tr("Vertices"), v,
+            tr("Faces"), f,
+            tr("Triangles"), t
+        );
+        let galley = painter.layout(txt, egui::FontId::monospace(12.0), Color32::from_gray(225), 220.0);
+        let at = rect.min + Vec2::new(8.0, 8.0);
+        painter.rect_filled(Rect::from_min_size(at, galley.size() + Vec2::splat(10.0)), 4.0, Color32::from_black_alpha(140));
+        painter.galley(at + Vec2::splat(5.0), galley, Color32::from_gray(225));
+    }
+}

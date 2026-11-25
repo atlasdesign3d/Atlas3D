@@ -139,6 +139,13 @@ pub enum Act {
     PieView,
     Favorites,
     UndoHistory,
+    ToggleStats,
+    ToggleFaceOrientation,
+    ToggleWireOnTop,
+    CycleMatcap,
+    ToolRuler,
+    ToolAnnotate,
+    ClearAnnotations,
     Workspace(Ws),
 }
 
@@ -181,6 +188,7 @@ impl Act {
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, Sounds, AddVideoPlane, RenderImage,
             RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage, ObjectMode,
             PieMain, PieMode, PieShading, PieView, Favorites, UndoHistory,
+            ToggleStats, ToggleFaceOrientation, ToggleWireOnTop, CycleMatcap, ToolRuler, ToolAnnotate, ClearAnnotations,
         ]);
         v.extend(Ws::ALL.iter().map(|w| Workspace(*w)));
         v
@@ -336,6 +344,13 @@ impl Act {
             PieView => "View Menu (Pie)",
             Favorites => "Favorites",
             UndoHistory => "Undo History…",
+            ToggleStats => "Statistics Overlay",
+            ToggleFaceOrientation => "Face Orientation Overlay",
+            ToggleWireOnTop => "Wireframe on Top",
+            CycleMatcap => "Next Matcap Look",
+            ToolRuler => "Ruler (Measure)",
+            ToolAnnotate => "Annotate (Draw)",
+            ClearAnnotations => "Clear Annotations and Ruler",
             Workspace(w) => match w {
                 Ws::Layout => "Workspace: Layout",
                 Ws::Modeling => "Workspace: Modeling",
@@ -407,6 +422,13 @@ impl Act {
             PieMain | PieMode | PieShading | PieView => "◔",
             Favorites => "★",
             UndoHistory => "🕘",
+            ToggleStats => "🔢",
+            ToggleFaceOrientation => "◩",
+            ToggleWireOnTop => "▦",
+            CycleMatcap => "🔆",
+            ToolRuler => "📏",
+            ToolAnnotate => "✏",
+            ClearAnnotations => "🧹",
             Workspace(w) => w.icon(),
             _ => "•",
         }
@@ -778,6 +800,18 @@ impl Act {
             PieView => crate::ux::open_pie(app, ctx, crate::ux::PieKind::View, None),
             Favorites => app.ui_state.ux.favorites_at = Some(crate::ux::popup_pos(app, ctx)),
             UndoHistory => app.ui_state.ux.history_open = true,
+            ToggleStats => app.prefs.overlays.stats ^= true,
+            ToggleFaceOrientation => app.prefs.overlays.face_orientation ^= true,
+            ToggleWireOnTop => app.prefs.overlays.wire_on_top ^= true,
+            CycleMatcap => {
+                app.prefs.overlays.next_matcap();
+                app.shading = crate::render::Shading::Solid;
+                let name = app.prefs.overlays.matcap_name();
+                app.toast(format!("{}: {}", crate::tr("Matcap"), crate::tr(name)));
+            }
+            ToolRuler => crate::ux::toggle_tool(app, crate::ux::DrawTool::Ruler),
+            ToolAnnotate => crate::ux::toggle_tool(app, crate::ux::DrawTool::Annotate),
+            ClearAnnotations => crate::ux::clear_marks(app),
             Workspace(w) => crate::ux::apply_workspace(app, w),
         }
     }

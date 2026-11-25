@@ -745,6 +745,9 @@ impl App {
             xray: self.xray && !for_render,
             grid: self.show_grid && !for_render && !self.camera_view,
             outline: !for_render,
+            wire_on_top: !for_render && self.prefs.overlays.wire_on_top,
+            face_orient: !for_render && self.prefs.overlays.face_orientation,
+            matcap: if for_render { 0 } else { self.prefs.overlays.matcap },
             grid_scale: 10.0_f32.powf(((self.view.target.length() + self.view.dist) / 30.0).max(1.0).log10().ceil()),
         }
     }
@@ -861,6 +864,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         ctx.request_repaint();
+    } else if app.ui_state.ux.tool != crate::ux::DrawTool::None {
+        if !pinch_owns_touch {
+            crate::ux::tool_input(app, &ctx, &resp, &eye);
+        }
     } else if app.mode == Mode::Sculpt {
         if !pinch_owns_touch {
             crate::sculpt_tool::viewport_input(app, ui, &ctx, rect, &resp, &eye, size);
@@ -1039,6 +1046,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if app.mode == Mode::Sculpt {
         crate::sculpt_tool::overlay(app, &painter);
     }
+    crate::ux::draw_marks(app, &painter, &eye, rect);
     // Light icons so lights are easy to see and click.
     for o in app.scene.objects.iter().filter(|o| o.visible && matches!(o.kind, ObjKind::Light(_))) {
         if let Some(s) = eye.project(app.scene.world_matrix(o.id).w_axis.truncate()) {

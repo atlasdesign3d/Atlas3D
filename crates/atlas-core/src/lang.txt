@@ -588,3 +588,25 @@ Material preview and render settings; wide viewport§Vista de material y ajustes
 lost this shortcut§perdió este atajo
 not set§sin atajo
 General§General
+Statistics Overlay§Superposición de estadísticas
+Face Orientation Overlay§Superposición de orientación de caras
+Wireframe on Top§Alambre encima
+Next Matcap Look§Siguiente aspecto matcap
+Ruler (Measure)§Regla (medir)
+Annotate (Draw)§Anotar (dibujar)
+Clear Annotations and Ruler§Borrar anotaciones y regla
+Overlays§Superposiciones
+Matcap§Matcap
+Studio Light§Luz de estudio
+Clay§Arcilla
+Chrome§Cromo
+Jade§Jade
+Red Wax§Cera roja
+Ruler: click 2 points to measure, a 3rd for the angle. Esc to leave.§Regla: pulsa 2 puntos para medir y un 3.º para el ángulo. Esc para salir.
+Annotate: drag to draw. Esc to leave.§Anotar: arrastra para dibujar. Esc para salir.
+Selected§Seleccionados
+Vertices§Vértices
+Faces§Caras
+Triangles§Triángulos
+Annotate§Anotar
+Clear Annotations§Borrar anotaciones

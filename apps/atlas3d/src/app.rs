@@ -67,6 +67,7 @@ pub struct Prefs {
     /// Shortcuts the user changed.
     pub keymap: atlas_core::ux::Keymap,
     pub workspace: atlas_core::ux::Workspace,
+    pub overlays: atlas_core::ux::Overlays,
 }
 
 impl Default for Prefs {
@@ -88,6 +89,7 @@ impl Default for Prefs {
             favorites: Vec::new(),
             keymap: Default::default(),
             workspace: Default::default(),
+            overlays: Default::default(),
         }
     }
 }

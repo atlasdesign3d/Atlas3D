@@ -3,6 +3,7 @@
 //! The app draws them; the rules live here so they can be tested.
 
 use serde::{Deserialize, Serialize};
+use glam::Vec3;
 use std::collections::BTreeMap;
 
 // ------------------------------------------------------------- workspaces
@@ -226,6 +227,57 @@ pub fn move_favorite(list: &mut [String], index: usize, delta: i32) {
     }
 }
 
+// ------------------------------------------------------------- viewport overlays
+
+/// Extra things drawn over (or into) the 3D view. Saved with the app settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Overlays {
+    /// Counts of objects, vertices, faces and triangles in the corner.
+    pub stats: bool,
+    /// Blue where a face looks at you, red where it looks away.
+    pub face_orientation: bool,
+    /// Draw every edge on top of the shaded surface.
+    pub wire_on_top: bool,
+    /// Index into `MATCAPS` (0 = normal studio light).
+    pub matcap: u8,
+}
+
+/// Lit-sphere looks for Solid shading (English names; 0 is the normal light).
+pub const MATCAPS: [&str; 5] = ["Studio Light", "Clay", "Chrome", "Jade", "Red Wax"];
+
+impl Overlays {
+    pub fn next_matcap(&mut self) {
+        self.matcap = (self.matcap + 1) % MATCAPS.len() as u8;
+    }
+    pub fn matcap_name(&self) -> &'static str {
+        MATCAPS[(self.matcap as usize).min(MATCAPS.len() - 1)]
+    }
+}
+
+// ------------------------------------------------------------- measuring
+
+/// Distance between two points of the ruler.
+pub fn ruler_distance(a: Vec3, b: Vec3) -> f32 {
+    a.distance(b)
+}
+
+/// Angle at `b` between the segments `b->a` and `b->c`, in degrees.
+pub fn ruler_angle(a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
+    let (u, v) = ((a - b).try_normalize()?, (c - b).try_normalize()?);
+    Some(u.dot(v).clamp(-1.0, 1.0).acos().to_degrees())
+}
+
+/// Add a point to a freehand stroke unless it is almost on top of the last
+/// one (keeps strokes small). `min` is the smallest step in world units.
+pub fn push_stroke_point(stroke: &mut Vec<Vec3>, p: Vec3, min: f32) -> bool {
+    if stroke.last().is_some_and(|l| l.distance(p) < min) {
+        return false;
+    }
+    stroke.push(p);
+    true
+}
+
 // ------------------------------------------------------------- pie menus
 
 /// Number of slots of a pie menu (compass points, starting at the top).
@@ -349,5 +401,37 @@ mod tests {
             let (x, y) = pie_dir(s);
             assert_eq!(pie_slot(x * 50.0, y * 50.0, 10.0), Some(s));
         }
+    }
+
+    #[test]
+    fn ruler_measures_distance_and_angle() {
+        assert!((ruler_distance(Vec3::ZERO, Vec3::new(3.0, 4.0, 0.0)) - 5.0).abs() < 1e-5);
+        let a = ruler_angle(Vec3::X, Vec3::ZERO, Vec3::Y).unwrap();
+        assert!((a - 90.0).abs() < 1e-3);
+        assert!((ruler_angle(Vec3::X, Vec3::ZERO, -Vec3::X).unwrap() - 180.0).abs() < 1e-3);
+        assert!(ruler_angle(Vec3::ZERO, Vec3::ZERO, Vec3::Y).is_none());
+    }
+
+    #[test]
+    fn strokes_skip_points_that_are_too_close() {
+        let mut s = Vec::new();
+        assert!(push_stroke_point(&mut s, Vec3::ZERO, 0.1));
+        assert!(!push_stroke_point(&mut s, Vec3::new(0.05, 0.0, 0.0), 0.1));
+        assert!(push_stroke_point(&mut s, Vec3::new(0.2, 0.0, 0.0), 0.1));
+        assert_eq!(s.len(), 2);
+    }
+
+    #[test]
+    fn overlays_cycle_matcaps_and_default_off() {
+        let mut o = Overlays::default();
+        assert!(!o.stats && !o.face_orientation && !o.wire_on_top && o.matcap == 0);
+        for _ in 0..MATCAPS.len() {
+            o.next_matcap();
+        }
+        assert_eq!(o.matcap, 0);
+        o.next_matcap();
+        assert_eq!(o.matcap_name(), "Clay");
+        let old: Overlays = serde_json::from_str("{}").unwrap();
+        assert_eq!(old, Overlays::default());
     }
 }
