@@ -537,3 +537,76 @@ Properties§Propiedades
 Timeline§Línea de tiempo
 
 Touch button size§Tamaño de los botones táctiles
+No summary§Sin resumen
+mobile§móvil
+desktop§ordenador
+System§Sistema
+Memory§Memoria
+Graphics§Gráficos
+Screen§Pantalla
+Objects§Objetos
+Tags§Etiquetas
+Latest app errors§Últimos errores de la app
+Bug§Error
+Report a Bug…§Informar de un error…
+Report a bug§Informar de un error
+Show Statistics§Mostrar estadísticas
+Free Memory§Liberar memoria
+Memory freed. Your work was auto-saved.§Memoria liberada. Tu trabajo se ha guardado solo.
+Low memory on this device: your work was auto-saved. Close other apps or lower the quality in Preferences if it gets slow§Queda poca memoria en el aparato: tu trabajo se ha guardado solo. Cierra otras apps o baja la calidad en Preferencias si va lento
+FPS§FPS
+frame§fotograma
+worst§peor
+last FPS§últimos FPS
+Resting: it only redraws when something changes§En reposo: solo se redibuja cuando algo cambia
+Measuring…§Midiendo…
+App work per frame§Trabajo de la app por fotograma
+GPU time and draw calls: not measured§Tiempo de GPU y llamadas de dibujo: no se miden
+Memory used by ATLAS§Memoria usada por ATLAS
+not available on this system§no disponible en este sistema
+Free memory§Memoria libre
+lights§luces
+Triangles drawn§Triángulos dibujados
+meshes§mallas
+Particles§Partículas
+View resolution§Resolución del visor
+Last render§Último render
+Performance§Rendimiento
+Quality profile§Perfil de calidad
+Toaster§Tostadora
+Lightweight§Ligero
+Balanced§Equilibrado
+Advanced§Avanzado
+Toaster: very simple phones (small view, no effects). Lightweight: smaller view. Balanced: everything. Advanced: no automatic limits. Renders always come out at full quality.§Tostadora: móviles muy sencillos (visor pequeño, sin efectos). Ligero: visor más pequeño. Equilibrado: todo. Avanzado: sin límites automáticos. Los renders siempre salen a plena calidad.
+Automatic resolution§Resolución automática
+Smaller view if it runs under 24 FPS§Visor más pequeño si va a menos de 24 FPS
+Save battery§Ahorrar batería
+Redraw only as often as the animation needs§Redibujar solo cuando lo pide la animación
+Effects in the view§Efectos en el visor
+Show particles while editing (renders always show them)§Mostrar partículas al editar (los renders siempre las muestran)
+Statistics§Estadísticas
+Show FPS, memory and triangles over the view§Mostrar FPS, memoria y triángulos sobre el visor
+Device§Aparato
+cores§núcleos
+RAM§RAM
+Error log§Registro de errores
+No folder to save to§No hay carpeta donde guardar
+No screenshot§Sin captura
+Could not save the report§No se pudo guardar el informe
+Report saved to§Informe guardado en
+GitHub opens with the report already written: press «Submit new issue»§Se abre GitHub con el informe ya escrito: pulsa «Submit new issue»
+Screenshot saved at§Captura guardada en
+Tell it in your own words. The ATLAS version, your device's data and the latest errors are added by themselves. Your models and files are never attached.§Cuéntalo con tus palabras. La versión de ATLAS, los datos de tu aparato y los últimos errores se añaden solos. Tus modelos y archivos nunca se adjuntan.
+What fails (in a few words)§Qué falla (en pocas palabras)
+Details: what you did, what you expected and what happened§Detalles: qué hiciste, qué esperabas y qué pasó
+Save a screenshot of the screen (stays on this device)§Guardar una captura de la pantalla (se queda en este aparato)
+Report on GitHub§Informar en GitHub
+Save as a file§Guardar como archivo
+If GitHub did not open, copy this link into your browser:§Si GitHub no se abrió, copia este enlace en tu navegador:
+Error§Error
+Crash§Se cierra
+Interface§Interfaz
+Modeling§Modelado
+Import / export§Importar / exportar
+Slow§Lento
+Idea§Idea
