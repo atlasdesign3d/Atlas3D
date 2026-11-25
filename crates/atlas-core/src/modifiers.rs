@@ -1,11 +1,16 @@
 //! Non-destructive modifier stack (Blender's Modifier Properties).
 
+use crate::csg::{self, BooleanOp};
 use crate::mesh::Mesh;
+use crate::scene::ObjId;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub type ModTemplate = (&'static str, fn() -> ModKind);
+
+pub type ResolveMesh<'a> = &'a dyn Fn(ObjId) -> Option<Mesh>;
+pub type ResolveCurve<'a> = &'a dyn Fn(ObjId) -> Option<Vec<Vec3>>;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Modifier {
@@ -20,19 +25,68 @@ fn yes() -> bool {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ModKind {
-    Subdivision { levels: u32 },
-    Mirror { axis: [bool; 3], merge: bool },
-    Array { count: u32, offset: Vec3 },
-    Solidify { thickness: f32 },
-    Smooth { factor: f32, iterations: u32 },
-    Displace { strength: f32, scale: f32, seed: u32 },
-    Wave { height: f32, width: f32, speed: f32 },
-    Twist { angle_deg: f32 },
+    Subdivision {
+        levels: u32,
+    },
+    Mirror {
+        axis: [bool; 3],
+        merge: bool,
+    },
+    Array {
+        count: u32,
+        offset: Vec3,
+    },
+    Solidify {
+        thickness: f32,
+    },
+    Smooth {
+        factor: f32,
+        iterations: u32,
+    },
+    Displace {
+        strength: f32,
+        scale: f32,
+        seed: u32,
+    },
+    Wave {
+        height: f32,
+        width: f32,
+        speed: f32,
+    },
+    Twist {
+        angle_deg: f32,
+    },
     Triangulate,
+    Bend {
+        axis: usize,
+        angle_deg: f32,
+    },
+    Taper {
+        axis: usize,
+        factor: f32,
+    },
+    Weld {
+        distance: f32,
+    },
+    Decimate {
+        ratio: f32,
+    },
+    Boolean {
+        #[serde(default)]
+        target: Option<ObjId>,
+        #[serde(default)]
+        op: BooleanOp,
+    },
+    Curve {
+        #[serde(default)]
+        target: Option<ObjId>,
+        #[serde(default)]
+        axis: usize,
+    },
 }
 
 impl ModKind {
-    pub const TEMPLATES: [ModTemplate; 9] = [
+    pub const TEMPLATES: [ModTemplate; 15] = [
         ("Subdivision Surface", || ModKind::Subdivision { levels: 1 }),
         ("Mirror", || ModKind::Mirror { axis: [true, false, false], merge: true }),
         ("Array", || ModKind::Array { count: 3, offset: Vec3::new(2.2, 0.0, 0.0) }),
@@ -41,6 +95,12 @@ impl ModKind {
         ("Displace", || ModKind::Displace { strength: 0.2, scale: 1.5, seed: 1 }),
         ("Wave", || ModKind::Wave { height: 0.25, width: 1.5, speed: 0.25 }),
         ("Twist", || ModKind::Twist { angle_deg: 90.0 }),
+        ("Bend", || ModKind::Bend { axis: 0, angle_deg: 90.0 }),
+        ("Taper", || ModKind::Taper { axis: 2, factor: -0.5 }),
+        ("Weld", || ModKind::Weld { distance: 0.01 }),
+        ("Decimate", || ModKind::Decimate { ratio: 0.5 }),
+        ("Boolean", || ModKind::Boolean { target: None, op: BooleanOp::Difference }),
+        ("Curve", || ModKind::Curve { target: None, axis: 0 }),
         ("Triangulate", || ModKind::Triangulate),
     ];
 
@@ -54,6 +114,12 @@ impl ModKind {
             ModKind::Displace { .. } => "Displace",
             ModKind::Wave { .. } => "Wave",
             ModKind::Twist { .. } => "Twist",
+            ModKind::Bend { .. } => "Bend",
+            ModKind::Taper { .. } => "Taper",
+            ModKind::Weld { .. } => "Weld",
+            ModKind::Decimate { .. } => "Decimate",
+            ModKind::Boolean { .. } => "Boolean",
+            ModKind::Curve { .. } => "Curve",
             ModKind::Triangulate => "Triangulate",
         }
     }
@@ -66,14 +132,35 @@ impl ModKind {
 
 /// Evaluate the stack. `frame` drives time-based modifiers.
 pub fn evaluate(base: &Mesh, mods: &[Modifier], frame: f32) -> Mesh {
+    evaluate_with(base, mods, frame, &|_| None, &|_| None)
+}
+
+/// Evaluate the stack with resolver callbacks for target objects (Boolean mesh, Curve).
+pub fn evaluate_with(
+    base: &Mesh,
+    mods: &[Modifier],
+    frame: f32,
+    resolve_mesh: ResolveMesh,
+    resolve_curve: ResolveCurve,
+) -> Mesh {
     let mut m = base.clone();
     for md in mods.iter().filter(|m| m.enabled) {
-        m = apply(&m, &md.kind, frame);
+        m = apply_with(&m, &md.kind, frame, resolve_mesh, resolve_curve);
     }
     m
 }
 
 pub fn apply(m: &Mesh, kind: &ModKind, frame: f32) -> Mesh {
+    apply_with(m, kind, frame, &|_| None, &|_| None)
+}
+
+pub fn apply_with(
+    m: &Mesh,
+    kind: &ModKind,
+    frame: f32,
+    resolve_mesh: ResolveMesh,
+    resolve_curve: ResolveCurve,
+) -> Mesh {
     match *kind {
         ModKind::Subdivision { levels } => {
             let mut out = m.clone();
@@ -138,6 +225,24 @@ pub fn apply(m: &Mesh, kind: &ModKind, frame: f32) -> Mesh {
             }
             out
         }
+        ModKind::Bend { axis, angle_deg } => bend(m, axis, angle_deg),
+        ModKind::Taper { axis, factor } => taper(m, axis, factor),
+        ModKind::Weld { distance } => weld(m, distance),
+        ModKind::Decimate { ratio } => crate::decimate::decimate(m, ratio),
+        ModKind::Boolean { target, op } => {
+            if let Some(target_id) = target {
+                if let Some(other) = resolve_mesh(target_id) {
+                    if let Ok(res) = csg::boolean(m, &other, op) {
+                        return res;
+                    }
+                }
+            }
+            m.clone()
+        }
+        ModKind::Curve { target, axis } => {
+            let pts = target.and_then(resolve_curve);
+            curve_deform(m, pts.as_deref(), axis)
+        }
         ModKind::Triangulate => {
             let faces: Vec<Vec<u32>> = m.triangles().map(|t| t.to_vec()).collect();
             let uvs = if m.uvs.is_empty() {
@@ -147,13 +252,177 @@ pub fn apply(m: &Mesh, kind: &ModKind, frame: f32) -> Mesh {
                     .iter()
                     .enumerate()
                     .flat_map(|(fi, f)| {
-                        (1..f.len().saturating_sub(1)).map(move |i| vec![m.uv_corner(fi, 0), m.uv_corner(fi, i), m.uv_corner(fi, i + 1)])
+                        (1..f.len().saturating_sub(1)).map(move |i| {
+                            vec![
+                                m.uv_corner(fi, 0),
+                                m.uv_corner(fi, i),
+                                m.uv_corner(fi, i + 1),
+                            ]
+                        })
                     })
                     .collect()
             };
-            Mesh { verts: m.verts.clone(), faces, smooth: m.smooth, uvs, sculpt_mask: m.sculpt_mask.clone() }
+            Mesh {
+                verts: m.verts.clone(),
+                faces,
+                smooth: m.smooth,
+                uvs,
+                sculpt_mask: m.sculpt_mask.clone(),
+            }
         }
     }
+}
+
+pub fn bend(m: &Mesh, axis: usize, angle_deg: f32) -> Mesh {
+    if angle_deg.abs() < 0.01 {
+        return m.clone();
+    }
+    let Some((mn, mx)) = m.bounds() else {
+        return m.clone();
+    };
+    let axis = axis.min(2);
+    let up = (axis + 1) % 3;
+    let lo = mn[axis];
+    let hi = mx[axis];
+    let len = (hi - lo).max(1e-5);
+    let mid = (lo + hi) * 0.5;
+    let total = angle_deg.to_radians();
+    let r = len / total;
+    let mut out = m.clone();
+    for v in &mut out.verts {
+        let s = v[axis] - mid;
+        let h = v[up];
+        let phi = s / r;
+        let along = (r - h) * phi.sin();
+        let height = r - (r - h) * phi.cos();
+        v[axis] = mid + along;
+        v[up] = height;
+    }
+    out
+}
+
+pub fn taper(m: &Mesh, axis: usize, factor: f32) -> Mesh {
+    let Some((mn, mx)) = m.bounds() else {
+        return m.clone();
+    };
+    let axis = axis.min(2);
+    let lo = mn[axis];
+    let hi = mx[axis];
+    let len = (hi - lo).max(1e-5);
+    let mut out = m.clone();
+    for v in &mut out.verts {
+        let t = (v[axis] - lo) / len;
+        let s = (1.0 + factor * t).max(0.0);
+        for i in 0..3 {
+            if i != axis {
+                v[i] *= s;
+            }
+        }
+    }
+    out
+}
+
+pub fn weld(m: &Mesh, dist: f32) -> Mesh {
+    let mut out = m.clone();
+    out.merge_by_distance(dist.max(1e-6));
+    out
+}
+
+fn catmull_rom(pts: &[Vec3], t: f32) -> Vec3 {
+    if pts.is_empty() {
+        return Vec3::ZERO;
+    }
+    if pts.len() == 1 {
+        return pts[0];
+    }
+    let n = pts.len();
+    let num_spans = n - 1;
+    let clamped_t = t.clamp(0.0, 1.0);
+    let span_f = clamped_t * num_spans as f32;
+    let span_idx = (span_f.floor() as usize).min(num_spans - 1);
+    let u = span_f - span_idx as f32;
+
+    let p0 = if span_idx > 0 { pts[span_idx - 1] } else { pts[0] };
+    let p1 = pts[span_idx];
+    let p2 = pts[span_idx + 1];
+    let p3 = if span_idx + 2 < n { pts[span_idx + 2] } else { pts[n - 1] };
+
+    let u2 = u * u;
+    let u3 = u2 * u;
+    0.5 * (2.0 * p1
+        + (-p0 + p2) * u
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3)
+}
+
+pub fn curve_deform(m: &Mesh, custom_pts: Option<&[Vec3]>, axis: usize) -> Mesh {
+    let default_curve = [
+        Vec3::new(-1.0, 0.0, 0.0),
+        Vec3::new(-0.35, 0.6, 0.2),
+        Vec3::new(0.35, -0.2, -0.2),
+        Vec3::new(1.0, 0.4, 0.0),
+    ];
+    let pts = match custom_pts {
+        Some(p) if p.len() >= 2 => p,
+        _ => &default_curve,
+    };
+
+    let Some((mn, mx)) = m.bounds() else {
+        return m.clone();
+    };
+    let axis = axis.min(2);
+    let lo = mn[axis];
+    let hi = mx[axis];
+    let len = (hi - lo).max(1e-5);
+
+    const SAMPLES: usize = 64;
+    let mut path = Vec::with_capacity(SAMPLES + 1);
+    for i in 0..=SAMPLES {
+        let t = i as f32 / SAMPLES as f32;
+        path.push(catmull_rom(pts, t));
+    }
+
+    let mut tangs = Vec::with_capacity(path.len());
+    for i in 0..path.len() {
+        let prev = if i > 0 { path[i - 1] } else { path[0] };
+        let next = if i + 1 < path.len() { path[i + 1] } else { path[path.len() - 1] };
+        tangs.push((next - prev).normalize_or(Vec3::X));
+    }
+
+    let mut nrms = Vec::with_capacity(path.len());
+    let up = if tangs[0].z.abs() < 0.9 { Vec3::Z } else { Vec3::Y };
+    nrms.push(tangs[0].cross(up).normalize_or(Vec3::Y));
+    for i in 1..path.len() {
+        let v = nrms[i - 1] - tangs[i] * nrms[i - 1].dot(tangs[i]);
+        nrms.push(v.normalize_or(nrms[i - 1]));
+    }
+
+    let mut binorms = Vec::with_capacity(path.len());
+    for i in 0..path.len() {
+        binorms.push(tangs[i].cross(nrms[i]).normalize_or(Vec3::Z));
+    }
+
+    let u_axis = (axis + 1) % 3;
+    let w_axis = (axis + 2) % 3;
+
+    let mut out = m.clone();
+    for v in &mut out.verts {
+        let t = ((v[axis] - lo) / len).clamp(0.0, 1.0);
+        let sample_f = t * SAMPLES as f32;
+        let idx = (sample_f.floor() as usize).min(SAMPLES);
+        let frac = sample_f - idx as f32;
+        let next_idx = (idx + 1).min(SAMPLES);
+
+        let p = path[idx].lerp(path[next_idx], frac);
+        let n = nrms[idx].lerp(nrms[next_idx], frac).normalize_or(nrms[idx]);
+        let b = binorms[idx].lerp(binorms[next_idx], frac).normalize_or(binorms[idx]);
+
+        let du = v[u_axis];
+        let dw = v[w_axis];
+
+        *v = p + n * du + b * dw;
+    }
+    out
 }
 
 fn mirror(m: &Mesh, axis: usize, merge: bool) -> Mesh {
@@ -285,5 +554,74 @@ mod tests {
         let c = primitives::cube(1.0);
         let r = apply(&c, &ModKind::Array { count: 4, offset: Vec3::X }, 0.0);
         assert_eq!(r.faces.len(), 24);
+    }
+
+    #[test]
+    fn bend_bends_along_axis() {
+        let c = primitives::cube(2.0);
+        let r = apply(&c, &ModKind::Bend { axis: 0, angle_deg: 90.0 }, 0.0);
+        assert_eq!(r.verts.len(), c.verts.len());
+        // Bending turns vertices around the arc
+        assert_ne!(r.verts, c.verts);
+    }
+
+    #[test]
+    fn taper_thins_one_end() {
+        let c = primitives::cube(2.0);
+        let r = apply(&c, &ModKind::Taper { axis: 2, factor: -0.5 }, 0.0);
+        let top_z = r.bounds().unwrap().1.z;
+        let bot_z = r.bounds().unwrap().0.z;
+        let top_x_span = r.verts.iter().filter(|v| (v.z - top_z).abs() < 1e-3).map(|v| v.x).fold(0.0f32, |acc, x| acc.max(x.abs()));
+        let bot_x_span = r.verts.iter().filter(|v| (v.z - bot_z).abs() < 1e-3).map(|v| v.x).fold(0.0f32, |acc, x| acc.max(x.abs()));
+        assert!(top_x_span < bot_x_span);
+    }
+
+    #[test]
+    fn weld_merges_close_vertices() {
+        let mut c1 = primitives::cube(1.0);
+        let c2 = primitives::cube(1.0);
+        c1.append(&c2);
+        assert_eq!(c1.verts.len(), 16);
+        let r = apply(&c1, &ModKind::Weld { distance: 0.01 }, 0.0);
+        assert_eq!(r.verts.len(), 8);
+    }
+
+    #[test]
+    fn decimate_reduces_mesh() {
+        let s = primitives::uv_sphere(16, 16, 1.0);
+        let initial_tris = s.tri_count();
+        let r = apply(&s, &ModKind::Decimate { ratio: 0.5 }, 0.0);
+        assert!(r.tri_count() < initial_tris);
+    }
+
+    #[test]
+    fn boolean_modifier_applies_via_resolver() {
+        let a = primitives::cube(2.0);
+        let mut b = primitives::cube(1.0);
+        b.transform(glam::Mat4::from_translation(Vec3::new(0.0, 0.0, 0.0)));
+        let b_id = 42;
+
+        let res = evaluate_with(
+            &a,
+            &[Modifier {
+                kind: ModKind::Boolean {
+                    target: Some(b_id),
+                    op: BooleanOp::Difference,
+                },
+                enabled: true,
+            }],
+            0.0,
+            &|id| if id == b_id { Some(b.clone()) } else { None },
+            &|_| None,
+        );
+        assert!(res.faces.len() > 6);
+    }
+
+    #[test]
+    fn curve_modifier_deforms() {
+        let c = primitives::cube(1.0);
+        let r = apply(&c, &ModKind::Curve { target: None, axis: 0 }, 0.0);
+        assert_eq!(r.verts.len(), c.verts.len());
+        assert_ne!(r.verts, c.verts);
     }
 }

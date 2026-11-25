@@ -3,6 +3,8 @@
 
 pub mod anim;
 pub mod audio;
+pub mod csg;
+pub mod decimate;
 pub mod history;
 pub mod i18n;
 pub mod io;

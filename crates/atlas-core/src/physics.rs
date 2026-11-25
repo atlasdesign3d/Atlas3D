@@ -418,7 +418,7 @@ pub fn bake_to_keys(scene: &mut Scene, start: i32, end: i32) -> Result<usize, St
         if o.physics != BodyKind::Active && o.physics != BodyKind::Passive {
             continue;
         }
-        let Some(mesh) = o.evaluated_mesh(start as f32) else { continue };
+        let Some(mesh) = posed.evaluated_mesh(o.id, start as f32) else { continue };
         let world = posed.world_matrix(o.id);
         let (scale, quat, origin) = world.to_scale_rotation_translation();
         let (collider, center) = collider_for(&mesh, scale);
