@@ -395,9 +395,9 @@ pub fn decimate(m: &Mesh, ratio: f32) -> Mesh {
             }
             let old = tris[fi];
             let t = &mut tris[fi];
-            for k in 0..3 {
-                if t[k] == v {
-                    t[k] = u;
+            for index in t.iter_mut() {
+                if *index == v {
+                    *index = u;
                 }
             }
             if t[0] == t[1] || t[1] == t[2] || t[2] == t[0] {

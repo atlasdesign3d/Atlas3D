@@ -40,6 +40,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.add_primitive(atlas_core::primitives::Primitive::Cube);
                     let target = app.active().unwrap();
                     app.scene.get_mut(target).unwrap().location = atlas_core::glam::Vec3::new(0.7, 0.3, 0.5);
+                    app.scene.get_mut(target).unwrap().visible = false;
                     let o = app.scene.get_mut(owner).unwrap();
                     o.modifiers.push(Modifier { enabled: true, kind: ModKind::Boolean { target: Some(target), op: BooleanOp::Difference } });
                     app.select_only(owner);
