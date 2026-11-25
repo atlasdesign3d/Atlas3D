@@ -33,7 +33,13 @@ pub fn clean_project_name(s: &str) -> String {
         .collect();
     clean = clean.trim().trim_matches('.').to_string();
     if clean.len() > 40 {
-        clean.truncate(40);
+        let boundary = clean
+            .char_indices()
+            .map(|(i, _)| i)
+            .take_while(|&i| i <= 40)
+            .last()
+            .unwrap_or(0);
+        clean.truncate(boundary);
         clean = clean.trim().to_string();
     }
     if clean.is_empty() {
@@ -60,7 +66,13 @@ pub fn unique_project_name(root: &Path, base: &str) -> String {
             return candidate;
         }
     }
-    format!("{clean}_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() % 10000).unwrap_or(0))
+    format!(
+        "{clean}_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() % 10000)
+            .unwrap_or(0)
+    )
 }
 
 /// Lists all projects in `root`, sorted newest first.
@@ -75,14 +87,22 @@ pub fn list_projects(root: &Path) -> Vec<ProjectInfo> {
         if !path.is_dir() {
             continue;
         }
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
         if name.starts_with('.') || name.is_empty() {
             continue;
         }
 
         let scene_path = project_scene_file(&path);
         let thumb_path = path.join("thumb.png");
-        let thumbnail = if thumb_path.exists() { Some(thumb_path) } else { None };
+        let thumbnail = if thumb_path.exists() {
+            Some(thumb_path)
+        } else {
+            None
+        };
 
         let modified = scene_path
             .as_ref()
@@ -101,7 +121,7 @@ pub fn list_projects(root: &Path) -> Vec<ProjectInfo> {
         });
     }
 
-    list.sort_by(|a, b| b.modified.cmp(&a.modified));
+    list.sort_by_key(|a| std::cmp::Reverse(a.modified));
     list
 }
 
@@ -174,6 +194,9 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
     let entries = std::fs::read_dir(from).map_err(|e| e.to_string())?;
     for entry in entries.flatten() {
+        if entry.file_type().map_err(|e| e.to_string())?.is_symlink() {
+            continue;
+        }
         let p = entry.path();
         let fname = match p.file_name() {
             Some(n) => n,
@@ -202,13 +225,14 @@ pub fn save_project_scene(project_dir: &Path, scene_json: &str) -> Result<PathBu
 
     {
         let mut f = File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(scene_json.as_bytes()).map_err(|e| e.to_string())?;
-        f.flush().map_err(|e| e.to_string())?;
+        f.write_all(scene_json.as_bytes())
+            .map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
     }
 
     if target.exists() {
         let _ = std::fs::remove_file(&bak);
-        let _ = std::fs::rename(&target, &bak);
+        std::fs::rename(&target, &bak).map_err(|e| e.to_string())?;
     }
     std::fs::rename(tmp, &target).map_err(|e| e.to_string())?;
     Ok(target)
@@ -220,24 +244,30 @@ pub fn load_project_scene(project_dir: &Path) -> Result<(String, Option<String>)
     let json_path = project_dir.join("scene.json");
 
     if let Ok(content) = std::fs::read_to_string(&scene_path) {
-        if content.trim().len() >= 2 {
+        if crate::scene::Scene::from_json(&content).is_ok() {
             return Ok((content, None));
         }
     }
     if let Ok(content) = std::fs::read_to_string(&json_path) {
-        if content.trim().len() >= 2 {
+        if crate::scene::Scene::from_json(&content).is_ok() {
             return Ok((content, None));
         }
     }
 
     // Try fallback recoveries
     let candidates = [
-        (project_dir.join("scene.atlas.tmp"), "el último guardado temporal"),
-        (project_dir.join("scene.atlas.bak"), "la copia de seguridad previa"),
+        (
+            project_dir.join("scene.atlas.tmp"),
+            "el último guardado temporal",
+        ),
+        (
+            project_dir.join("scene.atlas.bak"),
+            "la copia de seguridad previa",
+        ),
     ];
     for (path, label) in candidates {
         if let Ok(content) = std::fs::read_to_string(&path) {
-            if content.trim().len() >= 2 {
+            if crate::scene::Scene::from_json(&content).is_ok() {
                 isolate_damaged_scene(project_dir);
                 return Ok((content, Some(label.to_string())));
             }
@@ -246,9 +276,9 @@ pub fn load_project_scene(project_dir: &Path) -> Result<(String, Option<String>)
 
     // Check versions folder
     let versions = list_versions(project_dir);
-    if let Some(first) = versions.first() {
+    for first in &versions {
         if let Ok(content) = std::fs::read_to_string(&first.path) {
-            if content.trim().len() >= 2 {
+            if crate::scene::Scene::from_json(&content).is_ok() {
                 isolate_damaged_scene(project_dir);
                 return Ok((content, Some(format!("la versión {}", first.filename))));
             }
@@ -329,8 +359,14 @@ fn chrono_stamp() -> String {
     let day = d_count + 1;
 
     format!(
-        "{:04}{:02}{:02}_{:02}{:02}{:02}",
-        year, month, day, hours, minutes, seconds
+        "{:04}{:02}{:02}_{:02}{:02}{:02}_{:09}",
+        year,
+        month,
+        day,
+        hours,
+        minutes,
+        seconds,
+        d.subsec_nanos()
     )
 }
 
@@ -369,13 +405,17 @@ pub fn list_versions(project_dir: &Path) -> Vec<VersionInfo> {
         if path.is_dir() {
             continue;
         }
-        let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let fname = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
         if !fname.ends_with(".atlas") && !fname.ends_with(".json") {
             continue;
         }
 
         let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(&fname);
-        let timestamp_label = if stem.len() == 15 && stem.contains('_') {
+        let timestamp_label = if stem.len() >= 15 && stem.is_ascii() && stem.as_bytes()[8] == b'_' {
             // YYYYMMDD_HHMMSS -> DD/MM HH:MM:SS
             let d = &stem[6..8];
             let m = &stem[4..6];
@@ -410,10 +450,18 @@ fn crc32(data: &[u8]) -> u32 {
     for &b in data {
         crc ^= b as u32;
         for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xEDB8_8320 & (!((crc & 1) == 0) as u32));
+            crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
         }
     }
     !crc
+}
+
+/// Backs up a standalone scene with the same layout as a managed project.
+pub fn create_scene_zip(name: &str, scene: &crate::scene::Scene) -> Vec<u8> {
+    build_zip(&[(
+        format!("{}/scene.atlas", clean_project_name(name)),
+        scene.to_json().into_bytes(),
+    )])
 }
 
 /// Packs one project (or all projects in `root`) into a ZIP buffer.
@@ -437,7 +485,10 @@ pub fn create_projects_zip(root: &Path, project_name: Option<&str>) -> Result<Ve
     };
 
     for dir in dirs {
-        let pname = dir.file_name().and_then(|n| n.to_str()).unwrap_or("Proyecto");
+        let pname = dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("Proyecto");
         pack_dir_files(&dir, pname, &mut files_to_pack)?;
     }
 
@@ -448,12 +499,19 @@ pub fn create_projects_zip(root: &Path, project_name: Option<&str>) -> Result<Ve
     Ok(build_zip(&files_to_pack))
 }
 
-fn pack_dir_files(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
+fn pack_dir_files(
+    dir: &Path,
+    prefix: &str,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), String> {
     if !dir.exists() {
         return Ok(());
     }
     let entries = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
     for entry in entries.flatten() {
+        if entry.file_type().map_err(|e| e.to_string())?.is_symlink() {
+            continue;
+        }
         let p = entry.path();
         let fname = match p.file_name().and_then(|n| n.to_str()) {
             Some(n) => n,
@@ -482,7 +540,7 @@ fn build_zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
         // Local file header (PK\x03\x04)
         out.extend(b"PK\x03\x04");
         out.extend(20u16.to_le_bytes()); // version needed
-        out.extend(0u16.to_le_bytes()); // general flag
+        out.extend(0x800u16.to_le_bytes()); // UTF-8 names
         out.extend(8u16.to_le_bytes()); // deflate
         out.extend(0u16.to_le_bytes()); // mod time
         out.extend(0u16.to_le_bytes()); // mod date
@@ -498,7 +556,7 @@ fn build_zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
         central.extend(b"PK\x01\x02");
         central.extend(20u16.to_le_bytes()); // version made by
         central.extend(20u16.to_le_bytes()); // version needed
-        central.extend(0u16.to_le_bytes()); // flags
+        central.extend(0x800u16.to_le_bytes()); // UTF-8 names
         central.extend(8u16.to_le_bytes()); // deflate
         central.extend(0u16.to_le_bytes()); // mod time
         central.extend(0u16.to_le_bytes()); // mod date
@@ -558,7 +616,9 @@ pub fn restore_projects_from_zip(zip_data: &[u8], root: &Path) -> Result<(usize,
 
     if prefixes.is_empty() {
         // Maybe files are at the root of the ZIP
-        let has_scene = files.iter().any(|(n, _)| n == "scene.atlas" || n == "scene.json");
+        let has_scene = files
+            .iter()
+            .any(|(n, _)| n == "scene.atlas" || n == "scene.json");
         if has_scene {
             prefixes.push("".to_string());
         } else {
@@ -574,7 +634,7 @@ pub fn restore_projects_from_zip(zip_data: &[u8], root: &Path) -> Result<(usize,
         let base_name = if raw_name.is_empty() {
             "Proyecto_Recuperado"
         } else {
-            raw_name.split('/').last().unwrap_or(raw_name)
+            raw_name.split('/').next_back().unwrap_or(raw_name)
         };
         let unique = unique_project_name(root, base_name);
         let dest = root.join(&unique);
@@ -592,9 +652,9 @@ pub fn restore_projects_from_zip(zip_data: &[u8], root: &Path) -> Result<(usize,
             }
             let out_file = dest.join(rel_clean);
             if let Some(parent) = out_file.parent() {
-                let _ = std::fs::create_dir_all(parent);
+                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
             }
-            let _ = std::fs::write(&out_file, content);
+            std::fs::write(&out_file, content).map_err(|e| e.to_string())?;
         }
 
         if restored_count == 0 {
@@ -632,31 +692,43 @@ fn unpack_zip(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     }
 
     let mut out = Vec::new();
+    let mut total_size = 0usize;
     let mut p = cd_off;
     for _ in 0..count {
-        if p + 46 > data.len() || &data[p..p + 4] != b"PK\x01\x02" {
-            break;
+        if p > data.len().saturating_sub(46) || &data[p..p + 4] != b"PK\x01\x02" {
+            return Err("corrupt ZIP directory".into());
         }
         let method = u16_at(p + 10);
+        let expected_crc = u32_at(p + 16);
+        if u16_at(p + 8) & 1 != 0 {
+            return Err("encrypted ZIP is unsupported".into());
+        }
         let comp = u32_at(p + 20) as usize;
         let uncomp = u32_at(p + 24) as usize;
+        total_size = total_size.saturating_add(uncomp);
+        if total_size > 512 * 1024 * 1024 {
+            return Err("ZIP exceeds 512 MB".into());
+        }
         let nl = u16_at(p + 28);
         let el = u16_at(p + 30);
         let cl = u16_at(p + 32);
         let local = u32_at(p + 42) as usize;
         p += 46;
         if p + nl + el + cl > data.len() {
-            break;
+            return Err("corrupt ZIP filename".into());
         }
         let name = String::from_utf8_lossy(&data[p..p + nl]).replace('\\', "/");
         p += nl + el + cl;
 
-        if local + 30 > data.len() || &data[local..local + 4] != b"PK\x03\x04" {
-            continue;
+        if local > data.len().saturating_sub(30) || &data[local..local + 4] != b"PK\x03\x04" {
+            return Err("corrupt ZIP local header".into());
         }
         let data_at = local + 30 + u16_at(local + 26) + u16_at(local + 28);
-        if data_at + comp > data.len() {
-            continue;
+        if data_at > data.len() || comp > data.len() - data_at {
+            return Err("corrupt ZIP payload".into());
+        }
+        if name.starts_with('/') || name.contains(':') || name.split('/').any(|c| c == "..") {
+            return Err("unsafe ZIP path".into());
         }
         if name.ends_with('/') || name.contains("..") {
             continue;
@@ -664,13 +736,17 @@ fn unpack_zip(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
 
         let bytes = match method {
             0 => data[data_at..data_at + comp].to_vec(),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(&data[data_at..data_at + comp], 128 * 1024 * 1024)
-                .map_err(|e| format!("decompress error: {e:?}"))?,
-            _ => continue,
+            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(
+                &data[data_at..data_at + comp],
+                128 * 1024 * 1024,
+            )
+            .map_err(|e| format!("decompress error: {e:?}"))?,
+            _ => return Err("unsupported ZIP compression".into()),
         };
-        if bytes.len() == uncomp {
-            out.push((name, bytes));
+        if bytes.len() != uncomp || crc32(&bytes) != expected_crc {
+            return Err("corrupt ZIP checksum or size".into());
         }
+        out.push((name, bytes));
     }
 
     Ok(out)
@@ -689,7 +765,11 @@ pub struct LibraryItem {
 }
 
 /// Saves an object to the library folder (`<library_root>/<name>/objeto.json`).
-pub fn save_to_library(library_root: &Path, name: &str, object: &Object) -> Result<PathBuf, String> {
+pub fn save_to_library(
+    library_root: &Path,
+    name: &str,
+    object: &Object,
+) -> Result<PathBuf, String> {
     let clean = clean_project_name(name);
     let item_dir = library_root.join(&clean);
     if item_dir.exists() {
@@ -720,7 +800,11 @@ pub fn list_library_items(library_root: &Path) -> Vec<LibraryItem> {
         if !obj_json.exists() {
             continue;
         }
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_string();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
         if name.starts_with('.') || name.is_empty() {
             continue;
         }
@@ -742,7 +826,7 @@ pub fn list_library_items(library_root: &Path) -> Vec<LibraryItem> {
         });
     }
 
-    list.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    list.sort_by_cached_key(|a| a.name.to_lowercase());
     list
 }
 
@@ -762,51 +846,6 @@ pub fn delete_library_item(item_dir: &Path) -> Result<(), String> {
 }
 
 // ---------------------------------------------------------------------------
-// Direct download link translation
-// ---------------------------------------------------------------------------
-
-/// Translates cloud sharing URLs (Google Drive, Dropbox, GitHub) into direct links.
-pub fn direct_link(url: &str) -> String {
-    let url = url.trim();
-    if url.contains("drive.google.com") {
-        let id = if let Some(i) = url.find("/d/") {
-            let rest = &url[i + 3..];
-            let end = rest.find('/').unwrap_or(rest.len());
-            &rest[..end]
-        } else if let Some(i) = url.find("id=") {
-            let rest = &url[i + 3..];
-            let end = rest.find('&').unwrap_or(rest.len());
-            &rest[..end]
-        } else {
-            ""
-        };
-        if !id.is_empty() {
-            return format!("https://drive.google.com/uc?export=download&confirm=t&id={id}");
-        }
-    }
-
-    if url.contains("dropbox.com") {
-        let mut d = url.replace("?dl=0", "?dl=1").replace("&dl=0", "&dl=1");
-        if !d.contains("dl=") {
-            if d.contains('?') {
-                d.push_str("&dl=1");
-            } else {
-                d.push_str("?dl=1");
-            }
-        }
-        return d;
-    }
-
-    if url.contains("github.com") && url.contains("/blob/") {
-        return url
-            .replace("github.com", "raw.githubusercontent.com")
-            .replace("/blob/", "/");
-    }
-
-    url.to_string()
-}
-
-// ---------------------------------------------------------------------------
 // Unit tests
 // ---------------------------------------------------------------------------
 
@@ -816,9 +855,13 @@ mod tests {
 
     #[test]
     fn clean_and_unique_names() {
-        assert_eq!(clean_project_name("  My:Cool/Project?  "), "My Cool Project");
+        assert_eq!(
+            clean_project_name("  My:Cool/Project?  "),
+            "My Cool Project"
+        );
         assert_eq!(clean_project_name("..."), "Proyecto");
         assert_eq!(clean_project_name(""), "Proyecto");
+        assert!(!clean_project_name(&"é".repeat(30)).is_empty());
 
         let tmp = std::env::temp_dir().join("atlas_test_unique_names");
         let _ = std::fs::remove_dir_all(&tmp);
@@ -846,12 +889,13 @@ mod tests {
         assert!(pdir.join("versiones").exists());
 
         // Save scene
-        let saved = save_project_scene(&pdir, r#"{"version":1,"objects":[]}"#).expect("save scene");
+        let saved = save_project_scene(&pdir, &crate::scene::Scene::startup().to_json())
+            .expect("save scene");
         assert!(saved.exists());
 
         let (loaded, recovered) = load_project_scene(&pdir).expect("load scene");
         assert!(recovered.is_none());
-        assert!(loaded.contains(r#""version":1"#));
+        assert!(crate::scene::Scene::from_json(&loaded).is_ok());
 
         // Rename
         let renamed = rename_project(&tmp, "TestProj", "TestProjRenamed").expect("rename");
@@ -871,13 +915,32 @@ mod tests {
     }
 
     #[test]
+    fn recovers_valid_scene_without_overwriting_corrupt_source() {
+        let root = std::env::temp_dir().join("atlas_test_scene_recovery");
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = create_project(&root, "Recovery").unwrap();
+        let json = crate::scene::Scene::startup().to_json();
+        save_project_scene(&dir, &json).unwrap();
+        save_project_scene(&dir, &json).unwrap();
+        std::fs::write(dir.join("scene.atlas"), "{broken").unwrap();
+        let (recovered, source) = load_project_scene(&dir).unwrap();
+        assert_eq!(recovered, json);
+        assert!(source.is_some());
+        assert!(std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("scene_dañado_")));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn versions_rotation() {
         let tmp = std::env::temp_dir().join("atlas_test_versions");
         let _ = std::fs::remove_dir_all(&tmp);
         let _ = std::fs::create_dir_all(&tmp);
 
         let pdir = create_project(&tmp, "VerProj").unwrap();
-        save_project_scene(&pdir, r#"{"step":1}"#).unwrap();
+        save_project_scene(&pdir, &crate::scene::Scene::startup().to_json()).unwrap();
 
         let v1 = keep_version(&pdir, 2).unwrap();
         assert!(v1.exists());
@@ -885,8 +948,23 @@ mod tests {
         let list = list_versions(&pdir);
         assert_eq!(list.len(), 1);
         assert!(!list[0].timestamp_label.is_empty());
+        for _ in 0..12 {
+            keep_version(&pdir, 10).unwrap();
+        }
+        assert_eq!(list_versions(&pdir).len(), 10);
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn zip_checksum_and_unsafe_paths() {
+        assert_eq!(crc32(b"123456789"), 0xcbf43926);
+        assert!(unpack_zip(&build_zip(&[("../escape.atlas".into(), b"{}".to_vec())])).is_err());
+        assert!(unpack_zip(&build_zip(&[("/escape.atlas".into(), b"{}".to_vec())])).is_err());
+        let mut zip = build_zip(&[("demo/scene.atlas".into(), b"{}".to_vec())]);
+        let central = zip.windows(4).position(|w| w == b"PK\x01\x02").unwrap();
+        zip[central + 16] ^= 1;
+        assert!(unpack_zip(&zip).is_err());
     }
 
     #[test]
@@ -896,14 +974,15 @@ mod tests {
         let _ = std::fs::create_dir_all(&tmp);
 
         let pdir = create_project(&tmp, "BackupDemo").unwrap();
-        save_project_scene(&pdir, r#"{"scene_content":123}"#).unwrap();
+        save_project_scene(&pdir, &crate::scene::Scene::startup().to_json()).unwrap();
 
         let zip_bytes = create_projects_zip(&tmp, Some("BackupDemo")).expect("create zip");
         assert!(!zip_bytes.is_empty());
 
         // Restore into a different root
         let restore_root = tmp.join("restored");
-        let (count, first) = restore_projects_from_zip(&zip_bytes, &restore_root).expect("restore zip");
+        let (count, first) =
+            restore_projects_from_zip(&zip_bytes, &restore_root).expect("restore zip");
         assert_eq!(count, 1);
         assert_eq!(first, "BackupDemo");
         assert!(restore_root.join("BackupDemo").join("scene.atlas").exists());
@@ -912,28 +991,22 @@ mod tests {
     }
 
     #[test]
-    fn direct_link_translations() {
-        assert_eq!(
-            direct_link("https://drive.google.com/file/d/12345ABC/view?usp=sharing"),
-            "https://drive.google.com/uc?export=download&confirm=t&id=12345ABC"
-        );
-        assert_eq!(
-            direct_link("https://www.dropbox.com/s/xyz123/model.glb?dl=0"),
-            "https://www.dropbox.com/s/xyz123/model.glb?dl=1"
-        );
-        assert_eq!(
-            direct_link("https://github.com/owner/repo/blob/main/model.glb"),
-            "https://raw.githubusercontent.com/owner/repo/main/model.glb"
-        );
-    }
-
-    #[test]
     fn library_save_and_load() {
         let tmp = std::env::temp_dir().join("atlas_test_library");
         let _ = std::fs::remove_dir_all(&tmp);
         let _ = std::fs::create_dir_all(&tmp);
 
-        let obj = Object::new(1, "TestCube", crate::scene::ObjKind::Empty);
+        let mut obj = Object::new(
+            1,
+            "TestCube",
+            crate::scene::ObjKind::Mesh(crate::mesh::MeshRef::new(crate::primitives::cube(2.0))),
+        );
+        obj.location = glam::Vec3::new(1.0, 2.0, 3.0);
+        obj.rotation = glam::Vec3::new(15.0, 30.0, 60.0);
+        obj.material.base_color = [0.1, 0.2, 0.3, 1.0];
+        obj.material
+            .base_tex
+            .embed_force(b"library texture bytes", "image/png");
         let item_dir = save_to_library(&tmp, "MiCubo", &obj).expect("save to library");
         assert!(item_dir.join("objeto.json").exists());
 
@@ -942,7 +1015,7 @@ mod tests {
         assert_eq!(items[0].name, "MiCubo");
 
         let loaded = load_from_library(&item_dir).expect("load from library");
-        assert_eq!(loaded.name, "TestCube");
+        assert_eq!(loaded, obj);
 
         delete_library_item(&item_dir).expect("delete library item");
         assert!(!item_dir.exists());

@@ -101,8 +101,7 @@ pub fn read(bytes: &[u8], dir: Option<&Path>, default_name: &str) -> Result<Vec<
         let base_obj_name = if obj.name.is_empty() { default_name } else { &obj.name };
 
         for (mat_name, face_indices) in groups {
-            let mut sub_mesh = Mesh::default();
-            sub_mesh.smooth = true;
+            let mut sub_mesh = Mesh { smooth: true, ..Default::default() };
             let mut remap: HashMap<u16, u32> = HashMap::new();
 
             for &face_idx in &face_indices {
