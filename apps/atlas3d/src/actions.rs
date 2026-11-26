@@ -38,6 +38,7 @@ pub enum Act {
     SelectLinked,
     Duplicate,
     Delete,
+    DeleteMenu,
     Hide,
     UnhideAll,
     Join,
@@ -68,10 +69,25 @@ pub enum Act {
     ToolScale,
     ToggleEdit,
     VertexMode,
+    EdgeMode,
     FaceMode,
+    SelectEdgeLoop,
+    SelectEdgeRing,
     Extrude,
     Inset,
+    Bevel,
+    LoopCut,
+    Knife,
+    Connect,
+    Dissolve,
+    FillHoles,
+    BridgeEdgeLoops,
     Subdivide,
+    SubdivideSmooth,
+    Group,
+    Ungroup,
+    ToggleSnap,
+    ToggleMultiSelect,
     MergeCenter,
     MergeByDistance,
     Fill,
@@ -199,11 +215,13 @@ impl Act {
         use Act::*;
         let mut v = vec![
             New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
-            SelectAll, SelectNone, SelectInvert, SelectLinked, Duplicate, Delete, Hide, UnhideAll, Join,
+            SelectAll, SelectNone, SelectInvert, SelectLinked, Duplicate, Delete, DeleteMenu, Hide, UnhideAll, Join,
             ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent, ClearConstraints,
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
             CursorToOrigin, Grab, Rotate, Scale, ToolSelect, ToolMove, ToolRotate, ToolScale, ToggleEdit,
-            VertexMode, FaceMode, Extrude, Inset, Subdivide, MergeCenter, MergeByDistance, Fill, FlipNormals,
+            VertexMode, EdgeMode, FaceMode, SelectEdgeLoop, SelectEdgeRing, Extrude, Inset, Bevel, LoopCut,
+            Knife, Connect, Dissolve, FillHoles, BridgeEdgeLoops, Subdivide, SubdivideSmooth, Group, Ungroup, ToggleSnap, ToggleMultiSelect,
+            MergeCenter, MergeByDistance, Fill, FlipNormals,
             RecalcNormals, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
             UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
             MaskClear, MaskInvert, AddMenu,
@@ -264,6 +282,7 @@ impl Act {
             SelectLinked => "Select Linked",
             Duplicate => "Duplicate",
             Delete => "Delete",
+            DeleteMenu => "Delete or dissolve",
             Hide => "Hide Selected",
             UnhideAll => "Show Hidden",
             Join => "Join Objects",
@@ -296,10 +315,25 @@ impl Act {
             ToolScale => "Scale Tool",
             ToggleEdit => "Toggle Edit Mode",
             VertexMode => "Vertex Select",
+            EdgeMode => "Edge Select",
             FaceMode => "Face Select",
+            SelectEdgeLoop => "Select Edge Loop",
+            SelectEdgeRing => "Select Edge Ring",
             Extrude => "Extrude",
             Inset => "Inset Faces",
+            Bevel => "Bevel",
+            LoopCut => "Loop Cut",
+            Knife => "Knife",
+            Connect => "Connect Vertices",
+            Dissolve => "Dissolve",
+            FillHoles => "Fill Holes",
+            BridgeEdgeLoops => "Bridge Edge Loops",
             Subdivide => "Subdivide",
+            SubdivideSmooth => "Subdivide Smooth (Catmull-Clark)",
+            Group => "Group Objects",
+            Ungroup => "Ungroup Objects",
+            ToggleSnap => "Toggle Snap",
+            ToggleMultiSelect => "Multi-Select",
             MergeCenter => "Merge at Center",
             MergeByDistance => "Merge by Distance",
             Fill => "Fill (Make Face)",
@@ -451,16 +485,31 @@ impl Act {
             Search => "🔍",
             Preferences => "⚙",
             Duplicate => "❐",
-            Delete => "🗑",
+            Delete | DeleteMenu => "🗑",
             Hide => "👁",
             Grab | ToolMove => "✥",
             Rotate | ToolRotate => "⟳",
             Scale | ToolScale => "⇲",
             ToolSelect => "⬚",
             ToggleEdit => "✏",
+            VertexMode => "•",
+            EdgeMode => "╱",
+            FaceMode => "◼",
+            SelectEdgeLoop | SelectEdgeRing => "⌗",
             Extrude => "⇧",
             Inset => "⊡",
-            Subdivide => "▦",
+            Bevel => "⬡",
+            LoopCut => "⧉",
+            Knife => "✂",
+            Connect => "☍",
+            Dissolve => "✕",
+            FillHoles => "▨",
+            BridgeEdgeLoops => "⌸",
+            Subdivide | SubdivideSmooth => "❖",
+            Group => "🔗",
+            Ungroup => "🔓",
+            ToggleSnap => "🧲",
+            ToggleMultiSelect => "☑",
             MergeCenter | MergeByDistance => "⊕",
             Fill => "◼",
             FlipNormals | RecalcNormals => "⇅",
@@ -546,7 +595,7 @@ impl Act {
             SelectInvert => sc(CTRL, Key::I),
             SelectLinked => sc(CTRL, Key::L),
             Duplicate => sc(SHIFT, Key::D),
-            Delete => sc(NONE, Key::X),
+            DeleteMenu => sc(NONE, Key::X),
             Hide => sc(NONE, Key::H),
             UnhideAll => sc(ALT, Key::H),
             Join => sc(CTRL, Key::J),
@@ -564,9 +613,20 @@ impl Act {
             TogglePose => sc(CTRL, Key::Tab),
             ExtrudeBone => sc(NONE, Key::E),
             VertexMode => sc(NONE, Key::Num1),
+            EdgeMode => sc(NONE, Key::Num2),
             FaceMode => sc(NONE, Key::Num3),
+            SelectEdgeLoop => sc(ALT, Key::L),
+            SelectEdgeRing => sc(CTRL_SHIFT, Key::R),
             Extrude => sc(NONE, Key::E),
             Inset => sc(NONE, Key::I),
+            Bevel => sc(CTRL, Key::B),
+            LoopCut => sc(CTRL, Key::R),
+            Knife => sc(NONE, Key::K),
+            Connect => sc(NONE, Key::J),
+            Dissolve => sc(CTRL, Key::X),
+            Group => sc(CTRL, Key::G),
+            Ungroup => sc(CTRL_SHIFT, Key::G),
+            ToggleSnap => sc(SHIFT, Key::Tab),
             MergeCenter => sc(NONE, Key::M),
             Fill => sc(NONE, Key::F),
             RecalcNormals => sc(SHIFT, Key::N),
@@ -621,6 +681,7 @@ impl Act {
         t += match s.key {
             Key::Num0 => "0",
             Key::Num1 => "1",
+            Key::Num2 => "2",
             Key::Num3 => "3",
             Key::Num5 => "5",
             Key::Num7 => "7",
@@ -657,11 +718,12 @@ impl Act {
                     app.active_object().is_some_and(|o| o.mesh().is_some())
                 }
                 ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => true,
-                Duplicate | Delete | Hide | Join | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat
+                Duplicate | Delete | DeleteMenu | Hide | Join | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat
                 | ApplyModifiers | AddModifier(_) | Boolean(_) | ReducePolygons | Parent | ClearParent | ClearConstraints | SetActiveCamera | ClearLocation | ClearRotation | ClearScale
                 | CursorToSelected | SelectionToCursor | Grab | Rotate | Scale | ToolSelect | ToolMove | ToolRotate
-                | ToolScale | VertexMode | FaceMode | Extrude | Inset | Subdivide | MergeCenter | MergeByDistance
-                | Fill | FlipNormals | RecalcNormals | SelectLinked | TogglePose | AddBone | ExtrudeBone | ParentBone
+                | ToolScale | VertexMode | EdgeMode | FaceMode | Extrude | Inset | Subdivide | SubdivideSmooth | MergeCenter | MergeByDistance
+                | Fill | FlipNormals | RecalcNormals | SelectLinked | Bevel | LoopCut | Knife | Connect | Dissolve
+                | FillHoles | BridgeEdgeLoops | SelectEdgeLoop | SelectEdgeRing | Group | Ungroup | TogglePose | AddBone | ExtrudeBone | ParentBone
                 | ParentArmature | AddIk | AddShapeKey | AssignWeight | RemoveWeight => false,
                 _ => true,
             };
@@ -698,23 +760,26 @@ impl Act {
                     has_sel
                 }
             }
-            Delete => if edit { edit_sel } else if pose { false } else { has_sel },
+            Delete | DeleteMenu => if edit { edit_sel || !app.edit_edges.is_empty() } else if pose { false } else { has_sel },
             Grab | Rotate | Scale => {
                 if edit {
-                    edit_sel
+                    edit_sel || !app.edit_edges.is_empty()
                 } else if pose {
                     bone_sel
                 } else {
                     has_sel
                 }
             }
-            Join | Parent => !edit && !pose && app.selection.len() >= 2,
+            Join | Parent | Group => !edit && !pose && app.selection.len() >= 2,
+            Ungroup => !edit && !pose && app.selection.iter().any(|&id| app.scene.get(id).is_some_and(|o| !o.group.is_empty())),
             SetActiveCamera => !edit && !pose && app.active_object().is_some_and(|o| matches!(o.kind, atlas_core::scene::ObjKind::Camera(_))),
             ToggleEdit => edit || pose || app.active_object().is_some_and(|o| o.edit_len().is_some() || o.armature().is_some()),
             TogglePose => pose || app.active_object().is_some_and(|o| o.armature().is_some()),
-            VertexMode | FaceMode | SelectLinked | MergeByDistance | RecalcNormals => mesh_edit && active_mesh,
+            VertexMode | EdgeMode | FaceMode | SelectLinked | MergeByDistance | RecalcNormals => mesh_edit && active_mesh,
+            SelectEdgeLoop | SelectEdgeRing | LoopCut | BridgeEdgeLoops => mesh_edit && active_mesh,
+            Bevel | Knife | Connect | Dissolve | FillHoles | SubdivideSmooth => mesh_edit && active_mesh,
             Extrude | Inset | MergeCenter | Fill | FlipNormals | Subdivide => {
-                active_mesh && ((mesh_edit && edit_sel) || (mesh_edit && self == Subdivide))
+                active_mesh && ((mesh_edit && (edit_sel || !app.edit_edges.is_empty())) || (mesh_edit && self == Subdivide))
             }
             AddBone => arm_edit,
             ExtrudeBone => arm_edit && !app.edit_sel.is_empty(),
@@ -729,6 +794,7 @@ impl Act {
             AssignWeight | RemoveWeight => {
                 mesh_edit && edit_sel && app.rig_ui.weight_bone.is_some() && app.active_object().is_some_and(|o| o.skin.is_some())
             }
+            ToggleSnap | ToggleMultiSelect => true,
             ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
             ConvertToMesh => !edit && !pose && active_generated,
             CurveAddPoint => active_curve,
@@ -798,6 +864,7 @@ impl Act {
             SelectLinked => app.select_linked(),
             Duplicate => app.duplicate(),
             Delete => app.delete(),
+            DeleteMenu => { if app.mode == Mode::Edit { app.delete_menu = true; } else { app.delete(); } },
             Hide => app.hide_selected(),
             UnhideAll => app.unhide_all(),
             Join => app.join(),
@@ -827,11 +894,37 @@ impl Act {
             ToolRotate => app.tool = Tool::Rotate,
             ToolScale => app.tool = Tool::Scale,
             ToggleEdit => app.toggle_edit(),
-            VertexMode => app.face_mode = false,
-            FaceMode => app.face_mode = true,
+            VertexMode => app.set_edit_sel_mode(crate::app::EditSelMode::Vertex),
+            EdgeMode => app.set_edit_sel_mode(crate::app::EditSelMode::Edge),
+            FaceMode => app.set_edit_sel_mode(crate::app::EditSelMode::Face),
+            SelectEdgeLoop => app.select_edge_loop(),
+            SelectEdgeRing => app.select_edge_ring(),
             Extrude => app.extrude(ctx),
             Inset => app.edit_op("Inset Faces", |m, sel| *sel = m.inset(sel, 0.25)),
+            Bevel => app.bevel_edit(),
+            LoopCut => app.loop_cut_edit(),
+            Knife => {
+                if app.mode == Mode::Edit {
+                    if app.sel_mode == crate::app::EditSelMode::Vertex && app.vert_order.len() >= 2 {
+                        app.connect_edit();
+                    } else {
+                        app.knife_active = !app.knife_active;
+                        if app.knife_active {
+                            app.toast(crate::tr("Knife: cut across chosen vertices or drag a line"));
+                        }
+                    }
+                }
+            }
+            Connect => app.connect_edit(),
+            Dissolve => app.dissolve_edit(),
+            FillHoles => app.fill_holes_edit(),
+            BridgeEdgeLoops => app.bridge_edit(),
             Subdivide => app.subdivide_edit(),
+            SubdivideSmooth => app.subdivide_smooth_edit(),
+            Group => app.group_selection(),
+            Ungroup => app.ungroup_selection(),
+            ToggleSnap => app.toggle_snap(),
+            ToggleMultiSelect => app.toggle_multi_select(),
             MergeCenter => app.edit_op("Merge at Center", |m, sel| {
                 *sel = m.merge_at_center(sel).into_iter().collect();
             }),

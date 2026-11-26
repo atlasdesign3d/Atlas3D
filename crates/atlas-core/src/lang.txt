@@ -604,6 +604,7 @@ Touch button size§Tamaño de los botones táctiles
 
 
 
+
 Add a camera to use depth of field.§Añade una cámara para usar la profundidad de campo.
 Aperture§Apertura
 Bloom§Bloom
@@ -995,3 +996,58 @@ Path follows target vertices in order; no target uses the default curve.§El rec
 Ratio§Proporción
 Distance§Distancia
 Boolean failed: reduce polygons first§Falló la booleana: reduce los polígonos primero
+Bevel§Bisel
+Bridge Edge Loops§Puente entre bordes
+Connect Vertices§Conectar vértices
+Dissolve§Disolver
+Dissolve Edges§Disolver aristas
+Dissolve Vertices§Disolver vértices
+Edge§Arista
+Edge Select§Seleccionar aristas
+Fill Holes§Rellenar agujeros
+Group§Agrupar
+Group Objects§Agrupar objetos
+Group removed: each object is independent again§Grupo eliminado: cada objeto vuelve a ser independiente
+Grouped§Agrupados
+Knife§Cuchillo
+Knife Cut§Corte con cuchillo
+Knife: cut across chosen vertices or drag a line§Cuchillo: corta por los vértices elegidos o arrastra una línea
+Knife: drag across mesh to cut (Esc to cancel)§Cuchillo: arrastra sobre la malla para cortar (Esc cancela)
+Loop§Bucle
+Loop Cut§Corte en bucle
+Multi-Select§Selección múltiple
+Multi-Select (Shift)§Selección múltiple (Mayús)
+Multi-Select On§Selección múltiple activa
+Multi-select disabled§Selección múltiple desactivada
+Multi-select: touch objects to add or remove them§Selección múltiple: toca objetos para añadirlos o quitarlos
+No group to ungroup§No hay ningún grupo que separar
+Select (in order) two or more vertices in the same face§Elige en orden dos o más vértices de una misma cara
+Select Edge Loop§Seleccionar bucle de aristas
+Select Edge Ring§Seleccionar anillo de aristas
+Select two or more objects to group them§Selecciona dos o más objetos para agruparlos
+Select vertices or edges to dissolve them§Selecciona vértices o aristas para disolverlos
+Selection is not on a hole border§La selección no está en el borde de un agujero
+Snap On§Imán activo
+Snap disabled§Imán desactivado
+Snap: move 0.25 m, rotate 15°, scale 0.1§Imán: mover 0,25 m, girar 15°, escalar 0,1
+Subdivide Smooth§Subdivisión suave
+Subdivide Smooth (Catmull-Clark)§Subdivisión suave (Catmull-Clark)
+Switch to Edge mode and select an edge§Activa el modo arista y selecciona una arista
+Switch to Edge mode and select an edge first§Activa el modo arista y selecciona primero una arista
+Switch to Edge mode and select the borders of two holes§Activa el modo arista y selecciona los bordes de dos agujeros
+That edge is not across quads: loop cut requires 4-sided faces§El corte en bucle necesita caras de cuatro lados
+This shape has no holes§Esta forma no tiene agujeros
+Those vertices do not share a face (or are already connected)§Esos vértices no comparten una cara o ya están conectados
+Toggle Snap§Activar/desactivar imán
+Toggle Snap Magnet§Activar/desactivar imán
+Ungroup§Separar grupo
+Ungroup Objects§Separar objetos del grupo
+edges§aristas
+holes filled§agujeros rellenados
+quads cut§caras cortadas
+touching one selects all§tocar uno selecciona todos
+Select edges from the border of two holes (open edges)§Elige aristas de los bordes de dos agujeros (aristas abiertas)
+Select exactly two borders§Elige exactamente dos bordes
+Both borders must be the same type: two closed loops or two open rows§Los dos bordes deben ser del mismo tipo: dos bucles cerrados o dos filas abiertas
+Both borders must have the same vertex count§Los dos bordes deben tener el mismo número de vértices
+Delete or dissolve§Eliminar o disolver

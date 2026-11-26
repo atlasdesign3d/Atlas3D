@@ -124,6 +124,9 @@ pub struct Object {
     /// Morph targets mixed on top of the mesh verts.
     #[serde(default)]
     pub shape_keys: ShapeKeyData,
+    /// Group ID: objects with the same non-empty group are selected together.
+    #[serde(default)]
+    pub group: String,
     /// Video/image shown on this object (textured plane), if any.
     #[serde(default)]
     pub video: Option<VideoSource>,
@@ -201,6 +204,7 @@ impl Object {
             collection: String::new(),
             skin: None,
             shape_keys: ShapeKeyData::default(),
+            group: String::new(),
             video: None,
             physics: BodyKind::None,
             mass: 1.0,
@@ -952,6 +956,21 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn group_roundtrip_and_old_object_default() {
+        let mut scene = Scene::startup();
+        let id = scene.objects[0].id;
+        scene.get_mut(id).unwrap().group = "modeling-group".into();
+        let loaded = Scene::from_json(&scene.to_json()).unwrap();
+        assert_eq!(loaded.get(id).unwrap().group, "modeling-group");
+        let mut old: serde_json::Value = serde_json::from_str(&scene.to_json()).unwrap();
+        for obj in old["objects"].as_array_mut().unwrap() {
+            obj.as_object_mut().unwrap().remove("group");
+        }
+        let loaded = Scene::from_json(&old.to_string()).unwrap();
+        assert!(loaded.objects.iter().all(|o| o.group.is_empty()));
+    }
 
     #[test]
     fn roundtrip_json() {

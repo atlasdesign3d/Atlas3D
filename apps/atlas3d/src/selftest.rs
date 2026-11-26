@@ -33,8 +33,12 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
             match part {
                 "edit" => {
                     app.toggle_edit();
-                    app.face_mode = true;
+                    app.set_edit_sel_mode(crate::app::EditSelMode::Face);
                     app.edit_sel = [4, 5, 6, 7].into_iter().collect();
+                }
+                "edge" => {
+                    if app.mode != crate::app::Mode::Edit { app.toggle_edit(); }
+                    app.set_edit_sel_mode(crate::app::EditSelMode::Edge);
                 }
                 "material" => app.shading = crate::render::Shading::Material,
                 "export" => app.ui_state.export_for = Some("fbx"),
@@ -239,7 +243,11 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.recorder.demo(12);
                     app.playing = true;
                 }
-                "touch" => app.prefs.touch = true,
+                "desktop" => app.prefs.touch = false,
+                "touch" => {
+                    app.prefs.touch = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1000.0, 520.0)));
+                },
                 "pcf" => {
                     let p = std::env::var("ATLAS_PCF").unwrap_or("/tmp/test.pcf".to_string());
                     let p = std::path::PathBuf::from(p);
@@ -483,6 +491,41 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         let tm = app.scene.get(tid).unwrap().mesh().unwrap().faces.len();
         eprintln!("SELFTEST text convert: {tf} -> {tm} faces (must match)");
     }
+    if frame == 10 && setup.contains("modeling") {
+        use crate::actions::Act;
+        let id = app.active().unwrap();
+        if app.mode != crate::app::Mode::Edit { Act::ToggleEdit.run(app, ctx); }
+        Act::EdgeMode.run(app, ctx);
+        app.edit_edges = [(0, 1)].into_iter().collect();
+        Act::LoopCut.run(app, ctx);
+        app.commit();
+        assert_eq!(app.active_object().unwrap().mesh().unwrap().faces.len(), 10);
+        app.undo();
+        assert_eq!(app.active_object().unwrap().mesh().unwrap().faces.len(), 6);
+        app.redo();
+        assert_eq!(app.active_object().unwrap().mesh().unwrap().faces.len(), 10);
+        Act::Bevel.run(app, ctx);
+        app.commit();
+        assert!(app.active_object().unwrap().mesh().unwrap().faces.len() > 10);
+        app.undo();
+        Act::SubdivideSmooth.run(app, ctx);
+        assert!(app.active_object().unwrap().mesh().unwrap().smooth);
+        Act::ToggleEdit.run(app, ctx);
+        app.add_primitive(atlas_core::primitives::Primitive::Cube);
+        let second = app.active().unwrap();
+        app.selection = vec![id, second];
+        Act::Group.run(app, ctx);
+        app.select_only(id);
+        assert_eq!(app.selection.len(), 2);
+        Act::Ungroup.run(app, ctx);
+        app.select_only(id);
+        assert_eq!(app.selection.len(), 1);
+        Act::ToggleSnap.run(app, ctx);
+        assert!(app.snap);
+        Act::ToggleEdit.run(app, ctx);
+        Act::EdgeMode.run(app, ctx);
+        eprintln!("SELFTEST modeling: loop cut, undo/redo, bevel, subdivision, groups and snap OK");
+    }
     if frame == 10 && setup.contains("ops") {
         // Drive real operations and report the results on stderr.
         let id = app.active().unwrap();
@@ -498,7 +541,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         app.undo();
         eprintln!("SELFTEST undo: location = {:?}", app.scene.get(id).unwrap().location);
         app.toggle_edit();
-        app.face_mode = true;
+        app.set_edit_sel_mode(crate::app::EditSelMode::Face);
         app.edit_sel = [4, 5, 6, 7].into_iter().collect();
         app.extrude(ctx);
         app.xform = None;
