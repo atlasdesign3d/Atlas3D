@@ -3,6 +3,7 @@
 
 pub mod anim;
 pub mod audio;
+pub mod bake;
 pub mod history;
 pub mod i18n;
 pub mod io;
