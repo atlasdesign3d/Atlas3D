@@ -307,7 +307,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 if let Some(tex) = &app.bake.preview {
                     ui.separator();
                     ui.label(RichText::new(format!("{} — {}", tr("Last result"), kind_name(app.bake.last_kind))).strong());
-                    let w = ui.available_width().min(256.0);
+                    let w = ui.available_width().min(160.0);
                     ui.image((tex.id(), egui::vec2(w, w)));
                     if ui.add_sized([ui.available_width(), 30.0], egui::Button::new(format!("💾 {}", tr("Save PNG…")))).clicked() {
                         save = true;
