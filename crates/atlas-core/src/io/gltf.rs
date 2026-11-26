@@ -904,6 +904,7 @@ mod scene_exchange {
         let mut lights: Vec<Value> = Vec::new();
         let mut skins = Vec::new();
         let mut joints = HashMap::new();
+        let mut legacy_joints: HashMap<ObjId, Vec<usize>> = HashMap::new();
         let aspect = scene.render.width as f32 / scene.render.height.max(1) as f32;
         let initial = scene.sample_animation(if opts.animation { opts.frame_start as f32 } else { frame });
         for (i, o) in objs.iter().enumerate() {
@@ -1004,19 +1005,43 @@ mod scene_exchange {
             if arm.bones.is_empty() { continue; }
             let mesh_world = scene.world_matrix(o.id);
             let arm_world = scene.world_matrix(skin.armature);
-            let binds: Vec<f32> = (0..arm.bones.len()).flat_map(|b| {
+            let has_unweighted = g.mesh_vertices[mi].iter().any(|&v| !arm.bones.iter().any(|bone| skin.weights.get(&bone.name).and_then(|w| w.get(v)).is_some_and(|w| w.is_finite() && *w > 0.)));
+            let mut binds: Vec<f32> = (0..arm.bones.len()).flat_map(|b| {
                 let bind = skin.inverse_bind.get(b).copied().unwrap_or_else(|| (arm_world * arm.rest_global(b)).inverse() * mesh_world);
                 (c * bind * ci).to_cols_array()
             }).collect();
+            if has_unweighted { binds.extend(Mat4::IDENTITY.to_cols_array()); }
             let inverse = g.push_floats(&binds, "MAT4", None);
-            let joint_nodes: Vec<usize> = (0..arm.bones.len()).map(|b| joints[&(skin.armature, b)]).collect();
+            let mut joint_nodes: Vec<usize> = if skin.inverse_bind.is_empty() {
+                // Legacy skins recompute mesh-to-arm space at each frame. Give each
+                // binding its own joints so that behavior survives a fixed GLB bind.
+                let bind_to_arm = arm_world.inverse() * mesh_world;
+                let sampled_arm = initial.get(skin.armature).unwrap().armature().unwrap();
+                let poses = sampled_arm.solved_globals();
+                let relative = initial.world_matrix(skin.armature).inverse() * initial.world_matrix(o.id);
+                let globals: Vec<Mat4> = poses.iter().enumerate().map(|(b, pose)| *pose * arm.rest_global(b).inverse() * relative * bind_to_arm.inverse() * arm.rest_global(b)).collect();
+                let indices: Vec<usize> = (0..arm.bones.len()).map(|b| nodes.len() + b).collect();
+                for (b, bone) in arm.bones.iter().enumerate() {
+                    let local = bone.parent.map_or(globals[b], |p| globals[p].inverse() * globals[b]);
+                    let (scale, rotation, translation) = (c * local * ci).to_scale_rotation_translation();
+                    nodes.push(json!({"name": format!("{} / {}", o.name, bone.name), "translation": translation.to_array(), "rotation": rotation.normalize().to_array(), "scale": scale.to_array()}));
+                }
+                for (b, bone) in arm.bones.iter().enumerate() {
+                    let parent = bone.parent.map_or(index[&skin.armature], |p| indices[p]);
+                    let children = nodes[parent].as_object_mut().unwrap().entry("children").or_insert_with(|| json!([]));
+                    children.as_array_mut().unwrap().push(json!(indices[b]));
+                }
+                legacy_joints.insert(o.id, indices.clone());
+                indices
+            } else { (0..arm.bones.len()).map(|b| joints[&(skin.armature, b)]).collect() };
+            if has_unweighted { joint_nodes.push(i); }
             skins.push(json!({"joints": joint_nodes, "inverseBindMatrices": inverse}));
             nodes[i]["skin"] = json!(skins.len() - 1);
             let map = g.mesh_vertices[mi].clone();
             let rows: Vec<Vec<(usize, f32)>> = map.iter().map(|&v| {
                 let mut row: Vec<(usize, f32)> = arm.bones.iter().enumerate().filter_map(|(b, bone)| skin.weights.get(&bone.name).and_then(|w| w.get(v)).copied().filter(|w| w.is_finite() && *w > 0.).map(|w| (b, w))).collect();
                 let sum: f32 = row.iter().map(|x| x.1).sum();
-                if sum > 0. { for x in &mut row { x.1 /= sum; } } else { row.push((0, 1.)); }
+                if sum > 0. { for x in &mut row { x.1 /= sum; } } else { row.push((arm.bones.len(), 1.)); }
                 row
             }).collect();
             let sets = rows.iter().map(|r| r.len().div_ceil(4)).max().unwrap_or(1);
@@ -1058,11 +1083,23 @@ mod scene_exchange {
             let frames: Vec<f32> = (fs..=fe).map(|f| f as f32).collect();
             let times: Vec<f32> = frames.iter().map(|f| (f - fs as f32) / fps).collect();
             let mut time_acc = None;
-            let mut joint_samples: HashMap<usize, Vec<Mat4>> = joints.values().map(|&ni| (ni, Vec::with_capacity(frames.len()))).collect();
+            let mut joint_samples: HashMap<usize, Vec<Mat4>> = joints.values().chain(legacy_joints.values().flatten()).map(|&ni| (ni, Vec::with_capacity(frames.len()))).collect();
             let mut morph_samples = vec![Vec::new(); objs.len()];
             let mut samples = vec![Vec::with_capacity(frames.len()); objs.len()];
             for &f in &frames {
                 let sample = take.sample_animation(f);
+                for (&mesh, indices) in &legacy_joints {
+                    let skin = scene.get(mesh).unwrap().skin.as_ref().unwrap();
+                    let arm = scene.get(skin.armature).unwrap().armature().unwrap();
+                    let poses = sample.get(skin.armature).unwrap().armature().unwrap().solved_globals();
+                    let bind_relative = scene.world_matrix(skin.armature).inverse() * scene.world_matrix(mesh);
+                    let relative = sample.world_matrix(skin.armature).inverse() * sample.world_matrix(mesh);
+                    let globals: Vec<Mat4> = poses.iter().enumerate().map(|(b, pose)| *pose * arm.rest_global(b).inverse() * relative * bind_relative.inverse() * arm.rest_global(b)).collect();
+                    for (b, bone) in arm.bones.iter().enumerate() {
+                        let local = bone.parent.map_or(globals[b], |p| globals[p].inverse() * globals[b]);
+                        joint_samples.get_mut(&indices[b]).unwrap().push(c * local * ci);
+                    }
+                }
                 for (i, values) in samples.iter_mut().enumerate() {
                     values.push(local(&sample, i));
                     let object = sample.get(objs[i].id).unwrap();
@@ -1446,6 +1483,23 @@ mod scene_exchange {
         use crate::rig::{Armature, Bone, ShapeKey, Skin};
         if !tm.fps.is_finite() || tm.fps <= 0. || !tm.frame_start.is_finite() { return Err("invalid animation timing".into()); }
         let (doc, buffers) = gltf::load(bytes, dir)?;
+        let all_nodes = doc["nodes"].as_array().ok_or("missing nodes")?;
+        let mut parents = vec![None; all_nodes.len()];
+        for (i, node) in all_nodes.iter().enumerate() {
+            for child in node["children"].as_array().into_iter().flatten() {
+                let child = child.as_u64().ok_or("invalid child node")? as usize;
+                if child >= parents.len() || parents[child].replace(i).is_some() { return Err("invalid or multiply parented node".into()); }
+            }
+        }
+        for i in 0..all_nodes.len() {
+            let mut cur = Some(i);
+            let mut depth = 0;
+            while let Some(node) = cur {
+                depth += 1;
+                if depth > 64 { return Err("cyclic or excessively deep node hierarchy".into()); }
+                cur = parents[node];
+            }
+        }
         for clip in doc["animations"].as_array().into_iter().flatten() {
             for channel in clip["channels"].as_array().into_iter().flatten() {
                 let node = channel["target"]["node"].as_u64().ok_or("missing animation node")? as usize;
@@ -1590,11 +1644,7 @@ mod scene_exchange {
                         let global = sampled.world_matrix(sampled.objects[oi].id);
                         let local = arm.bones[bi].parent.map_or(global, |p| sampled.world_matrix(sampled.objects[source[p]].id).inverse() * global);
                         let rest = arm.bones[bi].parent.map_or(arm.rest_global(bi), |p| arm.rest_global(p).inverse() * arm.rest_global(bi));
-                        let mut pose = Object::new(0, "", ObjKind::Empty);
-                        pose.set_local_matrix(rest.inverse() * local);
-                        for (group, vector) in [("location", pose.location), ("rotation", pose.rotation), ("scale", pose.scale)] {
-                            for k in 0..3 { action.curves.entry(format!("bone.{bi}.{group}.{k}")).or_default().insert(frame as f32, vector[k], Interp::Linear); }
-                        }
+                        crate::io::insert_transform(&mut action, &format!("bone.{bi}."), frame as f32, rest.inverse() * local);
                     }
                 }
                 actions.push((*ai, action));
@@ -1664,6 +1714,9 @@ mod scene_exchange {
         #[test]
         fn oriented_skin_morph_seams_and_strip_motion_roundtrip_without_mutation() {
             let (scene, mesh) = fixture();
+            for legacy in [false, true] {
+            let mut scene = scene.clone();
+            if legacy { scene.get_mut(mesh).unwrap().skin.as_mut().unwrap().inverse_bind.clear(); }
             let original = scene.to_json();
             let bytes = try_export_scene(&scene, &[mesh], 6., &GlbOptions::for_scene(&scene), &|_| None).unwrap();
             let (doc, buffers) = gltf::load(&bytes, None).unwrap();
@@ -1696,6 +1749,7 @@ mod scene_exchange {
             println!("shape+skin: frames=6 split_vertices={count} joints=1 max_world_error={max_error:e}");
             assert!(max_error < 2e-4, "world error {max_error}");
             assert_eq!(scene.to_json(), original);
+            }
         }
 
         #[test]

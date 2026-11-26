@@ -1459,7 +1459,7 @@ pub fn read_exchange(bytes: &[u8], dir: Option<&Path>, name: &str, tm: super::An
         }
         objects.push(Object::new(0, rig.name, ObjKind::Armature(rig.armature)));
     }
-    let bones: Vec<usize> = scene.models.iter().enumerate().filter(|(_, m)| m.is_bone).map(|(i, _)| i).collect();
+    let bones: Vec<usize> = scene.models.iter().enumerate().filter(|(i, m)| m.is_bone || scene.geoms.iter().flat_map(|g| g.skin.iter()).flat_map(|s| &s.clusters).any(|cl| cl.bone == Some(*i))).map(|(i, _)| i).collect();
     let base_locals: Vec<Mat4> = scene.models.iter().map(|m| m.local).collect();
     let mut clips = Vec::new();
     for take in &scene.anims {
@@ -1481,16 +1481,15 @@ pub fn read_exchange(bytes: &[u8], dir: Option<&Path>, name: &str, tm: super::An
                 }
                 model.local = animated_local(&model.source, &values);
                 let local = c * if model.parent.is_none() { scene.root * model.local } else { model.local } * ci;
-                insert_transform(&mut actions[mi], "", frame as f32, local);
+                super::insert_transform(&mut actions[mi], "", frame as f32, local);
             }
             if let Some(arm) = objects.get(arm_index).and_then(Object::armature) {
                 let worlds = model_worlds(&scene);
-                if arm.bones.len() != bones.len() { return Err("FBX cluster-only bones require explicit model mapping".into()); }
                 for (bi, &mi) in bones.iter().enumerate() {
                     let world = c * scene.root * worlds[mi] * ci;
                     let local = arm.bones[bi].parent.map_or(world, |p| (c * scene.root * worlds[bones[p]] * ci).inverse() * world);
                     let rest = arm.bones[bi].parent.map_or(arm.rest_global(bi), |p| arm.rest_global(p).inverse() * arm.rest_global(bi));
-                    insert_transform(&mut actions[arm_index], &format!("bone.{bi}."), frame as f32, rest.inverse() * local);
+                    super::insert_transform(&mut actions[arm_index], &format!("bone.{bi}."), frame as f32, rest.inverse() * local);
                 }
             }
         }
@@ -1498,14 +1497,6 @@ pub fn read_exchange(bytes: &[u8], dir: Option<&Path>, name: &str, tm: super::An
     }
     for (model, local) in scene.models.iter_mut().zip(base_locals) { model.local = local; }
     Ok(super::ExchangeScene { node_ids: (0..scene.models.len()).collect(), objects, clips })
-}
-
-fn insert_transform(action: &mut crate::anim::Action, prefix: &str, frame: f32, matrix: Mat4) {
-    let mut object = crate::scene::Object::new(0, "", crate::scene::ObjKind::Empty);
-    object.set_local_matrix(matrix);
-    for (group, values) in [("location", object.location), ("rotation", object.rotation), ("scale", object.scale)] {
-        for k in 0..3 { action.curves.entry(format!("{prefix}{group}.{k}")).or_default().insert(frame, values[k], crate::anim::Interp::Linear); }
-    }
 }
 
 fn fbx_rig(scene: &Scene, parts: &[Part], name: &str) -> Option<ImportedRig> {

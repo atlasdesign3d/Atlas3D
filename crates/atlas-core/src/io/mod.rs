@@ -118,6 +118,17 @@ impl ExchangeScene {
     }
 }
 
+pub(crate) fn insert_transform(action: &mut crate::anim::Action, prefix: &str, frame: f32, matrix: Mat4) {
+    let mut object = crate::scene::Object::new(0, "", crate::scene::ObjKind::Empty);
+    for k in 0..3 {
+        object.rotation[k] = action.curves.get(&format!("{prefix}rotation.{k}")).and_then(|c| c.keys.last()).map_or(0., |key| key.value);
+    }
+    object.set_local_matrix(matrix);
+    for (group, values) in [("location", object.location), ("rotation", object.rotation), ("scale", object.scale)] {
+        for k in 0..3 { action.curves.entry(format!("{prefix}{group}.{k}")).or_default().insert(frame, values[k], crate::anim::Interp::Linear); }
+    }
+}
+
 /// How file time maps to scene frames: `frame = frame_start + seconds × fps`.
 #[derive(Clone, Copy, Debug)]
 pub struct AnimTiming {

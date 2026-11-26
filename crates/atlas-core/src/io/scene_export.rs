@@ -380,6 +380,31 @@ mod tests {
     }
 
     #[test]
+    fn strip_only_omitted_parent_and_driver_are_sampled_without_mutation() {
+        let (mut scene, parent, child) = two_cubes();
+        scene.frame_start = 1; scene.frame_end = 11;
+        let mut animation = crate::anim::Action::default();
+        animation.curves.entry("location.0".into()).or_default().insert(0., 0., Interp::Linear);
+        animation.curves.get_mut("location.0").unwrap().insert(10., 4., Interp::Linear);
+        scene.actions.push(crate::anim::NamedAction { target: None, clip: None, name: "Move".into(), animation, length: 10., bone_names: Vec::new(), shape_names: Vec::new() });
+        scene.add_strip(parent, 0, 1.);
+        scene.get_mut(child).unwrap().drivers.push(crate::constraints::Driver { prop: "location.2".into(), source: Some(parent), source_prop: "location.0".into(), expr: "x * 2".into(), ..Default::default() });
+        let json = scene.to_json();
+        let options = ExportOptions { selection_only: true, up: UpAxis::Z, ..Default::default() };
+        let export = build(&scene, &[child], &options, 6., &no_tex);
+        assert_eq!(export.nodes.len(), 1);
+        assert_eq!(export.nodes[0].anim.len(), 11);
+        let mut max_error = 0f32;
+        for key in &export.nodes[0].anim {
+            let expected = scene.sample_animation(key.frame).world_matrix(child);
+            for (a, b) in key.local.to_cols_array().iter().zip(expected.to_cols_array()) { max_error = max_error.max((a-b).abs()); }
+        }
+        println!("shared FBX/USD sampling: samples=11 max_matrix_error={max_error:e}");
+        assert!(max_error < 1e-6);
+        assert_eq!(scene.to_json(), json);
+    }
+
+    #[test]
     fn decompose_roundtrip_and_idents() {
         let m = compose(Vec3::new(1.0, 2.0, 3.0), Vec3::new(30.0, 40.0, 50.0), Vec3::new(1.0, 2.0, 3.0));
         let (t, r, sc) = decompose(m);
