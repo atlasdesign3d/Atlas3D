@@ -78,6 +78,9 @@ pub struct Bone {
     pub parent: Option<usize>,
     pub head: Vec3,
     pub tail: Vec3,
+    /// Full imported rest transform in armature space; editable bones use head/tail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_matrix: Option<Mat4>,
     /// Pose offset in the parent bone's space (animated).
     #[serde(default)]
     pub loc: Vec3,
@@ -91,7 +94,7 @@ pub struct Bone {
 
 impl Bone {
     pub fn new(name: impl Into<String>, head: Vec3, tail: Vec3) -> Self {
-        Self { name: name.into(), parent: None, head, tail, loc: Vec3::ZERO, rot: Vec3::ZERO, scale: Vec3::ONE }
+        Self { name: name.into(), parent: None, head, tail, rest_matrix: None, loc: Vec3::ZERO, rot: Vec3::ZERO, scale: Vec3::ONE }
     }
 
     pub fn len(&self) -> f32 {
@@ -287,13 +290,20 @@ impl Armature {
 
     /// Rest matrix (armature space). Rest bones only translate.
     pub fn rest_global(&self, idx: usize) -> Mat4 {
-        Mat4::from_translation(self.bones[idx].head)
+        self.bones[idx].rest_matrix.unwrap_or_else(|| Mat4::from_translation(self.bones[idx].head))
+    }
+
+    fn rest_local(&self, idx: usize) -> Mat4 {
+        match self.bones[idx].parent {
+            Some(p) => self.rest_global(p).inverse() * self.rest_global(idx),
+            None => self.rest_global(idx),
+        }
     }
 
     /// Pose matrix relative to the parent (rotation about the head).
     pub fn pose_local(&self, idx: usize) -> Mat4 {
         let b = &self.bones[idx];
-        Mat4::from_translation(self.rest_offset(idx) + b.loc) * Mat4::from_quat(b.quat()) * Mat4::from_scale(b.scale)
+        self.rest_local(idx) * Mat4::from_scale_rotation_translation(b.scale, b.quat(), b.loc)
     }
 
     fn globals_from_locals(&self, locals: &[Mat4]) -> Vec<Mat4> {
@@ -336,7 +346,7 @@ impl Armature {
             .bones
             .iter()
             .enumerate()
-            .map(|(i, b)| Mat4::from_translation(self.rest_offset(i) + b.loc) * Mat4::from_quat(rots[i]) * Mat4::from_scale(b.scale))
+            .map(|(i, b)| self.rest_local(i) * Mat4::from_scale_rotation_translation(b.scale, rots[i], b.loc))
             .collect();
         self.globals_from_locals(&locals)
     }
@@ -357,7 +367,7 @@ impl Armature {
             .enumerate()
             .map(|(i, b)| {
                 let g = globals[i];
-                (g.transform_point3(Vec3::ZERO), g.transform_point3(b.tail - b.head))
+                (g.transform_point3(Vec3::ZERO), g.transform_point3(self.rest_global(i).inverse().transform_point3(b.tail)))
             })
             .collect()
     }
@@ -369,7 +379,7 @@ impl Armature {
         self.bones
             .iter()
             .enumerate()
-            .map(|(i, b)| solved[i] * Mat4::from_translation(-b.head))
+            .map(|(i, _)| solved[i] * self.rest_global(i).inverse())
             .collect()
     }
 

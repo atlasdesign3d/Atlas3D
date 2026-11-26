@@ -201,15 +201,7 @@ pub fn build(
     };
 
     // World matrices of the exported objects at a frame.
-    let at_frame = |f: f32| -> Scene {
-        let mut s = scene.clone();
-        for o in s.objects.iter_mut() {
-            if !o.action.is_empty() {
-                o.apply_animation(f);
-            }
-        }
-        s
-    };
+    let at_frame = |f: f32| scene.sample_animation(f);
     let local_in = |s: &Scene, id: ObjId, parent: Option<usize>| -> Mat4 {
         let w = s.world_matrix(id);
         match parent {
@@ -222,6 +214,7 @@ pub fn build(
     let mut materials: Vec<ExMaterial> = Vec::new();
     let mut nodes: Vec<ExNode> = Vec::new();
     let mut anim_plan: Vec<(usize, ObjId, Option<usize>, i64, i64)> = Vec::new();
+    let evaluated_motion = scene.objects.iter().any(|o| !o.strips.is_empty() || !o.constraints.is_empty() || !o.drivers.is_empty() || o.follow.is_some());
     for (ni, &id) in ids.iter().enumerate() {
         let o = scene.get(id).unwrap();
         let (parent, skipped) = parent_info(id);
@@ -249,7 +242,11 @@ pub fn build(
         nodes.push(ExNode { name: o.name.clone(), parent, kind, local, anim: Vec::new() });
         if opts.animation {
             let chain: Vec<&crate::scene::Object> = std::iter::once(o).chain(skipped.iter().filter_map(|&p| scene.get(p))).collect();
-            if chain.iter().any(|c| has_transform_curves(c)) {
+            if evaluated_motion {
+                let lo = scene.frame_start as i64;
+                let hi = scene.frame_end as i64;
+                if lo < hi { anim_plan.push((ni, id, parent, lo, hi)); }
+            } else if chain.iter().any(|c| has_transform_curves(c)) {
                 let (mut lo, mut hi) = (i64::MAX, i64::MIN);
                 for c in chain.iter().filter(|c| has_transform_curves(c)) {
                     for (k, cu) in &c.action.curves {
@@ -284,6 +281,12 @@ pub fn build(
                 nodes[ni].anim.push(ExKey { frame: f as f32, local: local_in(&s, id, parent) });
             }
             f += step;
+        }
+    }
+    for node in &mut nodes {
+        if let Some(first) = node.anim.first() {
+            node.local = first.local;
+            if node.anim.iter().all(|key| key.local.abs_diff_eq(first.local, 1e-6)) { node.anim.clear(); }
         }
     }
     ExScene {
