@@ -153,6 +153,21 @@ pub enum Act {
     SculptInflate,
     SculptFlatten,
     SculptMask,
+    SculptClayStrips,
+    SculptPinch,
+    SculptCrease,
+    SculptSnakeHook,
+    SculptLayer,
+    SculptScrape,
+    SculptStamp,
+    SculptRemesh,
+    SculptDynamic,
+    MultiresAdd,
+    MultiresLower,
+    MultiresHigher,
+    SculptRadius,
+    SculptStrength,
+
     MaskClear,
     MaskInvert,
     TogglePaintTexture,
@@ -302,7 +317,8 @@ impl Act {
             RecalcNormals, MaterialEditor, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
             UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
             MaskClear, MaskInvert, TogglePaintTexture, TogglePaintVertex, PaintDraw, PaintErase, PaintBlur,
-            PaintClone, PaintFill, PaintNewTexture, PaintExportPng, PaintFillAll, PaintClearColors, AddMenu,
+            PaintClone, PaintFill, PaintNewTexture, PaintExportPng, PaintFillAll, PaintClearColors,
+            SculptClayStrips, SculptPinch, SculptCrease, SculptSnakeHook, SculptLayer, SculptScrape, SculptStamp, SculptRemesh, SculptDynamic, MultiresAdd, MultiresLower, MultiresHigher, SculptRadius, SculptStrength, AddMenu,
         ];
         v.extend((0..atlas_core::modifiers::ModKind::TEMPLATES.len()).map(AddModifier));
         v.extend(atlas_core::csg::BooleanOp::ALL.map(Boolean));
@@ -494,6 +510,21 @@ impl Act {
             SculptInflate => "Sculpt Brush: Inflate",
             SculptFlatten => "Sculpt Brush: Flatten",
             SculptMask => "Sculpt Brush: Mask",
+            SculptClayStrips => "Sculpt Brush: Clay Strips",
+            SculptPinch => "Sculpt Brush: Pinch",
+            SculptCrease => "Sculpt Brush: Crease",
+            SculptSnakeHook => "Sculpt Brush: Snake Hook",
+            SculptLayer => "Sculpt Brush: Layer",
+            SculptScrape => "Sculpt Brush: Scrape",
+            SculptStamp => "Sculpt Brush: Alpha Stamp",
+            SculptRemesh => "Voxel Remesh",
+            SculptDynamic => "Toggle Dynamic Topology",
+            MultiresAdd => "Add Multires Level",
+            MultiresLower => "Lower Multires Level",
+            MultiresHigher => "Higher Multires Level",
+            SculptRadius => "Adjust Brush Radius",
+            SculptStrength => "Adjust Brush Strength",
+
             MaskClear => "Clear Sculpt Mask",
             MaskInvert => "Invert Sculpt Mask",
             TogglePaintTexture => "Toggle Texture Paint Mode",
@@ -710,6 +741,7 @@ impl Act {
             FlipNormals | RecalcNormals => "⇅",
             MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
             ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask => "✎",
+            SculptClayStrips | SculptPinch | SculptCrease | SculptSnakeHook | SculptLayer | SculptScrape | SculptStamp | SculptRemesh | SculptDynamic | MultiresAdd | MultiresLower | MultiresHigher | SculptRadius | SculptStrength => "✎",
             MaskClear | MaskInvert => "◍",
             TogglePaintTexture | TogglePaintVertex | PaintDraw | PaintErase | PaintBlur | PaintClone | PaintFill => "🖌",
             PaintNewTexture => "➕",
@@ -867,6 +899,9 @@ impl Act {
             MaterialEditor => sc(ALT, Key::M),
             UvEditor => sc(NONE, Key::U),
             UnwrapSmart => sc(SHIFT, Key::U),
+            SculptRemesh => sc(CTRL, Key::R),
+            SculptRadius => sc(NONE, Key::F),
+            SculptStrength => sc(SHIFT, Key::F),
             ToggleSculpt => sc(NONE, Key::V),
             TogglePaintTexture => sc(NONE, Key::P),
             TogglePaintVertex => sc(SHIFT, Key::P),
@@ -942,6 +977,18 @@ impl Act {
     pub fn enabled(self, app: &App) -> bool {
         use Act::*;
         if self == SaveToLibrary { return app.active_object().is_some(); }
+        if matches!(self, SculptClayStrips | SculptPinch | SculptCrease | SculptSnakeHook | SculptLayer | SculptScrape | SculptStamp | SculptRemesh | SculptDynamic | MultiresAdd | MultiresLower | MultiresHigher | SculptRadius | SculptStrength) {
+            if app.mode != Mode::Sculpt || app.sculpt_stroke.is_some() { return false; }
+            let Some(o) = app.active_object() else { return false; };
+            if o.mesh().is_none() { return false; }
+            return match self {
+                SculptRemesh | SculptDynamic => o.multires.levels.is_empty(),
+                MultiresAdd => !app.sculpt.dynamic,
+                MultiresLower => o.multires.level > 0,
+                MultiresHigher => o.multires.level+1 < o.multires.levels.len(),
+                _ => true,
+            };
+        }
         let edit = app.mode == Mode::Edit;
         let pose = app.mode == Mode::Pose;
         // Sculpt and paint modes share the "brush modes" rules below.
@@ -1098,6 +1145,7 @@ impl Act {
             | ShrinkFatten | ToggleProportional => edit && !arm_edit,
             // V is Rip in Edit Mode and Sculpt in Object Mode; Alt+S likewise.
             ToggleSculpt | ClearScale => !edit,
+            SculptRadius | SculptStrength => app.mode == Mode::Sculpt,
             SelectInvert => true,
             _ => true,
         }
@@ -1273,6 +1321,20 @@ impl Act {
             SculptInflate => app.set_brush(atlas_core::sculpt::Brush::Inflate),
             SculptFlatten => app.set_brush(atlas_core::sculpt::Brush::Flatten),
             SculptMask => app.set_brush(atlas_core::sculpt::Brush::Mask),
+            SculptClayStrips => app.set_brush(atlas_core::sculpt::Brush::ClayStrips),
+            SculptPinch => app.set_brush(atlas_core::sculpt::Brush::Pinch),
+            SculptCrease => app.set_brush(atlas_core::sculpt::Brush::Crease),
+            SculptSnakeHook => app.set_brush(atlas_core::sculpt::Brush::SnakeHook),
+            SculptLayer => app.set_brush(atlas_core::sculpt::Brush::Layer),
+            SculptScrape => app.set_brush(atlas_core::sculpt::Brush::Scrape),
+            SculptStamp => app.set_brush(atlas_core::sculpt::Brush::Stamp),
+            SculptRemesh | MultiresAdd | MultiresLower | MultiresHigher => crate::sculpt_tool::topology_action(app, self),
+            SculptDynamic => app.sculpt.dynamic = !app.sculpt.dynamic,
+            SculptRadius | SculptStrength => {
+                let strength = self == SculptStrength;
+                app.sculpt.adjust = Some((strength, ctx.input(|i| i.pointer.latest_pos().map_or(0.0, |p| p.x)), if strength { app.sculpt.strength } else { app.sculpt.radius }));
+            }
+
             MaskClear => {
                 if let Some(id) = app.active() {
                     if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {

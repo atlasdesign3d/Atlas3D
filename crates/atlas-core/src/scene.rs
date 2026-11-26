@@ -128,6 +128,8 @@ impl Default for Material {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Object {
+    #[serde(default)]
+    pub multires: crate::multires::Multires,
     pub id: ObjId,
     pub name: String,
     pub kind: ObjKind,
@@ -227,6 +229,7 @@ fn default_gravity() -> Vec3 {
 impl Object {
     pub fn new(id: ObjId, name: impl Into<String>, kind: ObjKind) -> Self {
         Self {
+            multires: Default::default(),
             id,
             name: name.into(),
             kind,

@@ -215,6 +215,8 @@ mod tests {
                         (Act::ClearScale, Act::ShrinkFatten),
                         (Act::SeparateSelection, Act::TogglePaintTexture),
                         (Act::MoveToCollection, Act::MergeCenter),
+                        (Act::LoopCut, Act::SculptRemesh),
+                        (Act::Fill, Act::SculptRadius),
                     ];
                     assert!(
                         pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),
