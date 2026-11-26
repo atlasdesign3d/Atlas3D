@@ -262,13 +262,7 @@ pub fn apply_with(
                     })
                     .collect()
             };
-            Mesh {
-                verts: m.verts.clone(),
-                faces,
-                smooth: m.smooth,
-                uvs,
-                sculpt_mask: m.sculpt_mask.clone(),
-            }
+            Mesh { verts: m.verts.clone(), faces, smooth: m.smooth, uvs, sculpt_mask: m.sculpt_mask.clone(), ..Default::default() }
         }
     }
 }

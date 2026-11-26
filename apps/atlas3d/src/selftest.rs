@@ -75,6 +75,17 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     if app.mode != crate::app::Mode::Edit { app.toggle_edit(); }
                     app.set_edit_sel_mode(crate::app::EditSelMode::Edge);
                 }
+                "modeling" => {
+                    // Edit Mode with a vertex group, proportional editing and the Spin window.
+                    app.toggle_edit();
+                    app.edit_sel = [0, 1, 2, 3].into_iter().collect();
+                    app.mt.group_name = "Arm".into();
+                    app.group_new();
+                    app.group_assign();
+                    app.mt.prop_on = true;
+                    app.mt.spin_open = true;
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                }
                 "material" => app.shading = crate::render::Shading::Material,
                 "export" => app.ui_state.export_for = Some("fbx"),
                 "mods" => {

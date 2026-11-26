@@ -693,6 +693,7 @@ fn polys_to_mesh(polys: &[Poly], smooth: bool) -> Mesh {
         smooth,
         uvs,
         sculpt_mask: Vec::new(),
+        ..Default::default()
     };
     out.merge_by_distance(1e-5);
     out

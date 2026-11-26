@@ -606,6 +606,7 @@ Touch button size§Tamaño de los botones táctiles
 
 
 
+
 Add a camera to use depth of field.§Añade una cámara para usar la profundidad de campo.
 Aperture§Apertura
 Bloom§Bloom
@@ -1121,3 +1122,53 @@ versions§versiones
 Project recovered from backup§Proyecto recuperado desde una copia de seguridad
 Project§Proyecto
 More§Más
+Spin…§Girar…
+Screw…§Rosca…
+Rip§Rasgar
+Separate Selection§Separar selección
+Separate by Loose Parts§Separar por partes sueltas
+Slide Vertex§Deslizar vértice
+Shrink / Fatten§Encoger / engordar
+Shrink/Fatten§Encoger / engordar
+Flatten X (scale to zero)§Aplanar X (escalar a cero)
+Flatten Y (scale to zero)§Aplanar Y (escalar a cero)
+Flatten Z (scale to zero)§Aplanar Z (escalar a cero)
+Smooth Vertices§Alisar vértices
+Mark Seam§Marcar costura
+Clear Seam§Quitar costura
+Mark Sharp§Marcar arista afilada
+Clear Sharp§Quitar arista afilada
+Proportional Editing§Edición proporcional
+Proportional§Proporcional
+Proportional size§Radio proporcional
+New Vertex Group§Nuevo grupo de vértices
+Assign to Group§Asignar al grupo
+Remove from Group§Quitar del grupo
+Select Group§Seleccionar grupo
+Deselect Group§Deseleccionar grupo
+Separate§Separar
+Vertex Tools§Herramientas de vértices
+Edge Marks§Marcas de aristas
+Vertex Groups§Grupos de vértices
+Spin / Screw§Girar / Rosca
+Turns the selected profile around the 3D cursor.§Gira el perfil seleccionado alrededor del cursor 3D.
+Steps§Pasos
+Screw height§Altura de la rosca
+Join the ends on a full turn§Unir los extremos en una vuelta completa
+No groups yet.§Aún no hay grupos.
+Group name§Nombre del grupo
+New group§Nuevo grupo
+Weight§Peso
+Delete group§Borrar grupo
+Delete Vertex Group§Borrar grupo de vértices
+Falloff§Caída
+Sharp§Afilada
+Mouse wheel changes the size while moving§La rueda del ratón cambia el tamaño al mover
+Select a profile (vertices joined by edges) to spin§Selecciona un perfil (vértices unidos por aristas) para girar
+Nothing to tear: select a vertex shared by two or more faces§Nada que rasgar: selecciona un vértice compartido por dos o más caras
+Select some faces, but not all of them§Selecciona algunas caras, pero no todas
+The mesh is a single piece§La malla es una sola pieza
+new objects§objetos nuevos
+Scale to Zero§Escalar a cero
+Select at least two connected vertices§Selecciona al menos dos vértices conectados
+Slide§Deslizar

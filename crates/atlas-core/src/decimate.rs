@@ -488,6 +488,7 @@ pub fn decimate(m: &Mesh, ratio: f32) -> Mesh {
         smooth: m.smooth,
         uvs: final_uvs,
         sculpt_mask: Vec::new(),
+        ..Default::default()
     };
     out.remove_loose();
     out

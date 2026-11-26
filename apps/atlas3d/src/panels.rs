@@ -339,6 +339,19 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     ui.separator();
                     menu_acts(ui, app, &[Act::MergeCenter, Act::MergeByDistance, Act::Delete]);
                     ui.separator();
+                    menu_acts(ui, app, &[Act::Spin, Act::Screw, Act::Rip]);
+                    ui.menu_button(format!("⇱  {}", tr("Separate")), |ui| menu_acts(ui, app, &[Act::SeparateSelection, Act::SeparateLoose]));
+                    ui.menu_button(format!("⇔  {}", tr("Vertex Tools")), |ui| {
+                        menu_acts(ui, app, &[Act::SlideVertex, Act::ShrinkFatten, Act::SmoothVertices]);
+                        ui.separator();
+                        menu_acts(ui, app, &[Act::FlattenX, Act::FlattenY, Act::FlattenZ]);
+                    });
+                    ui.menu_button(format!("┄  {}", tr("Edge Marks")), |ui| menu_acts(ui, app, &[Act::MarkSeam, Act::ClearSeam, Act::MarkSharp, Act::ClearSharp]));
+                    ui.menu_button(format!("▤  {}", tr("Vertex Groups")), |ui| {
+                        menu_acts(ui, app, &[Act::GroupNew, Act::GroupAssign, Act::GroupRemove, Act::GroupSelect, Act::GroupDeselect]);
+                    });
+                    menu_acts(ui, app, &[Act::ToggleProportional]);
+                    ui.separator();
                     menu_acts(ui, app, &[Act::FlipNormals, Act::RecalcNormals]);
                     if app.active_object().is_some_and(|o| matches!(o.kind, ObjKind::Curve(_))) {
                         ui.separator();
@@ -426,6 +439,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 if ui.selectable_label(app.sel_mode == EditSelMode::Face, format!("◼ {}", tr("Face"))).on_hover_text("3").clicked() {
                     app.set_edit_sel_mode(EditSelMode::Face);
                 }
+                crate::mesh_tools::proportional_controls(app, ui);
             }
             ui.separator();
             let snap_tip = format!("{} (Shift+Tab)", tr("Toggle Snap Magnet"));
@@ -608,6 +622,10 @@ fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
                         Act::SubdivideSmooth,
                         Act::MergeCenter,
                         Act::FlipNormals,
+                        Act::Rip,
+                        Act::SeparateSelection,
+                        Act::SlideVertex,
+                        Act::ToggleProportional,
                         Act::Delete,
                         Act::ToggleEdit,
                     ]
@@ -1208,6 +1226,9 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 app.toggle_edit();
             }
             crate::ui_rig::mesh_rig_panel(app, ui, id);
+            if app.mode == Mode::Edit && app.active() == Some(id) {
+                crate::mesh_tools::group_panel(app, ui);
+            }
         }
         ObjKind::Light(l) => {
             let mut l2 = l.clone();
@@ -1671,6 +1692,7 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
 
 fn windows(app: &mut App, ctx: &egui::Context) {
     crate::ui_look::windows(app, ctx);
+    crate::mesh_tools::windows(app, ctx);
     if app.delete_menu {
         let mut open = true;
         egui::Window::new(tr("Delete or dissolve")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {

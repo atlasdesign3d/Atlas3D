@@ -11,6 +11,7 @@ mod camera;
 mod file_dialog;
 mod graph_editor;
 mod media;
+mod mesh_tools;
 mod onion;
 mod panels;
 mod platform;
@@ -129,6 +130,7 @@ mod tests {
             include_str!("graph_editor.rs"),
             include_str!("onion.rs"),
             include_str!("ui_constraints.rs"),
+            include_str!("mesh_tools.rs"),
         ] {
             keys.extend(literals(src));
         }
@@ -148,6 +150,7 @@ mod tests {
         keys.extend(atlas_core::world::WaterPreset::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::world::TerrainPreset::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::shapegen::ShapeKind::ALL.iter().map(|k| k.name().to_string()));
+        keys.extend(atlas_core::mesh_ops::PropFalloff::ALL.iter().map(|f| f.name().to_string()));
         keys.extend(["Down", "Up", "Emitter"].iter().map(|s| s.to_string()));
         keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));
         keys.sort();
@@ -170,6 +173,8 @@ mod tests {
                         (Act::ViewFront, Act::VertexMode),
                         (Act::ViewRight, Act::FaceMode),
                         (Act::Extrude, Act::ExtrudeBone),
+                        (Act::ToggleSculpt, Act::Rip),
+                        (Act::ClearScale, Act::ShrinkFatten),
                     ];
                     assert!(
                         pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),
