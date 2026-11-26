@@ -234,6 +234,8 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.scene.get_mut(id).unwrap().strips[0].repeat = 3;
                     app.scene.get_mut(id).unwrap().strips[0].blend_in = 6.;
                     app.set_frame(13.);
+                    let eye = app.view.eye(atlas_core::glam::Vec2::ZERO, atlas_core::glam::Vec2::splat(400.));
+                    assert!(!app.build_desc(&eye, true).items.is_empty());
                     app.ui_state.props_tab = crate::app::PropsTab::Object;
                     eprintln!("SELFTEST NLA: action saved, strip repeated, scrubbed to frame 13");
                 }

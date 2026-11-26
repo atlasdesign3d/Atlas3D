@@ -641,6 +641,26 @@ impl Object {
         }
     }
 
+    /// Reusable rig and morph channels match names, independently of list order.
+    fn nla_path(&self, action: &NamedAction, path: &str) -> Option<String> {
+        if let Some(rest) = path.strip_prefix("bone.") {
+            if !action.bone_names.is_empty() {
+                let (index, property) = rest.split_once('.')?;
+                let name = action.bone_names.get(index.parse::<usize>().ok()?)?;
+                let target = self.armature()?.bones.iter().position(|bone| &bone.name == name)?;
+                return Some(format!("bone.{target}.{property}"));
+            }
+        }
+        if let Some(index) = path.strip_prefix("shape.") {
+            if !action.shape_names.is_empty() {
+                let name = action.shape_names.get(index.parse::<usize>().ok()?)?;
+                let target = self.shape_keys.keys.iter().position(|key| &key.name == name)?;
+                return Some(format!("shape.{target}"));
+            }
+        }
+        Some(path.to_string())
+    }
+
     pub fn apply_animation(&mut self, frame: f32) {
         let values: Vec<(String, f32)> = self
             .action
@@ -1114,7 +1134,7 @@ impl Scene {
         let mut paths: std::collections::BTreeSet<String> = source.action.curves.keys().cloned().collect();
         for strip in &source.strips {
             if let Some(action) = self.actions.iter().find(|a| a.name == strip.action) {
-                paths.extend(action.animation.curves.keys().cloned());
+                paths.extend(action.animation.curves.keys().filter_map(|path| source.nla_path(action, path)));
             }
         }
         baked.action = Action::default();
@@ -1140,7 +1160,9 @@ impl Scene {
         for curve in animation.curves.values_mut() {
             for key in &mut curve.keys { key.frame -= first; }
         }
-        self.actions.push(NamedAction { name: format!("{} {}", object.name, self.actions.len() + 1), animation, length: (last - first).max(1.) });
+        let mut suffix = self.actions.len() + 1;
+        while self.actions.iter().any(|action| action.name == format!("{} {suffix}", object.name)) { suffix += 1; }
+        self.actions.push(NamedAction { name: format!("{} {suffix}", object.name), animation, length: (last - first).max(1.), bone_names: object.armature().map(|arm| arm.bones.iter().map(|b| b.name.clone()).collect()).unwrap_or_default(), shape_names: object.shape_keys.keys.iter().map(|key| key.name.clone()).collect() });
         true
     }
 
@@ -1148,8 +1170,9 @@ impl Scene {
         let Some(action) = self.actions.get(index).cloned() else { return false };
         let Some(object) = self.get_mut(id) else { return false };
         for path in action.animation.curves.keys() {
-            if !object.nla_base.contains_key(path) {
-                if let Some(value) = object.get_prop(path) { object.nla_base.insert(path.clone(), value); }
+            let Some(path) = object.nla_path(&action, path) else { continue };
+            if !object.nla_base.contains_key(&path) {
+                if let Some(value) = object.get_prop(&path) { object.nla_base.insert(path, value); }
             }
         }
         object.strips.push(NlaStrip { action: action.name, start, ..Default::default() });
@@ -1171,16 +1194,18 @@ impl Scene {
         for o in &mut self.objects {
             // Restore the authored pose before every sample, including outside strips.
             for (path, value) in o.nla_base.clone() { o.set_prop(&path, value); }
+            if o.strips.is_empty() { o.nla_base.clear(); }
             o.apply_animation(frame);
             for strip in o.strips.clone() {
                 let Some(action) = self.actions.iter().find(|a| a.name == strip.action) else { continue };
                 let Some((time, weight)) = strip.sample(action, frame) else { continue };
                 for (path, curve) in &action.animation.curves {
-                    let (Some(value), Some(base)) = (curve.eval(time), o.get_prop(path)) else { continue };
+                    let Some(path) = o.nla_path(action, path) else { continue };
+                    let (Some(value), Some(base)) = (curve.eval(time), o.get_prop(&path)) else { continue };
                     let value = if strip.additive {
                         base + (value - curve.eval(0.).unwrap_or(value)) * weight
                     } else { base + (value - base) * weight };
-                    o.set_prop(path, value);
+                    o.set_prop(&path, value);
                 }
             }
         }
@@ -2120,7 +2145,7 @@ mod nla_sampling_tests {
             curve.insert(0., 0., Interp::Linear);
             curve.insert(10., 1., Interp::Linear);
         }
-        scene.actions.push(NamedAction { name: "Motion".into(), animation, length: 10. });
+        scene.actions.push(NamedAction { name: "Motion".into(), animation, length: 10., bone_names: Vec::new(), shape_names: Vec::new() });
         for id in [arm, mesh] {
             scene.add_strip(id, 0, 1.);
             scene.get_mut(id).unwrap().strips[0].repeat = 2;
@@ -2135,5 +2160,28 @@ mod nla_sampling_tests {
             assert!(sampled.evaluated(mesh, frame).is_some());
         }
         assert_eq!(scene.to_json(), json);
+    }
+}
+
+#[cfg(test)]
+mod nla_name_tests {
+    use super::*;
+    #[test]
+    fn reusable_bone_action_matches_name_instead_of_index() {
+        let mut scene = Scene::default();
+        let mut rig = crate::rig::Armature::new();
+        rig.bones[0].name = "Hip".into();
+        let source = scene.add(Object::new(0, "Source", ObjKind::Armature(rig.clone())));
+        let object = scene.get_mut(source).unwrap();
+        object.key_props(&["bone.0.rotation.1"], 1., Interp::Linear);
+        object.set_prop("bone.0.rotation.1", 50.);
+        object.key_props(&["bone.0.rotation.1"], 11., Interp::Linear);
+        scene.save_action(source);
+        rig.bones.insert(0, crate::rig::Bone::new("Unrelated", Vec3::ZERO, Vec3::Z));
+        let target = scene.add(Object::new(0, "Target", ObjKind::Armature(rig)));
+        scene.add_strip(target, 0, 1.);
+        let sampled = scene.sample_animation(6.);
+        assert_eq!(sampled.get(target).unwrap().get_prop("bone.1.rotation.1"), Some(25.));
+        assert_eq!(sampled.get(target).unwrap().get_prop("bone.0.rotation.1"), Some(0.));
     }
 }

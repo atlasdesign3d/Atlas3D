@@ -403,6 +403,10 @@ pub struct NamedAction {
     pub name: String,
     pub animation: Action,
     pub length: f32,
+    #[serde(default)]
+    pub bone_names: Vec<String>,
+    #[serde(default)]
+    pub shape_names: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

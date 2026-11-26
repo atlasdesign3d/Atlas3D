@@ -3,7 +3,7 @@ use atlas_core::scene::ObjId;
 use eframe::egui::{self, DragValue};
 
 pub fn props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
-    ui.collapsing(tr("Actions (NLA)"), |ui| {
+    egui::CollapsingHeader::new(tr("Actions (NLA)")).default_open(true).show(ui, |ui| {
         if ui.button(tr("Save Action")).clicked() { Act::SaveAction.run(app, ui.ctx()); }
         ui.menu_button(tr("Add Action"), |ui| {
             for (index, action) in app.scene.actions.clone().iter().enumerate() {
