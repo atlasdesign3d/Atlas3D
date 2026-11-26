@@ -10,3 +10,5 @@ glam.workspace = true
 miniz_oxide.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Glyph outlines for 3D text: zero-dependency, zero-allocation parser.
+ttf-parser = "0.25"

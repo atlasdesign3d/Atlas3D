@@ -4,9 +4,10 @@
 
 use crate::app::{App, Mode, Tool};
 use atlas_core::look::LookPreset;
+use atlas_core::curve::CurvePreset;
 use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
-use atlas_core::scene::LightKind;
+use atlas_core::scene::{LightKind, ObjKind};
 use eframe::egui::{Key, Modifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +88,11 @@ pub enum Act {
     MaskInvert,
     AddMenu,
     AddPrim(Primitive),
+    AddCurve(CurvePreset),
+    AddText,
+    ConvertToMesh,
+    CurveAddPoint,
+    CurveRemovePoint,
     AddLight(LightKind),
     AddCamera,
     AddEmpty,
@@ -180,6 +186,8 @@ impl Act {
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddArmature]);
         v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight]);
+        v.extend(CurvePreset::ALL.iter().map(|p| AddCurve(*p)));
+        v.extend([AddText, ConvertToMesh, CurveAddPoint, CurveRemovePoint]);
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty]);
         v.extend(FxPreset::MENU.iter().map(|p| AddEffect(*p)));
         v.extend([
@@ -274,6 +282,11 @@ impl Act {
             MaskInvert => "Invert Sculpt Mask",
             AddMenu => "Add…",
             AddPrim(p) => p.name(),
+            AddCurve(p) => p.name(),
+            AddText => "Text",
+            ConvertToMesh => "Convert to Mesh",
+            CurveAddPoint => "Add Curve Point",
+            CurveRemovePoint => "Remove Curve Point",
             AddLight(LightKind::Point) => "Point Light",
             AddLight(LightKind::Sun) => "Sun",
             AddLight(LightKind::Spot) => "Spot Light",
@@ -380,6 +393,11 @@ impl Act {
             MaskClear | MaskInvert => "◍",
             AddMenu => "➕",
             AddPrim(p) => p.icon(),
+            AddCurve(_) => "∿",
+            AddText => "¶",
+            ConvertToMesh => "▲",
+            CurveAddPoint => "➕",
+            CurveRemovePoint => "−",
             AddLight(_) => "💡",
             AddCamera | SetActiveCamera | ViewCamera => "🎥",
             AddEmpty => "✚",
@@ -535,6 +553,9 @@ impl Act {
         let mesh_edit = edit && !arm_edit;
         let bone_sel = pose && (!app.pose_sel.is_empty() || app.active_bone.is_some());
         let sculpt = app.mode == Mode::Sculpt;
+        let active_mesh = app.active_object().is_some_and(|o| o.mesh().is_some());
+        let active_curve = app.active_object().is_some_and(|o| matches!(o.kind, ObjKind::Curve(_)));
+        let active_generated = app.active_object().is_some_and(|o| matches!(o.kind, ObjKind::Curve(_) | ObjKind::Text(_)));
         // Sculpt mode keeps brushes, masks and UV tools; object/edit
         // transforms are disabled while a stroke could be in flight.
         if sculpt {
@@ -594,11 +615,11 @@ impl Act {
             }
             Join | Parent => !edit && !pose && app.selection.len() >= 2,
             SetActiveCamera => !edit && !pose && app.active_object().is_some_and(|o| matches!(o.kind, atlas_core::scene::ObjKind::Camera(_))),
-            ToggleEdit => edit || pose || app.active_object().is_some_and(|o| o.mesh().is_some() || o.armature().is_some()),
+            ToggleEdit => edit || pose || app.active_object().is_some_and(|o| o.edit_len().is_some() || o.armature().is_some()),
             TogglePose => pose || app.active_object().is_some_and(|o| o.armature().is_some()),
-            VertexMode | FaceMode | SelectLinked | MergeByDistance | RecalcNormals => mesh_edit,
+            VertexMode | FaceMode | SelectLinked | MergeByDistance | RecalcNormals => mesh_edit && active_mesh,
             Extrude | Inset | MergeCenter | Fill | FlipNormals | Subdivide => {
-                (mesh_edit && edit_sel) || (mesh_edit && self == Subdivide)
+                active_mesh && ((mesh_edit && edit_sel) || (mesh_edit && self == Subdivide))
             }
             AddBone => arm_edit,
             ExtrudeBone => arm_edit && !app.edit_sel.is_empty(),
@@ -614,11 +635,14 @@ impl Act {
                 mesh_edit && edit_sel && app.rig_ui.weight_bone.is_some() && app.active_object().is_some_and(|o| o.skin.is_some())
             }
             ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
-            AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddArmature | AddMenu => true,
+            ConvertToMesh => !edit && !pose && active_generated,
+            CurveAddPoint => active_curve,
+            CurveRemovePoint => active_curve && app.active_object().is_some_and(|o| matches!(&o.kind, ObjKind::Curve(c) if c.points.len() > 2)),
+            AddPrim(_) | AddCurve(_) | AddText | AddLight(_) | AddCamera | AddEmpty | AddArmature | AddMenu => true,
             AddEffect(_) => !edit,
             FocusOnSelected => app.focus_target().is_some(),
             BakePhysics => {
-                !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.mesh().is_some())
+                !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.has_surface())
             }
             _ => true,
         }
@@ -756,6 +780,11 @@ impl Act {
             }
             AddMenu => app.ui_state.add_menu_at = ctx.pointer_latest_pos().or(Some(ctx.content_rect().center())),
             AddPrim(p) => app.add_primitive(p),
+            AddCurve(p) => app.add_curve(p),
+            AddText => app.add_text(),
+            ConvertToMesh => app.convert_to_mesh(),
+            CurveAddPoint => app.curve_add_point(),
+            CurveRemovePoint => app.curve_remove_point(),
             AddLight(k) => app.add_light(k),
             AddCamera => app.add_camera(),
             AddEmpty => app.add_empty(),

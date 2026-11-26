@@ -698,3 +698,33 @@ Weight bone§Hueso del peso
 In Edit Mode the vertices show this bone's weight: blue 0, green half, red 1§En Modo Edición los vértices muestran el peso de este hueso: azul 0, verde la mitad, rojo 1
 Enter Edit Mode and select vertices to change their weights.§Entra en Modo Edición y selecciona vértices para cambiar sus pesos.
 Weight§Peso
+A curve needs at least two points§Una curva necesita al menos dos puntos
+Add Curve Point§Añadir punto de curva
+Bezier Curve§Curva Bezier
+Characters not in the font§Caracteres que no están en la fuente
+Circle Curve§Curva circular
+Closed§Cerrada
+Convert to Mesh§Convertir a malla
+Converted to mesh§Convertido a malla
+Curve§Curva
+Depth§Profundidad
+Edit the points in Edit Mode (Tab): select them and move with the gizmo or G.§Edita los puntos en modo Edición (Tab): selecciónalos y muévelos con el manipulador o G.
+Edit this point§Editar este punto
+Loop back to the first point§Vuelve al primer punto
+Materials work on mesh, curve and text objects.§Los materiales funcionan en objetos de malla, curva y texto.
+Modifiers work on mesh, curve and text objects.§Los modificadores funcionan en objetos de malla, curva y texto.
+Only meshes and curves can be edited§Solo se pueden editar las mallas y las curvas
+Path§Trayectoria
+Points§Puntos
+Remove Curve Point§Quitar punto de curva
+Resolution§Resolución
+Segments between points§Segmentos entre puntos
+Sides§Lados
+Straight§Recta
+Taper ends§Puntas finas
+Text§Texto
+The text faces the front view; change what it says here.§El texto mira hacia la vista frontal; cambia lo que dice aquí.
+Thin ends, like a tail§Extremos finos, como una cola
+Type§Tipo
+Type here…§Escribe aquí…
+Only meshes, curves and armatures can be edited§Solo se pueden editar mallas, curvas y esqueletos

@@ -116,12 +116,13 @@ impl App {
         } else if self.mode == Mode::Edit {
             let Some(id) = self.active() else { return };
             let world = self.scene.world_matrix(id);
-            let Some(m) = self.scene.get(id).and_then(|o| o.mesh()) else { return };
-            let idx: Vec<u32> = self.edit_sel.iter().copied().filter(|&v| (v as usize) < m.verts.len()).collect();
+            let Some(o) = self.scene.get(id) else { return };
+            let Some(n) = o.edit_len() else { return };
+            let idx: Vec<u32> = self.edit_sel.iter().copied().filter(|&v| (v as usize) < n).collect();
             if idx.is_empty() {
                 return;
             }
-            let start = idx.iter().map(|&v| world.transform_point3(m.verts[v as usize])).collect();
+            let start = idx.iter().filter_map(|&v| o.edit_point(v)).map(|p| world.transform_point3(p)).collect();
             XTargets::Verts { id, world, idx, start }
         } else {
             // Move parents only: children follow on their own.
@@ -248,9 +249,9 @@ impl App {
             }
             XTargets::Verts { id, world, idx, start } => {
                 let inv = world.inverse();
-                if let Some(m) = self.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                if let Some(o) = self.scene.get_mut(id) {
                     for (i, s) in idx.iter().zip(&start) {
-                        m.verts[*i as usize] = inv.transform_point3(d.transform_point3(*s));
+                        o.set_edit_point(*i, inv.transform_point3(d.transform_point3(*s)));
                     }
                 }
             }
@@ -417,7 +418,7 @@ impl App {
             .objects
             .iter()
             .filter(|o| o.visible && !o.locked)
-            .map(|o| (o.id, if o.mesh().is_some() { 0 } else if o.armature().is_some() { 1 } else { 2 }))
+            .map(|o| (o.id, if o.has_surface() { 0 } else if o.armature().is_some() { 1 } else { 2 }))
             .collect();
         for (id, tag) in ids {
             let w = self.scene.world_matrix(id);
@@ -442,10 +443,15 @@ impl App {
     }
 
     /// Edit mode click: nearest vertex (vertex mode) or face under the cursor.
+    /// Curves pick their control points the same way (face mode is ignored).
     fn pick_edit(&self, eye: &Eye, m: Vec2) -> Option<Vec<u32>> {
         let id = self.active()?;
         let w = self.scene.world_matrix(id);
-        let mesh = self.scene.get(id)?.mesh()?;
+        let obj = self.scene.get(id)?;
+        if matches!(obj.kind, ObjKind::Curve(_)) {
+            return self.pick_curve_point(eye, m, id);
+        }
+        let mesh = obj.mesh()?;
         let inv = w.inverse();
         let (o, d) = eye.ray(m);
         let hit = mesh.raycast(inv.transform_point3(o), inv.transform_vector3(d));
@@ -467,6 +473,44 @@ impl App {
                     if tv > t + 0.02 * t.max(1.0) {
                         continue; // hidden behind the surface
                     }
+                }
+            }
+            if best.is_none_or(|(bd, _)| dist < bd) {
+                best = Some((dist, i as u32));
+            }
+        }
+        best.map(|b| vec![b.1])
+    }
+
+    /// Edit mode click on a curve: nearest control point to the cursor.
+    fn pick_curve_point(&self, eye: &Eye, m: Vec2, id: ObjId) -> Option<Vec<u32>> {
+        let o = self.scene.get(id)?;
+        let ObjKind::Curve(c) = &o.kind else { return None };
+        let w = self.scene.world_matrix(id);
+        // Points hidden behind the tube are skipped (unless X-Ray). Control
+        // points sit on the centerline, so the threshold allows one diameter.
+        let ws = w.x_axis.length().max(w.y_axis.length()).max(w.z_axis.length());
+        let diam = c.radius.max(0.0005) * ws * 2.0;
+        let occ = (!self.xray).then(|| {
+            let base = c.build_mesh();
+            let inv = w.inverse();
+            let (ro, rd) = eye.ray(m);
+            base.raycast(inv.transform_point3(ro), inv.transform_vector3(rd)).map(|h| h.0)
+        });
+        let (ro, rd) = eye.ray(m);
+        let lim = if self.prefs.touch { 24.0 } else { 14.0 };
+        let mut best: Option<(f32, u32)> = None;
+        for (i, p) in c.points.iter().enumerate() {
+            let wp = w.transform_point3(*p);
+            let Some(s) = eye.project(wp) else { continue };
+            let dist = s.distance(m);
+            if dist > lim {
+                continue;
+            }
+            if let Some(Some(t)) = occ {
+                let tv = (wp - ro).dot(rd);
+                if tv > t + diam + 0.02 * t.max(1.0) {
+                    continue;
                 }
             }
             if best.is_none_or(|(bd, _)| dist < bd) {
@@ -518,8 +562,10 @@ impl App {
                 return;
             }
             let w = self.scene.world_matrix(id);
-            let Some(mesh) = self.scene.get(id).and_then(|o| o.mesh()) else { return };
-            let hits: Vec<u32> = (0..mesh.verts.len() as u32).filter(|&i| inside(w.transform_point3(mesh.verts[i as usize]))).collect();
+            let Some(o) = self.scene.get(id) else { return };
+            let Some(n) = o.edit_len() else { return };
+            let hits: Vec<u32> =
+                (0..n as u32).filter(|&i| o.edit_point(i).is_some_and(|p| inside(w.transform_point3(p)))).collect();
             if mode == 0 {
                 self.edit_sel.clear();
             }
@@ -558,9 +604,55 @@ impl App {
         }
     }
 
+    /// Edit Mode overlay for a curve: the smooth centerline, the control
+    /// polygon and the control points (selected ones orange).
+    fn curve_overlay(&mut self, id: ObjId) -> Option<(Batch, Batch, Option<Arc<RenderMesh>>)> {
+        let o = self.scene.get(id)?;
+        let ObjKind::Curve(c) = &o.kind else { return None };
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        format!("{c:?}").hash(&mut h);
+        let mut s: Vec<u32> = self.edit_sel.iter().copied().collect();
+        s.sort_unstable();
+        s.hash(&mut h);
+        7u8.hash(&mut h); // distinct from the mesh overlay key space
+        let key = h.finish();
+        let world = self.scene.world_matrix(id);
+        if self.edit_cache.as_ref().is_none_or(|cc| cc.key != key) {
+            let mut edges = Batch::lines();
+            for w in c.centerline().windows(2) {
+                edges.line(w[0], w[1], [1.0, 1.0, 1.0, 0.9]);
+            }
+            let n = c.points.len();
+            for i in 0..n {
+                let j = (i + 1) % n;
+                if !c.closed && j == 0 {
+                    break;
+                }
+                edges.line(c.points[i], c.points[j], [0.0, 0.0, 0.0, 0.7]);
+            }
+            let mut points = Batch { points: true, point_size: if self.prefs.touch { 11.0 } else { 8.0 }, depth_test: true, ..Default::default() };
+            for (i, p) in c.points.iter().enumerate() {
+                let col = if self.edit_sel.contains(&(i as u32)) { SELECT } else { [0.05, 0.05, 0.05, 1.0] };
+                points.point(*p, col);
+            }
+            self.edit_cache = Some(EditCache { key, edges, points, tint: None });
+        }
+        let cc = self.edit_cache.as_ref().unwrap();
+        let mut e = cc.edges.clone();
+        let mut p = cc.points.clone();
+        e.model = world;
+        p.model = world;
+        e.depth_test = !self.xray;
+        p.depth_test = !self.xray;
+        Some((e, p, None))
+    }
+
     fn edit_overlay(&mut self) -> Option<(Batch, Batch, Option<Arc<RenderMesh>>)> {
         let id = self.active()?;
         let o = self.scene.get(id)?;
+        if matches!(o.kind, ObjKind::Curve(_)) {
+            return self.curve_overlay(id);
+        }
         let ObjKind::Mesh(mr) = &o.kind else { return None };
         let mut h = std::collections::hash_map::DefaultHasher::new();
         mr.ptr().hash(&mut h);
@@ -665,7 +757,7 @@ impl App {
             let o = self.scene.get(id).unwrap().clone();
             let ocol = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
             match &o.kind {
-                ObjKind::Mesh(_) => {
+                ObjKind::Mesh(_) | ObjKind::Curve(_) | ObjKind::Text(_) => {
                     // Sculpting edits the base mesh, so that is what is shown (like Blender).
                     let rm = if !for_render && self.mode == Mode::Sculpt && Some(id) == active {
                         match self.scene.get(id).and_then(|o| o.mesh()) {
@@ -1098,7 +1190,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             app.ui_state.ctx_menu_at = pointer;
         }
         if !pinch_owns_touch && resp.double_clicked() && app.mode == Mode::Object && app.pick_object(&eye, mouse.unwrap_or_default()).is_some() {
-            if app.active_object().is_some_and(|o| o.mesh().is_some()) {
+            if app.active_object().is_some_and(|o| o.edit_len().is_some()) {
                 app.toggle_edit();
             } else if app.active_object().is_some_and(|o| o.armature().is_some()) {
                 app.toggle_pose();

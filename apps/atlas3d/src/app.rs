@@ -6,12 +6,14 @@ use crate::tr;
 use crate::ui_rig::hash_rig_state;
 use crate::viewport::{XKind, Xform};
 use atlas_core::anim::Interp;
+use atlas_core::curve::CurvePreset;
 use atlas_core::glam::{Mat4, Vec3};
 use atlas_core::history::History;
 use atlas_core::i18n::{self, Lang};
 use atlas_core::mesh::{Mesh, MeshRef};
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::*;
+use atlas_core::text3d::TextData;
 use eframe::egui;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
@@ -380,11 +382,13 @@ impl App {
                 self.mode = Mode::Object;
             }
         } else if self.mode != Mode::Object {
-            match self.active_object().and_then(|o| o.mesh()) {
-                Some(m) => {
-                    let n = m.verts.len() as u32;
-                    self.edit_sel.retain(|&v| v < n);
-                }
+            let len = if self.mode == Mode::Sculpt {
+                self.active_object().and_then(|o| o.mesh()).map(|m| m.verts.len())
+            } else {
+                self.active_object().and_then(|o| o.edit_len())
+            };
+            match len {
+                Some(n) => self.edit_sel.retain(|&v| v < n as u32),
                 None => self.mode = Mode::Object,
             }
             self.sculpt_stroke = None;
@@ -413,12 +417,18 @@ impl App {
     }
 
     /// Evaluated mesh (shapes, skinning, modifiers) and its GPU triangles.
+    /// Generated objects (curves, text) rebuild from their parameters when
+    /// those change; the key below makes that automatic.
     pub fn eval(&mut self, id: ObjId) -> Option<(Arc<Mesh>, Arc<RenderMesh>)> {
         let o = self.scene.get(id)?;
-        let ObjKind::Mesh(m) = &o.kind else { return None };
         let rigged = o.skin.is_some() || !o.shape_keys.is_empty();
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        m.ptr().hash(&mut h);
+        match &o.kind {
+            ObjKind::Mesh(m) => m.ptr().hash(&mut h),
+            ObjKind::Curve(c) => format!("{c:?}").hash(&mut h),
+            ObjKind::Text(t) => format!("{t:?}").hash(&mut h),
+            _ => return None,
+        }
         format!("{:?}", o.modifiers).hash(&mut h);
         if o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) || rigged {
             self.frame.to_bits().hash(&mut h);
@@ -693,9 +703,9 @@ impl App {
             return;
         }
         let ids: Vec<ObjId> = {
-            let sel: Vec<ObjId> = self.selection.iter().copied().filter(|id| self.scene.get(*id).is_some_and(|o| o.mesh().is_some())).collect();
+            let sel: Vec<ObjId> = self.selection.iter().copied().filter(|id| self.scene.get(*id).is_some_and(|o| o.has_surface())).collect();
             if sel.is_empty() {
-                self.scene.objects.iter().filter(|o| o.visible && o.mesh().is_some()).map(|o| o.id).collect()
+                self.scene.objects.iter().filter(|o| o.visible && o.has_surface()).map(|o| o.id).collect()
             } else {
                 sel
             }
@@ -861,8 +871,8 @@ impl App {
 
     pub fn select_all(&mut self) {
         if self.mode == Mode::Edit {
-            if let Some(m) = self.active_object().and_then(|o| o.mesh()) {
-                self.edit_sel = (0..m.verts.len() as u32).collect();
+            if let Some(n) = self.active_object().and_then(|o| o.edit_len()) {
+                self.edit_sel = (0..n as u32).collect();
             }
         } else {
             self.selection = self.scene.objects.iter().filter(|o| o.visible && !o.locked).map(|o| o.id).collect();
@@ -879,8 +889,8 @@ impl App {
 
     pub fn select_invert(&mut self) {
         if self.mode == Mode::Edit {
-            if let Some(m) = self.active_object().and_then(|o| o.mesh()) {
-                self.edit_sel = (0..m.verts.len() as u32).filter(|v| !self.edit_sel.contains(v)).collect();
+            if let Some(n) = self.active_object().and_then(|o| o.edit_len()) {
+                self.edit_sel = (0..n as u32).filter(|v| !self.edit_sel.contains(v)).collect();
             }
         } else {
             let cur: HashSet<ObjId> = self.selection.iter().copied().collect();
@@ -930,11 +940,11 @@ impl App {
             self.mode = Mode::Edit;
             return;
         }
-        let Some(m) = self.scene.get(id).and_then(|o| o.mesh()) else {
-            self.toast(tr("Only meshes and armatures can be edited"));
+        let Some(n) = self.scene.get(id).and_then(|o| o.edit_len()) else {
+            self.toast(tr("Only meshes, curves and armatures can be edited"));
             return;
         };
-        self.edit_sel = (0..m.verts.len() as u32).collect();
+        self.edit_sel = (0..n as u32).collect();
         self.selection = vec![id];
         self.mode = Mode::Edit;
     }
@@ -1083,6 +1093,80 @@ impl App {
         self.add_object(Object::new(0, "Empty", ObjKind::Empty), "Add");
     }
 
+    pub fn add_curve(&mut self, p: CurvePreset) {
+        let o = Object::new(0, p.name(), ObjKind::Curve(p.build()));
+        self.add_object(o, "Add");
+    }
+
+    pub fn add_text(&mut self) {
+        let o = Object::new(0, "Text", ObjKind::Text(TextData::default()));
+        self.add_object(o, "Add");
+    }
+
+    /// Bake generated (curve/text) objects into plain meshes, with their
+    /// modifier stacks applied: what you see is what you get.
+    pub fn convert_to_mesh(&mut self) {
+        let frame = self.frame;
+        let mut n = 0;
+        for id in self.selection.clone() {
+            let baked = self.scene.get(id).and_then(|o| match &o.kind {
+                ObjKind::Curve(_) | ObjKind::Text(_) => o.evaluated_mesh(frame),
+                _ => None,
+            });
+            if let Some(m) = baked {
+                if let Some(o) = self.scene.get_mut(id) {
+                    o.kind = ObjKind::Mesh(MeshRef::new(m));
+                    o.modifiers.clear();
+                    n += 1;
+                }
+            }
+        }
+        self.label("Convert to Mesh");
+        if n > 0 {
+            self.toast(format!("{}: {n}", tr("Converted to mesh")));
+        }
+    }
+
+    /// Insert a control point after the highest selected one (or at the end).
+    pub fn curve_add_point(&mut self) {
+        let Some(id) = self.active() else { return };
+        let at = self.edit_sel.iter().copied().map(|v| v as usize).max().unwrap_or(usize::MAX);
+        if let Some(o) = self.scene.get_mut(id) {
+            if let ObjKind::Curve(c) = &mut o.kind {
+                let pos = c.insert_point(at);
+                self.edit_sel = [pos as u32].into_iter().collect();
+                self.label("Add Curve Point");
+            }
+        }
+    }
+
+    /// Remove the selected control points (or the last one), keeping two.
+    pub fn curve_remove_point(&mut self) {
+        let Some(id) = self.active() else { return };
+        if let Some(o) = self.scene.get_mut(id) {
+            if let ObjKind::Curve(c) = &mut o.kind {
+                let mut gone: Vec<usize> =
+                    self.edit_sel.iter().map(|&v| v as usize).filter(|&v| v < c.points.len()).collect();
+                if gone.is_empty() {
+                    gone.push(c.points.len() - 1);
+                }
+                gone.sort_unstable();
+                while gone.len() + 2 > c.points.len() {
+                    gone.pop();
+                }
+                if gone.is_empty() {
+                    self.toast(tr("A curve needs at least two points"));
+                    return;
+                }
+                for &g in gone.iter().rev() {
+                    c.points.remove(g);
+                }
+                self.edit_sel.clear();
+                self.label("Remove Curve Point");
+            }
+        }
+    }
+
     // ------------------------------------------------------------ object ops
 
     pub fn duplicate(&mut self) {
@@ -1115,6 +1199,10 @@ impl App {
         if self.mode == Mode::Edit {
             if self.active_object().is_some_and(|o| o.armature().is_some()) {
                 self.delete_bones();
+                return;
+            }
+            if self.active_object().is_some_and(|o| matches!(o.kind, ObjKind::Curve(_))) {
+                self.curve_remove_point();
                 return;
             }
             let face = self.face_mode;
@@ -1169,7 +1257,7 @@ impl App {
             return;
         }
         let inv = self.scene.world_matrix(target).inverse();
-        let others: Vec<ObjId> = self.selection.iter().copied().filter(|&id| id != target && self.scene.get(id).is_some_and(|o| o.mesh().is_some())).collect();
+        let others: Vec<ObjId> = self.selection.iter().copied().filter(|&id| id != target && self.scene.get(id).is_some_and(|o| o.has_surface())).collect();
         let mut parts = Vec::new();
         for &id in &others {
             let o = self.scene.get(id).unwrap();
@@ -1198,7 +1286,7 @@ impl App {
     pub fn apply_transform(&mut self) {
         for id in self.selection.clone() {
             let Some(o) = self.scene.get(id) else { continue };
-            if o.mesh().is_none() {
+            if !matches!(o.kind, ObjKind::Mesh(_) | ObjKind::Curve(_)) {
                 continue;
             }
             let rs = Mat4::from_scale_rotation_translation(o.scale, o.quat(), Vec3::ZERO);
@@ -1206,6 +1294,10 @@ impl App {
             let o = self.scene.get_mut(id).unwrap();
             if let Some(m) = o.mesh_mut() {
                 m.transform(rs);
+            } else if let ObjKind::Curve(c) = &mut o.kind {
+                for p in &mut c.points {
+                    *p = rs.transform_point3(*p);
+                }
             }
             o.rotation = Vec3::ZERO;
             o.scale = Vec3::ONE;
@@ -1218,13 +1310,29 @@ impl App {
 
     pub fn origin_to_geometry(&mut self) {
         self.for_selected_meshes(|o| {
-            let Some((lo, hi)) = o.mesh().and_then(|m| m.bounds()) else { return };
+            let bounds = match &o.kind {
+                ObjKind::Mesh(m) => m.get().bounds(),
+                ObjKind::Curve(c) => {
+                    let mut it = c.points.iter();
+                    it.next().map(|&first| it.fold((first, first), |(lo, hi), &v| (lo.min(v), hi.max(v))))
+                }
+                _ => None,
+            };
+            let Some((lo, hi)) = bounds else { return };
             let c = (lo + hi) * 0.5;
             let new_loc = o.local_matrix().transform_point3(c);
-            if let Some(m) = o.mesh_mut() {
-                for v in &mut m.verts {
-                    *v -= c;
+            match &mut o.kind {
+                ObjKind::Mesh(m) => {
+                    for v in &mut m.make_mut().verts {
+                        *v -= c;
+                    }
                 }
+                ObjKind::Curve(cd) => {
+                    for p in &mut cd.points {
+                        *p -= c;
+                    }
+                }
+                _ => return,
             }
             o.location = new_loc;
         });
@@ -1244,6 +1352,11 @@ impl App {
         let frame = self.frame;
         self.for_selected_meshes(|o| {
             if o.modifiers.is_empty() {
+                return;
+            }
+            // Generated objects keep their live stack (and stay parametric);
+            // Convert to Mesh is the way to bake them.
+            if !matches!(o.kind, ObjKind::Mesh(_)) {
                 return;
             }
             if let Some(m) = o.evaluated_mesh(frame) {
@@ -1304,8 +1417,8 @@ impl App {
                 return self.bone_edit_points(id);
             }
             let w = self.scene.world_matrix(id);
-            let Some(m) = self.scene.get(id).and_then(|o| o.mesh()) else { return vec![] };
-            self.edit_sel.iter().filter_map(|&v| m.verts.get(v as usize)).map(|p| w.transform_point3(*p)).collect()
+            let Some(o) = self.scene.get(id) else { return vec![] };
+            self.edit_sel.iter().filter_map(|&v| o.edit_point(v)).map(|p| w.transform_point3(p)).collect()
         } else {
             self.selection.iter().map(|&id| self.scene.world_matrix(id).w_axis.truncate()).collect()
         }
@@ -1327,14 +1440,24 @@ impl App {
             }
             let center = pts.iter().sum::<Vec3>() / pts.len() as f32;
             let Some(id) = self.active() else { return };
-            let inv = self.scene.world_matrix(id).inverse();
             let w = self.scene.world_matrix(id);
-            self.edit_op("Selection to 3D Cursor", |m, sel| {
-                for &v in sel.iter() {
-                    let p = w.transform_point3(m.verts[v as usize]) + (c - center);
-                    m.verts[v as usize] = inv.transform_point3(p);
+            let inv = w.inverse();
+            let delta = c - center;
+            if self.scene.get(id).is_some_and(|o| o.mesh().is_some()) {
+                self.edit_op("Selection to 3D Cursor", |m, sel| {
+                    for &v in sel.iter() {
+                        let p = w.transform_point3(m.verts[v as usize]) + delta;
+                        m.verts[v as usize] = inv.transform_point3(p);
+                    }
+                });
+            } else if let Some(o) = self.scene.get_mut(id) {
+                for &v in self.edit_sel.clone().iter() {
+                    if let Some(p) = o.edit_point(v) {
+                        o.set_edit_point(v, inv.transform_point3(w.transform_point3(p) + delta));
+                    }
                 }
-            });
+                self.label("Selection to 3D Cursor");
+            }
             return;
         }
         for id in self.selection.clone() {

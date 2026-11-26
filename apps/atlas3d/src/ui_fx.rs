@@ -398,7 +398,7 @@ fn custom_params(ui: &mut egui::Ui, p: &mut EmitterParams) {
 /// Per-object physics section, shown at the bottom of the Object tab.
 pub fn physics_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let Some(o) = app.scene.get(id).cloned() else { return };
-    if o.mesh().is_none() {
+    if !o.has_surface() {
         return;
     }
     ui.separator();
@@ -477,7 +477,7 @@ pub fn gravity_props(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(4.0);
     if ui
         .add_enabled(
-            app.scene.objects.iter().any(|o| o.physics == BodyKind::Active && o.mesh().is_some()),
+            app.scene.objects.iter().any(|o| o.physics == BodyKind::Active && o.has_surface()),
             egui::Button::new(egui::RichText::new(format!("↓ {}", tr("Bake Physics to Keyframes"))).size(15.0)),
         )
         .on_hover_text(tr("Simulate from this frame to the end; undo removes it"))

@@ -6,6 +6,7 @@ use crate::app::{App, Confirm, Mode, PropsTab, Tool};
 use crate::render::Shading;
 use crate::tr;
 use atlas_core::anim::Interp;
+use atlas_core::curve::CurvePreset;
 use atlas_core::glam::Vec3;
 use atlas_core::i18n::Lang;
 use atlas_core::modifiers::{ModKind, Modifier};
@@ -173,6 +174,12 @@ fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
     }
     if app.mode == Mode::Object {
         ui.separator();
+        ui.label(RichText::new(tr("Curve")).weak());
+        for p in CurvePreset::ALL {
+            act_button(ui, app, Act::AddCurve(p), true);
+        }
+        act_button(ui, app, Act::AddText, true);
+        ui.separator();
         ui.label(RichText::new(tr("Light")).weak());
         menu_acts(ui, app, &[Act::AddLight(LightKind::Point), Act::AddLight(LightKind::Sun), Act::AddLight(LightKind::Spot)]);
         ui.separator();
@@ -238,7 +245,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     menu_acts(ui, app, &[Act::Duplicate, Act::Delete, Act::Join]);
                     ui.separator();
                     ui.menu_button(format!("⟲  {}", tr("Clear")), |ui| menu_acts(ui, app, &[Act::ClearLocation, Act::ClearRotation, Act::ClearScale]));
-                    menu_acts(ui, app, &[Act::ApplyTransform, Act::OriginToGeometry, Act::ApplyModifiers]);
+                    menu_acts(ui, app, &[Act::ApplyTransform, Act::OriginToGeometry, Act::ApplyModifiers, Act::ConvertToMesh]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::ShadeSmooth, Act::ShadeFlat]);
                     ui.separator();
@@ -276,6 +283,10 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     menu_acts(ui, app, &[Act::MergeCenter, Act::MergeByDistance, Act::Delete]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::FlipNormals, Act::RecalcNormals]);
+                    if app.active_object().is_some_and(|o| matches!(o.kind, ObjKind::Curve(_))) {
+                        ui.separator();
+                        menu_acts(ui, app, &[Act::CurveAddPoint, Act::CurveRemovePoint]);
+                    }
                     ui.separator();
                     ui.menu_button(format!("◩  {}", tr("UV Unwrap")), |ui| {
                         menu_acts(ui, app, &[Act::UvEditor, Act::UnwrapSmart, Act::UnwrapBox, Act::UnwrapPlanar, Act::UnwrapCylindrical, Act::UnwrapSpherical, Act::UvClear]);
@@ -634,6 +645,8 @@ fn properties(app: &mut App, ui: &mut egui::Ui) {
         Some(ObjKind::Light(_)) => "💡",
         Some(ObjKind::Camera(_)) => "🎥",
         Some(ObjKind::Armature(_)) => "☠",
+        Some(ObjKind::Curve(_)) => "∿",
+        Some(ObjKind::Text(_)) => "¶",
         Some(ObjKind::Emitter(_)) => "◎",
         _ => "▲",
     };
@@ -790,10 +803,12 @@ fn object_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
 
 fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let Some(o) = app.scene.get(id) else { return };
-    if o.mesh().is_none() {
-        ui.label(RichText::new(tr("Modifiers work on mesh objects.")).weak());
+    if !o.has_surface() {
+        ui.label(RichText::new(tr("Modifiers work on mesh, curve and text objects.")).weak());
         return;
     }
+    // Curves and text keep their stack live; only meshes bake one modifier.
+    let can_apply = o.mesh().is_some();
     let mut mods = o.modifiers.clone();
     ui.menu_button(RichText::new(format!("➕ {}", tr("Add Modifier"))).strong(), |ui| {
         for (name, make) in ModKind::TEMPLATES {
@@ -825,7 +840,7 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     if ui.add_enabled(i > 0, egui::Button::new("⏶").small()).on_hover_text(tr("Move up")).clicked() {
                         swap = Some((i, i - 1));
                     }
-                    if ui.small_button(tr("Apply")).on_hover_text(tr("Make this change permanent")).clicked() {
+                    if can_apply && ui.small_button(tr("Apply")).on_hover_text(tr("Make this change permanent")).clicked() {
                         apply = Some(i);
                     }
                 });
@@ -901,8 +916,8 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
 
 fn material_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let Some(o) = app.scene.get(id).cloned() else { return };
-    if o.mesh().is_none() {
-        ui.label(RichText::new(tr("Materials work on mesh objects.")).weak());
+    if !o.has_surface() {
+        ui.label(RichText::new(tr("Materials work on mesh, curve and text objects.")).weak());
         return;
     }
     let mut m = o.material.clone();
@@ -1084,6 +1099,8 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         ObjKind::Armature(_) => {
             crate::ui_rig::armature_panel(app, ui, id);
         }
+        ObjKind::Curve(c) => crate::ui_curve::curve_props(app, ui, id, c),
+        ObjKind::Text(t) => crate::ui_curve::text_props(app, ui, id, t),
         ObjKind::Emitter(_) => {
             crate::ui_fx::emitter_props(app, ui, id);
         }

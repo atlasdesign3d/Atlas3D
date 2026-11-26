@@ -2,11 +2,13 @@
 //! Everything here is plain data saved as JSON (`.atlas` files).
 
 use crate::anim::{Action, Interp};
+use crate::curve::CurveData;
 use crate::audio::AudioClip;
 use crate::mesh::{Mesh, MeshRef};
 use crate::video::VideoSource;
 use crate::modifiers::{self, Modifier};
 use crate::rig::{Armature, ShapeKeyData, Skin};
+use crate::text3d::TextData;
 use crate::particles::Emitter;
 use crate::physics::BodyKind;
 use glam::{EulerRot, Mat4, Quat, Vec3};
@@ -45,6 +47,10 @@ pub struct Camera {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ObjKind {
     Mesh(MeshRef),
+    /// Non-destructive curve: the tube mesh is regenerated from here.
+    Curve(CurveData),
+    /// Non-destructive 3D text: the extruded mesh is regenerated from here.
+    Text(TextData),
     Light(Light),
     Camera(Camera),
     Empty,
@@ -239,6 +245,8 @@ impl Object {
     pub fn kind_name(&self) -> &'static str {
         match &self.kind {
             ObjKind::Mesh(_) => "Mesh",
+            ObjKind::Curve(_) => "Curve",
+            ObjKind::Text(_) => "Text",
             ObjKind::Light(l) => match l.kind {
                 LightKind::Point => "Point Light",
                 LightKind::Sun => "Sun",
@@ -254,6 +262,8 @@ impl Object {
     pub fn icon(&self) -> &'static str {
         match &self.kind {
             ObjKind::Mesh(_) => "▲",
+            ObjKind::Curve(_) => "∿",
+            ObjKind::Text(_) => "¶",
             ObjKind::Light(_) => "💡",
             ObjKind::Camera(_) => "🎥",
             ObjKind::Empty => "✚",
@@ -262,9 +272,63 @@ impl Object {
         }
     }
 
-    /// Mesh after the modifier stack.
+    /// Renders as a shaded surface (mesh, curve or text): takes materials,
+    /// modifiers, picking and export.
+    pub fn has_surface(&self) -> bool {
+        matches!(self.kind, ObjKind::Mesh(_) | ObjKind::Curve(_) | ObjKind::Text(_))
+    }
+
+    /// Base mesh of generated (non-destructive) objects; `None` for the rest.
+    pub fn generated_mesh(&self) -> Option<Mesh> {
+        match &self.kind {
+            ObjKind::Curve(c) => Some(c.build_mesh()),
+            ObjKind::Text(t) => Some(t.build_mesh()),
+            _ => None,
+        }
+    }
+
+    /// Mesh after the modifier stack (generated objects build their base
+    /// mesh from parameters first).
     pub fn evaluated_mesh(&self, frame: f32) -> Option<Mesh> {
-        self.mesh().map(|m| modifiers::evaluate(m, &self.modifiers, frame))
+        let base = match &self.kind {
+            ObjKind::Mesh(m) => m.get().clone(),
+            ObjKind::Curve(c) => c.build_mesh(),
+            ObjKind::Text(t) => t.build_mesh(),
+            _ => return None,
+        };
+        Some(modifiers::evaluate(&base, &self.modifiers, frame))
+    }
+
+    /// Points editable in Edit Mode: mesh verts or curve control points
+    /// (local space). `None` when the object has no edit mode.
+    pub fn edit_len(&self) -> Option<usize> {
+        match &self.kind {
+            ObjKind::Mesh(m) => Some(m.get().verts.len()),
+            ObjKind::Curve(c) => Some(c.points.len()),
+            _ => None,
+        }
+    }
+
+    pub fn edit_point(&self, i: u32) -> Option<Vec3> {
+        match &self.kind {
+            ObjKind::Mesh(m) => m.get().verts.get(i as usize).copied(),
+            ObjKind::Curve(c) => c.points.get(i as usize).copied(),
+            _ => None,
+        }
+    }
+
+    pub fn set_edit_point(&mut self, i: u32, p: Vec3) -> bool {
+        let slot = match &mut self.kind {
+            ObjKind::Mesh(m) => m.make_mut().verts.get_mut(i as usize),
+            ObjKind::Curve(c) => c.points.get_mut(i as usize),
+            _ => None,
+        };
+        if let Some(s) = slot {
+            *s = p;
+            true
+        } else {
+            false
+        }
     }
 
     /// Base mesh with the shape keys mixed in (before skinning).
@@ -654,7 +718,10 @@ impl Scene {
     /// modifier stack. Bone, shape and IK values come from `apply_animation`.
     pub fn evaluated(&self, id: ObjId, frame: f32) -> Option<Mesh> {
         let o = self.get(id)?;
-        let mut m = o.shaped_mesh()?;
+        let Some(mut m) = o.shaped_mesh() else {
+            // Curves and text: generated mesh with modifiers.
+            return o.evaluated_mesh(frame);
+        };
         if let Some(skin) = &o.skin {
             if let Some(ObjKind::Armature(arm)) = self.get(skin.armature).map(|a| &a.kind) {
                 m.verts = crate::rig::skinning(&m, skin, arm, self.world_matrix(id), self.world_matrix(skin.armature));
@@ -669,6 +736,10 @@ impl Scene {
         let mut t = 0;
         for o in &self.objects {
             if let Some(m) = o.mesh() {
+                v += m.verts.len();
+                f += m.faces.len();
+                t += m.tri_count();
+            } else if let Some(m) = o.generated_mesh() {
                 v += m.verts.len();
                 f += m.faces.len();
                 t += m.tri_count();
@@ -767,5 +838,64 @@ mod tests {
         s.add(Object::new(0, "Cube", ObjKind::Empty));
         let names: Vec<_> = s.objects.iter().map(|o| o.name.as_str()).collect();
         assert!(names.contains(&"Cube.001") && names.contains(&"Cube.002"));
+    }
+
+    #[test]
+    fn generated_objects_roundtrip() {
+        let mut s = Scene::startup();
+        s.add(Object::new(0, "Curve", ObjKind::Curve(crate::curve::CurveData::bezier())));
+        s.add(Object::new(0, "Text", ObjKind::Text(TextData { text: "Hi".into(), ..Default::default() })));
+        let back = Scene::from_json(&s.to_json()).unwrap();
+        assert_eq!(s, back);
+        // Both evaluate through the modifier stack.
+        for o in back.objects.iter().skip(3) {
+            let m = o.evaluated_mesh(1.0).unwrap();
+            assert!(!m.faces.is_empty(), "{} has no faces", o.name);
+        }
+    }
+
+    #[test]
+    fn old_files_without_new_fields_open() {
+        // A version-1 file from before curves/text existed.
+        let old = r#"{"version":1,"objects":[{"id":1,"name":"Cube","kind":{"Mesh":{"verts":[[0.0,0.0,0.0]],"faces":[]}},"location":[0.0,0.0,0.0],"rotation":[0.0,0.0,0.0],"scale":[1.0,1.0,1.0]}],"next_id":2,"frame_start":1,"frame_end":120,"fps":24,"active_camera":null}"#;
+        let s = Scene::from_json(old).unwrap();
+        assert_eq!(s.objects.len(), 1);
+        assert!(s.objects[0].mesh().is_some());
+    }
+
+    #[test]
+    fn generated_meshes_export() {
+        // What export writes: evaluated meshes through the OBJ writer.
+        let mut s = Scene::startup();
+        s.add(Object::new(0, "Curve", ObjKind::Curve(crate::curve::CurveData::circle())));
+        s.add(Object::new(0, "Text", ObjKind::Text(TextData { text: "Ag".into(), ..Default::default() })));
+        let world: Vec<(String, Mesh)> = s
+            .objects
+            .iter()
+            .filter(|o| o.has_surface())
+            .map(|o| {
+                let mut m = o.evaluated_mesh(1.0).unwrap();
+                m.transform(s.world_matrix(o.id));
+                (o.name.clone(), m)
+            })
+            .collect();
+        assert_eq!(world.len(), 3);
+        let back = crate::io::obj::read(&crate::io::obj::write(&world), "scene").unwrap();
+        let tris: usize = back.iter().map(|i| i.mesh.tri_count()).sum();
+        let want: usize = world.iter().map(|(_, m)| m.tri_count()).sum();
+        assert_eq!(tris, want);
+    }
+
+    #[test]
+    fn edit_points_cover_meshes_and_curves() {
+        let mut s = Scene::startup();
+        let curve = s.add(Object::new(0, "Curve", ObjKind::Curve(crate::curve::CurveData::bezier())));
+        let mesh_id = s.objects[0].id;
+        assert_eq!(s.get(mesh_id).unwrap().edit_len(), Some(8));
+        assert_eq!(s.get(curve).unwrap().edit_len(), Some(4));
+        assert!(s.get_mut(curve).unwrap().set_edit_point(0, Vec3::ONE));
+        assert_eq!(s.get(curve).unwrap().edit_point(0), Some(Vec3::ONE));
+        assert!(!s.get_mut(curve).unwrap().set_edit_point(99, Vec3::ZERO));
+        assert_eq!(s.get(s.objects[1].id).unwrap().edit_len(), None);
     }
 }

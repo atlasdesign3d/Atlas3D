@@ -18,6 +18,7 @@ mod sculpt_tool;
 mod selftest;
 mod textures;
 mod theme;
+mod ui_curve;
 mod ui_fx;
 mod ui_look;
 mod ui_rig;
@@ -112,10 +113,12 @@ mod tests {
             include_str!("ui_rig.rs"),
             include_str!("sculpt_tool.rs"),
             include_str!("textures.rs"),
+            include_str!("ui_curve.rs"),
         ] {
             keys.extend(literals(src));
         }
         keys.extend(crate::actions::Act::all().iter().map(|a| a.label().to_string()));
+        keys.extend(atlas_core::curve::CurvePreset::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::primitives::Primitive::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::modifiers::ModKind::TEMPLATES.iter().map(|t| t.0.to_string()));
         keys.extend(atlas_core::anim::Interp::ALL.iter().map(|i| i.name().to_string()));
