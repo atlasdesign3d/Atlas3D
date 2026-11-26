@@ -5,7 +5,9 @@ use crate::anim::{Action, Interp};
 use crate::audio::AudioClip;
 use crate::mesh::{Mesh, MeshRef};
 use crate::video::VideoSource;
-use crate::modifiers::{self, Modifier};
+use crate::deform::Lattice;
+use crate::metaball::{self, Ball, Metaball};
+use crate::modifiers::{self, EvalCtx, Modifier, Target};
 use crate::particles::Emitter;
 use crate::physics::BodyKind;
 use glam::{EulerRot, Mat4, Quat, Vec3};
@@ -45,6 +47,10 @@ pub enum ObjKind {
     Camera(Camera),
     Empty,
     Emitter(Box<Emitter>),
+    /// Grid of control points that deforms meshes (Lattice modifier).
+    Lattice(Box<Lattice>),
+    /// Sphere that fuses with other metaballs of the same name family.
+    Meta(Metaball),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -220,6 +226,8 @@ impl Object {
             ObjKind::Camera(_) => "Camera",
             ObjKind::Empty => "Empty",
             ObjKind::Emitter(_) => "Emitter",
+            ObjKind::Lattice(_) => "Lattice",
+            ObjKind::Meta(_) => "Metaball",
         }
     }
 
@@ -230,10 +238,13 @@ impl Object {
             ObjKind::Camera(_) => "🎥",
             ObjKind::Empty => "✚",
             ObjKind::Emitter(_) => "◎",
+            ObjKind::Lattice(_) => "▦",
+            ObjKind::Meta(_) => "◍",
         }
     }
 
     /// Mesh after the modifier stack.
+    /// (Only valid for modifiers that need no other object; see `Scene::evaluated_mesh`.)
     pub fn evaluated_mesh(&self, frame: f32) -> Option<Mesh> {
         self.mesh().map(|m| modifiers::evaluate(m, &self.modifiers, frame))
     }
@@ -241,6 +252,13 @@ impl Object {
     // ---- Animation: property paths --------------------------------------
 
     pub fn get_prop(&self, path: &str) -> Option<f32> {
+        if let Some(rest) = path.strip_prefix("lp.") {
+            let (i, c) = lattice_path(rest)?;
+            return match &self.kind {
+                ObjKind::Lattice(l) => l.points.get(i).map(|p| p[c]),
+                _ => None,
+            };
+        }
         let (name, idx) = path.split_once('.').unwrap_or((path, "0"));
         let i: usize = idx.parse().ok()?;
         Some(match name {
@@ -262,6 +280,14 @@ impl Object {
     }
 
     pub fn set_prop(&mut self, path: &str, v: f32) {
+        if let Some(rest) = path.strip_prefix("lp.") {
+            if let (Some((i, c)), ObjKind::Lattice(l)) = (lattice_path(rest), &mut self.kind) {
+                if let Some(p) = l.points.get_mut(i) {
+                    p[c] = v;
+                }
+            }
+            return;
+        }
         let (name, idx) = path.split_once('.').unwrap_or((path, "0"));
         let Ok(i) = idx.parse::<usize>() else { return };
         match name {
@@ -304,6 +330,18 @@ impl Object {
             self.set_prop(&p, v);
         }
     }
+}
+
+/// `"<point>.<axis>"` of a lattice animation path (`lp.<point>.<axis>`).
+fn lattice_path(rest: &str) -> Option<(usize, usize)> {
+    let (i, c) = rest.split_once('.')?;
+    let c: usize = c.parse().ok()?;
+    (c < 3).then_some((i.parse().ok()?, c))
+}
+
+/// Animation paths of every lattice point (to key the whole lattice).
+pub fn lattice_paths(l: &Lattice) -> Vec<String> {
+    (0..l.points.len()).flat_map(|i| (0..3).map(move |c| format!("lp.{i}.{c}"))).collect()
 }
 
 pub const KEY_LOC: [&str; 3] = ["location.0", "location.1", "location.2"];
@@ -454,6 +492,125 @@ impl Scene {
         m
     }
 
+    /// What a modifier may read from another object.
+    pub fn target_data(&self, id: ObjId) -> Option<Target> {
+        let o = self.get(id)?;
+        Some(Target {
+            world: self.world_matrix(id),
+            mesh: match &o.kind {
+                ObjKind::Mesh(m) => Some(m.clone()),
+                _ => None,
+            },
+            lattice: match &o.kind {
+                ObjKind::Lattice(l) => Some((**l).clone()),
+                _ => None,
+            },
+        })
+    }
+
+    /// Run a modifier list on `base` as object `id` (modifiers may use other objects).
+    pub fn eval_modifiers(&self, id: ObjId, base: &Mesh, mods: &[Modifier], frame: f32) -> Mesh {
+        let f = |t: ObjId| if t == id { None } else { self.target_data(t) };
+        modifiers::evaluate_with(base, mods, frame, &EvalCtx { world: self.world_matrix(id), target: &f })
+    }
+
+    /// Mesh of an object with its modifier stack (and metaball fusion) applied.
+    pub fn evaluated_mesh(&self, id: ObjId, frame: f32) -> Option<Mesh> {
+        let o = self.get(id)?;
+        match &o.kind {
+            ObjKind::Mesh(m) => Some(self.eval_modifiers(id, m.get(), &o.modifiers, frame)),
+            ObjKind::Meta(_) => Some(self.metaball_mesh(id)),
+            _ => None,
+        }
+    }
+
+    /// Hash of everything besides the object itself that changes its evaluated mesh.
+    pub fn dependency_key(&self, id: ObjId, h: &mut impl std::hash::Hasher) {
+        use std::hash::Hash;
+        let Some(o) = self.get(id) else { return };
+        let mat = |h: &mut dyn std::hash::Hasher, m: Mat4| {
+            for f in m.to_cols_array() {
+                h.write_u32(f.to_bits());
+            }
+        };
+        match &o.kind {
+            ObjKind::Mesh(_) => {
+                if o.modifiers.iter().any(|m| m.enabled && m.kind.target().is_some()) {
+                    mat(h, self.world_matrix(id));
+                }
+                for t in o.modifiers.iter().filter(|m| m.enabled).filter_map(|m| m.kind.target()) {
+                    let Some(to) = self.get(t) else { continue };
+                    t.hash(h);
+                    mat(h, self.world_matrix(t));
+                    match &to.kind {
+                        ObjKind::Mesh(m) => {
+                            m.ptr().hash(h);
+                            // Target's own modifiers can change its shape too.
+                            format!("{:?}", to.modifiers).hash(h);
+                        }
+                        ObjKind::Lattice(l) => {
+                            l.res.hash(h);
+                            for p in &l.points {
+                                for c in p.to_array() {
+                                    h.write_u32(c.to_bits());
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            ObjKind::Meta(_) => {
+                for b in self.meta_family(id) {
+                    let Some(bo) = self.get(b) else { continue };
+                    b.hash(h);
+                    mat(h, self.world_matrix(b));
+                    format!("{:?}", bo.kind).hash(h);
+                }
+                mat(h, self.world_matrix(id));
+            }
+            _ => {}
+        }
+    }
+
+    /// Metaballs that fuse with `id`: same name before the `.001` suffix.
+    /// The first one in the list is the "mother" that shows the surface.
+    pub fn meta_family(&self, id: ObjId) -> Vec<ObjId> {
+        fn stem(n: &str) -> &str {
+            match n.rsplit_once('.') {
+                Some((s, d)) if d.len() == 3 && d.chars().all(|c| c.is_ascii_digit()) => s,
+                _ => n,
+            }
+        }
+        let Some(me) = self.get(id) else { return Vec::new() };
+        let key = stem(&me.name);
+        self.objects.iter().filter(|o| matches!(o.kind, ObjKind::Meta(_)) && stem(&o.name) == key).map(|o| o.id).collect()
+    }
+
+    /// The fused surface (for the mother) or a small marker (for the others).
+    pub fn metaball_mesh(&self, id: ObjId) -> Mesh {
+        let fam = self.meta_family(id);
+        let Some(o) = self.get(id) else { return Mesh::default() };
+        let ObjKind::Meta(mine) = &o.kind else { return Mesh::default() };
+        if fam.first() != Some(&id) {
+            let mut m = crate::primitives::ico_sphere(1, mine.radius * 0.25);
+            m.smooth = true;
+            return m;
+        }
+        let to_local = self.world_matrix(id).inverse();
+        let balls: Vec<Ball> = fam
+            .iter()
+            .filter_map(|&b| {
+                let bo = self.get(b)?;
+                let ObjKind::Meta(mb) = &bo.kind else { return None };
+                let w = to_local * self.world_matrix(b);
+                let scale = w.transform_vector3(Vec3::X).length();
+                Some(Ball { center: w.w_axis.truncate(), radius: mb.radius * scale, stiffness: mb.stiffness })
+            })
+            .collect();
+        metaball::polygonize(&balls, mine.resolution)
+    }
+
     pub fn parent_matrix(&self, id: ObjId) -> Mat4 {
         self.get(id).and_then(|o| o.parent).map(|p| self.world_matrix(p)).unwrap_or(Mat4::IDENTITY)
     }
@@ -590,5 +747,50 @@ mod tests {
         s.add(Object::new(0, "Cube", ObjKind::Empty));
         let names: Vec<_> = s.objects.iter().map(|o| o.name.as_str()).collect();
         assert!(names.contains(&"Cube.001") && names.contains(&"Cube.002"));
+    }
+}
+
+#[cfg(test)]
+mod deform_tests {
+    use super::*;
+    use crate::modifiers::ModKind;
+
+    #[test]
+    fn lattice_modifier_uses_target_object() {
+        let mut s = Scene::default();
+        let mut lat = Lattice::new([2, 2, 2]);
+        for i in 0..lat.points.len() {
+            if lat.rest_of(i).z > 0.0 {
+                lat.points[i].z += 1.0;
+            }
+        }
+        let mut lo = Object::new(0, "Lattice", ObjKind::Lattice(Box::new(lat)));
+        lo.scale = Vec3::splat(2.0);
+        let lid = s.add(lo);
+        let mut cube = Object::new(0, "Cube", ObjKind::Mesh(MeshRef::new(crate::primitives::cube(2.0))));
+        cube.modifiers.push(Modifier { kind: ModKind::Lattice { target: Some(lid), strength: 1.0 }, enabled: true });
+        let cid = s.add(cube);
+        let m = s.evaluated_mesh(cid, 1.0).unwrap();
+        // Lattice offset 1 in its own space = 2 m (scale 2).
+        assert!((m.bounds().unwrap().1.z - 3.0).abs() < 1e-4);
+        // Animation path round trip.
+        let o = s.get_mut(lid).unwrap();
+        o.set_prop("lp.7.2", 5.0);
+        assert_eq!(o.get_prop("lp.7.2"), Some(5.0));
+    }
+
+    #[test]
+    fn metaballs_fuse_and_family_follows_names() {
+        let mut s = Scene::default();
+        let a = s.add(Object::new(0, "Ball", ObjKind::Meta(Metaball::default())));
+        let mut b = Object::new(0, "Ball", ObjKind::Meta(Metaball::default()));
+        b.location = Vec3::new(1.2, 0.0, 0.0);
+        let b = s.add(b);
+        assert_eq!(s.meta_family(b), vec![a, b]);
+        let fused = s.metaball_mesh(a);
+        assert!(fused.bounds().unwrap().1.x > 1.8);
+        assert!(s.metaball_mesh(b).faces.len() < 100); // marker
+        let other = s.add(Object::new(0, "Other", ObjKind::Meta(Metaball::default())));
+        assert_eq!(s.meta_family(other), vec![other]);
     }
 }
