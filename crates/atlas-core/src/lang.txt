@@ -607,6 +607,7 @@ Touch button size§Tamaño de los botones táctiles
 
 
 
+
 Add a camera to use depth of field.§Añade una cámara para usar la profundidad de campo.
 Aperture§Apertura
 Bloom§Bloom
@@ -1172,3 +1173,54 @@ new objects§objetos nuevos
 Scale to Zero§Escalar a cero
 Select at least two connected vertices§Selecciona al menos dos vértices conectados
 Slide§Deslizar
+# Paint (texture and vertex colors)
+Paint§Pintar
+Texture§Textura
+Vertex Colors§Colores de vértice
+Texture Paint§Pintar textura
+Vertex Paint§Pintar vértices
+Texture Paint Mode§Modo Pintar textura
+Vertex Paint Mode§Modo Pintar vértices
+Toggle Texture Paint Mode§Cambiar a Modo Pintar textura
+Toggle Vertex Paint Mode§Cambiar a Modo Pintar vértices
+Paint on the texture image§Pintar sobre la imagen de la textura
+Paint colors on the vertices§Pintar colores en los vértices
+Paint on the texture image (P)§Pintar sobre la imagen de la textura (P)
+Paint colors on the vertices (Shift+P)§Pintar colores en los vértices (Mayús+P)
+Paint Brush: Draw§Pincel de pintura: Dibujar
+Paint Brush: Erase§Pincel de pintura: Borrar
+Paint Brush: Blur§Pincel de pintura: Difuminar
+Paint Brush: Clone§Pincel de pintura: Clonar
+Paint Brush: Fill§Pincel de pintura: Rellenar
+Erase§Borrar
+Blur§Difuminar
+Clone§Clonar
+Fill§Rellenar
+Paint with the brush color§Pintar con el color del pincel
+Remove paint (textures turn transparent, vertices go back to white)§Quitar pintura (las texturas se vuelven transparentes, los vértices vuelven a blanco)
+Soften colors under the brush§Suavizar los colores bajo el pincel
+Copy paint from another place (Ctrl+click sets the source)§Copiar pintura de otro lugar (Ctrl+clic fija el origen)
+Fill the area of similar color with the brush color§Rellenar la zona de color parecido con el color del pincel
+Set clone source§Fijar origen del clonado
+Then tap the place to copy from (same as Ctrl+click)§Después toca el lugar desde donde copiar (igual que Ctrl+clic)
+Clone source set§Origen del clonado fijado
+Ctrl+click to set the clone source first (or use Set clone source)§Primero fija el origen con Ctrl+clic (o con Fijar origen del clonado)
+Brush color§Color del pincel
+Hardness§Dureza
+Pen pressure§Presión del lápiz
+Use pen or finger pressure when the device reports it§Usar la presión del lápiz o del dedo si el dispositivo la da
+No texture yet: your first stroke creates one.§Aún no hay textura: tu primer trazo crea una.
+New Paint Texture§Nueva textura para pintar
+Export Texture as PNG…§Exportar textura como PNG…
+Fill All Vertices§Rellenar todos los vértices
+Clear Vertex Colors§Borrar colores de vértice
+Fill Vertex Colors§Rellenar colores de vértice
+Export PLY (with vertex colors)…§Exportar PLY (con colores de vértice)…
+Vertex colors need a dense mesh: subdivide in Edit Mode first.§Los colores de vértice necesitan una malla densa: subdivide en Modo Edición primero.
+Created a texture§Textura creada
+UVs were created with Smart UV Unwrap§Se crearon UVs con Desplegado UV inteligente
+Could not read the texture§No se pudo leer la textura
+Only meshes can be painted§Solo se pueden pintar mallas
+This object has no texture to export§Este objeto no tiene textura que exportar
+Drag to paint on the texture · Ctrl+click sets the clone source§Arrastra para pintar la textura · Ctrl+clic fija el origen del clonado
+🖱 Drag: paint · Ctrl+click: set the clone source · Alt+drag / middle drag: orbit · P / Shift+P: back to Object Mode§🖱 Arrastrar: pintar · Ctrl+clic: fijar origen del clonado · Alt+arrastrar / arrastre central: orbitar · P / Mayús+P: volver al Modo Objeto

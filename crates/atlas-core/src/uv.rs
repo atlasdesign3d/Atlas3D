@@ -440,11 +440,15 @@ impl Mesh {
             *h /= max_side;
         }
         items.sort_by(|a, b| b.3.total_cmp(&a.3));
+        // Shelf width: about a square for the total area, so many equal
+        // islands (a cube's faces) do not end up in one thin column.
+        let area: f32 = items.iter().map(|(_, _, w, h)| (w + margin) * (h + margin)).sum();
+        let shelf = (area.sqrt() * 1.1).max(items.iter().fold(0.0f32, |m, it| m.max(it.2)));
         let mut placed: Vec<(usize, Vec<Vec2>, f32, f32, f32, f32)> = Vec::with_capacity(items.len());
         let (mut x, mut y, mut row_h, mut used_w) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
         for (fi, pts, w, h) in items {
             let (w, h) = (w.max(1e-4), h.max(1e-4));
-            if x + w > 1.0 && x > 0.0 {
+            if x + w > shelf && x > 0.0 {
                 used_w = used_w.max(x);
                 x = 0.0;
                 y += row_h + margin;
@@ -537,6 +541,17 @@ mod tests {
                 assert!(u.x >= -1e-3 && u.x <= 1.001 && u.y >= -1e-3 && u.y <= 1.001, "{name} out of range: {u}");
             }
         }
+    }
+
+    #[test]
+    fn smart_unwrap_uses_the_square() {
+        // Faces of equal size must not be stacked into one thin column.
+        let mut m = Primitive::Cube.build();
+        m.clear_uvs();
+        m.unwrap_smart(None);
+        let hi = m.uvs.iter().flatten().fold(Vec2::ZERO, |a, u| a.max(*u));
+        let lo = m.uvs.iter().flatten().fold(Vec2::ONE, |a, u| a.min(*u));
+        assert!(hi.x - lo.x > 0.6 && hi.y - lo.y > 0.6, "layout {lo:?}..{hi:?} is too thin");
     }
 
     #[test]

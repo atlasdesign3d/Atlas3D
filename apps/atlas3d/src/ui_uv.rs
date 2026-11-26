@@ -104,6 +104,10 @@ fn uv_body(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     });
+    let paint_uv = crate::paint_tool::painting_texture(app);
+    if paint_uv {
+        crate::paint_tool::uv_bar(app, ui);
+    }
     ui.separator();
 
     let mesh = app.scene.get(id).unwrap().mesh().unwrap().clone();
@@ -121,8 +125,11 @@ fn uv_body(app: &mut App, ui: &mut egui::Ui) {
     let unit = Rect::from_min_max(to_screen(Vec2::new(0.0, 1.0)), to_screen(Vec2::new(1.0, 0.0)));
     painter.rect_filled(rect, 4.0, ui.visuals().extreme_bg_color);
     let base_dir = app.file.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
-    let img = app.tex_cache.get(&mat.base_tex, base_dir.as_deref());
-    let key = mat.base_tex.key();
+    // A texture being painted comes straight from its canvas.
+    let slot_key = mat.base_tex.key();
+    let live = app.paint.live_image(id, &slot_key);
+    let img = live.or_else(|| app.tex_cache.get(&mat.base_tex, base_dir.as_deref()));
+    let key = format!("{slot_key}#{}", app.paint.live_rev(id, &slot_key).unwrap_or(0));
     if app.uv_tex.as_ref().is_none_or(|(k, _)| *k != key) {
         app.uv_tex = img.as_ref().map(|im| {
             let c = egui::ColorImage::from_rgba_unmultiplied([im.width as usize, im.height as usize], &im.rgba);
@@ -196,7 +203,7 @@ fn uv_body(app: &mut App, ui: &mut egui::Ui) {
         None
     };
 
-    if resp.drag_started_by(egui::PointerButton::Primary) && app.uv_drag.is_none() {
+    if !paint_uv && resp.drag_started_by(egui::PointerButton::Primary) && app.uv_drag.is_none() {
         let add = ui.ctx().input(|i| i.modifiers.shift);
         if let Some(p) = resp.interact_pointer_pos() {
             if let Some(c) = corner_at(p) {
@@ -227,7 +234,7 @@ fn uv_body(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     }
-    if resp.drag_started_by(egui::PointerButton::Secondary) && app.uv_drag.is_none() && !app.uv_sel.is_empty() {
+    if !paint_uv && resp.drag_started_by(egui::PointerButton::Secondary) && app.uv_drag.is_none() && !app.uv_sel.is_empty() {
         if let Some(p) = resp.interact_pointer_pos() {
             app.uv_drag = Some(begin_drag(&mesh, &app.uv_sel, UvDragMode::Scale, p, to_uv(p), false));
             app.label("Edit UVs");
@@ -291,7 +298,13 @@ fn uv_body(app: &mut App, ui: &mut egui::Ui) {
             app.uv_drag = None;
         }
     }
-    resp.on_hover_text(tr("Click a corner or face to select · drag to move · right-drag to scale · drag empty space to box-select · Shift adds"));
+    if paint_uv {
+        let ctx = ui.ctx().clone();
+        crate::paint_tool::uv_input(app, &ctx, &painter, id, &resp, to_uv, span);
+        resp.on_hover_text(tr("Drag to paint on the texture · Ctrl+click sets the clone source"));
+    } else {
+        resp.on_hover_text(tr("Click a corner or face to select · drag to move · right-drag to scale · drag empty space to box-select · Shift adds"));
+    }
 
     // ------------------------------------------------------------ adjusters
     ui.separator();

@@ -97,7 +97,9 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
                     Mode::Edit => "Edit Mode",
                     Mode::Sculpt => "Sculpt Mode",
                     Mode::Pose => "Pose Mode",
-                }), |ui| menu_acts(ui, app, &[Act::ToggleEdit, Act::TogglePose, Act::ToggleSculpt]));
+                    Mode::Paint if app.paint.target == crate::paint_tool::PaintTarget::Vertex => "Vertex Paint Mode",
+                    Mode::Paint => "Texture Paint Mode",
+                }), |ui| menu_acts(ui, app, &[Act::ToggleEdit, Act::TogglePose, Act::ToggleSculpt, Act::TogglePaintTexture, Act::TogglePaintVertex]));
                 for (choice, label) in [
                     (MobilePanel::Objects, tr("Scene Objects")),
                     (MobilePanel::Properties, tr("Properties")),
@@ -247,7 +249,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 }
                 ui.separator();
                 menu_acts(ui, app, &[Act::Import, Act::ImportPcf]);
-                ui.menu_button(format!("📤  {}", tr("Export")), |ui| menu_acts(ui, app, &[Act::ExportGlb, Act::ExportObj, Act::ExportStl, Act::ExportFbx, Act::ExportUsd, Act::ExportUsdz]));
+                ui.menu_button(format!("📤  {}", tr("Export")), |ui| menu_acts(ui, app, &[Act::ExportGlb, Act::ExportObj, Act::ExportStl, Act::ExportFbx, Act::ExportUsd, Act::ExportUsdz, Act::ExportPly]));
                 ui.separator();
                 menu_acts(ui, app, &[Act::Preferences, Act::Quit]);
             });
@@ -262,7 +264,15 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 menu_acts(ui, app, &[Act::Search, Act::Preferences]);
             });
             ui.menu_button(tr("Add"), |ui| add_menu_items(ui, app));
-            if app.mode == Mode::Sculpt {
+            if app.mode == Mode::Paint {
+                ui.menu_button(tr("Paint"), |ui| {
+                    menu_acts(ui, app, &[Act::PaintDraw, Act::PaintErase, Act::PaintBlur, Act::PaintClone, Act::PaintFill]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::PaintNewTexture, Act::PaintExportPng, Act::PaintFillAll, Act::PaintClearColors]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::UvEditor, Act::TogglePaintTexture, Act::TogglePaintVertex]);
+                });
+            } else if app.mode == Mode::Sculpt {
                 ui.menu_button(tr("Sculpt"), |ui| {
                     menu_acts(ui, app, &[Act::SculptDraw, Act::SculptSmooth, Act::SculptGrab, Act::SculptInflate, Act::SculptFlatten, Act::SculptMask]);
                     ui.separator();
@@ -283,7 +293,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     ui.separator();
                     menu_acts(ui, app, &[Act::ShadeSmooth, Act::ShadeFlat]);
                     ui.separator();
-                    menu_acts(ui, app, &[Act::ToggleSculpt, Act::UvEditor]);
+                    menu_acts(ui, app, &[Act::ToggleSculpt, Act::TogglePaintTexture, Act::TogglePaintVertex, Act::UvEditor]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::Parent, Act::ParentArmature, Act::ClearParent, Act::ClearConstraints, Act::SetActiveCamera]);
                     ui.menu_button(format!("🎬  {}", tr("Camera Motion")), |ui| {
@@ -409,8 +419,10 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
             let edit = app.mode == Mode::Edit;
             let pose = app.mode == Mode::Pose;
             let sculpt = app.mode == Mode::Sculpt;
-            let object = app.mode == Mode::Object;
-            if ui.selectable_label(object, format!("⬢ {}", tr("Object Mode"))).on_hover_text("Tab").clicked() && !object {
+            let paint = app.mode == Mode::Paint;
+            let tex_paint = paint && app.paint.target == crate::paint_tool::PaintTarget::Texture;
+            let vtx_paint = paint && !tex_paint;
+            if ui.selectable_label(!edit && !sculpt && !paint, format!("⬢ {}", tr("Object Mode"))).on_hover_text("Tab").clicked() && (edit || sculpt || paint) {
                 app.set_object_mode();
             }
             let can_edit = Act::ToggleEdit.enabled(app);
@@ -427,6 +439,20 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 .clicked()
             {
                 app.toggle_sculpt();
+            }
+            if ui
+                .add_enabled(Act::TogglePaintTexture.enabled(app), egui::Button::selectable(tex_paint, format!("🖌 {}", tr("Texture Paint"))))
+                .on_hover_text(tr("Paint on the texture image (P)"))
+                .clicked()
+            {
+                app.toggle_paint(crate::paint_tool::PaintTarget::Texture);
+            }
+            if ui
+                .add_enabled(Act::TogglePaintVertex.enabled(app), egui::Button::selectable(vtx_paint, format!("▦ {}", tr("Vertex Paint"))))
+                .on_hover_text(tr("Paint colors on the vertices (Shift+P)"))
+                .clicked()
+            {
+                app.toggle_paint(crate::paint_tool::PaintTarget::Vertex);
             }
             if edit {
                 ui.separator();
@@ -499,6 +525,10 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
             ui.add_space(4.0);
             if app.mode == Mode::Sculpt {
                 crate::sculpt_tool::toolbar(app, ui);
+                return;
+            }
+            if app.mode == Mode::Paint {
+                crate::paint_tool::toolbar(app, ui);
                 return;
             }
             let big = egui::vec2(ui.available_width(), if app.prefs.touch { 48.0 } else { 30.0 });
@@ -579,6 +609,12 @@ fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
         ui.spacing_mut().interact_size.y = button_size;
         egui::ScrollArea::horizontal().id_salt("touch_actions").show(ui, |ui| {
             ui.horizontal(|ui| {
+                if app.mode == Mode::Paint {
+                    for action in [Act::PaintDraw, Act::PaintErase, Act::PaintBlur, Act::PaintClone, Act::PaintFill, Act::UvEditor, Act::TogglePaintTexture] {
+                        act_button(ui, app, action, false);
+                    }
+                    return;
+                }
                 if app.mode == Mode::Sculpt {
                     for action in [Act::SculptDraw, Act::SculptSmooth, Act::SculptGrab, Act::SculptInflate, Act::SculptFlatten, Act::SculptMask, Act::ToggleSculpt] {
                         act_button(ui, app, action, false);
@@ -1658,6 +1694,8 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
                 tr("☠ Click a bone · E extrude · G/R/S move it · Tab: back to Object Mode")
             } else if app.mode == Mode::Edit {
                 tr("🖱 Click: select vertex/face · Shift: add · G/R/S: move/rotate/scale · E: extrude · Tab: back to Object Mode")
+            } else if app.mode == Mode::Paint {
+                tr("🖱 Drag: paint · Ctrl+click: set the clone source · Alt+drag / middle drag: orbit · P / Shift+P: back to Object Mode")
             } else if app.mode == Mode::Sculpt {
                 tr("🖱 Drag: sculpt · Shift+drag: invert the brush · Alt+drag / middle drag: orbit · V: back to Object Mode")
             } else {

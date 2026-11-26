@@ -19,6 +19,7 @@ pub mod mesh_ops;
 pub mod mesh_tools;
 pub mod onion;
 pub mod modifiers;
+pub mod paint;
 pub mod particles;
 pub mod physics;
 pub mod primitives;

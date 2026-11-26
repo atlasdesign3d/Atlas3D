@@ -13,6 +13,7 @@ mod graph_editor;
 mod media;
 mod mesh_tools;
 mod onion;
+mod paint_tool;
 mod panels;
 mod platform;
 mod postfx;
@@ -125,6 +126,7 @@ mod tests {
             include_str!("ui_cinema.rs"),
             include_str!("ui_world.rs"),
             include_str!("sculpt_tool.rs"),
+            include_str!("paint_tool.rs"),
             include_str!("textures.rs"),
             include_str!("ui_curve.rs"),
             include_str!("graph_editor.rs"),
@@ -140,6 +142,7 @@ mod tests {
         keys.extend(atlas_core::modifiers::ModKind::TEMPLATES.iter().map(|t| t.0.to_string()));
         keys.extend(atlas_core::anim::Interp::ALL.iter().map(|i| i.name().to_string()));
         keys.extend(atlas_core::sculpt::Brush::ALL.iter().flat_map(|b| [b.name().to_string(), b.tip().to_string()]));
+        keys.extend(atlas_core::paint::PaintBrush::ALL.iter().flat_map(|b| [b.name().to_string(), b.tip().to_string()]));
         keys.extend(atlas_core::particles::FxPreset::MENU.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::camera_fx::ShakeStyle::ALL.iter().flat_map(|s| [s.name().to_string(), s.tip().to_string()]));
         keys.extend(atlas_core::physics::BodyKind::ALL.iter().map(|b| b.name().to_string()));
@@ -175,6 +178,7 @@ mod tests {
                         (Act::Extrude, Act::ExtrudeBone),
                         (Act::ToggleSculpt, Act::Rip),
                         (Act::ClearScale, Act::ShrinkFatten),
+                        (Act::SeparateSelection, Act::TogglePaintTexture),
                     ];
                     assert!(
                         pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),
