@@ -224,6 +224,11 @@ fn build_engine(ctx: &Shared) -> Engine {
         Ok(c.borrow_mut().add(o))
     });
     let c = ctx.clone();
+    e.register_fn("add_cube", move || -> i64 {
+        let o = Object::new(0, "Cube", ObjKind::Mesh(MeshRef::new(Primitive::Cube.build())));
+        c.borrow_mut().add(o)
+    });
+    let c = ctx.clone();
     e.register_fn("add_light", move |kind: &str| -> R<i64> { c.borrow_mut().add_light(kind) });
     let c = ctx.clone();
     e.register_fn("add_camera", move || -> i64 {

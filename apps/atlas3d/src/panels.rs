@@ -90,6 +90,7 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
                     menu_acts(ui, app, &[Act::New, Act::Open, Act::Save, Act::SaveAs, Act::Import,
                         Act::Undo, Act::Redo, Act::Preferences, Act::RenderImage]);
                 });
+                ui.menu_button(tr("Scripting"), |ui| crate::ui_script::menu_items(ui, app));
                 ui.menu_button(tr(match app.mode {
                     Mode::Object => "Object Mode",
                     Mode::Edit => "Edit Mode",
@@ -280,6 +281,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.checkbox(&mut app.auto_key, format!("⏺ {}", tr("Auto Keying")));
             });
             ui.menu_button(tr("Render"), |ui| menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation, Act::RenderGif, Act::RenderMp4]));
+            ui.menu_button(tr("Scripting"), |ui| crate::ui_script::menu_items(ui, app));
             ui.menu_button(tr("Help"), |ui| menu_acts(ui, app, &[Act::Shortcuts, Act::Welcome, Act::About]));
 
         });
@@ -1405,6 +1407,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     }
 
     palette(app, ctx);
+    crate::ui_script::window(app, ctx);
     crate::ui_uv::uv_window(app, ctx);
 
     if app.ui_state.welcome {
@@ -1642,6 +1645,7 @@ fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
         ui.add(egui::Slider::new(&mut app.prefs.autosave_min, 0..=30).suffix(" min")).on_hover_text(tr("0 turns auto-save off"));
         ui.end_row();
     });
+    crate::ui_script::prefs_section(app, ui);
     crate::theme::apply(ui.ctx(), &app.prefs);
 }
 
@@ -1775,6 +1779,7 @@ fn welcome(app: &mut App, ctx: &egui::Context) {
 fn palette(app: &mut App, ctx: &egui::Context) {
     let Some(mut q) = app.ui_state.palette.take() else { return };
     let mut run = None;
+    let mut run_addon = None;
     let mut keep = true;
     let search_id = egui::Id::unique("command_search_input");
     if std::mem::take(&mut app.ui_state.palette_focus_pending) {
@@ -1806,8 +1811,16 @@ fn palette(app: &mut App, ctx: &egui::Context) {
                 .into_iter()
                 .filter(|a| ql.is_empty() || tr(a.label()).to_lowercase().contains(&ql) || a.label().to_lowercase().contains(&ql))
                 .collect();
+            // Enabled add-ons show up here too, after the built-in commands.
+            let addon_hits: Vec<usize> = crate::ui_script::enabled_addons(app)
+                .into_iter()
+                .filter(|i| {
+                    let a = &app.script.addons[*i];
+                    ql.is_empty() || a.name.to_lowercase().contains(&ql) || a.description.to_lowercase().contains(&ql)
+                })
+                .collect();
             let (down, up, enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::ArrowDown), i.key_pressed(egui::Key::ArrowUp), i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
-            let n = list.len();
+            let n = list.len() + addon_hits.len();
             if down && n > 0 {
                 app.ui_state.palette_sel = (app.ui_state.palette_sel + 1) % n;
             }
@@ -1829,13 +1842,29 @@ fn palette(app: &mut App, ctx: &egui::Context) {
                         run = Some(*a);
                     }
                 }
-                if list.is_empty() {
+                for (k, i) in addon_hits.iter().enumerate() {
+                    let sel = list.len() + k == app.ui_state.palette_sel;
+                    let a = &app.script.addons[*i];
+                    let r = ui.add(egui::Button::selectable(sel, format!("⚙  {}", a.name)));
+                    let r = if a.description.is_empty() { r } else { r.on_hover_text(a.description.clone()) };
+                    if sel {
+                        r.scroll_to_me(None);
+                    }
+                    if r.clicked() || (sel && enter) {
+                        run_addon = Some(*i);
+                    }
+                }
+                if list.is_empty() && addon_hits.is_empty() {
                     ui.label(RichText::new(tr("Nothing found")).weak());
                 }
             });
         });
-    if run.is_some() || !keep {
+    if run.is_some() || run_addon.is_some() || !keep {
         ctx.memory_mut(|memory| memory.surrender_focus(search_id));
+    }
+    if let Some(i) = run_addon {
+        crate::ui_script::run_addon(app, i);
+        keep = false;
     }
     if let Some(a) = run {
         a.run(app, ctx);

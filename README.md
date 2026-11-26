@@ -45,6 +45,7 @@ is needed.
 | Animation | Keyframes for location / rotation / scale / color / light power / camera FOV, auto keying, 7 interpolations, timeline with draggable keys, playback, timeline sounds |
 | Render | PNG image, PNG sequence, GIF or MP4 (external ffmpeg) from the scene camera, supersampled, transparent background option |
 | Files | `.atlas` scenes (JSON), import OBJ / STL / PLY / glTF / GLB / FBX / Blender / Prisma3D / Source MDL / Blockbench, export GLB / OBJ / STL, drag-and-drop, recent files, auto-save + recover |
+| Scripting | Embedded Rhai scripts (editor with Alt+P, console), add-ons folder with menu/F3 commands and on/off in Preferences — see [docs/scripting.md](docs/scripting.md) |
 | UX | Welcome screen, command search, keyboard shortcut list, undo/redo with names, confirm before losing work, touch mode, interface size, dark/light theme |
 
 ## Layout

@@ -537,3 +537,39 @@ Properties§Propiedades
 Timeline§Línea de tiempo
 
 Touch button size§Tamaño de los botones táctiles
+Script Editor…§Editor de scripts…
+Script Console§Consola de scripts
+Run Script§Ejecutar script
+Manage Add-ons…§Gestionar complementos…
+Reload Add-ons§Recargar complementos
+Scripting§Scripts
+Scripts§Scripts
+No add-ons enabled§Ningún complemento activado
+No add-ons found§No se encontraron complementos
+add-ons found§complementos encontrados
+Go back to Object Mode to run scripts§Vuelve al Modo Objeto para ejecutar scripts
+Script error in§Error en el script
+Script§Script
+Script finished§Script terminado
+done§hecho
+Saved add-on§Complemento guardado
+Could not save§No se pudo guardar
+Run§Ejecutar
+Run the script§Ejecutar el script
+New§Nuevo
+Open§Abrir
+Example: Row of Cubes§Ejemplo: Fila de cubos
+Script name§Nombre del script
+Save as add-on§Guardar como complemento
+Saves the script in the add-ons folder so it appears in the Scripting menu and in the search§Guarda el script en la carpeta de complementos para que salga en el menú Scripts y en la búsqueda
+Write a script here, for example: add_cube();§Escribe aquí un script, por ejemplo: add_cube();
+Console§Consola
+Clear§Limpiar
+Type a command and press Enter, e.g. objects()§Escribe una orden y pulsa Intro, p. ej. objects()
+Add-ons§Complementos
+Folder§Carpeta
+Open folder§Abrir carpeta
+Create example add-on§Crear complemento de ejemplo
+No add-ons found. Put .rhai scripts in the folder above.§No hay complementos. Pon scripts .rhai en la carpeta de arriba.
+Author§Autor
+Allow it to read and write any file§Permitir leer y escribir cualquier archivo

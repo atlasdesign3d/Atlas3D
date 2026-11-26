@@ -128,6 +128,11 @@ pub enum Act {
     About,
     Welcome,
     ToggleLanguage,
+    ScriptEditor,
+    ScriptConsole,
+    RunScript,
+    Addons,
+    ReloadAddons,
 }
 
 pub struct Shortcut {
@@ -167,6 +172,7 @@ impl Act {
             ToggleSidebar, ToggleTimeline, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, Sounds, AddVideoPlane, RenderImage,
             RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage,
+            ScriptEditor, ScriptConsole, RunScript, Addons, ReloadAddons,
         ]);
         v
     }
@@ -295,6 +301,11 @@ impl Act {
             About => "About ATLAS 3D",
             Welcome => "Welcome Screen",
             ToggleLanguage => "Language: English / Español",
+            ScriptEditor => "Script Editor…",
+            ScriptConsole => "Script Console",
+            RunScript => "Run Script",
+            Addons => "Manage Add-ons…",
+            ReloadAddons => "Reload Add-ons",
         }
     }
 
@@ -351,6 +362,8 @@ impl Act {
             RenderMp4 => "🎥",
             Shortcuts | About | Welcome => "❓",
             ToggleLanguage => "🌐",
+            ScriptEditor | ScriptConsole | Addons | ReloadAddons => "✎",
+            RunScript => "▶",
             ShadingWire => "◯",
             ShadingSolid => "⬤",
             ShadingMaterial => "🌕",
@@ -384,6 +397,7 @@ impl Act {
             ApplyTransform => sc(CTRL, Key::A),
             Parent => sc(CTRL, Key::P),
             ClearParent => sc(ALT, Key::P),
+            RunScript => sc(ALT, Key::P),
             ClearLocation => sc(ALT, Key::G),
             ClearRotation => sc(ALT, Key::R),
             ClearScale => sc(ALT, Key::S),
@@ -522,6 +536,9 @@ impl Act {
         let edit = app.mode == Mode::Edit;
         match self {
             InsertKey | ViewFront | ViewRight => !edit,
+            // Alt+P runs the script while the script window is open, otherwise it clears the parent.
+            RunScript => app.script.open,
+            ClearParent => !app.script.open,
             Inset | VertexMode | FaceMode | MergeCenter | Fill | Extrude | RecalcNormals => edit,
             SelectInvert => true,
             _ => true,
@@ -695,6 +712,14 @@ impl Act {
             Shortcuts => app.ui_state.help_open = true,
             About => app.ui_state.about_open = true,
             Welcome => app.ui_state.welcome = true,
+            ScriptEditor => crate::ui_script::open_editor(app, false),
+            ScriptConsole => crate::ui_script::open_editor(app, true),
+            RunScript => crate::ui_script::run_editor(app),
+            Addons => app.ui_state.prefs_open = true,
+            ReloadAddons => {
+                crate::ui_script::reload(app);
+                app.toast(format!("{} {}", app.script.addons.len(), crate::tr("add-ons found")));
+            }
             ToggleLanguage => {
                 let next = match app.prefs.lang {
                     atlas_core::i18n::Lang::En => atlas_core::i18n::Lang::Es,

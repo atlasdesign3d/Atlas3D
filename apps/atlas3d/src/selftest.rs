@@ -42,6 +42,28 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.insert_key();
                     app.set_frame(20.0);
                 }
+                "script" => {
+                    app.script.editor = atlas_core::addon::EXAMPLE.to_string();
+                    app.script.name = "row_of_cubes".into();
+                                        crate::ui_script::open_editor(app, false);
+                    crate::ui_script::run_editor(app);
+                    let src = "let n = objects().len(); n * 2".to_string();
+                    let opts = atlas_core::script::Options::default();
+                    app.script.log.push(("> objects().len() * 2".into(), false));
+                    crate::ui_script::run_source(app, &src, &opts, true, "Console");
+                    app.script.log.push(("Console: Function not found: nope () (line 1, position 1)".into(), true));
+                }
+                "prefs" => {
+                    app.ui_state.prefs_open = true;
+                    app.prefs.addons_on.push("row_of_cubes".into());
+                    if let Some(d) = crate::ui_script::addons_dir() {
+                        let _ = std::fs::create_dir_all(&d);
+                        let _ = std::fs::write(d.join("row_of_cubes.rhai"), atlas_core::addon::EXAMPLE);
+                        let _ = std::fs::write(d.join("export_notes.rhai"), "// name: Export Notes\n// description: Writes the object names to a file.\n// permissions: files\n");
+                    }
+                    crate::ui_script::reload(app);
+                }
+                "addon-palette" => app.ui_state.palette = Some("row".into()),
                 "palette" => app.ui_state.palette = Some("ext".into()),
                 "add" => app.ui_state.add_menu_at = Some(egui::pos2(500.0, 300.0)),
                 "render" => app.start_render(false),

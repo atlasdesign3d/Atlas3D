@@ -18,6 +18,7 @@ mod selftest;
 mod textures;
 mod theme;
 mod ui_fx;
+mod ui_script;
 mod ui_uv;
 mod viewport;
 
@@ -100,6 +101,7 @@ mod tests {
             include_str!("viewport.rs"),
             include_str!("ui_uv.rs"),
             include_str!("ui_fx.rs"),
+            include_str!("ui_script.rs"),
             include_str!("sculpt_tool.rs"),
             include_str!("textures.rs"),
         ] {
@@ -134,6 +136,7 @@ mod tests {
                         (Act::InsertKey, Act::Inset),
                         (Act::ViewFront, Act::VertexMode),
                         (Act::ViewRight, Act::FaceMode),
+                        (Act::ClearParent, Act::RunScript),
                     ];
                     assert!(
                         pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),

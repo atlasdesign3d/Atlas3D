@@ -62,6 +62,10 @@ pub struct Prefs {
     pub toolbar_labels: bool,
     pub recent: Vec<String>,
     pub first_run_done: bool,
+    /// File names (no extension) of the add-ons the user turned on.
+    pub addons_on: Vec<String>,
+    /// Add-ons allowed to read/write any file.
+    pub addons_files: Vec<String>,
 }
 
 impl Default for Prefs {
@@ -80,6 +84,8 @@ impl Default for Prefs {
             toolbar_labels: true,
             recent: Vec::new(),
             first_run_done: false,
+            addons_on: Vec::new(),
+            addons_files: Vec::new(),
         }
     }
 }
@@ -145,6 +151,7 @@ pub struct EvalEntry {
 pub struct App {
     pub scene: Scene,
     pub history: History,
+    pub script: crate::ui_script::State,
     last_snapshot: Scene,
     saved_scene: Scene,
     pub pending_label: Option<String>,
@@ -217,6 +224,7 @@ impl App {
             saved_scene: scene.clone(),
             scene,
             history: History::with_limit(prefs.undo_steps),
+            script: Default::default(),
             pending_label: None,
             mode: Mode::Object,
             tool: Tool::Move,
