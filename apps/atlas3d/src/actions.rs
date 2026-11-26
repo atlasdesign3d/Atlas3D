@@ -46,6 +46,9 @@ pub enum Act {
     ShadeSmooth,
     ShadeFlat,
     ApplyModifiers,
+    AddModifier(usize),
+    Boolean(atlas_core::csg::BooleanOp),
+    ReducePolygons,
     Parent,
     ClearParent,
     ClearConstraints,
@@ -205,6 +208,9 @@ impl Act {
             UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
             MaskClear, MaskInvert, AddMenu,
         ];
+        v.extend((0..atlas_core::modifiers::ModKind::TEMPLATES.len()).map(AddModifier));
+        v.extend(atlas_core::csg::BooleanOp::ALL.map(Boolean));
+        v.push(ReducePolygons);
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddArmature]);
         v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight]);
@@ -266,6 +272,11 @@ impl Act {
             ShadeSmooth => "Shade Smooth",
             ShadeFlat => "Shade Flat",
             ApplyModifiers => "Apply Modifiers",
+            AddModifier(i) => atlas_core::modifiers::ModKind::TEMPLATES[i].0,
+            Boolean(atlas_core::csg::BooleanOp::Union) => "Boolean Union",
+            Boolean(atlas_core::csg::BooleanOp::Difference) => "Boolean Difference",
+            Boolean(atlas_core::csg::BooleanOp::Intersection) => "Boolean Intersection",
+            ReducePolygons => "Reduce polygons",
             Parent => "Parent to Active",
             ClearParent => "Clear Parent",
             ClearConstraints => "Clear Constraints",
@@ -647,7 +658,7 @@ impl Act {
                 }
                 ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => true,
                 Duplicate | Delete | Hide | Join | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat
-                | ApplyModifiers | Parent | ClearParent | ClearConstraints | SetActiveCamera | ClearLocation | ClearRotation | ClearScale
+                | ApplyModifiers | AddModifier(_) | Boolean(_) | ReducePolygons | Parent | ClearParent | ClearConstraints | SetActiveCamera | ClearLocation | ClearRotation | ClearScale
                 | CursorToSelected | SelectionToCursor | Grab | Rotate | Scale | ToolSelect | ToolMove | ToolRotate
                 | ToolScale | VertexMode | FaceMode | Extrude | Inset | Subdivide | MergeCenter | MergeByDistance
                 | Fill | FlipNormals | RecalcNormals | SelectLinked | TogglePose | AddBone | ExtrudeBone | ParentBone
@@ -656,6 +667,8 @@ impl Act {
             };
         }
         match self {
+            AddModifier(_) | ReducePolygons => !edit && !sculpt && app.active_object().is_some_and(|o| o.mesh().is_some()),
+            Boolean(_) => !edit && !sculpt && app.selection.iter().filter(|&&id| app.scene.get(id).is_some_and(|o| o.mesh().is_some())).count() == 2 && app.active_object().is_some_and(|o| o.mesh().is_some()),
             UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
                 app.active_object().is_some_and(|o| o.mesh().is_some())
             }
@@ -793,6 +806,9 @@ impl Act {
             ShadeSmooth => app.set_smooth(true),
             ShadeFlat => app.set_smooth(false),
             ApplyModifiers => app.apply_modifiers(),
+            AddModifier(i) => app.add_modifier(i),
+            Boolean(op) => app.boolean_operation(op),
+            ReducePolygons => app.ui_state.props_tab = crate::app::PropsTab::Modifiers,
             Parent => app.parent_to_active(),
             ClearParent => app.clear_parent(),
             ClearConstraints => app.clear_constraints(),

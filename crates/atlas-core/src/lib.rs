@@ -6,6 +6,8 @@ pub mod curve;
 pub mod audio;
 pub mod camera_fx;
 pub mod constraints;
+pub mod csg;
+pub mod decimate;
 pub mod expr;
 pub mod history;
 pub mod text3d;

@@ -603,6 +603,7 @@ Timeline§Línea de tiempo
 Touch button size§Tamaño de los botones táctiles
 
 
+
 Add a camera to use depth of field.§Añade una cámara para usar la profundidad de campo.
 Aperture§Apertura
 Bloom§Bloom
@@ -974,3 +975,23 @@ Recording… tap to stop§Grabando… toca para parar
 Waiting for the microphone permission…§Esperando el permiso del micrófono…
 Opening the microphone…§Abriendo el micrófono…
 Stop and put the recording on the timeline§Parar y poner la grabación en la línea de tiempo
+Bend§Doblar
+Taper§Estrechar
+Weld§Soldar
+Decimate§Diezmar
+Boolean§Booleana
+Curve§Seguir curva
+Union§Unión
+Difference§Diferencia
+Intersection§Intersección
+Boolean Union§Unión booleana
+Boolean Difference§Diferencia booleana
+Boolean Intersection§Intersección booleana
+Reduce polygons§Reducir polígonos
+Original triangles§Triángulos originales
+Result triangles§Triángulos resultantes
+0% restores the original mesh§0% recupera la malla original
+Path follows target vertices in order; no target uses the default curve.§El recorrido sigue los vértices del destino en orden; sin destino usa la curva predeterminada.
+Ratio§Proporción
+Distance§Distancia
+Boolean failed: reduce polygons first§Falló la booleana: reduce los polígonos primero

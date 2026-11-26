@@ -9,7 +9,7 @@ use atlas_core::anim::Interp;
 use atlas_core::curve::CurvePreset;
 use atlas_core::glam::Vec3;
 use atlas_core::i18n::Lang;
-use atlas_core::modifiers::{ModKind, Modifier};
+use atlas_core::modifiers::ModKind;
 use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::*;
@@ -258,7 +258,9 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     menu_acts(ui, app, &[Act::Duplicate, Act::Delete, Act::Join]);
                     ui.separator();
                     ui.menu_button(format!("⟲  {}", tr("Clear")), |ui| menu_acts(ui, app, &[Act::ClearLocation, Act::ClearRotation, Act::ClearScale]));
-                    menu_acts(ui, app, &[Act::ApplyTransform, Act::OriginToGeometry, Act::ApplyModifiers, Act::ConvertToMesh]);
+                    menu_acts(ui, app, &[Act::ApplyTransform, Act::OriginToGeometry, Act::ApplyModifiers, Act::ConvertToMesh, Act::ReducePolygons]);
+                    ui.menu_button(tr("Add Modifier"), |ui| { for i in 0..ModKind::TEMPLATES.len() { menu_acts(ui, app, &[Act::AddModifier(i)]); } });
+                    menu_acts(ui, app, &atlas_core::csg::BooleanOp::ALL.map(Act::Boolean));
                     ui.separator();
                     menu_acts(ui, app, &[Act::ShadeSmooth, Act::ShadeFlat]);
                     ui.separator();
@@ -838,6 +840,18 @@ fn object_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     });
 }
 
+fn modifier_axis(ui: &mut egui::Ui, axis: &mut usize) {
+    ui.horizontal(|ui| { for (i, name) in ["X", "Y", "Z"].iter().enumerate() { ui.selectable_value(axis, i, *name); } });
+}
+
+fn modifier_target(app: &App, ui: &mut egui::Ui, owner: ObjId, index: usize, target: &mut Option<ObjId>) {
+    let label = target.and_then(|id| app.scene.get(id)).map(|o| o.name.clone()).unwrap_or_else(|| tr("None").to_string());
+    egui::ComboBox::from_id_salt(("modifier_target", index)).selected_text(label).show_ui(ui, |ui| {
+        ui.selectable_value(target, None, tr("None"));
+        for o in &app.scene.objects { if o.id != owner && o.mesh().is_some() { ui.selectable_value(target, Some(o.id), &o.name); } }
+    });
+}
+
 fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let Some(o) = app.scene.get(id) else { return };
     if !o.has_surface() {
@@ -847,10 +861,23 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     // Curves and text keep their stack live; only meshes bake one modifier.
     let can_apply = o.mesh().is_some();
     let mut mods = o.modifiers.clone();
+    let mut reduction = o.reduction * 100.0;
+    let original_tris = o.mesh().unwrap().tri_count();
+    ui.label(format!("{}: {}", tr("Original triangles"), original_tris));
+    let reduction_changed = ui.add(egui::Slider::new(&mut reduction, 0.0..=95.0).text(tr("Reduce polygons")).suffix(" %")).changed();
+    if reduction_changed {
+        app.scene.get_mut(id).unwrap().reduction = reduction / 100.0;
+        app.label("Reduce polygons");
+    }
+    if let Some((mesh, _)) = app.eval(id) {
+        ui.label(format!("{}: {}", tr("Result triangles"), mesh.tri_count()));
+    }
+    ui.label(tr("0% restores the original mesh"));
     ui.menu_button(RichText::new(format!("➕ {}", tr("Add Modifier"))).strong(), |ui| {
-        for (name, make) in ModKind::TEMPLATES {
+        for (index, (name, _)) in ModKind::TEMPLATES.iter().enumerate() {
             if ui.button(tr(name)).clicked() {
-                mods.push(Modifier { kind: make(), enabled: true });
+                Act::AddModifier(index).run(app, ui.ctx());
+                mods = app.scene.get(id).unwrap().modifiers.clone();
                 ui.close();
             }
         }
@@ -919,6 +946,27 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 ModKind::Twist { angle_deg } => {
                     ui.add(egui::Slider::new(angle_deg, -720.0..=720.0).text(tr("Angle")).suffix("°"));
                 }
+                ModKind::Bend { axis, angle_deg } => {
+                    modifier_axis(ui, axis);
+                    ui.add(egui::Slider::new(angle_deg, -360.0..=360.0).text(tr("Angle")).suffix("°"));
+                }
+                ModKind::Taper { axis, factor } => {
+                    modifier_axis(ui, axis);
+                    ui.add(egui::Slider::new(factor, -1.0..=3.0).text(tr("Factor")));
+                }
+                ModKind::Weld { distance } => { ui.add(egui::Slider::new(distance, 0.00001..=1.0).logarithmic(true).text(tr("Distance"))); }
+                ModKind::Decimate { ratio } => { ui.add(egui::Slider::new(ratio, 0.01..=1.0).text(tr("Ratio"))); }
+                ModKind::Boolean { target, op } => {
+                    egui::ComboBox::from_id_salt(("boolean_op", i)).selected_text(tr(op.name())).show_ui(ui, |ui| {
+                        for value in atlas_core::csg::BooleanOp::ALL { ui.selectable_value(op, value, tr(value.name())); }
+                    });
+                    modifier_target(app, ui, id, i, target);
+                }
+                ModKind::Curve { target, axis } => {
+                    modifier_axis(ui, axis);
+                    modifier_target(app, ui, id, i, target);
+                    ui.label(tr("Path follows target vertices in order; no target uses the default curve."));
+                }
                 ModKind::Triangulate => {}
             }
         });
@@ -931,19 +979,14 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     }
     let mut baked = None;
     if let Some(i) = apply {
-        if let Some(base) = app.scene.get(id).and_then(|o| o.mesh()) {
-            let mut m = base.clone();
-            for md in mods[..=i].iter().filter(|m| m.enabled) {
-                m = atlas_core::modifiers::apply(&m, &md.kind, app.frame);
-            }
-            baked = Some(m);
-            mods.drain(..=i);
-        }
+        baked = app.scene.evaluate_modifiers(id, &mods[..=i], app.frame);
+        mods.drain(..=i);
     }
     let o = app.scene.get_mut(id).unwrap();
     if let Some(m) = baked {
         o.kind = ObjKind::Mesh(atlas_core::mesh::MeshRef::new(m));
         o.modifiers = mods;
+        o.reduction = 0.0;
         app.label("Apply Modifier");
     } else if o.modifiers != mods {
         o.modifiers = mods;

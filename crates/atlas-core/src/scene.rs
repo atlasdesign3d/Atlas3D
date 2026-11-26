@@ -107,6 +107,8 @@ pub struct Object {
     #[serde(default)]
     pub modifiers: Vec<Modifier>,
     #[serde(default)]
+    pub reduction: f32,
+    #[serde(default)]
     pub action: Action,
     #[serde(default = "yes")]
     pub visible: bool,
@@ -191,6 +193,7 @@ impl Object {
             parent: None,
             material: Material::default(),
             modifiers: Vec::new(),
+            reduction: 0.0,
             action: Action::default(),
             visible: true,
             render: true,
@@ -336,6 +339,10 @@ impl Object {
             ObjKind::Text(t) => t.build_mesh(),
             _ => return None,
         };
+        // Polygon reduction first (skipped entirely at 0 so untouched
+        // scenes evaluate exactly as before), then the modifier stack.
+        let keep = 1.0 - self.reduction.clamp(0.0, 0.95);
+        let base = if keep < 1.0 { crate::decimate::decimate(&base, keep) } else { base };
         Some(modifiers::evaluate(&base, &self.modifiers, frame))
     }
 
@@ -664,6 +671,40 @@ impl Default for Scene {
 }
 
 impl Scene {
+    /// Resolve targets in the owner's local space, including their stack.
+    /// Cycles and excessively deep dependency chains leave that modifier inert.
+    pub fn modifier_target(&self, owner: ObjId, target: ObjId, frame: f32) -> Option<Mesh> {
+        self.resolve_modifier_target(owner, target, frame, &[owner])
+    }
+
+    fn resolve_modifier_target(&self, owner: ObjId, target: ObjId, frame: f32, path: &[ObjId]) -> Option<Mesh> {
+        if path.contains(&target) || path.len() >= 32 { return None; }
+        let inv = self.world_matrix(owner).inverse();
+        if !inv.is_finite() { return None; }
+        let o = self.get(target)?;
+        let mut m = self.evaluate_stack(target, &o.modifiers, frame, path)?;
+        m.transform(inv * self.world_matrix(target));
+        Some(m)
+    }
+
+    fn evaluate_stack(&self, id: ObjId, mods: &[Modifier], frame: f32, path: &[ObjId]) -> Option<Mesh> {
+        let o = self.get(id)?;
+        let base = crate::decimate::decimate(o.mesh()?, 1.0 - o.reduction.clamp(0.0, 0.95));
+        let mut path = path.to_vec();
+        path.push(id);
+        Some(modifiers::evaluate_with(&base, mods, frame,
+            &|target| self.resolve_modifier_target(id, target, frame, &path),
+            &|target| self.resolve_modifier_target(id, target, frame, &path).map(|m| m.verts)))
+    }
+
+    pub fn evaluate_modifiers(&self, id: ObjId, mods: &[Modifier], frame: f32) -> Option<Mesh> {
+        self.evaluate_stack(id, mods, frame, &[])
+    }
+
+    pub fn evaluated_mesh(&self, id: ObjId, frame: f32) -> Option<Mesh> {
+        self.evaluate_modifiers(id, &self.get(id)?.modifiers, frame)
+    }
+
     /// Blender's startup scene: a cube, a light and a camera.
     pub fn startup() -> Self {
         let mut s = Scene::default();
@@ -854,7 +895,20 @@ impl Scene {
                 m.verts = crate::rig::skinning(&m, skin, arm, self.world_matrix(id), self.world_matrix(skin.armature));
             }
         }
-        Some(if o.modifiers.is_empty() { m } else { modifiers::evaluate(&m, &o.modifiers, frame) })
+        // Polygon reduction first, then the modifier stack (Boolean
+        // modifiers resolve their target through the scene).
+        let keep = 1.0 - o.reduction.clamp(0.0, 0.95);
+        if keep < 1.0 {
+            m = crate::decimate::decimate(&m, keep);
+        }
+        Some(if o.modifiers.is_empty() {
+            m
+        } else {
+            let path = vec![id];
+            modifiers::evaluate_with(&m, &o.modifiers, frame,
+                &|target| self.resolve_modifier_target(id, target, frame, &path),
+                &|target| self.resolve_modifier_target(id, target, frame, &path).map(|m| m.verts))
+        })
     }
 
     pub fn stats(&self) -> (usize, usize, usize) {
@@ -1024,5 +1078,63 @@ mod tests {
         assert_eq!(s.get(curve).unwrap().edit_point(0), Some(Vec3::ONE));
         assert!(!s.get_mut(curve).unwrap().set_edit_point(99, Vec3::ZERO));
         assert_eq!(s.get(s.objects[1].id).unwrap().edit_len(), None);
+    }
+}
+
+#[cfg(test)]
+mod modeling_tests {
+    use super::*;
+    use crate::{csg::BooleanOp, modifiers::ModKind, primitives};
+
+    #[test]
+    fn reduction_restores_original_and_survives_save() {
+        let mut scene = Scene::default();
+        let original = primitives::uv_sphere(24, 16, 1.0);
+        let id = scene.add(Object::new(0, "Sphere", ObjKind::Mesh(MeshRef::new(original.clone()))));
+        scene.get_mut(id).unwrap().reduction = 0.5;
+        assert!(scene.evaluated_mesh(id, 0.0).unwrap().tri_count() < original.tri_count());
+        let mut restored: Scene = serde_json::from_str(&serde_json::to_string(&scene).unwrap()).unwrap();
+        assert_eq!(restored.get(id).unwrap().reduction, 0.5);
+        restored.get_mut(id).unwrap().reduction = 0.0;
+        assert_eq!(restored.evaluated_mesh(id, 0.0).unwrap(), original);
+        let mut old = serde_json::to_value(&scene).unwrap();
+        old["objects"][0].as_object_mut().unwrap().remove("reduction");
+        let old: Scene = serde_json::from_value(old).unwrap();
+        assert_eq!(old.get(id).unwrap().reduction, 0.0);
+    }
+
+    #[test]
+    fn targets_evaluate_their_stacks_and_cycles_terminate() {
+        let mut scene = Scene::default();
+        let a = scene.add(Object::new(0, "A", ObjKind::Mesh(MeshRef::new(primitives::cube(2.0)))));
+        let b = scene.add(Object::new(0, "B", ObjKind::Mesh(MeshRef::new(primitives::cube(1.0)))));
+        scene.get_mut(b).unwrap().modifiers.push(Modifier { enabled: true, kind: ModKind::Array { count: 2, offset: Vec3::X * 3.0 } });
+        let target = scene.modifier_target(a, b, 0.0).unwrap();
+        assert_eq!(target.tri_count(), 24);
+        for (id, target) in [(a,b), (b,a)] {
+            scene.get_mut(id).unwrap().modifiers.push(Modifier { enabled: true, kind: ModKind::Boolean { target: Some(target), op: BooleanOp::Union } });
+        }
+        assert!(!scene.evaluated_mesh(a, 0.0).unwrap().faces.is_empty());
+    }
+
+    #[test]
+    fn boolean_targets_track_parent_transforms_and_missing_objects() {
+        let mut scene = Scene::default();
+        let a = scene.add(Object::new(0, "A", ObjKind::Mesh(MeshRef::new(primitives::cube(2.0)))));
+        let mut parent = Object::new(0, "Parent", ObjKind::Empty);
+        parent.location = Vec3::new(0.5, 0.0, 0.0);
+        let p = scene.add(parent);
+        let mut b = Object::new(0, "B", ObjKind::Mesh(MeshRef::new(primitives::cube(2.0))));
+        b.parent = Some(p);
+        b.scale.x = -1.0;
+        let b = scene.add(b);
+        scene.get_mut(a).unwrap().modifiers.push(Modifier { enabled: true, kind: ModKind::Boolean { target: Some(b), op: BooleanOp::Intersection } });
+        let result = scene.evaluated_mesh(a, 0.0).unwrap();
+        let (lo, hi) = result.bounds().unwrap();
+        assert!((lo.x + 0.5).abs() < 1e-4 && (hi.x - 1.0).abs() < 1e-4);
+        scene.get_mut(p).unwrap().location.x = 10.0;
+        assert!(scene.evaluated_mesh(a, 0.0).unwrap().faces.is_empty());
+        scene.get_mut(a).unwrap().modifiers[0].kind = ModKind::Boolean { target: Some(a), op: BooleanOp::Difference };
+        assert_eq!(scene.evaluated_mesh(a, 0.0).unwrap(), primitives::cube(2.0));
     }
 }
