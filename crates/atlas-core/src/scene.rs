@@ -4,6 +4,7 @@
 use crate::anim::{Action, Interp};
 use crate::curve::CurveData;
 use crate::audio::AudioClip;
+use crate::constraints::{Constraint, ConstraintState, Driver};
 use crate::mesh::{Mesh, MeshRef};
 use crate::video::VideoSource;
 use crate::modifiers::{self, Modifier};
@@ -149,6 +150,13 @@ pub struct Object {
     /// World piece configuration (water, terrain, etc.), if any.
     #[serde(default)]
     pub world: Option<crate::world::WorldPiece>,
+    /// Constraint / driver rules applied after animation, in list order.
+    #[serde(default)]
+    pub constraints: Vec<Constraint>,
+    #[serde(default)]
+    pub drivers: Vec<Driver>,
+    #[serde(skip)]
+    pub constraint_state: ConstraintState,
 }
 
 fn yes() -> bool {
@@ -200,6 +208,9 @@ impl Object {
             follow: None,
             geo: None,
             world: None,
+            constraints: Vec::new(),
+            drivers: Vec::new(),
+            constraint_state: ConstraintState::default(),
         }
     }
 
@@ -818,6 +829,11 @@ impl Scene {
                 o.apply_animation(frame);
             }
         }
+        crate::constraints::evaluate_scene(self, frame);
+    }
+
+    pub fn apply_constraints_and_drivers(&mut self, frame: f32) {
+        crate::constraints::evaluate_scene(self, frame);
     }
 
     /// Full mesh evaluation: shape keys, then CPU skinning, then the

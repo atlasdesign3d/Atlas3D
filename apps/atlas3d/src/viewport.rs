@@ -246,6 +246,7 @@ impl App {
                 for (id, start) in list {
                     self.scene.set_world_matrix(id, d * start);
                 }
+                self.scene.apply_constraints_and_drivers(self.frame);
             }
             XTargets::Verts { id, world, idx, start } => {
                 let inv = world.inverse();

@@ -282,6 +282,38 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.set_frame(80.0);
                     app.select_only(bx);
                 }
+                "constraints" => {
+                    use atlas_core::constraints::{Constraint, ConstraintKind, Driver};
+                    use atlas_core::glam::Vec3;
+                    use atlas_core::primitives::Primitive;
+                    app.add_primitive(Primitive::Cube);
+                    let lever = app.active().unwrap();
+                    app.scene.get_mut(lever).unwrap().name = "Lever".into();
+                    app.add_primitive(Primitive::Cube);
+                    let door = app.active().unwrap();
+                    let o = app.scene.get_mut(door).unwrap();
+                    o.name = "Door".into();
+                    o.location = Vec3::new(3.0, 0.0, 0.0);
+                    o.constraints.push(Constraint::new(ConstraintKind::LimitLocation {
+                        axes: [true, true, true],
+                        min: Vec3::new(-5.0, -5.0, 0.0),
+                        max: Vec3::new(5.0, 5.0, 5.0),
+                    }));
+                    o.constraints.push(Constraint::new(ConstraintKind::TrackTo { target: Some(lever), axis: atlas_core::constraints::AimAxis::PosY }));
+                    o.drivers.push(Driver {
+                        prop: "rotation.2".into(),
+                        source: Some(lever),
+                        source_prop: "rotation.2".into(),
+                        expr: "x * 2".into(),
+                        enabled: true,
+                    });
+                    app.ui_state.props_tab = crate::app::PropsTab::Constraints;
+                }
+                "drivers" => {
+                    if let Some(o) = app.active().and_then(|id| app.scene.get_mut(id)) {
+                        o.constraints.clear();
+                    }
+                }
                 "uv" => {
                     app.uv_open = true;
                     // Spread the islands so the screenshot shows more than one.

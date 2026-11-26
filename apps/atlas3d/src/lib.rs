@@ -20,8 +20,9 @@ mod sculpt_tool;
 mod selftest;
 mod textures;
 mod theme;
-mod ui_curve;
 mod ui_cinema;
+mod ui_constraints;
+mod ui_curve;
 mod ui_fx;
 mod ui_look;
 mod ui_rig;
@@ -122,6 +123,7 @@ mod tests {
             include_str!("ui_curve.rs"),
             include_str!("graph_editor.rs"),
             include_str!("onion.rs"),
+            include_str!("ui_constraints.rs"),
         ] {
             keys.extend(literals(src));
         }

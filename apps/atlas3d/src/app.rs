@@ -43,6 +43,7 @@ pub enum Tool {
 pub enum PropsTab {
     Object,
     Modifiers,
+    Constraints,
     Material,
     Data,
     Scene,
@@ -1457,6 +1458,14 @@ impl App {
             self.scene.set_parent(id, None);
         }
         self.label("Clear Parent");
+    }
+
+    pub fn clear_constraints(&mut self) {
+        self.for_selected_meshes(|o| {
+            o.constraints.clear();
+            o.constraint_state.applied = false;
+        });
+        self.label("Clear Constraints");
     }
 
     pub fn set_active_camera(&mut self) {
