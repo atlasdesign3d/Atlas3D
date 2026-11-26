@@ -13,11 +13,32 @@ use std::path::Path;
 // ---------------------------------------------------------------- import
 
 pub fn read(bytes: &[u8], dir: Option<&Path>) -> Result<Vec<Imported>, String> {
-    let (doc, bin) = if bytes.starts_with(b"glTF") {
-        parse_glb(bytes)?
-    } else {
-        (serde_json::from_slice::<Value>(bytes).map_err(|e| e.to_string())?, None)
-    };
+    let (doc, buffers) = load(bytes, dir)?;
+    let c = y_to_z_matrix();
+    let ci = c.inverse();
+    let mut out = Vec::new();
+    let mut stack: Vec<(usize, Mat4, u32)> = scene_roots(&doc).into_iter().map(|n| (n, Mat4::IDENTITY, 0)).collect();
+    while let Some((ni, parent, depth)) = stack.pop() {
+        if depth > 64 {
+            continue;
+        }
+        let node = &doc["nodes"][ni];
+        let world = parent * node_matrix(node);
+        if let Some(nm) = read_node_mesh(&doc, &buffers, dir, node)? {
+            out.push(Imported { name: nm.name, mesh: nm.mesh, matrix: c * world * ci, color: nm.color, material: nm.material });
+        }
+        for ch in node["children"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            if let Some(ch) = ch.as_u64() {
+                stack.push((ch as usize, world, depth + 1));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// JSON document + decoded buffers of a `.gltf` / `.glb` file.
+pub(crate) fn load(bytes: &[u8], dir: Option<&Path>) -> Result<(Value, Vec<Vec<u8>>), String> {
+    let (doc, bin) = if bytes.starts_with(b"glTF") { parse_glb(bytes)? } else { (serde_json::from_slice::<Value>(bytes).map_err(|e| e.to_string())?, None) };
     let buffers: Vec<Vec<u8>> = doc["buffers"]
         .as_array()
         .map(|a| a.as_slice())
@@ -37,87 +58,87 @@ pub fn read(bytes: &[u8], dir: Option<&Path>) -> Result<Vec<Imported>, String> {
             }
         })
         .collect::<Result<_, _>>()?;
+    Ok((doc, buffers))
+}
 
-    let c = y_to_z_matrix();
-    let ci = c.inverse();
-    let mut out = Vec::new();
-    let scene_nodes: Vec<usize> = doc["scenes"][doc["scene"].as_u64().unwrap_or(0) as usize]["nodes"]
+/// Root nodes of the default scene (all nodes when there is no scene).
+pub(crate) fn scene_roots(doc: &Value) -> Vec<usize> {
+    doc["scenes"][doc["scene"].as_u64().unwrap_or(0) as usize]["nodes"]
         .as_array()
         .map(|a| a.iter().filter_map(|v| v.as_u64().map(|x| x as usize)).collect())
-        .unwrap_or_else(|| (0..doc["nodes"].as_array().map_or(0, |a| a.len())).collect());
-    let mut stack: Vec<(usize, Mat4, u32)> = scene_nodes.into_iter().map(|n| (n, Mat4::IDENTITY, 0)).collect();
-    while let Some((ni, parent, depth)) = stack.pop() {
-        if depth > 64 {
+        .unwrap_or_else(|| (0..doc["nodes"].as_array().map_or(0, |a| a.len())).collect())
+}
+
+/// Mesh of one node, converted to Z-up (in the node's own space).
+pub(crate) struct NodeMesh {
+    pub name: String,
+    pub mesh: Mesh,
+    pub color: Option<[f32; 4]>,
+    pub material: Option<Material>,
+}
+
+/// The node's triangle mesh (all primitives joined; first material wins).
+pub(crate) fn read_node_mesh(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path>, node: &Value) -> Result<Option<NodeMesh>, String> {
+    let c = y_to_z_matrix();
+    let Some(mi) = node["mesh"].as_u64() else { return Ok(None) };
+    let mdoc = &doc["meshes"][mi as usize];
+    let mut mesh = Mesh::default();
+    let mut color = None;
+    let mut material = None;
+    for prim in mdoc["primitives"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+        if prim["mode"].as_u64().unwrap_or(4) != 4 {
             continue;
         }
-        let node = &doc["nodes"][ni];
-        let world = parent * node_matrix(node);
-        if let Some(mi) = node["mesh"].as_u64() {
-            let mdoc = &doc["meshes"][mi as usize];
-            let mut mesh = Mesh::default();
-            let mut color = None;
-            let mut material = None;
-            for prim in mdoc["primitives"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-                if prim["mode"].as_u64().unwrap_or(4) != 4 {
-                    continue;
-                }
-                let Some(pa) = prim["attributes"]["POSITION"].as_u64() else { continue };
-                let pos = read_accessor(&doc, &buffers, pa as usize)?;
-                let base = mesh.verts.len() as u32;
-                mesh.verts.extend(pos.chunks(3).map(|p| c.transform_point3(Vec3::new(p[0], p[1], p[2]))));
-                let n = (pos.len() / 3) as u32;
-                let idx: Vec<u32> = match prim["indices"].as_u64() {
-                    Some(ia) => read_accessor(&doc, &buffers, ia as usize)?.into_iter().map(|v| v as u32).collect(),
-                    None => (0..n).collect(),
-                };
-                if idx.iter().any(|&i| i >= n) {
-                    return Err("glTF index out of range".into());
-                }
-                // TEXCOORD_0, flipped: glTF V = 0 is the top, ours is the bottom.
-                let uvs: Option<Vec<f32>> = match prim["attributes"]["TEXCOORD_0"].as_u64() {
-                    Some(ta) => read_accessor(&doc, &buffers, ta as usize).ok(),
-                    None => None,
-                };
-                let ok_uv = uvs.as_ref().is_some_and(|u| u.len() == n as usize * 2);
-                if ok_uv && mesh.uvs.is_empty() {
-                    mesh.uvs = vec![Vec::new(); mesh.faces.len()];
-                }
-                for t in idx.as_chunks::<3>().0 {
-                    mesh.faces.push(vec![base + t[0], base + t[1], base + t[2]]);
-                    if ok_uv {
-                        let u = uvs.as_ref().unwrap();
-                        let corner = |i: u32| Vec2::new(u[i as usize * 2], 1.0 - u[i as usize * 2 + 1]);
-                        mesh.uvs.push(vec![corner(t[0]), corner(t[1]), corner(t[2])]);
-                    } else if !mesh.uvs.is_empty() {
-                        mesh.uvs.push(vec![Vec2::ZERO; 3]);
-                    }
-                }
-                if prim["attributes"]["NORMAL"].is_u64() {
-                    mesh.smooth = true;
-                }
-                if material.is_none() {
-                    if let Some(m) = prim["material"].as_u64() {
-                        let (bc, mat) = read_material(&doc, &buffers, dir, m as usize);
-                        color = bc;
-                        material = mat;
-                    }
-                }
-            }
-            if !mesh.faces.is_empty() {
-                // glTF meshes often come split per triangle corner: weld them
-                // (per-corner UVs keep texture seams intact).
-                mesh.merge_by_distance(1e-6);
-                let name = node["name"].as_str().or(mdoc["name"].as_str()).unwrap_or("Mesh").to_string();
-                out.push(Imported { name, mesh, matrix: c * world * ci, color, material });
+        let Some(pa) = prim["attributes"]["POSITION"].as_u64() else { continue };
+        let pos = read_accessor(doc, buffers, pa as usize)?;
+        let base = mesh.verts.len() as u32;
+        mesh.verts.extend(pos.chunks(3).map(|p| c.transform_point3(Vec3::new(p[0], p[1], p[2]))));
+        let n = (pos.len() / 3) as u32;
+        let idx: Vec<u32> = match prim["indices"].as_u64() {
+            Some(ia) => read_accessor(doc, buffers, ia as usize)?.into_iter().map(|v| v as u32).collect(),
+            None => (0..n).collect(),
+        };
+        if idx.iter().any(|&i| i >= n) {
+            return Err("glTF index out of range".into());
+        }
+        // TEXCOORD_0, flipped: glTF V = 0 is the top, ours is the bottom.
+        let uvs: Option<Vec<f32>> = match prim["attributes"]["TEXCOORD_0"].as_u64() {
+            Some(ta) => read_accessor(doc, buffers, ta as usize).ok(),
+            None => None,
+        };
+        let ok_uv = uvs.as_ref().is_some_and(|u| u.len() == n as usize * 2);
+        if ok_uv && mesh.uvs.is_empty() {
+            mesh.uvs = vec![Vec::new(); mesh.faces.len()];
+        }
+        for t in idx.as_chunks::<3>().0 {
+            mesh.faces.push(vec![base + t[0], base + t[1], base + t[2]]);
+            if ok_uv {
+                let u = uvs.as_ref().unwrap();
+                let corner = |i: u32| Vec2::new(u[i as usize * 2], 1.0 - u[i as usize * 2 + 1]);
+                mesh.uvs.push(vec![corner(t[0]), corner(t[1]), corner(t[2])]);
+            } else if !mesh.uvs.is_empty() {
+                mesh.uvs.push(vec![Vec2::ZERO; 3]);
             }
         }
-        for ch in node["children"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
-            if let Some(ch) = ch.as_u64() {
-                stack.push((ch as usize, world, depth + 1));
+        if prim["attributes"]["NORMAL"].is_u64() {
+            mesh.smooth = true;
+        }
+        if material.is_none() {
+            if let Some(m) = prim["material"].as_u64() {
+                let (bc, mat) = read_material(doc, buffers, dir, m as usize);
+                color = bc;
+                material = mat;
             }
         }
     }
-    Ok(out)
+    if mesh.faces.is_empty() {
+        return Ok(None);
+    }
+    // glTF meshes often come split per triangle corner: weld them
+    // (per-corner UVs keep texture seams intact).
+    mesh.merge_by_distance(1e-6);
+    let name = node["name"].as_str().or(mdoc["name"].as_str()).unwrap_or("Mesh").to_string();
+    Ok(Some(NodeMesh { name, mesh, color, material }))
 }
 
 fn parse_glb(b: &[u8]) -> Result<(Value, Option<Vec<u8>>), String> {
@@ -137,10 +158,8 @@ fn parse_glb(b: &[u8]) -> Result<(Value, Option<Vec<u8>>), String> {
     Ok((json.ok_or("GLB without JSON")?, bin))
 }
 
-fn node_matrix(n: &Value) -> Mat4 {
-    let f = |v: &Value| -> Vec<f32> {
-        v.as_array().map(|a| a.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect()).unwrap_or_default()
-    };
+pub(crate) fn node_matrix(n: &Value) -> Mat4 {
+    let f = |v: &Value| -> Vec<f32> { v.as_array().map(|a| a.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect()).unwrap_or_default() };
     let m = f(&n["matrix"]);
     if m.len() == 16 {
         return Mat4::from_cols_slice(&m);
@@ -155,7 +174,7 @@ fn node_matrix(n: &Value) -> Mat4 {
     )
 }
 
-fn read_accessor(doc: &Value, buffers: &[Vec<u8>], i: usize) -> Result<Vec<f32>, String> {
+pub(crate) fn read_accessor(doc: &Value, buffers: &[Vec<u8>], i: usize) -> Result<Vec<f32>, String> {
     let a = &doc["accessors"][i];
     let count = a["count"].as_u64().ok_or("accessor without count")? as usize;
     let comps = match a["type"].as_str() {
@@ -194,7 +213,7 @@ fn read_accessor(doc: &Value, buffers: &[Vec<u8>], i: usize) -> Result<Vec<f32>,
     Ok(out)
 }
 
-fn floats(v: &Value) -> Vec<f32> {
+pub(crate) fn floats(v: &Value) -> Vec<f32> {
     v.as_array().map(|a| a.iter().filter_map(|x| x.as_f64().map(|x| x as f32)).collect()).unwrap_or_default()
 }
 
@@ -312,38 +331,120 @@ pub struct ExportObject<'a> {
     pub tex_emit: Option<ExportTex<'a>>,
 }
 
-/// Write a binary glTF (`.glb`). Y-up as the format requires.
+/// Write a binary glTF (`.glb`). Y-up as the format requires. Flat list of
+/// mesh nodes; see [`export_scene`] for hierarchy,
+/// cameras, lights and animation.
 pub fn write_glb(objects: &[ExportObject]) -> Vec<u8> {
     let c = y_to_z_matrix().inverse(); // Z-up -> Y-up
     let ci = c.inverse();
-    let mut bin: Vec<u8> = Vec::new();
-    let mut views = Vec::new();
-    let mut accessors = Vec::new();
-    let mut meshes = Vec::new();
+    let mut g = GlbBuilder::default();
     let mut nodes = Vec::new();
-    let mut materials = Vec::new();
-    let mut images = Vec::new();
-    let mut textures = Vec::new();
-    let push_view = |bin: &mut Vec<u8>, views: &mut Vec<Value>, data: &[u8], target: Option<u32>| -> usize {
-        while !bin.len().is_multiple_of(4) {
-            bin.push(0);
+    for o in objects {
+        let Some(mesh) = g.add_mesh(o.name, &o.mesh, o.material, [o.tex_base, o.tex_normal, o.tex_emit]) else { continue };
+        let m = c * o.world * ci;
+        nodes.push(json!({"name": o.name, "mesh": mesh, "matrix": m.to_cols_array()}));
+    }
+    let roots: Vec<usize> = (0..nodes.len()).collect();
+    g.finish(json!({"scene": 0, "scenes": [{"nodes": roots}], "nodes": nodes}))
+}
+
+/// Shared GLB writer: one binary buffer plus the glTF arrays that point
+/// into it. Format-level pieces (meshes, materials, images, accessors) live
+/// here so the scene exporter can add nodes, animations and, later, skins
+/// (`JOINTS_0`/`WEIGHTS_0` + `inverseBindMatrices`) and morph targets
+/// without touching the mesh code.
+#[derive(Default)]
+pub(crate) struct GlbBuilder {
+    bin: Vec<u8>,
+    views: Vec<Value>,
+    pub accessors: Vec<Value>,
+    pub meshes: Vec<Value>,
+    pub materials: Vec<Value>,
+    images: Vec<Value>,
+    textures: Vec<Value>,
+    /// Identical images (same bytes + mime) share one texture.
+    seen: HashMap<u64, usize>,
+}
+
+impl GlbBuilder {
+    fn push_view(&mut self, data: &[u8], target: Option<u32>) -> usize {
+        while !self.bin.len().is_multiple_of(4) {
+            self.bin.push(0);
         }
-        let mut v = json!({"buffer": 0, "byteOffset": bin.len(), "byteLength": data.len()});
+        let mut v = json!({"buffer": 0, "byteOffset": self.bin.len(), "byteLength": data.len()});
         if let Some(t) = target {
             v["target"] = json!(t);
         }
-        views.push(v);
-        bin.extend_from_slice(data);
-        views.len() - 1
-    };
-    for o in objects.iter() {
-        // Unweld for flat shading so each face gets its own normal, and for
-        // split UVs (seams) so each corner keeps its own coordinate.
+        self.views.push(v);
+        self.bin.extend_from_slice(data);
+        self.views.len() - 1
+    }
+
+    /// Float accessor (`ty` = "SCALAR", "VEC3", "VEC4"…) with min/max, as
+    /// animation inputs require. `target` is the buffer-view target
+    /// (34962 for vertex data, `None` for animation data).
+    pub fn push_floats(&mut self, data: &[f32], ty: &str, target: Option<u32>) -> usize {
+        let comps = match ty {
+            "SCALAR" => 1,
+            "VEC2" => 2,
+            "VEC3" => 3,
+            "VEC4" => 4,
+            _ => 16,
+        };
+        let mut lo = vec![f32::MAX; comps];
+        let mut hi = vec![f32::MIN; comps];
+        for e in data.chunks(comps) {
+            for k in 0..comps {
+                lo[k] = lo[k].min(e[k]);
+                hi[k] = hi[k].max(e[k]);
+            }
+        }
+        let bytes: Vec<u8> = data.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let bv = self.push_view(&bytes, target);
+        let mut a = json!({"bufferView": bv, "componentType": 5126, "count": data.len() / comps, "type": ty});
+        if !data.is_empty() {
+            a["min"] = json!(lo);
+            a["max"] = json!(hi);
+        }
+        self.accessors.push(a);
+        self.accessors.len() - 1
+    }
+
+    fn strip_bounds(&mut self, accessor: usize) {
+        if let Some(o) = self.accessors[accessor].as_object_mut() {
+            o.remove("min");
+            o.remove("max");
+        }
+    }
+
+    fn push_image(&mut self, tex: ExportTex) -> usize {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        tex.mime.hash(&mut h);
+        tex.bytes.hash(&mut h);
+        let k = h.finish();
+        if let Some(&ti) = self.seen.get(&k) {
+            return ti;
+        }
+        let bv = self.push_view(tex.bytes, None);
+        self.images.push(json!({"bufferView": bv, "mimeType": tex.mime}));
+        self.textures.push(json!({"source": self.images.len() - 1}));
+        let ti = self.textures.len() - 1;
+        self.seen.insert(k, ti);
+        ti
+    }
+
+    /// Add a mesh (object space, Z-up) with its material; returns the glTF
+    /// mesh index, or `None` when it has no faces. `tex` = base, normal, emission.
+    pub fn add_mesh(&mut self, name: &str, m: &Mesh, mat: &Material, tex: [Option<ExportTex>; 3]) -> Option<usize> {
+        let c = y_to_z_matrix().inverse(); // Z-up -> Y-up
+                                           // Unweld for flat shading so each face gets its own normal, and for
+                                           // split UVs (seams) so each corner keeps its own coordinate.
         let mut pos: Vec<f32> = Vec::new();
         let mut nrm: Vec<f32> = Vec::new();
         let mut tuv: Vec<f32> = Vec::new();
         let mut idx: Vec<u32> = Vec::new();
-        let m = &o.mesh;
         let has_uv = m.has_uvs();
         // glTF V = 0 is the top: flip ours.
         let flip = |u: Vec2| [u.x, 1.0 - u.y];
@@ -382,99 +483,89 @@ pub fn write_glb(objects: &[ExportObject]) -> Vec<u8> {
             }
         }
         if idx.is_empty() {
-            continue;
+            return None;
         }
-        let (lo, hi) = pos.chunks(3).fold(([f32::MAX; 3], [f32::MIN; 3]), |(mut lo, mut hi), p| {
-            for k in 0..3 {
-                lo[k] = lo[k].min(p[k]);
-                hi[k] = hi[k].max(p[k]);
-            }
-            (lo, hi)
-        });
-        let as_bytes = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
-        let pv = push_view(&mut bin, &mut views, &as_bytes(&pos), Some(34962));
-        let nv = push_view(&mut bin, &mut views, &as_bytes(&nrm), Some(34962));
-        let iv = push_view(&mut bin, &mut views, &idx.iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>(), Some(34963));
-        let a0 = accessors.len();
-        accessors.push(json!({"bufferView": pv, "componentType": 5126, "count": pos.len()/3, "type": "VEC3", "min": lo, "max": hi}));
-        accessors.push(json!({"bufferView": nv, "componentType": 5126, "count": nrm.len()/3, "type": "VEC3"}));
-        accessors.push(json!({"bufferView": iv, "componentType": 5125, "count": idx.len(), "type": "SCALAR"}));
-        let mut attrs = json!({"POSITION": a0, "NORMAL": a0+1});
+        let pa = self.push_floats(&pos, "VEC3", Some(34962));
+        let na = self.push_floats(&nrm, "VEC3", Some(34962));
+        self.strip_bounds(na); // only POSITION needs them
+        let iv = self.push_view(&idx.iter().flat_map(|i| i.to_le_bytes()).collect::<Vec<u8>>(), Some(34963));
+        self.accessors.push(json!({"bufferView": iv, "componentType": 5125, "count": idx.len(), "type": "SCALAR"}));
+        let ia = self.accessors.len() - 1;
+        let mut attrs = json!({"POSITION": pa, "NORMAL": na});
         if has_uv {
-            let tv = push_view(&mut bin, &mut views, &as_bytes(&tuv), Some(34962));
-            accessors.push(json!({"bufferView": tv, "componentType": 5126, "count": tuv.len()/2, "type": "VEC2"}));
-            attrs["TEXCOORD_0"] = json!(a0 + 3);
+            let ta = self.push_floats(&tuv, "VEC2", Some(34962));
+            self.strip_bounds(ta);
+            attrs["TEXCOORD_0"] = json!(ta);
         }
-        // Identical images (same bytes + mime) share one buffer view.
-        let mut seen: HashMap<u64, usize> = HashMap::new();
-        let mut push_image = |tex: ExportTex| -> usize {
-            use std::collections::hash_map::DefaultHasher;
-            use std::hash::{Hash, Hasher};
-            let mut h = DefaultHasher::new();
-            tex.mime.hash(&mut h);
-            tex.bytes.hash(&mut h);
-            let k = h.finish();
-            if let Some(&ti) = seen.get(&k) {
-                return ti;
-            }
-            let bv = push_view(&mut bin, &mut views, tex.bytes, None);
-            images.push(json!({"bufferView": bv, "mimeType": tex.mime}));
-            textures.push(json!({"source": images.len() - 1}));
-            let ti = textures.len() - 1;
-            seen.insert(k, ti);
-            ti
-        };
-        let mat = o.material;
         let e = mat.emission.min(1.0);
         let bc = mat.base_color;
         let mut mat_j = json!({
-            "name": format!("{}_mat", o.name),
+            "name": format!("{name}_mat"),
             "pbrMetallicRoughness": {"baseColorFactor": bc, "metallicFactor": mat.metallic, "roughnessFactor": mat.roughness},
             "emissiveFactor": [bc[0]*e, bc[1]*e, bc[2]*e],
             "alphaMode": if bc[3] < 0.999 { "BLEND" } else { "OPAQUE" },
         });
-        if let Some(t) = o.tex_base {
-            mat_j["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": push_image(t)});
+        let [tb, tn, te] = tex;
+        if let Some(t) = tb {
+            mat_j["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": self.push_image(t)});
         }
-        if let Some(t) = o.tex_normal {
-            mat_j["normalTexture"] = json!({"index": push_image(t)});
+        if let Some(t) = tn {
+            mat_j["normalTexture"] = json!({"index": self.push_image(t)});
         }
-        if let Some(t) = o.tex_emit {
-            mat_j["emissiveTexture"] = json!({"index": push_image(t)});
+        if let Some(t) = te {
+            mat_j["emissiveTexture"] = json!({"index": self.push_image(t)});
         }
-        materials.push(mat_j);
-        meshes.push(json!({"name": o.name, "primitives": [{"attributes": attrs, "indices": a0+2, "material": materials.len()-1}]}));
-        let m = c * o.world * ci;
-        nodes.push(json!({"name": o.name, "mesh": meshes.len()-1, "matrix": m.to_cols_array()}));
+        self.materials.push(mat_j);
+        self.meshes.push(json!({"name": name, "primitives": [{"attributes": attrs, "indices": ia, "material": self.materials.len()-1}]}));
+        Some(self.meshes.len() - 1)
     }
-    while !bin.len().is_multiple_of(4) {
-        bin.push(0);
+
+    /// Pack `doc` (nodes, scenes, animations, extensions…) plus the arrays
+    /// gathered here into a GLB. Empty arrays are left out (the spec wants
+    /// at least one item in any array that is present).
+    pub fn finish(mut self, mut doc: Value) -> Vec<u8> {
+        while !self.bin.len().is_multiple_of(4) {
+            self.bin.push(0);
+        }
+        doc["asset"] = json!({"version": "2.0", "generator": "ATLAS 3D (Rust)"});
+        for (k, v) in [
+            ("meshes", self.meshes),
+            ("materials", self.materials),
+            ("accessors", self.accessors),
+            ("bufferViews", self.views),
+            ("images", self.images),
+            ("textures", self.textures),
+        ] {
+            if !v.is_empty() {
+                doc[k] = Value::Array(v);
+            }
+        }
+        if !self.bin.is_empty() {
+            doc["buffers"] = json!([{"byteLength": self.bin.len()}]);
+        }
+        if let Some(o) = doc.as_object_mut() {
+            o.retain(|_, v| !matches!(v, Value::Array(a) if a.is_empty()));
+        }
+        let mut js = serde_json::to_vec(&doc).unwrap();
+        while !js.len().is_multiple_of(4) {
+            js.push(b' ');
+        }
+        let bin = self.bin;
+        let total = 12 + 8 + js.len() + if bin.is_empty() { 0 } else { 8 + bin.len() };
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(js.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        out.extend_from_slice(&js);
+        if !bin.is_empty() {
+            out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0x004E4942u32.to_le_bytes());
+            out.extend_from_slice(&bin);
+        }
+        out
     }
-    let doc = json!({
-        "asset": {"version": "2.0", "generator": "ATLAS 3D (Rust)"},
-        "scene": 0,
-        "scenes": [{"nodes": (0..nodes.len()).collect::<Vec<_>>()}],
-        "nodes": nodes, "meshes": meshes, "materials": materials,
-        "accessors": accessors, "bufferViews": views,
-        "images": images, "textures": textures,
-        "buffers": [{"byteLength": bin.len()}],
-    });
-    let mut js = serde_json::to_vec(&doc).unwrap();
-    while !js.len().is_multiple_of(4) {
-        js.push(b' ');
-    }
-    let total = 12 + 8 + js.len() + 8 + bin.len();
-    let mut out = Vec::with_capacity(total);
-    out.extend_from_slice(b"glTF");
-    out.extend_from_slice(&2u32.to_le_bytes());
-    out.extend_from_slice(&(total as u32).to_le_bytes());
-    out.extend_from_slice(&(js.len() as u32).to_le_bytes());
-    out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
-    out.extend_from_slice(&js);
-    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
-    out.extend_from_slice(&0x004E4942u32.to_le_bytes());
-    out.extend_from_slice(&bin);
-    out
 }
 
 /// True when every vertex uses a single UV in all its corners (shared
@@ -568,5 +659,813 @@ mod tests {
     #[test]
     fn base64() {
         assert_eq!(base64_decode("SGVsbG8=").unwrap(), b"Hello");
+    }
+}
+
+// Scene exchange shares the mesh codec above.
+pub use scene_exchange::{export_scene, read_nodes, GlbOptions};
+
+mod scene_exchange {
+    //! glTF scene exchange: node hierarchy, cameras, lights
+    //! (`KHR_lights_punctual`) and object animation (TRS channels), both ways.
+    //!
+    //! Axes: the scene is Z-up, glTF is Y-up. Every node's local matrix is
+    //! conjugated by the axis change (`C·L·C⁻¹`), which keeps parent chains
+    //! intact. Cameras and lights also get a fixed extra rotation: both look
+    //! down their local -Z with +Y up, but ours do it in Z-up space.
+    //!
+    //! Animation is sampled at every frame of the chosen range and written as
+    //! LINEAR samplers, so every interpolation the timeline offers (Bezier,
+    //! bounce, elastic…) plays the same in any engine. Rotations are written
+    //! as quaternions with sign continuity (no 360° spins between samples).
+    //!
+    //! Extension points (blocked by bones, issue #1): a skin is one more node
+    //! property (`"skin"`) plus a `skins` entry built from the armature, and
+    //! shape keys become morph `targets` on the mesh primitive plus a
+    //! `"weights"` channel. Both fit [`Channel`] and [`GlbBuilder`] without
+    //! changing the transform code.
+
+    use super as gltf;
+    use super::{ExportTex, GlbBuilder};
+    use crate::anim::{FCurve, Interp};
+    use crate::io::{y_to_z_matrix, AnimTiming, ImportKind, ImportNode};
+    use crate::scene::{Camera, Light, LightKind, ObjId, ObjKind, Object, Scene};
+    use crate::texture::TextureSlot;
+    use glam::{Mat4, Quat, Vec3};
+    use serde_json::{json, Value};
+    use std::collections::{BTreeSet, HashMap};
+    use std::f32::consts::PI;
+    use std::path::Path;
+
+    /// Point/spot power (watts-like) → candela: 683 lm/W over 4π sr. Suns
+    /// map 1:1 to lux.
+    const W_TO_CD: f32 = 683.0 / (4.0 * PI);
+    /// Longest animation written or read, in frames (guards huge ranges).
+    const MAX_FRAMES: i64 = 100_000;
+
+    /// Options of the GLB export dialog.
+    #[derive(Clone, Debug, PartialEq)]
+    pub struct GlbOptions {
+        /// Only the selected objects (otherwise every visible object).
+        pub selection_only: bool,
+        /// Export meshes with the modifier stack applied.
+        pub apply_modifiers: bool,
+        /// Write object animation (location / rotation / scale).
+        pub animation: bool,
+        pub frame_start: i32,
+        pub frame_end: i32,
+    }
+
+    impl GlbOptions {
+        pub fn for_scene(s: &Scene) -> Self {
+            Self { selection_only: false, apply_modifiers: true, animation: true, frame_start: s.frame_start, frame_end: s.frame_end }
+        }
+    }
+
+    /// Raw image bytes + mime of a material slot, resolved by the caller (it
+    /// knows the scene folder and its caches).
+    pub type TexLookup<'a> = dyn Fn(&TextureSlot) -> Option<(Vec<u8>, String)> + 'a;
+
+    /// Z-up → Y-up.
+    fn to_y() -> Mat4 {
+        y_to_z_matrix().inverse()
+    }
+
+    /// Extra rotation of camera and light nodes (see the module docs).
+    fn view_fix(o: &ObjKind) -> Mat4 {
+        match o {
+            ObjKind::Camera(_) | ObjKind::Light(_) => to_y(),
+            _ => Mat4::IDENTITY,
+        }
+    }
+
+    /// The animated property of a glTF channel. Morph weights go here later.
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Channel {
+        Translation,
+        Rotation,
+        Scale,
+    }
+
+    impl Channel {
+        fn path(self) -> &'static str {
+            match self {
+                Channel::Translation => "translation",
+                Channel::Rotation => "rotation",
+                Channel::Scale => "scale",
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- export
+
+    /// Local matrix of `o` at frame `f` from its own F-curves (`None` = the
+    /// pose it has now).
+    fn local_at(o: &Object, f: Option<f32>) -> Mat4 {
+        let Some(f) = f else { return o.local_matrix() };
+        let mut t = Object::new(0, "", ObjKind::Empty);
+        (t.location, t.rotation, t.scale) = (o.location, o.rotation, o.scale);
+        for (path, c) in &o.action.curves {
+            if let (Some(v), true) = (c.eval(f), ["location.", "rotation.", "scale."].iter().any(|p| path.starts_with(p))) {
+                t.set_prop(path, v);
+            }
+        }
+        t.local_matrix()
+    }
+
+    fn world_at(scene: &Scene, id: ObjId, f: Option<f32>) -> Mat4 {
+        let mut m = Mat4::IDENTITY;
+        let mut cur = scene.get(id);
+        let mut guard = 0;
+        while let (Some(o), true) = (cur, guard < 64) {
+            m = local_at(o, f) * m;
+            cur = o.parent.and_then(|p| scene.get(p));
+            guard += 1;
+        }
+        m
+    }
+
+    fn any_animated(scene: &Scene, id: ObjId) -> bool {
+        let mut cur = scene.get(id);
+        let mut guard = 0;
+        while let (Some(o), true) = (cur, guard < 64) {
+            if o.action.curves.keys().any(|p| ["location.", "rotation.", "scale."].iter().any(|k| p.starts_with(k))) {
+                return true;
+            }
+            cur = o.parent.and_then(|p| scene.get(p));
+            guard += 1;
+        }
+        false
+    }
+
+    /// Write `ids` (in scene order) as a GLB with their hierarchy. Objects
+    /// whose parent is not exported hang from the nearest exported ancestor
+    /// (their world placement, and its animation, is kept). `frame` is the
+    /// current frame (used for modifiers and the rest pose).
+    pub fn export_scene(scene: &Scene, ids: &[ObjId], frame: f32, opts: &GlbOptions, tex: &TexLookup) -> Vec<u8> {
+        let c = to_y();
+        let ci = c.inverse();
+        let objs: Vec<&Object> = scene.objects.iter().filter(|o| ids.contains(&o.id)).collect();
+        let index: HashMap<ObjId, usize> = objs.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
+        let parent: Vec<Option<usize>> = objs
+            .iter()
+            .map(|o| {
+                let mut cur = o.parent;
+                for _ in 0..64 {
+                    let p = cur?;
+                    if let Some(&i) = index.get(&p) {
+                        return Some(i);
+                    }
+                    cur = scene.get(p).and_then(|q| q.parent);
+                }
+                None
+            })
+            .collect();
+        let fix: Vec<Mat4> = objs.iter().map(|o| view_fix(&o.kind)).collect();
+        let local = |i: usize, f: Option<f32>| -> Mat4 {
+            let w = world_at(scene, objs[i].id, f);
+            let rel = match parent[i] {
+                Some(p) => world_at(scene, objs[p].id, f).inverse() * w,
+                None => w,
+            };
+            let kp = parent[i].map_or(Mat4::IDENTITY, |p| fix[p]);
+            kp.inverse() * c * rel * ci * fix[i]
+        };
+
+        let mut g = GlbBuilder::default();
+        let mut nodes: Vec<Value> = Vec::new();
+        let mut cameras: Vec<Value> = Vec::new();
+        let mut lights: Vec<Value> = Vec::new();
+        let aspect = scene.render.width as f32 / scene.render.height.max(1) as f32;
+        for (i, o) in objs.iter().enumerate() {
+            let (s, r, t) = local(i, opts.animation.then_some(opts.frame_start as f32)).to_scale_rotation_translation();
+            let mut n = json!({"name": o.name, "translation": t.to_array(), "rotation": r.normalize().to_array(), "scale": s.to_array()});
+            match &o.kind {
+                ObjKind::Mesh(_) | ObjKind::Curve(_) | ObjKind::Text(_) => {
+                    let mesh = if opts.apply_modifiers { o.evaluated_mesh(frame) } else { o.mesh().cloned().or_else(|| o.generated_mesh()) };
+                    let slots = [&o.material.base_tex, &o.material.normal_tex, &o.material.emit_tex];
+                    let raw: Vec<Option<(Vec<u8>, String)>> = slots.iter().map(|s| tex(s)).collect();
+                    let et = |k: usize| raw[k].as_ref().map(|(b, m)| ExportTex { bytes: b, mime: m });
+                    if let Some(mi) = mesh.and_then(|m| g.add_mesh(&o.name, &m, &o.material, [et(0), et(1), et(2)])) {
+                        n["mesh"] = json!(mi);
+                    }
+                }
+                ObjKind::Camera(cam) => {
+                    let h = cam.fov_deg.to_radians().clamp(0.01, 3.1);
+                    // Our angle is horizontal for landscape renders (Blender's
+                    // "auto" sensor fit); glTF wants the vertical one.
+                    let yfov = if aspect >= 1.0 { 2.0 * ((h * 0.5).tan() / aspect).atan() } else { h };
+                    let znear = cam.near.max(1e-4);
+                    cameras.push(json!({"name": o.name, "type": "perspective", "perspective": {
+                    "yfov": yfov, "znear": znear, "zfar": cam.far.max(znear * 1.001), "aspectRatio": aspect}}));
+                    n["camera"] = json!(cameras.len() - 1);
+                }
+                ObjKind::Light(l) => {
+                    let mut lj = json!({"name": o.name, "color": l.color});
+                    match l.kind {
+                        LightKind::Sun => {
+                            lj["type"] = json!("directional");
+                            lj["intensity"] = json!(l.power.max(0.0));
+                        }
+                        LightKind::Point => {
+                            lj["type"] = json!("point");
+                            lj["intensity"] = json!(l.power.max(0.0) * W_TO_CD);
+                        }
+                        LightKind::Spot => {
+                            lj["type"] = json!("spot");
+                            lj["intensity"] = json!(l.power.max(0.0) * W_TO_CD);
+                            let outer = (l.spot_angle.to_radians() * 0.5).clamp(0.001, PI * 0.5);
+                            lj["spot"] = json!({"innerConeAngle": 0.0, "outerConeAngle": outer});
+                        }
+                    }
+                    lights.push(lj);
+                    n["extensions"] = json!({"KHR_lights_punctual": {"light": lights.len() - 1}});
+                }
+                ObjKind::Empty | ObjKind::Emitter(_) | ObjKind::Armature(_) => {}
+            }
+            nodes.push(n);
+        }
+        for (i, p) in parent.iter().enumerate() {
+            if let Some(p) = *p {
+                let ch = nodes[p].as_object_mut().unwrap().entry("children").or_insert_with(|| json!([]));
+                ch.as_array_mut().unwrap().push(json!(i));
+            }
+        }
+
+        // Animation: one sample per frame, LINEAR, only for channels that move.
+        let mut samplers: Vec<Value> = Vec::new();
+        let mut channels: Vec<Value> = Vec::new();
+        let (fs, fe) = (opts.frame_start as i64, (opts.frame_end as i64).min(opts.frame_start as i64 + MAX_FRAMES));
+        if opts.animation && fe > fs {
+            let fps = scene.fps.max(1) as f32;
+            let frames: Vec<f32> = (fs..=fe).map(|f| f as f32).collect();
+            let times: Vec<f32> = frames.iter().map(|f| (f - fs as f32) / fps).collect();
+            let mut time_acc = None;
+            for i in 0..objs.len() {
+                let moves = any_animated(scene, objs[i].id) || parent[i].is_some_and(|p| any_animated(scene, objs[p].id));
+                if !moves {
+                    continue;
+                }
+                let mut ts = Vec::with_capacity(frames.len());
+                let mut rs: Vec<Quat> = Vec::with_capacity(frames.len());
+                let mut ss = Vec::with_capacity(frames.len());
+                for &f in &frames {
+                    let (s, r, t) = local(i, Some(f)).to_scale_rotation_translation();
+                    let mut r = r.normalize();
+                    if rs.last().is_some_and(|p: &Quat| p.dot(r) < 0.0) {
+                        r = -r;
+                    }
+                    ts.push(t);
+                    rs.push(r);
+                    ss.push(s);
+                }
+                let varies3 = |v: &[Vec3]| v.iter().any(|x| x.distance(v[0]) > 1e-6);
+                let tracks: [(Channel, Vec<f32>, &str, bool); 3] = [
+                    (Channel::Translation, ts.iter().flat_map(|v| v.to_array()).collect(), "VEC3", varies3(&ts)),
+                    (Channel::Rotation, rs.iter().flat_map(|q| q.to_array()).collect(), "VEC4", rs.iter().any(|q| (*q - rs[0]).length() > 1e-6)),
+                    (Channel::Scale, ss.iter().flat_map(|v| v.to_array()).collect(), "VEC3", varies3(&ss)),
+                ];
+                for (ch, data, ty, varies) in tracks {
+                    if !varies {
+                        continue;
+                    }
+                    let input = *time_acc.get_or_insert_with(|| g.push_floats(&times, "SCALAR", None));
+                    let output = g.push_floats(&data, ty, None);
+                    samplers.push(json!({"input": input, "output": output, "interpolation": "LINEAR"}));
+                    channels.push(json!({"sampler": samplers.len() - 1, "target": {"node": i, "path": ch.path()}}));
+                }
+            }
+        }
+
+        let roots: Vec<usize> = (0..objs.len()).filter(|&i| parent[i].is_none()).collect();
+        let mut doc = json!({"scene": 0, "scenes": [{"nodes": roots}], "nodes": nodes, "cameras": cameras});
+        if !channels.is_empty() {
+            doc["animations"] = json!([{"name": "Scene", "samplers": samplers, "channels": channels}]);
+        }
+        if !lights.is_empty() {
+            doc["extensionsUsed"] = json!(["KHR_lights_punctual"]);
+            doc["extensions"] = json!({"KHR_lights_punctual": {"lights": lights}});
+        }
+        g.finish(doc)
+    }
+
+    // ---------------------------------------------------------------- import
+
+    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+    enum Sampling {
+        Step,
+        Linear,
+        Cubic,
+    }
+
+    /// One animation channel read from the file.
+    struct Track {
+        node: usize,
+        ch: Channel,
+        sampling: Sampling,
+        times: Vec<f32>,
+        /// `n` floats per key (×3 for CUBICSPLINE: in-tangent, value, out-tangent).
+        values: Vec<f32>,
+    }
+
+    impl Track {
+        fn n(&self) -> usize {
+            if self.ch == Channel::Rotation {
+                4
+            } else {
+                3
+            }
+        }
+
+        /// Value number `k` (the middle one for cubic splines).
+        fn key(&self, k: usize) -> &[f32] {
+            let n = self.n();
+            let o = if self.sampling == Sampling::Cubic { k * 3 * n + n } else { k * n };
+            &self.values[o..o + n]
+        }
+
+        fn eval(&self, t: f32) -> Vec<f32> {
+            let last = self.times.len() - 1;
+            if t <= self.times[0] || last == 0 {
+                return self.key(0).to_vec();
+            }
+            if t >= self.times[last] {
+                return self.key(last).to_vec();
+            }
+            let i = self.times.partition_point(|&x| x <= t).saturating_sub(1).min(last - 1);
+            let dt = (self.times[i + 1] - self.times[i]).max(1e-9);
+            let u = ((t - self.times[i]) / dt).clamp(0.0, 1.0);
+            let (a, b) = (self.key(i), self.key(i + 1));
+            let mut v: Vec<f32> = match self.sampling {
+                Sampling::Step => a.to_vec(),
+                Sampling::Linear if self.ch == Channel::Rotation => {
+                    let qa = Quat::from_slice(a).normalize();
+                    let qb = Quat::from_slice(b).normalize();
+                    return qa.slerp(qb, u).to_array().to_vec();
+                }
+                Sampling::Linear => a.iter().zip(b).map(|(x, y)| x + (y - x) * u).collect(),
+                Sampling::Cubic => {
+                    let n = self.n();
+                    let out_a = &self.values[i * 3 * n + 2 * n..i * 3 * n + 3 * n];
+                    let in_b = &self.values[(i + 1) * 3 * n..(i + 1) * 3 * n + n];
+                    let (u2, u3) = (u * u, u * u * u);
+                    (0..n).map(|k| (2.0 * u3 - 3.0 * u2 + 1.0) * a[k] + (u3 - 2.0 * u2 + u) * dt * out_a[k] + (-2.0 * u3 + 3.0 * u2) * b[k] + (u3 - u2) * dt * in_b[k]).collect()
+                }
+            };
+            if self.ch == Channel::Rotation {
+                let q = Quat::from_slice(&v).normalize();
+                v = q.to_array().to_vec();
+            }
+            v
+        }
+    }
+
+    /// Accessor values with `normalized` integers mapped to 0–1 / -1–1.
+    fn read_values(doc: &Value, buffers: &[Vec<u8>], i: usize) -> Result<Vec<f32>, String> {
+        let mut v = gltf::read_accessor(doc, buffers, i)?;
+        let a = &doc["accessors"][i];
+        if a["normalized"].as_bool() == Some(true) {
+            let (div, min): (f32, f32) = match a["componentType"].as_u64() {
+                Some(5120) => (127.0, -1.0),
+                Some(5121) => (255.0, 0.0),
+                Some(5122) => (32767.0, -1.0),
+                Some(5123) => (65535.0, 0.0),
+                _ => (1.0, f32::MIN),
+            };
+            v.iter_mut().for_each(|x| *x = (*x / div).max(min));
+        }
+        Ok(v)
+    }
+
+    /// Channels of the first animation (glTF files may hold several clips;
+    /// the timeline has room for one).
+    fn read_tracks(doc: &Value, buffers: &[Vec<u8>]) -> Vec<Track> {
+        let anim = &doc["animations"][0];
+        let mut out = Vec::new();
+        for ch in anim["channels"].as_array().map(|a| a.as_slice()).unwrap_or(&[]) {
+            let (Some(node), Some(path), Some(si)) = (ch["target"]["node"].as_u64(), ch["target"]["path"].as_str(), ch["sampler"].as_u64()) else {
+                continue;
+            };
+            let ch = match path {
+                "translation" => Channel::Translation,
+                "rotation" => Channel::Rotation,
+                "scale" => Channel::Scale,
+                _ => continue, // "weights": shape keys are not in the scene yet
+            };
+            let s = &anim["samplers"][si as usize];
+            let sampling = match s["interpolation"].as_str() {
+                Some("STEP") => Sampling::Step,
+                Some("CUBICSPLINE") => Sampling::Cubic,
+                _ => Sampling::Linear,
+            };
+            let (Some(ia), Some(oa)) = (s["input"].as_u64(), s["output"].as_u64()) else { continue };
+            let (Ok(times), Ok(values)) = (read_values(doc, buffers, ia as usize), read_values(doc, buffers, oa as usize)) else {
+                continue;
+            };
+            let t = Track { node: node as usize, ch, sampling, times, values };
+            let per_key = t.n() * if sampling == Sampling::Cubic { 3 } else { 1 };
+            if t.times.is_empty() || t.values.len() < t.times.len() * per_key || t.times.windows(2).any(|w| w[1] < w[0]) {
+                continue;
+            }
+            out.push(t);
+        }
+        out
+    }
+
+    /// Scene frames to sample a node's tracks at: every key (rounded to the
+    /// scene's frames) plus every frame where keys alone would mislead (cubic
+    /// splines, and wide rotations that a linear Euler curve would bend).
+    fn sample_frames(tracks: &[&Track], tm: AnimTiming) -> Vec<i64> {
+        let to_frame = |t: f32| (tm.frame_start + t * tm.fps).round() as i64;
+        let mut set = BTreeSet::new();
+        for tr in tracks {
+            for (k, &t) in tr.times.iter().enumerate() {
+                set.insert(to_frame(t));
+                let Some(&t1) = tr.times.get(k + 1) else { continue };
+                let dense = matches!((tr.sampling, tr.ch), (Sampling::Cubic, _) | (Sampling::Linear, Channel::Rotation));
+                if dense {
+                    let (f0, f1) = (to_frame(t), to_frame(t1));
+                    set.extend((f0 + 1..f1).take(MAX_FRAMES as usize));
+                }
+            }
+            if set.len() as i64 > MAX_FRAMES {
+                break;
+            }
+        }
+        set.into_iter().take(MAX_FRAMES as usize).collect()
+    }
+
+    /// Drop keys a straight line between their kept neighbours already gives.
+    fn simplify(c: &mut FCurve, eps: f32) {
+        let ks = &c.keys;
+        if ks.len() < 3 || ks.iter().any(|k| k.interp != Interp::Linear) {
+            return;
+        }
+        let mut keep = vec![false; ks.len()];
+        keep[0] = true;
+        keep[ks.len() - 1] = true;
+        let mut ranges = vec![(0, ks.len() - 1)];
+        while let Some((a, b)) = ranges.pop() {
+            let mut worst = eps;
+            let mut split = None;
+            for i in a + 1..b {
+                let u = (ks[i].frame - ks[a].frame) / (ks[b].frame - ks[a].frame).max(1e-6);
+                let error = (ks[a].value + (ks[b].value - ks[a].value) * u - ks[i].value).abs();
+                if error > worst {
+                    worst = error;
+                    split = Some(i);
+                }
+            }
+            if let Some(i) = split {
+                keep[i] = true;
+                ranges.extend([(a, i), (i, b)]);
+            }
+        }
+        c.keys = ks.iter().zip(keep).filter_map(|(key, keep)| keep.then_some(*key)).collect();
+    }
+
+    /// Read a `.gltf` / `.glb` as a node tree: meshes, cameras, lights and the
+    /// empties animation needs, with the first animation as F-curves. Parents
+    /// always come before their children. Static empties are folded into their
+    /// children (as the flat importer did), so plain models stay plain.
+    pub fn read_nodes(bytes: &[u8], dir: Option<&Path>, tm: AnimTiming) -> Result<Vec<ImportNode>, String> {
+        let (doc, buffers) = gltf::load(bytes, dir)?;
+        let yz = y_to_z_matrix();
+        let zy = yz.inverse();
+        let tracks = read_tracks(&doc, &buffers);
+        let fix_of = |node: &Value| -> Mat4 {
+            if node["camera"].is_u64() || node["extensions"]["KHR_lights_punctual"]["light"].is_u64() {
+                to_y()
+            } else {
+                Mat4::IDENTITY
+            }
+        };
+        let lights = &doc["extensions"]["KHR_lights_punctual"]["lights"];
+
+        // Depth-first so parents come first. (Raw node, parent raw node.)
+        let mut order: Vec<(usize, Option<usize>)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut stack: Vec<(usize, Option<usize>, u32)> = gltf::scene_roots(&doc).into_iter().rev().map(|n| (n, None, 0)).collect();
+        while let Some((ni, p, depth)) = stack.pop() {
+            if depth > 64 || !seen.insert(ni) || doc["nodes"][ni].is_null() {
+                continue;
+            }
+            order.push((ni, p));
+            let kids = doc["nodes"][ni]["children"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
+            for ch in kids.iter().rev().filter_map(|c| c.as_u64()) {
+                stack.push((ch as usize, Some(ni), depth + 1));
+            }
+        }
+
+        // What a node hands its children: (output parent, folded matrix).
+        let mut give: HashMap<usize, (Option<usize>, Mat4)> = HashMap::new();
+        let mut out: Vec<ImportNode> = Vec::new();
+        for (ni, p) in order {
+            let node = &doc["nodes"][ni];
+            let (out_parent, fold) = p.and_then(|p| give.get(&p).copied()).unwrap_or((None, Mat4::IDENTITY));
+            let kp = p.map_or(Mat4::IDENTITY, |p| fix_of(&doc["nodes"][p]));
+            let ks = fix_of(node);
+            let ks_inv = ks.inverse();
+            let to_local = |m: Mat4| fold * yz * kp * m * ks_inv * zy;
+            let rest = gltf::node_matrix(node);
+            let my_tracks: Vec<&Track> = tracks.iter().filter(|t| t.node == ni).collect();
+
+            let name = node["name"].as_str().unwrap_or("").to_string();
+            let kind = if let Some(nm) = gltf::read_node_mesh(&doc, &buffers, dir, node)? {
+                ImportKind::Mesh { mesh: nm.mesh, color: nm.color, material: nm.material }
+            } else if let Some(ci) = node["camera"].as_u64() {
+                ImportKind::Camera(read_camera(&doc["cameras"][ci as usize]))
+            } else if let Some(li) = node["extensions"]["KHR_lights_punctual"]["light"].as_u64() {
+                ImportKind::Light(read_light(&lights[li as usize]))
+            } else {
+                ImportKind::Empty
+            };
+            if matches!(kind, ImportKind::Empty) && my_tracks.is_empty() {
+                give.insert(ni, (out_parent, to_local(rest)));
+                continue;
+            }
+            let fallback = match &kind {
+                ImportKind::Mesh { .. } => doc["meshes"][node["mesh"].as_u64().unwrap_or(0) as usize]["name"].as_str().unwrap_or("Mesh"),
+                ImportKind::Camera(_) => "Camera",
+                ImportKind::Light(_) => "Light",
+                ImportKind::Empty => "Empty",
+            };
+            let name = if name.is_empty() { fallback.to_string() } else { name };
+            let mut imp = ImportNode { name, kind, parent: out_parent, matrix: to_local(rest), action: Default::default() };
+
+            if !my_tracks.is_empty() {
+                let (rs, rr, rt) = rest.to_scale_rotation_translation();
+                let mut scratch = Object::new(0, "", ObjKind::Empty);
+                scratch.set_local_matrix(imp.matrix);
+                let frames = sample_frames(&my_tracks, tm);
+                let mut rows: Vec<(f32, [f32; 9])> = Vec::with_capacity(frames.len());
+                for &f in &frames {
+                    let t = (f as f32 - tm.frame_start) / tm.fps;
+                    let (mut s, mut r, mut tr) = (rs, rr, rt);
+                    for track in &my_tracks {
+                        let v = track.eval(t);
+                        match track.ch {
+                            Channel::Translation => tr = Vec3::from_slice(&v),
+                            Channel::Rotation => r = Quat::from_slice(&v).normalize(),
+                            Channel::Scale => s = Vec3::from_slice(&v),
+                        }
+                    }
+                    scratch.set_local_matrix(to_local(Mat4::from_scale_rotation_translation(s, r, tr)));
+                    let (l, ro, sc) = (scratch.location, scratch.rotation, scratch.scale);
+                    rows.push((f as f32, [l.x, l.y, l.z, ro.x, ro.y, ro.z, sc.x, sc.y, sc.z]));
+                }
+                let has = |ch: Channel| my_tracks.iter().any(|t| t.ch == ch);
+
+                for (k, path) in crate::scene::KEY_LOC.iter().chain(&crate::scene::KEY_ROT).chain(&crate::scene::KEY_SCALE).enumerate() {
+                    let group = [Channel::Translation, Channel::Rotation, Channel::Scale][k / 3];
+                    let varies = rows.iter().any(|r| (r.1[k] - rows[0].1[k]).abs() > 1e-5);
+                    if rows.is_empty() || !(has(group) || varies) {
+                        continue;
+                    }
+                    let step = my_tracks.iter().filter(|t| t.ch == group).all(|t| t.sampling == Sampling::Step);
+                    let interp = if step { Interp::Constant } else { Interp::Linear };
+                    let mut c = FCurve::default();
+                    for (f, v) in &rows {
+                        c.insert(*f, v[k], interp);
+                    }
+                    simplify(&mut c, 1e-4);
+                    imp.action.curves.insert(path.to_string(), c);
+                }
+            }
+            give.insert(ni, (Some(out.len()), Mat4::IDENTITY));
+            out.push(imp);
+        }
+        Ok(out)
+    }
+
+    fn read_camera(c: &Value) -> Camera {
+        let p = &c["perspective"];
+        let yfov = p["yfov"].as_f64().unwrap_or(0.69) as f32;
+        let aspect = p["aspectRatio"].as_f64().map(|a| a as f32).unwrap_or(16.0 / 9.0);
+        let h = if aspect >= 1.0 { 2.0 * ((yfov * 0.5).tan() * aspect).atan() } else { yfov };
+        let near = p["znear"].as_f64().unwrap_or(0.1) as f32;
+        Camera { fov_deg: h.to_degrees().clamp(1.0, 170.0), near, far: p["zfar"].as_f64().map(|f| f as f32).unwrap_or(1000.0).max(near + 0.01), dof: Default::default() }
+    }
+
+    fn read_light(l: &Value) -> Light {
+        let col = gltf::floats(&l["color"]);
+        let color = if col.len() == 3 { [col[0], col[1], col[2]] } else { [1.0; 3] };
+        let i = l["intensity"].as_f64().unwrap_or(1.0) as f32;
+        match l["type"].as_str() {
+            Some("directional") => Light { kind: LightKind::Sun, color, power: i, spot_angle: 45.0 },
+            Some("spot") => {
+                let outer = l["spot"]["outerConeAngle"].as_f64().unwrap_or(PI as f64 / 4.0) as f32;
+                Light { kind: LightKind::Spot, color, power: i / W_TO_CD, spot_angle: (outer * 2.0).to_degrees().clamp(1.0, 180.0) }
+            }
+            _ => Light { kind: LightKind::Point, color, power: i / W_TO_CD, spot_angle: 45.0 },
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::mesh::MeshRef;
+        use crate::scene::{KEY_LOC, KEY_ROT, KEY_SCALE};
+
+        fn no_tex(_: &TextureSlot) -> Option<(Vec<u8>, String)> {
+            None
+        }
+
+        const TM: AnimTiming = AnimTiming { fps: 24.0, frame_start: 1.0 };
+
+        /// Parent cube spinning and moving, a child that scales (Bezier and
+        /// bounce keys), an animated camera and a light; after export →
+        /// import every object has the same world matrix at every frame.
+        #[test]
+        fn animated_roundtrip_keeps_world_transforms() {
+            let mut s = Scene::default();
+            let mut cube = Object::new(0, "Parent", ObjKind::Mesh(MeshRef::new(crate::primitives::cube(2.0))));
+            cube.key_props(&KEY_LOC, 1.0, Interp::Bezier);
+            cube.key_props(&KEY_ROT, 1.0, Interp::Bezier);
+            cube.location = Vec3::new(3.0, -1.0, 2.0);
+            cube.rotation = Vec3::new(30.0, 200.0, 370.0); // wide turn: needs sign continuity
+            cube.key_props(&KEY_LOC, 20.0, Interp::Linear);
+            cube.key_props(&KEY_ROT, 20.0, Interp::Linear);
+            let pid = s.add(cube);
+            let mut kid = Object::new(0, "Child", ObjKind::Mesh(MeshRef::new(crate::primitives::cube(1.0))));
+            kid.location = Vec3::new(0.0, 2.0, 0.0);
+            kid.parent = Some(pid);
+            kid.key_props(&KEY_SCALE, 1.0, Interp::Bounce);
+            kid.scale = Vec3::new(2.0, 0.5, 1.0);
+            kid.key_props(&KEY_SCALE, 12.0, Interp::Bounce);
+            s.add(kid);
+            let mut cam = Object::new(0, "Cam", ObjKind::Camera(Camera { fov_deg: 50.0, near: 0.1, far: 200.0, dof: Default::default() }));
+            cam.location = Vec3::new(7.0, -6.0, 5.0);
+            cam.rotation = Vec3::new(63.0, 0.0, 46.0);
+            cam.key_props(&KEY_ROT, 1.0, Interp::EaseOut);
+            cam.rotation = Vec3::new(80.0, 10.0, 120.0);
+            cam.key_props(&KEY_ROT, 24.0, Interp::EaseOut);
+            s.add(cam);
+            let light = Light { kind: LightKind::Spot, color: [1.0, 0.5, 0.2], power: 500.0, spot_angle: 60.0 };
+            let mut lo = Object::new(0, "Lamp", ObjKind::Light(light.clone()));
+            lo.location = Vec3::new(1.0, 2.0, 6.0);
+            lo.rotation = Vec3::new(10.0, 20.0, 30.0);
+            lo.key_props(&KEY_LOC, 1.0, Interp::Linear);
+            lo.location += Vec3::new(2.0, -3.0, 1.0);
+            lo.key_props(&KEY_LOC, 30.0, Interp::Linear);
+            s.add(lo);
+            s.frame_end = 30;
+            s.apply_animation(1.0);
+
+            let ids: Vec<ObjId> = s.objects.iter().map(|o| o.id).collect();
+            let glb = export_scene(&s, &ids, 1.0, &GlbOptions::for_scene(&s), &no_tex);
+            let nodes = read_nodes(&glb, None, TM).unwrap();
+            assert_eq!(nodes.len(), 4);
+            assert_eq!(nodes[1].parent, Some(0), "hierarchy must be kept");
+            let mut back = Scene { frame_end: 10, ..Scene::default() };
+            let new_ids = crate::io::add_to_scene(&mut back, nodes, Vec3::ZERO);
+            assert_eq!(back.frame_end, 30);
+            assert!(back.objects[0].action.curves.contains_key("rotation.2"), "parent spin must come back as keys");
+            assert!(back.objects[1].action.curves.contains_key("scale.0"));
+            assert!(back.objects[3].action.curves.contains_key("location.0"));
+            match &back.objects[3].kind {
+                ObjKind::Light(l) => {
+                    assert_eq!(l.kind, LightKind::Spot);
+                    assert!((l.power - 500.0).abs() < 1e-2 && (l.spot_angle - 60.0).abs() < 1e-3);
+                }
+                k => panic!("light expected, got {k:?}"),
+            }
+            match &back.objects[2].kind {
+                ObjKind::Camera(c) => assert!((c.fov_deg - 50.0).abs() < 1e-3, "{}", c.fov_deg),
+                k => panic!("camera expected, got {k:?}"),
+            }
+            for f in 1..=30 {
+                s.apply_animation(f as f32);
+                back.apply_animation(f as f32);
+                for (a, b) in ids.iter().zip(&new_ids) {
+                    let (wa, wb) = (s.world_matrix(*a), back.world_matrix(*b));
+                    assert!(wa.abs_diff_eq(wb, 2e-3), "frame {f}, {}:\n{wa}\n{wb}", s.get(*a).unwrap().name);
+                }
+            }
+        }
+
+        #[test]
+        fn range_uses_first_sample_even_for_constant_tracks() {
+            let mut scene = Scene::default();
+            let mut o = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 50.0, near: 0.1, far: 100.0, dof: Default::default() }));
+            o.location = Vec3::X;
+            o.key_props(&KEY_LOC, 1.0, Interp::Linear);
+            o.location = Vec3::X * 8.0;
+            o.key_props(&KEY_LOC, 8.0, Interp::Linear);
+            let id = scene.add(o);
+            let mut opts = GlbOptions::for_scene(&scene);
+            opts.frame_start = 1;
+            opts.frame_end = 1;
+            let bytes = export_scene(&scene, &[id], 8.0, &opts, &no_tex);
+            let nodes = read_nodes(&bytes, None, TM).unwrap();
+            assert!(nodes[0].matrix.abs_diff_eq(Mat4::from_translation(Vec3::X), 1e-5));
+            opts.animation = false;
+            let bytes = export_scene(&scene, &[id], 8.0, &opts, &no_tex);
+            let nodes = read_nodes(&bytes, None, TM).unwrap();
+            assert!(nodes[0].matrix.abs_diff_eq(Mat4::from_translation(Vec3::X * 8.0), 1e-5));
+        }
+
+        #[test]
+        fn camera_looks_down_minus_z_in_gltf() {
+            // Our identity camera looks down -Z (at the floor); in glTF space
+            // that is -Y, and glTF cameras look down their own -Z.
+            let mut s = Scene::default();
+            let id = s.add(Object::new(0, "Cam", ObjKind::Camera(Camera { fov_deg: 40.0, near: 0.1, far: 100.0, dof: Default::default() })));
+            let glb = export_scene(&s, &[id], 1.0, &GlbOptions::for_scene(&s), &no_tex);
+            let (doc, _) = gltf::load(&glb, None).unwrap();
+            let m = gltf::node_matrix(&doc["nodes"][0]);
+            let look = m.transform_vector3(Vec3::NEG_Z);
+            assert!(look.distance(Vec3::NEG_Y) < 1e-5, "{look}");
+            assert!(doc.get("animations").is_none());
+        }
+
+        #[test]
+        fn static_scene_without_animation_and_hidden_parent() {
+            // The parent is not exported: the child keeps its world placement.
+            let mut s = Scene::default();
+            let mut p = Object::new(0, "P", ObjKind::Empty);
+            p.location = Vec3::new(1.0, 2.0, 3.0);
+            p.rotation = Vec3::new(0.0, 0.0, 90.0);
+            let pid = s.add(p);
+            let mut c = Object::new(0, "C", ObjKind::Mesh(MeshRef::new(crate::primitives::cube(1.0))));
+            c.location = Vec3::X;
+            c.parent = Some(pid);
+            let cid = s.add(c);
+            let glb = export_scene(&s, &[cid], 1.0, &GlbOptions::for_scene(&s), &no_tex);
+            let nodes = read_nodes(&glb, None, TM).unwrap();
+            assert_eq!(nodes.len(), 1);
+            assert!(nodes[0].action.curves.is_empty());
+            assert!(nodes[0].matrix.abs_diff_eq(s.world_matrix(cid), 1e-5));
+        }
+
+        #[test]
+        fn imports_step_and_cubic_tracks() {
+            // Hand-written glTF: a node with a STEP translation and a
+            // CUBICSPLINE scale, 1 second long.
+            let times = [0.0f32, 1.0];
+            let tr = [0.0f32, 0.0, 0.0, 2.0, 0.0, 0.0];
+            // in, value, out per key (VEC3)
+            let sc = [0.0f32, 0.0, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.0, 3.0, 3.0, 0.0, 0.0, 0.0];
+            let bin: Vec<u8> = times.iter().chain(&tr).chain(&sc).flat_map(|f| f.to_le_bytes()).collect();
+            let b64 = base64_encode(&bin);
+            let doc = json!({
+                "asset": {"version": "2.0"},
+                "nodes": [{"name": "N", "camera": 0}],
+                "cameras": [{"type": "perspective", "perspective": {"yfov": 0.5, "znear": 0.1, "aspectRatio": 1.0}}],
+                "buffers": [{"byteLength": bin.len(), "uri": format!("data:application/octet-stream;base64,{b64}")}],
+                "bufferViews": [
+                    {"buffer": 0, "byteOffset": 0, "byteLength": 8},
+                    {"buffer": 0, "byteOffset": 8, "byteLength": 24},
+                    {"buffer": 0, "byteOffset": 32, "byteLength": 72}],
+                "accessors": [
+                    {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0.0], "max": [1.0]},
+                    {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"},
+                    {"bufferView": 2, "componentType": 5126, "count": 6, "type": "VEC3"}],
+                "animations": [{"samplers": [
+                    {"input": 0, "output": 1, "interpolation": "STEP"},
+                    {"input": 0, "output": 2, "interpolation": "CUBICSPLINE"}],
+                    "channels": [
+                    {"sampler": 0, "target": {"node": 0, "path": "translation"}},
+                    {"sampler": 1, "target": {"node": 0, "path": "scale"}}]}]
+            });
+            let nodes = read_nodes(&serde_json::to_vec(&doc).unwrap(), None, TM).unwrap();
+            assert_eq!(nodes.len(), 1);
+            let a = &nodes[0].action;
+            // glTF +X stays +X; 1 s at 24 fps from frame 1 ends at frame 25.
+            let lx = &a.curves["location.0"];
+            assert_eq!(lx.eval(24.0), Some(0.0), "STEP holds until the next key");
+            assert_eq!(lx.eval(25.0), Some(2.0));
+            assert_eq!(lx.keys.last().unwrap().frame, 25.0);
+            // Cubic spline with zero tangents is smoothstep: 2.0 at the middle.
+            let sx = a.curves["scale.0"].eval(13.0).unwrap();
+            assert!((sx - 2.0).abs() < 1e-3, "{sx}");
+        }
+
+        #[test]
+        fn simplify_drops_straight_keys() {
+            let mut c = FCurve::default();
+            for f in 0..10 {
+                c.insert(f as f32, f as f32 * 2.0, Interp::Linear);
+            }
+            c.insert(10.0, 0.0, Interp::Linear);
+            simplify(&mut c, 1e-4);
+            assert_eq!(c.keys.iter().map(|k| k.frame).collect::<Vec<_>>(), vec![0.0, 9.0, 10.0]);
+        }
+
+        fn base64_encode(b: &[u8]) -> String {
+            const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            let mut s = String::new();
+            for ch in b.chunks(3) {
+                let n = (ch[0] as u32) << 16 | (*ch.get(1).unwrap_or(&0) as u32) << 8 | *ch.get(2).unwrap_or(&0) as u32;
+                for i in 0..4 {
+                    if i <= ch.len() {
+                        s.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+                    } else {
+                        s.push('=');
+                    }
+                }
+            }
+            s
+        }
     }
 }

@@ -732,7 +732,7 @@ impl Act {
             SaveAs => app.save(true),
             Import => app.import_dialog(),
             ImportPcf => app.import_pcf_dialog(),
-            ExportGlb => app.export_dialog("glb"),
+            ExportGlb => app.glb_export_dialog(),
             ExportObj => app.export_dialog("obj"),
             ExportStl => app.export_dialog("stl"),
             // These formats first ask for their options (see panels.rs).

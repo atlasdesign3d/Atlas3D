@@ -826,3 +826,10 @@ Show / hide this curve§Mostrar / ocultar esta curva
 Click to select all keys of this curve§Clic para seleccionar todas las claves de esta curva
 Tap a key to select it · drag keys or handles to move them · one finger pans, pinch zooms§Toca una clave para seleccionarla · arrastra claves o tiradores para moverlos · un dedo desplaza, pellizca para ampliar
 Click a key to select (Shift adds) · drag to move keys or handles (Alt: one handle) · drag empty space to box select · wheel zooms (Ctrl: time, Shift: values) · middle or right drag pans · double-click frames all§Clic en una clave para seleccionar (Mayús añade) · arrastra para mover claves o tiradores (Alt: un solo tirador) · arrastra en vacío para seleccionar con caja · la rueda amplía (Ctrl: tiempo, Mayús: valores) · arrastre con botón central o derecho desplaza · doble clic encuadra todo
+Export glTF (.glb)§Exportar glTF (.glb)
+Selection only§Solo la selección
+Apply modifiers§Aplicar modificadores
+Include animation§Incluir animación
+Frame range§Rango de fotogramas
+Cameras, lights and parents are kept. Animation is sampled once per frame.§Se conservan cámaras, luces y jerarquía. La animación se muestrea una vez por fotograma.
+Nothing to export§No hay nada que exportar
