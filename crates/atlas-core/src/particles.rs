@@ -7,6 +7,7 @@
 //! hash of its emission index, so a looping emitter can be re-simulated
 //! from a short window instead of from time zero and still match.
 
+use crate::forces::{self, FieldSrc};
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
@@ -782,6 +783,11 @@ fn window(p: &EmitterParams) -> f32 {
 /// State of one system at time `t`, simulated from scratch (one-shots) or
 /// from the start of the steady-state window (looping presets).
 pub fn state_at(params: &EmitterParams, seed: u32, matrix: Mat4, size_k: f32, t: f32) -> SysState {
+    state_at_fields(params, seed, matrix, size_k, t, &[])
+}
+
+/// Like `state_at`, with force fields pushing the particles.
+pub fn state_at_fields(params: &EmitterParams, seed: u32, matrix: Mat4, size_k: f32, t: f32, fields: &[FieldSrc]) -> SysState {
     let mut s = SysState::default();
     if t <= 0.0 {
         return s;
@@ -795,12 +801,18 @@ pub fn state_at(params: &EmitterParams, seed: u32, matrix: Mat4, size_k: f32, t:
         s.burst_done = params.delay + params.burst_time < t0 - 1e-4;
         s.burst2_done = params.delay + params.burst2_time < t0 - 1e-4;
     }
-    step_to(&mut s, params, seed, matrix, size_k, t);
+    step_to_fields(&mut s, params, seed, matrix, size_k, t, fields);
     s
 }
 
 /// Advance a state to `target` (used to continue a cached state forward).
 pub fn step_to(state: &mut SysState, params: &EmitterParams, seed: u32, matrix: Mat4, size_k: f32, target: f32) {
+    step_to_fields(state, params, seed, matrix, size_k, target, &[]);
+}
+
+/// Like `step_to`, with force fields (wind, vortex...) pushing the particles.
+pub fn step_to_fields(state: &mut SysState, params: &EmitterParams, seed: u32, matrix: Mat4, size_k: f32, target: f32, fields: &[FieldSrc]) {
+    let rot_inv = matrix.to_scale_rotation_translation().1.inverse();
     let max_p = params.max_particles.max(1) as usize;
     while state.t < target - 1e-6 {
         let dt = STEP.min(target - state.t);
@@ -862,6 +874,11 @@ pub fn step_to(state: &mut SysState, params: &EmitterParams, seed: u32, matrix: 
                 let h3 = hash01(p.seed ^ 0x3333) * TAU;
                 let n = Vec3::new((p.age * 3.1 + h1).sin(), (p.age * 4.3 + h2).sin(), (p.age * 5.7 + h3).sin());
                 acc += n.normalize_or(Vec3::X) * params.noise;
+            }
+            if !fields.is_empty() {
+                let world_pos = if params.local { matrix.transform_point3(p.pos) } else { p.pos };
+                let f = forces::accel(fields, world_pos, state.t);
+                acc += if params.local { rot_inv * f } else { f };
             }
             p.vel += acc * dt;
             if params.drag > 0.0 {
@@ -1138,5 +1155,18 @@ mod tests {
         e.amount = 0.05;
         let (_, p) = &resolve_systems(&e)[0];
         assert_eq!((p.burst, p.max_particles), (1, 500));
+    }
+
+    #[test]
+    fn force_fields_push_particles() {
+        use crate::forces::{FieldKind, ForceField};
+        let mut p = FxPreset::Smoke.defaults();
+        p.local = false;
+        let wind = FieldSrc { pos: Vec3::ZERO, axis: Vec3::X, field: ForceField::new(FieldKind::Wind) };
+        let mean_x = |s: &SysState| s.live.iter().map(|l| l.pos.x).sum::<f32>() / s.live.len().max(1) as f32;
+        let calm = state_at_fields(&p, 3, Mat4::IDENTITY, 1.0, 2.0, &[]);
+        let windy = state_at_fields(&p, 3, Mat4::IDENTITY, 1.0, 2.0, &[wind]);
+        assert!(!calm.live.is_empty());
+        assert!(mean_x(&windy) > mean_x(&calm) + 0.5, "{} vs {}", mean_x(&windy), mean_x(&calm));
     }
 }

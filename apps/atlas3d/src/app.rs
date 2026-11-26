@@ -373,7 +373,7 @@ impl App {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         m.ptr().hash(&mut h);
         format!("{:?}", o.modifiers).hash(&mut h);
-        if o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) {
+        if o.has_vertex_cache() || o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) {
             self.frame.to_bits().hash(&mut h);
         }
         let key = h.finish();
@@ -382,7 +382,7 @@ impl App {
                 return Some((e.mesh.clone(), e.render.clone()));
             }
         }
-        let mesh = Arc::new(if o.modifiers.is_empty() { m.get().clone() } else { o.evaluated_mesh(self.frame).unwrap() });
+        let mesh = Arc::new(if o.modifiers.is_empty() && !o.has_vertex_cache() { m.get().clone() } else { o.evaluated_mesh(self.frame).unwrap() });
         let render = Arc::new(RenderMesh::build(&mesh));
         self.eval.insert(id, EvalEntry { key, mesh: mesh.clone(), render: render.clone() });
         Some((mesh, render))

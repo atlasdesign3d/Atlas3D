@@ -537,3 +537,75 @@ Properties§Propiedades
 Timeline§Línea de tiempo
 
 Touch button size§Tamaño de los botones táctiles
+A sphere-like mesh fills as a ball, anything else as a box§Una malla redonda se llena como una bola; cualquier otra, como una caja
+Add Joint§Añadir unión
+Attractor§Atractor
+Attractor Field§Campo atractor
+Back§Atrás
+Bake the fluid first§Hornea primero el fluido
+Baked simulation cleared§Simulación horneada borrada
+Bodies need Physics: Active (or Passive). Then use Bake.§Los cuerpos necesitan Física: Activo (o Pasivo). Luego usa Hornear.
+Body A§Cuerpo A
+Body B§Cuerpo B
+Clear Baked Simulation§Borrar simulación horneada
+Damping§Amortiguación
+Enabled§Activado
+Fixed Joint§Unión fija
+Fluid§Fluido
+Fluid converted at this frame§Fluido convertido en este fotograma
+Fluid source (fills this shape with liquid)§Fuente de fluido (llena esta forma de líquido)
+Fluid to Mesh§Fluido a malla
+Fluid to Points§Fluido a puntos
+Force Field§Campo de fuerza
+Force field added: it pushes along its Z axis, rotate it to aim§Campo añadido: empuja por su eje Z, gíralo para apuntarlo
+Forward§Adelante
+Gust size§Tamaño de ráfaga
+High§Alta
+Hinge Joint§Unión de bisagra
+Joint§Unión
+Joint added: move and turn it to set the pivot and axis§Unión añadida: muévela y gírala para fijar el pivote y el eje
+Joint added: pick Body A and Body B in its properties§Unión añadida: elige el Cuerpo A y el Cuerpo B en sus propiedades
+Joint added; the bodies became physics bodies§Unión añadida; los cuerpos ahora tienen física
+Limit the angle§Limitar el ángulo
+Limit the length§Limitar la longitud
+Limit the travel§Limitar el recorrido
+Links two physics bodies. It turns or slides along its blue Z axis.§Une dos cuerpos con física. Gira o desliza por su eje Z azul.
+Longest§Más larga
+Low§Baja
+Low stiffness is jelly, high is almost rigid. Bounciness and friction come from Physics above.§Rigidez baja es gelatina, alta es casi rígido. El rebote y la fricción vienen de Física, arriba.
+Maximum angle§Ángulo máximo
+Medium§Media
+Minimum angle§Ángulo mínimo
+Nothing to bake: give an object physics Active, or make it a soft body or fluid§Nada que hornear: pon un objeto en Física Activo, o hazlo cuerpo blando o fluido
+Nothing to convert§Nada que convertir
+Pushes bodies, soft bodies, fluids and effects near it.§Empuja cuerpos, cuerpos blandos, fluidos y efectos cercanos.
+Quality§Calidad
+Reach (0 = unlimited)§Alcance (0 = sin límite)
+Shortest§Más corta
+Simulation§Simulación
+Slider Joint§Unión deslizante
+Soft Body§Cuerpo blando
+Soft body (squashes and bounces)§Cuerpo blando (se aplasta y rebota)
+Spread area§Área de extensión
+Spring Joint§Unión de muelle
+Stiffness§Rigidez
+Subdivide the mesh first for a smoother squish§Subdivide la malla antes para un aplastado más suave
+The fluid spills over a floor this many times wider than the source. Rigid bodies marked Active or Passive block it.§El fluido se extiende por un suelo así de veces más ancho que la fuente. Los cuerpos rígidos Activos o Pasivos lo bloquean.
+Too many vertices for a soft body§Demasiados vértices para un cuerpo blando
+Turbulence§Turbulencia
+Turbulence Field§Campo de turbulencia
+Vortex§Remolino
+Vortex Field§Campo de remolino
+Wind§Viento
+Wind Field§Campo de viento
+World (fixed)§Mundo (fijo)
+frames§fotogramas
+particles§partículas
+vertices§vértices
+Blows along the blue Z axis.§Sopla por el eje Z azul.
+Swirls around the blue Z axis.§Gira alrededor del eje Z azul.
+Random gusts that change over time.§Ráfagas aleatorias que cambian con el tiempo.
+Pulls toward it; a negative strength pushes away.§Atrae hacia él; una fuerza negativa empuja lejos.
+Fewest particles: best for phones§Menos partículas: lo mejor para móviles
+Balanced§Equilibrada
+Most particles: slow to bake§Más partículas: tarda en hornear

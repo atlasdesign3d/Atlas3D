@@ -3,6 +3,8 @@
 //! always findable in more than one way.
 
 use crate::app::{App, Mode, Tool};
+use atlas_core::forces::FieldKind;
+use atlas_core::joints::JointKind;
 use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::LightKind;
@@ -87,6 +89,8 @@ pub enum Act {
     AddCamera,
     AddEmpty,
     AddEffect(FxPreset),
+    AddJoint(JointKind),
+    AddForceField(FieldKind),
     FrameSelected,
     FrameAll,
     ViewFront,
@@ -109,6 +113,9 @@ pub enum Act {
     DeleteKey,
     ClearAnimation,
     BakePhysics,
+    ClearSimCache,
+    FluidToMesh,
+    FluidToPoints,
     PlayPause,
     JumpStart,
     JumpEnd,
@@ -161,6 +168,9 @@ impl Act {
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty]);
         v.extend(FxPreset::MENU.iter().map(|p| AddEffect(*p)));
+        v.extend(JointKind::ALL.iter().map(|k| AddJoint(*k)));
+        v.extend(FieldKind::ALL.iter().map(|k| AddForceField(*k)));
+        v.extend([ClearSimCache, FluidToMesh, FluidToPoints]);
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
             ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
@@ -254,6 +264,11 @@ impl Act {
             AddCamera => "Camera",
             AddEmpty => "Empty",
             AddEffect(p) => p.name(),
+            AddJoint(k) => k.name(),
+            AddForceField(FieldKind::Wind) => "Wind Field",
+            AddForceField(FieldKind::Vortex) => "Vortex Field",
+            AddForceField(FieldKind::Turbulence) => "Turbulence Field",
+            AddForceField(FieldKind::Attractor) => "Attractor Field",
             FrameSelected => "Frame Selected",
             FrameAll => "Frame All",
             ViewFront => "Front View",
@@ -276,6 +291,9 @@ impl Act {
             DeleteKey => "Delete Keyframe",
             ClearAnimation => "Clear Animation",
             BakePhysics => "Bake Physics to Keyframes",
+            ClearSimCache => "Clear Baked Simulation",
+            FluidToMesh => "Fluid to Mesh",
+            FluidToPoints => "Fluid to Points",
             PlayPause => "Play / Pause",
             JumpStart => "Jump to Start",
             JumpEnd => "Jump to End",
@@ -334,7 +352,11 @@ impl Act {
             AddCamera | SetActiveCamera | ViewCamera => "🎥",
             AddEmpty => "✚",
             AddEffect(_) => "◎",
+            AddJoint(_) => "🔗",
+            AddForceField(_) => "🌀",
             BakePhysics => "↓",
+            ClearSimCache => "✖",
+            FluidToMesh | FluidToPoints => "💧",
             FrameSelected | FrameAll => "⛶",
             InsertKey => "◆",
             DeleteKey => "◇",
@@ -509,9 +531,10 @@ impl Act {
             ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
             AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddMenu => true,
             AddEffect(_) => !edit,
-            BakePhysics => {
-                !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.mesh().is_some())
-            }
+            AddJoint(_) | AddForceField(_) => !edit,
+            BakePhysics => !edit && app.scene.has_bakeable(),
+            ClearSimCache => !edit && app.scene.objects.iter().any(|o| o.sim.cache.is_some()),
+            FluidToMesh | FluidToPoints => !edit && app.active_object().is_some_and(|o| o.fluid_points(app.frame).is_some()),
             _ => true,
         }
     }
@@ -645,6 +668,8 @@ impl Act {
             AddCamera => app.add_camera(),
             AddEmpty => app.add_empty(),
             AddEffect(p) => app.add_effect(p),
+            AddJoint(k) => app.add_joint(k),
+            AddForceField(k) => app.add_force_field(k),
             FrameSelected => app.frame_selected(),
             FrameAll => app.frame_all(),
             ViewFront => app.set_view(-90.0, 0.0),
@@ -677,6 +702,9 @@ impl Act {
             DeleteKey => app.delete_key(),
             ClearAnimation => app.clear_animation(),
             BakePhysics => app.bake_physics(),
+            ClearSimCache => app.clear_sim_cache(),
+            FluidToMesh => app.fluid_to_mesh(false),
+            FluidToPoints => app.fluid_to_mesh(true),
             PlayPause => app.playing = !app.playing,
             JumpStart => app.set_frame(app.scene.frame_start as f32),
             JumpEnd => app.set_frame(app.scene.frame_end as f32),

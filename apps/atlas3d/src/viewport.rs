@@ -576,6 +576,13 @@ impl App {
             let ocol = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
             match &o.kind {
                 ObjKind::Mesh(_) => {
+                    // A baked fluid draws as particles; its source shape only shows when selected.
+                    if o.fluid_points(self.frame).is_some() {
+                        crate::ui_sim::draw_fluid(&o, self.frame, eye, &mut particles);
+                        if for_render || selected == 0 {
+                            continue;
+                        }
+                    }
                     // Sculpting edits the base mesh, so that is what is shown (like Blender).
                     let rm = if !for_render && self.mode == Mode::Sculpt && Some(id) == active {
                         match self.scene.get(id).and_then(|o| o.mesh()) {
@@ -669,8 +676,12 @@ impl App {
                 ObjKind::Empty => {
                     if !for_render {
                         let c = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
-                        for a in Vec3::AXES {
-                            extras.line(w.transform_point3(-a), w.transform_point3(a), c);
+                        if o.sim.is_empty() {
+                            for a in Vec3::AXES {
+                                extras.line(w.transform_point3(-a), w.transform_point3(a), c);
+                            }
+                        } else {
+                            crate::ui_sim::draw_helper(self, &o, &w, selected, &mut extras);
                         }
                     }
                 }
