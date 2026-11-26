@@ -6,6 +6,7 @@
 //! n-gons keep their shape. UVs, textures, skins and animations are parsed
 //! into intermediate types (issues #1 and #3 will wire them to the scene).
 
+use super::rigged::{armature_from_joints, weights_by_name, ImportedRig, ImportedScene, Joint};
 use super::{y_to_z_matrix, Imported};
 use crate::mesh::Mesh;
 use glam::{Mat4, Vec3};
@@ -134,16 +135,19 @@ impl FbxNode {
 // ---------------------------------------------------------------- entry point
 
 pub fn read(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<Vec<Imported>, String> {
-    let doc = if bytes.starts_with(b"Kaydara FBX Binary") {
-        parse_binary(bytes)?
+    convert(&parse_doc(bytes)?, dir, name)
+}
+
+fn parse_doc(bytes: &[u8]) -> Result<FbxNode, String> {
+    if bytes.starts_with(b"Kaydara FBX Binary") {
+        parse_binary(bytes)
     } else {
         let head = String::from_utf8_lossy(bytes.get(..512.min(bytes.len())).unwrap_or(&[]));
         if !head.contains("FBXHeaderExtension") && !head.trim_start().starts_with("; FBX") {
             return Err("not an FBX file".into());
         }
-        parse_ascii(bytes)?
-    };
-    convert(&doc, dir, name)
+        parse_ascii(bytes)
+    }
 }
 
 // ---------------------------------------------------------------- binary format
@@ -576,7 +580,6 @@ struct Model {
     local: Mat4,    // file space
     geom_mat: Mat4, // geometric transform, file space
     mats: Vec<usize>,
-    #[allow(dead_code)] // TODO(#1): LimbNode rigs.
     is_bone: bool,
 }
 
@@ -587,21 +590,21 @@ struct Geom {
     smooth: bool,
     #[allow(dead_code)] // TODO(#3): per-corner UVs, resolved from the layer.
     uvs: Option<Vec<[f32; 2]>>,
-    #[allow(dead_code)] // TODO(#1): skin clusters.
     skin: Option<Skin>,
 }
 
-#[allow(dead_code)] // TODO(#1): skin clusters (cluster -> bone + weights).
 struct Skin {
     clusters: Vec<Cluster>,
 }
 
-#[allow(dead_code)] // TODO(#1): see Skin.
 struct Cluster {
     bone: Option<usize>,
     indexes: Vec<i32>,
     weights: Vec<f32>,
+    #[allow(dead_code)] // Kept for retargeting / bind fixes (issue #18).
     mesh_to_bone: Mat4,
+    /// The bone's world matrix when the skin was bound (file space).
+    link: Option<Mat4>,
 }
 
 #[allow(dead_code)] // TODO(#3): emission, metalness, roughness, textures.
@@ -1022,7 +1025,9 @@ fn build_skin(
             indexes.truncate(len);
             weights.truncate(len);
             let t = mat16(&child_f64s(n, "Transform").unwrap_or_default());
-            let tl = mat16(&child_f64s(n, "TransformLink").unwrap_or_default());
+            let tl_vals = child_f64s(n, "TransformLink").unwrap_or_default();
+            let link = (tl_vals.len() >= 16).then(|| mat16(&tl_vals)).filter(|m| m.is_finite() && m.determinant().abs() > 1e-12);
+            let tl = mat16(&tl_vals);
             let mut bone = None;
             for (b, _) in linked(c.id) {
                 if let Some(&mi) = model_of.get(b) {
@@ -1030,7 +1035,7 @@ fn build_skin(
                     break;
                 }
             }
-            clusters.push(Cluster { bone, indexes, weights, mesh_to_bone: tl.inverse() * t });
+            clusters.push(Cluster { bone, indexes, weights, mesh_to_bone: tl.inverse() * t, link });
         }
     }
     if clusters.is_empty() { None } else { Some(Skin { clusters }) }
@@ -1235,7 +1240,19 @@ fn build_scene(doc: &FbxNode, dir: Option<&Path>) -> Result<Scene, String> {
 }
 
 fn scene_to_imported(scene: &Scene, name: &str) -> Result<Vec<Imported>, String> {
-    // World transforms, memoized (cycles fall back to identity links).
+    Ok(scene_to_parts(scene, name)?.into_iter().map(|p| p.imported).collect())
+}
+
+/// One imported mesh and where its vertices came from (for skins).
+struct Part {
+    imported: Imported,
+    model: usize,
+    /// Control point (file vertex) of each mesh vertex.
+    cps: Vec<u32>,
+}
+
+/// World transforms in file space, memoized (cycles fall back to identity links).
+fn model_worlds(scene: &Scene) -> Vec<Mat4> {
     let mut worlds: Vec<Option<Mat4>> = vec![None; scene.models.len()];
     for mi in 0..scene.models.len() {
         if worlds[mi].is_some() {
@@ -1259,13 +1276,18 @@ fn scene_to_imported(scene: &Scene, name: &str) -> Result<Vec<Imported>, String>
             worlds[m] = Some(w);
         }
     }
+    worlds.into_iter().map(|w| w.unwrap_or(Mat4::IDENTITY)).collect()
+}
+
+fn scene_to_parts(scene: &Scene, name: &str) -> Result<Vec<Part>, String> {
+    let worlds = model_worlds(scene);
     let c = y_to_z_matrix();
     let ci = c.inverse();
     let mut out = Vec::new();
     for (mi, m) in scene.models.iter().enumerate() {
         let Some(gi) = m.geom else { continue };
         let g = &scene.geoms[gi];
-        let w = scene.root * worlds[mi].unwrap_or(Mat4::IDENTITY) * m.geom_mat;
+        let w = scene.root * worlds[mi] * m.geom_mat;
         let matrix = c * w * ci;
         // Mirrored instances (negative determinant, as in left-handed
         // files): reverse the faces so they still point out.
@@ -1277,6 +1299,7 @@ fn scene_to_imported(scene: &Scene, name: &str) -> Result<Vec<Imported>, String>
         for slot in slots {
             let mut remap = HashMap::new();
             let mut mesh = Mesh::default();
+            let mut cps = Vec::new();
             for (pi, poly) in g.polys.iter().enumerate() {
                 if g.mat_of_poly[pi] != slot {
                     continue;
@@ -1285,6 +1308,7 @@ fn scene_to_imported(scene: &Scene, name: &str) -> Result<Vec<Imported>, String>
                 for &cp in poly {
                     let li = *remap.entry(cp).or_insert_with(|| {
                         mesh.verts.push(c.transform_point3(g.verts[cp as usize]));
+                        cps.push(cp);
                         mesh.verts.len() as u32 - 1
                     });
                     f.push(li);
@@ -1307,7 +1331,7 @@ fn scene_to_imported(scene: &Scene, name: &str) -> Result<Vec<Imported>, String>
             } else {
                 m.name.clone()
             };
-            out.push(Imported { name: obj_name, mesh, matrix, color, material: None });
+            out.push(Part { imported: Imported { name: obj_name, mesh, matrix, color, material: None }, model: mi, cps });
         }
     }
     if out.is_empty() {
@@ -1382,6 +1406,80 @@ fn build_anims(
         anims.push(anim);
     }
     anims
+}
+
+// ---------------------------------------------------------------- rig (issue #1)
+
+/// Meshes plus the skeleton: LimbNode models (and any model a skin cluster
+/// links to) become one armature; cluster weights become skin columns.
+pub fn read_rigged(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<ImportedScene, String> {
+    let scene = build_scene(&parse_doc(bytes)?, dir)?;
+    let parts = scene_to_parts(&scene, name)?;
+    let rigs = fbx_rig(&scene, &parts, name).into_iter().collect();
+    Ok(ImportedScene { meshes: parts.into_iter().map(|p| p.imported).collect(), rigs })
+}
+
+fn fbx_rig(scene: &Scene, parts: &[Part], name: &str) -> Option<ImportedRig> {
+    let worlds = model_worlds(scene);
+    let c = y_to_z_matrix();
+    let mut is_bone: Vec<bool> = scene.models.iter().map(|m| m.is_bone).collect();
+    // Bind pose of each bone (file world space), from the clusters.
+    let mut bind: HashMap<usize, Mat4> = HashMap::new();
+    for g in &scene.geoms {
+        for cl in g.skin.iter().flat_map(|s| &s.clusters) {
+            if let Some(b) = cl.bone.filter(|&b| b < is_bone.len()) {
+                is_bone[b] = true;
+                if let Some(l) = cl.link {
+                    bind.entry(b).or_insert(l);
+                }
+            }
+        }
+    }
+    let bones: Vec<usize> = (0..scene.models.len()).filter(|&i| is_bone[i]).collect();
+    if bones.is_empty() {
+        return None;
+    }
+    let slot: HashMap<usize, usize> = bones.iter().enumerate().map(|(i, &m)| (m, i)).collect();
+    let joints: Vec<Joint> = bones
+        .iter()
+        .map(|&m| {
+            // Nearest ancestor that is a bone too (with a loop guard).
+            let mut parent = None;
+            let mut cur = scene.models[m].parent;
+            for _ in 0..256 {
+                let Some(p) = cur.filter(|&p| p < scene.models.len()) else { break };
+                if let Some(&s) = slot.get(&p) {
+                    parent = Some(s);
+                    break;
+                }
+                cur = scene.models[p].parent;
+            }
+            let w = bind.get(&m).copied().unwrap_or(worlds[m]);
+            let head = c.transform_point3((scene.root * w).transform_point3(Vec3::ZERO));
+            Joint { name: scene.models[m].name.clone(), parent, head }
+        })
+        .collect();
+    let armature = armature_from_joints(&joints);
+    let mut skins = Vec::new();
+    for (pi, part) in parts.iter().enumerate() {
+        let Some(gi) = scene.models[part.model].geom else { continue };
+        let Some(skin) = &scene.geoms[gi].skin else { continue };
+        let mut per_cp: HashMap<u32, Vec<(usize, f32)>> = HashMap::new();
+        for cl in &skin.clusters {
+            let Some(&b) = cl.bone.and_then(|b| slot.get(&b)) else { continue };
+            for (&i, &w) in cl.indexes.iter().zip(&cl.weights) {
+                if i >= 0 {
+                    per_cp.entry(i as u32).or_default().push((b, w));
+                }
+            }
+        }
+        let rows: Vec<Vec<(usize, f32)>> = part.cps.iter().map(|cp| per_cp.get(cp).cloned().unwrap_or_default()).collect();
+        let weights = weights_by_name(&armature, &rows);
+        if !weights.is_empty() {
+            skins.push((pi, weights));
+        }
+    }
+    Some(ImportedRig { name: format!("{name} Armature"), armature, skins })
 }
 
 #[cfg(test)]
@@ -1554,6 +1652,16 @@ mod tests {
         assert_eq!(scene.anims[0].curves[0].property, "Lcl Translation");
         assert_eq!(scene.anims[0].curves[0].keys, vec![(0.0, 0.0), (1.0, 100.0)]);
         assert_eq!((scene.anims[0].begin, scene.anims[0].end), (0.0, 1.0));
+        // The rig reaches the scene: one bone, cluster weights per mesh vertex.
+        let rigged = read_rigged(doc(&objs, conns).as_bytes(), None, "T").unwrap();
+        assert_eq!(rigged.rigs.len(), 1);
+        let rig = &rigged.rigs[0];
+        assert_eq!(rig.armature.bones.len(), 1);
+        assert_eq!(rig.armature.bones[0].name, "Bone");
+        assert_eq!(rig.skins.len(), 1);
+        let (mi, w) = &rig.skins[0];
+        assert_eq!(rigged.meshes[*mi].mesh.verts.len(), 3);
+        assert_eq!(w["Bone"], vec![1.0, 1.0, 0.0]);
         // …and the mesh itself still imports.
         let out = read(doc(&objs, conns).as_bytes(), None, "tri").unwrap();
         assert_eq!(out.len(), 1);

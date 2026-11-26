@@ -20,6 +20,7 @@ mod textures;
 mod theme;
 mod ui_fx;
 mod ui_look;
+mod ui_rig;
 mod ui_uv;
 mod viewport;
 
@@ -108,6 +109,7 @@ mod tests {
             include_str!("ui_uv.rs"),
             include_str!("ui_fx.rs"),
             include_str!("ui_look.rs"),
+            include_str!("ui_rig.rs"),
             include_str!("sculpt_tool.rs"),
             include_str!("textures.rs"),
         ] {
@@ -145,6 +147,7 @@ mod tests {
                         (Act::InsertKey, Act::Inset),
                         (Act::ViewFront, Act::VertexMode),
                         (Act::ViewRight, Act::FaceMode),
+                        (Act::Extrude, Act::ExtrudeBone),
                     ];
                     assert!(
                         pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),

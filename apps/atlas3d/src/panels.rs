@@ -94,7 +94,8 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
                     Mode::Object => "Object Mode",
                     Mode::Edit => "Edit Mode",
                     Mode::Sculpt => "Sculpt Mode",
-                }), |ui| menu_acts(ui, app, &[Act::ToggleEdit, Act::ToggleSculpt]));
+                    Mode::Pose => "Pose Mode",
+                }), |ui| menu_acts(ui, app, &[Act::ToggleEdit, Act::TogglePose, Act::ToggleSculpt]));
                 for (choice, label) in [
                     (MobilePanel::Objects, tr("Scene Objects")),
                     (MobilePanel::Properties, tr("Properties")),
@@ -161,6 +162,11 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
 // ------------------------------------------------------------------ top bar
 
 fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
+    if app.mode == Mode::Edit && app.active_object().is_some_and(|o| o.armature().is_some()) {
+        ui.label(RichText::new(tr("Bone")).weak());
+        menu_acts(ui, app, &[Act::AddBone, Act::ExtrudeBone, Act::ParentBone]);
+        return;
+    }
     ui.label(RichText::new(tr("Mesh")).weak());
     for p in Primitive::ALL {
         act_button(ui, app, Act::AddPrim(p), true);
@@ -170,7 +176,7 @@ fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
         ui.label(RichText::new(tr("Light")).weak());
         menu_acts(ui, app, &[Act::AddLight(LightKind::Point), Act::AddLight(LightKind::Sun), Act::AddLight(LightKind::Spot)]);
         ui.separator();
-        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty, Act::AddVideoPlane]);
+        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty, Act::AddArmature, Act::AddVideoPlane]);
         ui.separator();
         ui.menu_button(format!("◎  {}", tr("Effect")), |ui| {
             for p in FxPreset::MENU {
@@ -238,10 +244,28 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     ui.separator();
                     menu_acts(ui, app, &[Act::ToggleSculpt, Act::UvEditor]);
                     ui.separator();
-                    menu_acts(ui, app, &[Act::Parent, Act::ClearParent, Act::SetActiveCamera]);
+                    menu_acts(ui, app, &[Act::Parent, Act::ParentArmature, Act::ClearParent, Act::SetActiveCamera]);
                     ui.separator();
                     ui.menu_button(format!("✛  {}", tr("Snap")), |ui| menu_acts(ui, app, &[Act::CursorToSelected, Act::SelectionToCursor, Act::CursorToOrigin]));
                     menu_acts(ui, app, &[Act::Hide, Act::UnhideAll]);
+                });
+            } else if app.mode == Mode::Pose {
+                ui.menu_button(tr("Pose"), |ui| {
+                    menu_acts(ui, app, &[Act::Grab, Act::Rotate, Act::Scale]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::InsertKey, Act::DeleteKey]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::AddIk]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::ClearLocation, Act::ClearRotation, Act::ClearScale]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::TogglePose]);
+                });
+            } else if app.active_object().is_some_and(|o| o.armature().is_some()) {
+                ui.menu_button(tr("Armature"), |ui| {
+                    menu_acts(ui, app, &[Act::AddBone, Act::ExtrudeBone, Act::ParentBone, Act::Delete]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::AddIk, Act::ToggleEdit]);
                 });
             } else {
                 ui.menu_button(tr("Mesh"), |ui| {
@@ -295,15 +319,21 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
     });
     egui::Panel::top("header").show(ui, |ui| {
         ui.horizontal(|ui| {
-            // Mode switch: always visible.
+            // Mode switch: always visible, one button per mode.
             let edit = app.mode == Mode::Edit;
+            let pose = app.mode == Mode::Pose;
             let sculpt = app.mode == Mode::Sculpt;
-            if ui.selectable_label(!edit && !sculpt, format!("⬢ {}", tr("Object Mode"))).on_hover_text("Tab").clicked() && (edit || sculpt) {
+            let object = app.mode == Mode::Object;
+            if ui.selectable_label(object, format!("⬢ {}", tr("Object Mode"))).on_hover_text("Tab").clicked() && !object {
                 app.set_object_mode();
             }
             let can_edit = Act::ToggleEdit.enabled(app);
             if ui.add_enabled(can_edit, egui::Button::selectable(edit, format!("✏ {}", tr("Edit Mode")))).on_hover_text("Tab").clicked() && !edit {
                 app.toggle_edit();
+            }
+            let can_pose = Act::TogglePose.enabled(app);
+            if ui.add_enabled(can_pose, egui::Button::selectable(pose, format!("☠ {}", tr("Pose Mode")))).on_hover_text("Ctrl+Tab").clicked() && !pose {
+                app.toggle_pose();
             }
             if ui
                 .add_enabled(Act::ToggleSculpt.enabled(app), egui::Button::selectable(sculpt, format!("✎ {}", tr("Sculpt Mode"))))
@@ -387,10 +417,15 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
                 .response
                 .on_hover_text(format!("{} (Shift+A)", tr("Add an object")));
             ui.separator();
-            let acts: &[Act] = if app.mode == Mode::Edit {
+            let arm_edit = app.mode == Mode::Edit && app.active_object().is_some_and(|o| o.armature().is_some());
+            let acts: &[Act] = if app.mode == Mode::Pose {
+                &[Act::InsertKey, Act::AddIk, Act::ClearRotation, Act::TogglePose, Act::RenderImage]
+            } else if arm_edit {
+                &[Act::AddBone, Act::ExtrudeBone, Act::ParentBone, Act::Delete, Act::ToggleEdit]
+            } else if app.mode == Mode::Edit {
                 &[Act::Extrude, Act::Inset, Act::Subdivide, Act::MergeCenter, Act::Fill, Act::FlipNormals, Act::Delete, Act::ToggleEdit]
             } else {
-                &[Act::Duplicate, Act::Delete, Act::InsertKey, Act::ShadeSmooth, Act::ToggleEdit, Act::RenderImage]
+                &[Act::Duplicate, Act::Delete, Act::InsertKey, Act::ShadeSmooth, Act::ToggleEdit, Act::TogglePose, Act::RenderImage]
             };
             for a in acts {
                 let en = a.enabled(app);
@@ -439,12 +474,17 @@ fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
                 }
                 ui.separator();
                 ui.menu_button(format!("➕  {}", tr("Add")), |ui| add_menu_items(ui, app));
-                let acts: &[Act] = if app.mode == Mode::Edit {
+                let arm_edit = app.mode == Mode::Edit && app.active_armature_id().is_some();
+                let acts: &[Act] = if app.mode == Mode::Pose {
+                    &[Act::InsertKey, Act::DeleteKey, Act::AddIk, Act::ClearRotation, Act::TogglePose]
+                } else if arm_edit {
+                    &[Act::AddBone, Act::ExtrudeBone, Act::ParentBone, Act::Delete, Act::ToggleEdit]
+                } else if app.mode == Mode::Edit {
                     &[Act::Extrude, Act::Inset, Act::Subdivide, Act::MergeCenter,
                       Act::Fill, Act::FlipNormals, Act::Delete, Act::ToggleEdit]
                 } else {
                     &[Act::Duplicate, Act::Delete, Act::InsertKey, Act::ShadeSmooth,
-                      Act::ToggleEdit, Act::RenderImage]
+                      Act::ToggleEdit, Act::TogglePose, Act::RenderImage]
                 };
                 for action in acts {
                     act_button(ui, app, *action, false);
@@ -525,7 +565,7 @@ fn outliner(app: &mut App, ui: &mut egui::Ui) {
             }
             let r = ui.add(egui::Button::selectable(selected, text).frame_when_inactive(false));
             if r.clicked() {
-                if app.mode == Mode::Edit {
+                if app.mode != Mode::Object {
                     app.set_object_mode();
                 }
                 if ui.input(|i| i.modifiers.shift || i.modifiers.command) {
@@ -561,7 +601,7 @@ fn outliner(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-fn keyed_button(ui: &mut egui::Ui, o: &Object, props: &[&str], frame: f32) -> bool {
+pub(crate) fn keyed_button(ui: &mut egui::Ui, o: &Object, props: &[&str], frame: f32) -> bool {
     let has = props.iter().any(|p| o.action.curves.contains_key(*p));
     let on_frame = props.iter().any(|p| o.action.curves.get(*p).is_some_and(|c| c.keys.iter().any(|k| (k.frame - frame).abs() < 0.5)));
     let (sym, col) = if on_frame {
@@ -576,7 +616,7 @@ fn keyed_button(ui: &mut egui::Ui, o: &Object, props: &[&str], frame: f32) -> bo
         .clicked()
 }
 
-fn vec3_row(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f32, suffix: &str) -> bool {
+pub(crate) fn vec3_row(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f32, suffix: &str) -> bool {
     let mut changed = false;
     ui.label(tr(label));
     ui.horizontal(|ui| {
@@ -593,6 +633,7 @@ fn properties(app: &mut App, ui: &mut egui::Ui) {
     let data_icon = match app.active_object().map(|o| &o.kind) {
         Some(ObjKind::Light(_)) => "💡",
         Some(ObjKind::Camera(_)) => "🎥",
+        Some(ObjKind::Armature(_)) => "☠",
         Some(ObjKind::Emitter(_)) => "◎",
         _ => "▲",
     };
@@ -959,6 +1000,7 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             if ui.button(format!("✏ {}", tr("Edit this mesh"))).on_hover_text("Tab").clicked() && app.mode == Mode::Object {
                 app.toggle_edit();
             }
+            crate::ui_rig::mesh_rig_panel(app, ui, id);
         }
         ObjKind::Light(l) => {
             let mut l2 = l.clone();
@@ -1038,6 +1080,9 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         }
         ObjKind::Empty => {
             ui.label(RichText::new(tr("An empty is a helper: use it as a parent or pivot.")).weak());
+        }
+        ObjKind::Armature(_) => {
+            crate::ui_rig::armature_panel(app, ui, id);
         }
         ObjKind::Emitter(_) => {
             crate::ui_fx::emitter_props(app, ui, id);
@@ -1178,7 +1223,7 @@ fn timeline_contents(app: &mut App, ui: &mut egui::Ui, scroll: bool) {
             ui.label(tr("End"));
             ui.add(egui::DragValue::new(&mut app.scene.frame_end).range(app.scene.frame_start..=100000));
             ui.separator();
-            let has_sel = !app.selection.is_empty() && app.mode == Mode::Object;
+            let has_sel = !app.selection.is_empty() && (app.mode == Mode::Object || app.mode == Mode::Pose);
             if ui.add_enabled(has_sel, egui::Button::new(RichText::new(format!("◆ {}", tr("Insert Keyframe"))).color(KEYED))).on_hover_text(tr("Save the position, rotation and scale of the selection on this frame (I)")).clicked() {
                 app.insert_key();
             }
@@ -1350,6 +1395,10 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             let hint = if app.xform.is_some() {
                 tr("Move the mouse · X/Y/Z lock an axis · Click to confirm · Esc to cancel")
+            } else if app.mode == Mode::Pose {
+                tr("☠ Click a bone · R rotate · G move · I keyframe · Alt+R clear rotation · Ctrl+Tab: back to Object Mode")
+            } else if app.mode == Mode::Edit && app.active_object().is_some_and(|o| o.armature().is_some()) {
+                tr("☠ Click a bone · E extrude · G/R/S move it · Tab: back to Object Mode")
             } else if app.mode == Mode::Edit {
                 tr("🖱 Click: select vertex/face · Shift: add · G/R/S: move/rotate/scale · E: extrude · Tab: back to Object Mode")
             } else if app.mode == Mode::Sculpt {

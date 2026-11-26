@@ -6,6 +6,7 @@ use crate::audio::AudioClip;
 use crate::mesh::{Mesh, MeshRef};
 use crate::video::VideoSource;
 use crate::modifiers::{self, Modifier};
+use crate::rig::{Armature, ShapeKeyData, Skin};
 use crate::particles::Emitter;
 use crate::physics::BodyKind;
 use glam::{EulerRot, Mat4, Quat, Vec3};
@@ -47,6 +48,7 @@ pub enum ObjKind {
     Light(Light),
     Camera(Camera),
     Empty,
+    Armature(Armature),
     Emitter(Box<Emitter>),
 }
 
@@ -107,6 +109,12 @@ pub struct Object {
     pub locked: bool,
     #[serde(default)]
     pub collection: String,
+    /// Bone deformation of this mesh (parented to an armature).
+    #[serde(default)]
+    pub skin: Option<Skin>,
+    /// Morph targets mixed on top of the mesh verts.
+    #[serde(default)]
+    pub shape_keys: ShapeKeyData,
     /// Video/image shown on this object (textured plane), if any.
     #[serde(default)]
     pub video: Option<VideoSource>,
@@ -159,6 +167,8 @@ impl Object {
             render: true,
             locked: false,
             collection: String::new(),
+            skin: None,
+            shape_keys: ShapeKeyData::default(),
             video: None,
             physics: BodyKind::None,
             mass: 1.0,
@@ -177,6 +187,20 @@ impl Object {
     pub fn mesh_mut(&mut self) -> Option<&mut Mesh> {
         match &mut self.kind {
             ObjKind::Mesh(m) => Some(m.make_mut()),
+            _ => None,
+        }
+    }
+
+    pub fn armature(&self) -> Option<&Armature> {
+        match &self.kind {
+            ObjKind::Armature(a) => Some(a),
+            _ => None,
+        }
+    }
+
+    pub fn armature_mut(&mut self) -> Option<&mut Armature> {
+        match &mut self.kind {
+            ObjKind::Armature(a) => Some(a),
             _ => None,
         }
     }
@@ -222,6 +246,7 @@ impl Object {
             },
             ObjKind::Camera(_) => "Camera",
             ObjKind::Empty => "Empty",
+            ObjKind::Armature(_) => "Armature",
             ObjKind::Emitter(_) => "Emitter",
         }
     }
@@ -232,6 +257,7 @@ impl Object {
             ObjKind::Light(_) => "💡",
             ObjKind::Camera(_) => "🎥",
             ObjKind::Empty => "✚",
+            ObjKind::Armature(_) => "☠",
             ObjKind::Emitter(_) => "◎",
         }
     }
@@ -241,9 +267,21 @@ impl Object {
         self.mesh().map(|m| modifiers::evaluate(m, &self.modifiers, frame))
     }
 
+    /// Base mesh with the shape keys mixed in (before skinning).
+    pub fn shaped_mesh(&self) -> Option<Mesh> {
+        self.mesh().map(|m| {
+            let mut out = m.clone();
+            self.shape_keys.apply(&mut out.verts);
+            out
+        })
+    }
+
     // ---- Animation: property paths --------------------------------------
 
     pub fn get_prop(&self, path: &str) -> Option<f32> {
+        if let Some(v) = self.get_rig_prop(path) {
+            return v;
+        }
         let (name, idx) = path.split_once('.').unwrap_or((path, "0"));
         let i: usize = idx.parse().ok()?;
         Some(match name {
@@ -264,7 +302,89 @@ impl Object {
         })
     }
 
+    /// Rig paths, all animated through the same F-Curves: bones
+    /// (`bone.{index}.location|rotation|scale.{0..2}`), shape keys
+    /// (`shape.{index}`) and IK targets (`ik.{index}.target.{0..2}`).
+    /// Returns `Some` (even `Some(None)`) when the path is a rig path.
+    fn get_rig_prop(&self, path: &str) -> Option<Option<f32>> {
+        if let Some(rest) = path.strip_prefix("bone.") {
+            let mut it = rest.split('.');
+            let b: usize = it.next()?.parse().ok()?;
+            let prop = it.next()?;
+            let c: usize = it.next()?.parse().ok()?;
+            let bone = self.armature()?.bones.get(b)?;
+            return Some(match (prop, c) {
+                ("location", i) if i < 3 => Some(bone.loc[i]),
+                ("rotation", i) if i < 3 => Some(bone.rot[i]),
+                ("scale", i) if i < 3 => Some(bone.scale[i]),
+                _ => None,
+            });
+        }
+        if let Some(rest) = path.strip_prefix("shape.") {
+            let i: usize = rest.parse().ok()?;
+            return Some(self.shape_keys.keys.get(i).map(|k| k.value));
+        }
+        if let Some(rest) = path.strip_prefix("ik.") {
+            let mut it = rest.split('.');
+            let k: usize = it.next()?.parse().ok()?;
+            if it.next()? != "target" {
+                return Some(None);
+            }
+            let c: usize = it.next()?.parse().ok()?;
+            let chain = self.armature()?.ik.get(k)?;
+            return Some(if c < 3 { Some(chain.target[c]) } else { None });
+        }
+        None
+    }
+
+    fn set_rig_prop(&mut self, path: &str, v: f32) -> bool {
+        if let Some(rest) = path.strip_prefix("bone.") {
+            let mut it = rest.split('.');
+            let (Ok(b), Some(prop), Ok(c)) =
+                (it.next().map(str::parse::<usize>).unwrap_or(Ok(usize::MAX)), it.next(), it.next().map(str::parse::<usize>).unwrap_or(Ok(usize::MAX)))
+            else {
+                return true;
+            };
+            if let Some(bone) = self.armature_mut().and_then(|a| a.bones.get_mut(b)) {
+                match (prop, c) {
+                    ("location", i) if i < 3 => bone.loc[i] = v,
+                    ("rotation", i) if i < 3 => bone.rot[i] = v,
+                    ("scale", i) if i < 3 => bone.scale[i] = v,
+                    _ => {}
+                }
+            }
+            return true;
+        }
+        if let Some(rest) = path.strip_prefix("shape.") {
+            if let Ok(i) = rest.parse::<usize>() {
+                if let Some(k) = self.shape_keys.keys.get_mut(i) {
+                    k.value = v;
+                }
+            }
+            return true;
+        }
+        if let Some(rest) = path.strip_prefix("ik.") {
+            let mut it = rest.split('.');
+            if let (Some(t), Some(p), Some(c)) = (it.next(), it.next(), it.next()) {
+                if p == "target" {
+                    if let (Ok(k), Ok(c)) = (t.parse::<usize>(), c.parse::<usize>()) {
+                        if c < 3 {
+                            if let Some(chain) = self.armature_mut().and_then(|a| a.ik.get_mut(k)) {
+                                chain.target[c] = v;
+                            }
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        false
+    }
+
     pub fn set_prop(&mut self, path: &str, v: f32) {
+        if self.set_rig_prop(path, v) {
+            return;
+        }
         let (name, idx) = path.split_once('.').unwrap_or((path, "0"));
         let Ok(i) = idx.parse::<usize>() else { return };
         match name {
@@ -530,6 +650,19 @@ impl Scene {
         }
     }
 
+    /// Full mesh evaluation: shape keys, then CPU skinning, then the
+    /// modifier stack. Bone, shape and IK values come from `apply_animation`.
+    pub fn evaluated(&self, id: ObjId, frame: f32) -> Option<Mesh> {
+        let o = self.get(id)?;
+        let mut m = o.shaped_mesh()?;
+        if let Some(skin) = &o.skin {
+            if let Some(ObjKind::Armature(arm)) = self.get(skin.armature).map(|a| &a.kind) {
+                m.verts = crate::rig::skinning(&m, skin, arm, self.world_matrix(id), self.world_matrix(skin.armature));
+            }
+        }
+        Some(if o.modifiers.is_empty() { m } else { modifiers::evaluate(&m, &o.modifiers, frame) })
+    }
+
     pub fn stats(&self) -> (usize, usize, usize) {
         let mut v = 0;
         let mut f = 0;
@@ -588,6 +721,43 @@ mod tests {
         let after = s.world_matrix(b);
         assert!(before.abs_diff_eq(after, 1e-3));
         assert!(!s.set_parent(a, Some(b)), "cycle must be refused");
+    }
+
+    #[test]
+    fn old_files_load_without_rig_fields() {
+        let json = r#"{"version":1,"objects":[{"id":1,"name":"Cube","kind":{"Mesh":{"verts":[[0.0,0.0,0.0]],"faces":[]}},"location":[0.0,0.0,0.0],"rotation":[0.0,0.0,0.0],"scale":[1.0,1.0,1.0]}],"next_id":2,"frame_start":1,"frame_end":120,"fps":24,"active_camera":null}"#;
+        let s = Scene::from_json(json).unwrap();
+        assert!(s.objects[0].skin.is_none());
+        assert!(s.objects[0].shape_keys.is_empty());
+    }
+
+    #[test]
+    fn rig_props_and_evaluation() {
+        use crate::rig::Armature;
+        let mut s = Scene::startup();
+        let arm = s.add(Object::new(0, "Arm", ObjKind::Armature(Armature::new())));
+        let mesh_id = s.objects[0].id;
+        // Bone keyframing through the object action.
+        let o = s.get_mut(arm).unwrap();
+        o.key_props(&["bone.0.rotation.1"], 1.0, Interp::Linear);
+        o.set_prop("bone.0.rotation.1", 30.0);
+        assert_eq!(o.get_prop("bone.0.rotation.1"), Some(30.0));
+        s.apply_animation(1.0);
+        assert_eq!(s.get(arm).unwrap().get_prop("bone.0.rotation.1"), Some(0.0));
+        // Skinning runs inside Scene::evaluated.
+        let weights = crate::rig::Skin::automatic(s.get(mesh_id).unwrap().mesh().unwrap(), s.get(arm).unwrap().armature().unwrap(), Mat4::IDENTITY);
+        let o = s.get_mut(mesh_id).unwrap();
+        o.skin = Some(crate::rig::Skin { armature: arm, weights });
+        let posed = s.evaluated(mesh_id, 1.0).unwrap();
+        assert_eq!(posed.verts.len(), 8);
+        // Shape values animate too.
+        let basis = s.get(mesh_id).unwrap().mesh().unwrap().verts.clone();
+        let o = s.get_mut(mesh_id).unwrap();
+        o.shape_keys.basis = basis;
+        o.shape_keys.capture(&[Vec3::Z; 8], "Up".into());
+        o.key_props(&["shape.0"], 1.0, Interp::Linear);
+        o.set_prop("shape.0", 0.5);
+        assert_eq!(o.get_prop("shape.0"), Some(0.5));
     }
 
     #[test]

@@ -409,6 +409,62 @@ vertices removed§vértices eliminados
 verts§vértices
 🖱 Click: select vertex/face · Shift: add · G/R/S: move/rotate/scale · E: extrude · Tab: back to Object Mode§🖱 Clic: seleccionar vértice/cara · Mayús: añadir · G/R/S: mover/rotar/escalar · E: extruir · Tab: volver a Modo Objeto
 🖱 Click: select · Drag empty space: box select · Middle drag / Alt+drag: orbit · Wheel: zoom · Shift+A: add · F3: search§🖱 Clic: seleccionar · Arrastrar en vacío: selección con caja · Botón central / Alt+arrastrar: girar · Rueda: zoom · Mayús+A: añadir · F3: buscar
+Add Armature§Añadir esqueleto
+Add Bone§Añadir hueso
+Add IK§Añadir IK
+Add IK Constraint§Añadir restricción IK
+Add Shape Key§Añadir forma clave
+Add an armature first (Add → Armature).§Añade primero un esqueleto (Añadir → Esqueleto).
+Armature§Esqueleto
+Basis saved: sculpt the mesh, then Add Shape Key again§Base guardada: esculpe la malla y pulsa Añadir forma clave otra vez
+Bone§Hueso
+Bones§Huesos
+Chain length§Longitud de cadena
+Choose…§Elegir…
+Clear Skin§Quitar la piel
+Click a bone to pose it.§Toca un hueso para posarlo.
+Delete Bone§Eliminar hueso
+Edit Bone§Editar hueso
+Extrude Bone§Extruir hueso
+From 3D Cursor§Desde el cursor 3D
+Head§Cabeza
+IK§IK
+IK Constraints§Restricciones IK
+IK Target§Objetivo IK
+IK added: move its target to bend the chain§IK añadido: mueve su objetivo para doblar la cadena
+Mesh parented: it now follows the bones§Malla emparentada: ahora sigue a los huesos
+Missing§No encontrado
+Move the target to the 3D cursor§Mover el objetivo al cursor 3D
+No bones yet: use Add Bone in Edit Mode.§Aún no hay huesos: usa Añadir hueso en Modo Edición.
+No change from the basis: sculpt the mesh first§Sin cambios respecto a la base: esculpe la malla primero
+Only meshes and armatures can be edited§Solo se pueden editar mallas y esqueletos
+Parent Bone§Emparentar hueso
+Parent Bone to Active§Emparentar hueso con el activo
+Parent the mesh so it follows the bones.§Emparenta la malla para que siga a los huesos.
+Parent to Armature§Emparentar con el esqueleto
+Parent to Armature (Automatic Weights)§Emparentar con el esqueleto (pesos automáticos)
+Pose§Pose
+Pose Bone§Posar hueso
+Pose Mode§Modo Pose
+Pose Mode: click a bone and rotate it (R), key it with I§Modo Pose: toca un hueso y gíralo (R), anímalo con I
+Recompute automatic weights from the bones§Recalcular los pesos automáticos desde los huesos
+Remove IK§Quitar IK
+Remove Shape Key§Quitar forma clave
+Sculpt the mesh, then add a key: the first click saves the basis.§Esculpe la malla y añade una clave: el primer clic guarda la base.
+Select a bone first§Selecciona antes un hueso
+Select an armature to pose§Selecciona un esqueleto para posarlo
+Shape Basis§Base de forma
+Shape Key§Forma clave
+Shape Keys§Formas clave
+Shape key added: drag its slider to morph§Forma clave añadida: arrastra su deslizador para deformar
+Skinning§Deformación por huesos
+Some bones could not be parented (loop)§Algunos huesos no se pudieron emparentar (ciclo)
+Tail§Cola
+Target§Objetivo
+Toggle Pose Mode§Cambiar a Modo Pose
+Update Weights§Actualizar pesos
+☠ Click a bone · E extrude · G/R/S move it · Tab: back to Object Mode§☠ Clic en un hueso · E extruir · G/R/S moverlo · Tab: volver a Modo Objeto
+☠ Click a bone · R rotate · G move · I keyframe · Alt+R clear rotation · Ctrl+Tab: back to Object Mode§☠ Clic en un hueso · R girar · G mover · I clave · Alt+R limpiar giro · Ctrl+Tab: volver a Modo Objeto
 Active§Activo
 Add Effect§Añadir efecto
 Amount§Cantidad
@@ -544,7 +600,6 @@ Image multiplied with the emission§Imagen multiplicada con la emisión
 
 Properties§Propiedades
 Timeline§Línea de tiempo
-
 Touch button size§Tamaño de los botones táctiles
 Add a camera to use depth of field.§Añade una cámara para usar la profundidad de campo.
 Aperture§Apertura
@@ -635,3 +690,11 @@ Vignette§Viñeta
 Warm faded colors, grain and lens fringes§Colores cálidos apagados, grano y bordes de color
 Warmth§Calidez
 Water drops on the glass (animated with the timeline)§Gotas de agua en el cristal (animadas con la línea de tiempo)
+Assign Weight to Bone§Asignar peso al hueso
+Remove Weight from Bone§Quitar peso del hueso
+Assign Weight§Asignar peso
+Remove Weight§Quitar peso
+Weight bone§Hueso del peso
+In Edit Mode the vertices show this bone's weight: blue 0, green half, red 1§En Modo Edición los vértices muestran el peso de este hueso: azul 0, verde la mitad, rojo 1
+Enter Edit Mode and select vertices to change their weights.§Entra en Modo Edición y selecciona vértices para cambiar sus pesos.
+Weight§Peso

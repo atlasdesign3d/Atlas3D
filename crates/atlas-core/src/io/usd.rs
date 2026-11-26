@@ -359,7 +359,7 @@ mod tests {
         b.parent = Some(a);
         b.location = Vec3::new(0.0, 0.0, 2.0);
         s.add(b);
-        s.add(Object::new(0, "Cam", ObjKind::Camera(Camera { fov_deg: 40.0, near: 0.1, far: 50.0 })));
+        s.add(Object::new(0, "Cam", ObjKind::Camera(Camera { fov_deg: 40.0, near: 0.1, far: 50.0, dof: Default::default() })));
         s.add(Object::new(0, "Lamp", ObjKind::Light(Light { kind: crate::scene::LightKind::Spot, color: [1.0, 0.9, 0.8], power: 500.0, spot_angle: 60.0 })));
         s
     }

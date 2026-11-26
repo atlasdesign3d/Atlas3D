@@ -43,6 +43,7 @@ is needed.
 | Materials | Base color, opacity, metallic, roughness, emission, toon; one-click presets; image textures (base color, normal, emission) |
 | UV & sculpt | Per-face UVs, unwrap (smart/box/planar/cylindrical/spherical), UV editor, sculpt mode (draw, smooth, grab, inflate, flatten, mask) |
 | Animation | Keyframes for location / rotation / scale / color / light power / camera FOV, auto keying, 7 interpolations, timeline with draggable keys, playback, timeline sounds |
+| Rigging | Armatures and bones (add, extrude, parent), Pose Mode with bone keyframes, automatic skin weights + CPU skinning, IK chains (CCD), animatable shape keys, imported glTF/FBX/.blend skins |
 | Render | PNG image, PNG sequence, GIF or MP4 (external ffmpeg) from the scene camera, supersampled, transparent background option |
 | Files | `.atlas` scenes (JSON), import OBJ / STL / PLY / glTF / GLB / FBX / Blender / Prisma3D / Source MDL / Blockbench, export GLB / OBJ / STL, drag-and-drop, recent files, auto-save + recover |
 | UX | Welcome screen, command search, keyboard shortcut list, undo/redo with names, confirm before losing work, touch mode, interface size, dark/light theme |
@@ -59,8 +60,7 @@ is needed.
 
 ## Not ported yet from the Unity version
 
-Rigging/bones and pose mode, IK, shape keys, physics, particles (FxCustom/.pcf),
-curves/text objects and NLA.
+Curves/text objects and NLA.
 
 ## License
 
