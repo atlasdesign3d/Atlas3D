@@ -162,6 +162,10 @@ pub struct FrameDesc {
     pub grid_scale: f32,
     /// Post-processing (Look). `None` draws straight to the screen.
     pub post: Option<crate::postfx::PostDesc>,
+    /// Viewport overlays (never set for final renders).
+    pub wire_on_top: bool,
+    pub face_orient: bool,
+    pub matcap: u8,
 }
 
 struct GpuMesh {
@@ -293,6 +297,9 @@ uniform vec4 u_uv;
 uniform float u_bump;
 uniform int u_mode;     // 0 solid, 1 material, 2 flat color
 uniform int u_toon;
+uniform int u_matcap;   // 0 off, 1..4 lit-sphere looks (Solid only)
+uniform int u_face;     // 1 = face orientation colors
+uniform mat4 u_view;
 uniform vec3 u_campos;
 uniform int u_nlights;
 uniform vec4 u_lpos[8];
@@ -359,6 +366,16 @@ void main() {
         float rim = pow(1.0 - max(dot(n, V), 0.0), 3.0);
         float up = n.z * 0.5 + 0.5;
         col = base * (0.18 + 0.72 * d + 0.12 * up) + vec3(0.05) * rim + vec3(0.12) * pow(max(dot(reflect(-key, n), V), 0.0), 24.0) * (1.0 - u_rough);
+        if (u_matcap > 0) {
+            // Lit sphere looked up with the normal in view space.
+            vec3 nv = normalize(mat3(u_view) * n);
+            float l = dot(nv, normalize(vec3(-0.45, 0.55, 0.7))) * 0.5 + 0.5;
+            float r = 1.0 - nv.z;
+            if (u_matcap == 1) col = mix(vec3(0.20, 0.17, 0.15), vec3(0.95, 0.86, 0.78), l);
+            else if (u_matcap == 2) col = mix(vec3(0.05, 0.06, 0.08), vec3(0.95, 0.97, 1.0), smoothstep(0.1, 0.9, nv.y * 0.5 + 0.5)) * (0.7 + 0.3 * l) + vec3(0.25) * pow(r, 4.0);
+            else if (u_matcap == 3) col = mix(vec3(0.02, 0.18, 0.12), vec3(0.55, 0.95, 0.75), l) + vec3(0.2) * pow(max(nv.z, 0.0), 24.0);
+            else col = mix(vec3(0.25, 0.03, 0.03), vec3(1.0, 0.45, 0.35), l) + vec3(0.35) * pow(max(nv.z, 0.0), 40.0);
+        }
         col = clamp(col, 0.0, 1.0);
     } else {
         float rough = clamp(u_rough, 0.03, 1.0);
@@ -393,6 +410,10 @@ void main() {
         if (u_hdr == 1) { o_color = vec4(max(col, vec3(0.0)), alpha); return; }
         if (u_hdr == 2) { col = max(col, vec3(0.0)); o_color = vec4(pow(col / (vec3(1.0) + col), vec3(1.0 / 2.2)), alpha); return; }
         col = aces(col);
+    }
+    if (u_face == 1) {
+        vec3 fc = gl_FrontFacing ? vec3(0.10, 0.35, 0.85) : vec3(0.85, 0.15, 0.15);
+        col = fc * (0.45 + 0.55 * max(dot(n, V), 0.0));
     }
     o_color = vec4(pow(col, vec3(1.0 / 2.2)), alpha);
 }
@@ -1151,6 +1172,8 @@ impl Renderer {
         gl.uniform_2_f32(u("u_vp").as_ref(), vp_px[0], vp_px[1]);
         gl.uniform_1_f32(u("u_outline").as_ref(), 0.0);
         gl.uniform_1_i32(u("u_hdr").as_ref(), self.hdr.0);
+        gl.uniform_1_i32(u("u_matcap").as_ref(), if d.shading == Shading::Solid { d.matcap as i32 } else { 0 });
+        gl.uniform_1_i32(u("u_face").as_ref(), d.face_orient as i32);
         let n = d.lights.len().min(8);
         gl.uniform_1_i32(u("u_nlights").as_ref(), n as i32);
         for (i, l) in d.lights.iter().take(8).enumerate() {
@@ -1286,15 +1309,16 @@ impl Renderer {
 
         // Wires (wireframe mode, edit mode cage, selected in wireframe).
         let wire_all = d.shading == Shading::Wireframe;
+        let wire_top = overlays && d.wire_on_top;
         if overlays || (scene && wire_all) {
             for (it, g) in d.items.iter().zip(&gpu) {
                 let Some((_, _, evao, ecount)) = *g else { continue };
                 let color = match (it.wire, wire_all) {
                     (Some(c), _) => c,
-                    (None, true) => match it.selected {
+                    (None, _) if wire_all || wire_top => match it.selected {
                         2 => [1.0, 0.63, 0.16, 1.0],
                         1 => [0.95, 0.42, 0.05, 1.0],
-                        _ => [0.0, 0.0, 0.0, 0.85],
+                        _ => [0.0, 0.0, 0.0, if wire_all { 0.85 } else { 0.5 }],
                     },
                     _ => continue,
                 };

@@ -57,6 +57,10 @@ impl History {
     pub fn labels(&self) -> impl Iterator<Item = &str> {
         self.undo.iter().map(|(_, l)| l.as_str())
     }
+    /// Steps that were undone and can be redone, the next one first.
+    pub fn redo_labels(&self) -> impl Iterator<Item = &str> {
+        self.redo.iter().rev().map(|(_, l)| l.as_str())
+    }
     pub fn clear(&mut self) {
         self.undo.clear();
         self.redo.clear();
@@ -78,5 +82,21 @@ mod tests {
         assert_eq!(back, a);
         let (fwd, _) = h.redo(&back).unwrap();
         assert_eq!(fwd, b);
+    }
+
+    #[test]
+    fn labels_list_both_sides() {
+        let mut h = History::default();
+        let mut s = Scene::startup();
+        for l in ["one", "two", "three"] {
+            h.push(s.clone(), l);
+            s.frame_end += 1;
+        }
+        assert_eq!(h.labels().collect::<Vec<_>>(), ["one", "two", "three"]);
+        let (s2, _) = h.undo(&s).unwrap();
+        let (_s3, _) = h.undo(&s2).unwrap();
+        assert_eq!(h.labels().collect::<Vec<_>>(), ["one"]);
+        // The step undone last is the next one to redo.
+        assert_eq!(h.redo_labels().collect::<Vec<_>>(), ["two", "three"]);
     }
 }

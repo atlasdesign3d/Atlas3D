@@ -1137,6 +1137,9 @@ impl App {
             xray: self.xray && !for_render,
             grid: self.show_grid && !for_render && !self.camera_view,
             outline: !for_render,
+            wire_on_top: !for_render && self.prefs.overlays.wire_on_top,
+            face_orient: !for_render && self.prefs.overlays.face_orientation,
+            matcap: if for_render { 0 } else { self.prefs.overlays.matcap },
             grid_scale: 10.0_f32.powf(((self.view.target.length() + self.view.dist) / 30.0).max(1.0).log10().ceil()),
             post: self.post_desc(eye, for_render),
         }
@@ -1181,6 +1184,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.view.eye(rmin, size)
     };
     app.last_eye = Some(eye);
+    app.ui_state.ux.viewport = Some(rect);
 
     let (mods, pointer, primary_down) = ctx.input(|i| (i.modifiers, i.pointer.latest_pos(), i.pointer.primary_down()));
     let hovered = resp.hovered() || resp.dragged();
@@ -1277,6 +1281,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         ctx.request_repaint();
+    } else if app.ui_state.ux.tool != crate::ux::DrawTool::None {
+        if !pinch_owns_touch {
+            crate::ux::tool_input(app, &ctx, &resp, &eye);
+        }
     } else if app.mode == Mode::Sculpt {
         if !pinch_owns_touch {
             crate::sculpt_tool::viewport_input(app, ui, &ctx, rect, &resp, &eye, size);
@@ -1506,7 +1514,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
         }
-        if resp.secondary_clicked() && !knife_owns_pointer {
+        if resp.long_touched() && !pinch_owns_touch {
+            // Press and hold on a touch screen: pie menu under the finger.
+            if let Some(p) = pointer {
+                crate::ux::open_pie_touch(app, &ctx, p);
+            }
+        } else if resp.secondary_clicked() && !knife_owns_pointer {
             app.ui_state.ctx_menu_at = pointer;
         }
         if !pinch_owns_touch && resp.double_clicked() {
@@ -1619,6 +1632,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if app.mode == Mode::Paint {
         crate::paint_tool::overlay(app, &painter);
     }
+    crate::ux::draw_marks(app, &painter, &eye, rect);
     // Light icons so lights are easy to see and click.
     for o in app.scene.objects.iter().filter(|o| app.scene.is_obj_visible(o) && matches!(o.kind, ObjKind::Light(_))) {
         if let Some(s) = eye.project(app.scene.world_matrix(o.id).w_axis.truncate()) {
@@ -1752,7 +1766,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 });
             });
         });
-        if close || ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer() || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if close || ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer() && !egui::Popup::is_any_open(&ctx) || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             app.ui_state.ctx_menu_at = None;
         }
     }

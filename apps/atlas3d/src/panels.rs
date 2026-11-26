@@ -23,12 +23,14 @@ const KEYED: Color32 = Color32::from_rgb(222, 190, 40);
 /// cannot run now. Returns true if it ran.
 pub fn act_button(ui: &mut egui::Ui, app: &mut App, a: Act, menu: bool) -> bool {
     let en = a.enabled(app);
-    let text = format!("{}  {}", a.icon(), tr(a.label()));
+    let mark = if menu && crate::ux::act_active(app, a) { "✓ " } else { "" };
+    let text = format!("{mark}{}  {}", a.icon(), tr(a.label()));
     let mut b = egui::Button::new(text);
     if menu {
         b = b.shortcut_text(a.shortcut_text());
     }
     let r = ui.add_enabled(en, b);
+    r.context_menu(|ui| crate::ux::favorite_menu(ui, app, a));
     if r.clicked() {
         a.run(app, ui.ctx());
         if menu {
@@ -84,6 +86,12 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let panel_id = egui::Id::unique("mobile_panel");
     let mut panel = ctx.data(|data| data.get_temp::<MobilePanel>(panel_id));
+    match app.ui_state.ux.panel_hint.take() {
+        Some(crate::ux::PanelHint::Close) => panel = None,
+        Some(crate::ux::PanelHint::Timeline) => panel = Some(MobilePanel::Timeline),
+        Some(crate::ux::PanelHint::Properties) => panel = Some(MobilePanel::Properties),
+        None => {}
+    }
     egui::Panel::top("mobile_top").show(ui, |ui| {
         ui.spacing_mut().interact_size.y = app.prefs.touch_button_size;
         egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
@@ -91,6 +99,14 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
                 ui.menu_button(RichText::new("ATLAS 3D").strong().color(ACCENT), |ui| {
                     menu_acts(ui, app, &[Act::Home, Act::New, Act::Open, Act::Versions, Act::Library, Act::SaveToLibrary, Act::Downloads, Act::ExportBackup, Act::ImportBackup, Act::Save, Act::SaveAs, Act::Import,
                         Act::Undo, Act::Redo, Act::Preferences, Act::RenderImage, Act::ToggleStats, Act::ReportBug]);
+                });
+                ui.menu_button(format!("{} {}", app.prefs.workspace.icon(), tr(app.prefs.workspace.name())), |ui| {
+                    for ws in atlas_core::ux::Workspace::ALL {
+                        if ui.add(egui::Button::selectable(app.prefs.workspace == ws, format!("{} {}", ws.icon(), tr(ws.name())))).on_hover_text(tr(ws.tip())).clicked() {
+                            crate::ux::apply_workspace(app, ws);
+                            ui.close();
+                        }
+                    }
                 });
                 ui.menu_button(tr(match app.mode {
                     Mode::Object => "Object Mode",
@@ -132,6 +148,15 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
                     Act::Search.run(app, &ctx);
                 }
                 crate::ui_look::looks_button(app, ui);
+                if ui.button("◔").on_hover_text(tr("Quick Menu (Pie)")).clicked() {
+                    Act::PieMain.run(app, &ctx);
+                }
+                if ui.button("★").on_hover_text(tr("Favorites")).clicked() {
+                    Act::Favorites.run(app, &ctx);
+                }
+                ui.menu_button("👁", |ui| {
+                    menu_acts(ui, app, &[Act::ToggleStats, Act::ToggleFaceOrientation, Act::ToggleWireOnTop, Act::CycleMatcap, Act::ToolRuler, Act::ToolAnnotate, Act::ClearAnnotations]);
+                });
             });
         });
     });
@@ -254,7 +279,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 menu_acts(ui, app, &[Act::Preferences, Act::Quit]);
             });
             ui.menu_button(tr("Edit"), |ui| {
-                menu_acts(ui, app, &[Act::Undo, Act::Redo]);
+                menu_acts(ui, app, &[Act::Undo, Act::Redo, Act::UndoHistory]);
                 ui.separator();
                 menu_acts(ui, app, &[Act::SelectAll, Act::SelectNone, Act::SelectInvert]);
                 if app.mode == Mode::Object {
@@ -383,7 +408,12 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
             ui.menu_button(tr("View"), |ui| {
                 menu_acts(ui, app, &[Act::FrameSelected, Act::FrameAll]);
                 ui.separator();
+                menu_acts(ui, app, &[Act::PieMain, Act::PieMode, Act::PieShading, Act::PieView, Act::Favorites]);
+                ui.separator();
                 menu_acts(ui, app, &[Act::ViewFront, Act::ViewBack, Act::ViewRight, Act::ViewLeft, Act::ViewTop, Act::ViewBottom, Act::ViewCamera, Act::ToggleOrtho]);
+                ui.separator();
+                menu_acts(ui, app, &[Act::ToggleStats, Act::ToggleFaceOrientation, Act::ToggleWireOnTop, Act::CycleMatcap]);
+                menu_acts(ui, app, &[Act::ToolRuler, Act::ToolAnnotate, Act::ClearAnnotations]);
                 ui.separator();
                 ui.checkbox(&mut app.prefs.show_toolbar, tr("Show Toolbar"));
                 ui.checkbox(&mut app.prefs.show_sidebar, tr("Show Properties"));
@@ -419,6 +449,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
 
         });
     });
+    egui::Panel::top("workspaces").show(ui, |ui| crate::ux::workspace_tabs(app, ui));
     egui::Panel::top("header").show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             // Mode switch: always visible.
@@ -496,6 +527,11 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 }
                 ui.separator();
                 crate::ui_look::looks_button(app, ui);
+                ui.menu_button(format!("👁 {}", tr("Overlays")), |ui| {
+                    menu_acts(ui, app, &[Act::ToggleStats, Act::ToggleFaceOrientation, Act::ToggleWireOnTop, Act::CycleMatcap]);
+                    ui.separator();
+                    menu_acts(ui, app, &[Act::ToolRuler, Act::ToolAnnotate, Act::ClearAnnotations]);
+                });
                 ui.toggle_value(&mut app.xray, "◐").on_hover_text(format!("{} (Alt+Z)", tr("X-Ray")));
                 for (s, icon, name) in [(Shading::Material, "🌕", "Material Preview"), (Shading::Solid, "⬤", "Solid"), (Shading::Wireframe, "◯", "Wireframe")] {
                     ui.selectable_value(&mut app.shading, s, icon).on_hover_text(format!("{} (Z)", tr(name)));
@@ -503,6 +539,13 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 if ui.button(format!("🔍 {}", tr("Search"))).on_hover_text("F3").clicked() {
                     app.ui_state.palette = Some(String::new());
+                }
+                let star = ui.button("★").on_hover_text(format!("{} (Q)", tr("Favorites")));
+                if star.clicked() {
+                    app.ui_state.ux.favorites_at = Some(star.rect.left_bottom());
+                }
+                if ui.button("◔").on_hover_text(format!("{} (Z ` Tab)", tr("Quick Menu (Pie)"))).clicked() {
+                    Act::PieMain.run(app, ui.ctx());
                 }
                 if ui.add_enabled(app.history.can_redo(), egui::Button::new("⟳")).on_hover_text(format!("{} (Ctrl+Shift+Z)", tr("Redo"))).clicked() {
                     app.redo();
@@ -1687,13 +1730,16 @@ fn windows(app: &mut App, ctx: &egui::Context) {
                 }
             });
         });
-        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) || ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer() {
+        if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) || ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer() && !egui::Popup::is_any_open(ctx) {
             app.ui_state.add_menu_at = None;
         }
     }
 
     palette(app, ctx);
     crate::ui_outliner::col_pick_window(app, ctx);
+    crate::ux::favorites_popup(app, ctx);
+    crate::ux::history_window(app, ctx);
+    crate::ux::pie_window(app, ctx);
     crate::ui_uv::uv_window(app, ctx);
     crate::ui_world::geometry_window(app, ctx);
     crate::ui_material::window(app, ctx);
@@ -1909,6 +1955,20 @@ fn sounds_window(app: &mut App, ctx: &egui::Context) {
 }
 
 fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
+    let rect = ui.ctx().content_rect();
+    let max_h = (rect.height() - 110.0).max(120.0);
+    ui.set_min_width(440.0f32.min(rect.width() - 60.0));
+    match crate::ux::prefs_tabs(app, ui) {
+        0 => {
+            egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| prefs_grid(app, ui));
+        }
+        1 => crate::ux::favorites_editor(app, ui, max_h),
+        _ => crate::ux::shortcuts_editor(app, ui, max_h),
+    }
+    crate::theme::apply(ui.ctx(), &app.prefs);
+}
+
+fn prefs_grid(app: &mut App, ui: &mut egui::Ui) {
     egui::Grid::new("prefs").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label(tr("Language"));
         ui.horizontal(|ui| {
@@ -2005,7 +2065,9 @@ fn palette(app: &mut App, ctx: &egui::Context) {
                 for (i, a) in list.iter().enumerate() {
                     let en = a.enabled(app);
                     let sel = i == app.ui_state.palette_sel;
-                    let r = ui.add_enabled(en, egui::Button::selectable(sel, format!("{}  {}", a.icon(), tr(a.label()))).shortcut_text(a.shortcut_text()));
+                    let star = if app.prefs.favorites.contains(&a.id()) { "★" } else { " " };
+                    let r = ui.add_enabled(en, egui::Button::selectable(sel, format!("{star} {}  {}", a.icon(), tr(a.label()))).shortcut_text(a.shortcut_text()));
+                    r.context_menu(|ui| crate::ux::favorite_menu(ui, app, *a));
                     if sel {
                         r.scroll_to_me(None);
                     }

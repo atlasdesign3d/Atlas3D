@@ -101,6 +101,12 @@ pub struct Prefs {
     /// Particles are drawn in the view (renders always draw them).
     pub view_effects: bool,
     pub show_stats: bool,
+    /// Commands on the Q popup, by `Act::id`.
+    pub favorites: Vec<String>,
+    /// Shortcuts the user changed.
+    pub keymap: atlas_core::ux::Keymap,
+    pub workspace: atlas_core::ux::Workspace,
+    pub overlays: atlas_core::ux::Overlays,
 }
 
 /// Effects resolution for preferences files saved before this setting
@@ -137,6 +143,10 @@ impl Default for Prefs {
             save_battery: true,
             view_effects: true,
             show_stats: false,
+            favorites: Vec::new(),
+            keymap: Default::default(),
+            workspace: Default::default(),
+            overlays: Default::default(),
         }
     }
 }
@@ -209,6 +219,7 @@ pub struct UiState {
     pub glb_opts: Option<atlas_core::io::gltf::GlbOptions>,
     /// Floating "Geometry" panel of the active shape, water or terrain.
     pub geo_open: bool,
+    pub ux: crate::ux::UxState,
 }
 
 /// What an animation render produces (PNG sequence, GIF or MP4).
@@ -336,6 +347,7 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
         i18n::set_lang(prefs.lang);
+        crate::actions::set_keymap(&prefs.keymap);
         let view: ViewCam = cc.storage.and_then(|s| eframe::get_value(s, "view")).unwrap_or_default();
         let scene = Scene::startup();
         let welcome = true;
@@ -414,6 +426,7 @@ impl App {
                 glb_dialog: None,
                 glb_opts: None,
                 geo_open: false,
+                ux: Default::default(),
             },
             prefs,
             toasts: Vec::new(),
@@ -475,6 +488,10 @@ impl App {
     }
 
     // ------------------------------------------------------------ helpers
+
+    pub fn frames_seen(&self) -> u64 {
+        self.frames
+    }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
         self.toasts.push((msg.into(), self.time + 4.0));
@@ -2555,10 +2572,11 @@ impl eframe::App for App {
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
             && !ctx.egui_wants_keyboard_input()
             && self.xform.is_none()
+            && self.ui_state.ux.capture.is_none()
         {
             self.delete();
         }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)) && !ctx.egui_wants_keyboard_input() {
+        if self.ui_state.ux.capture.is_none() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)) && !ctx.egui_wants_keyboard_input() {
             self.redo();
         }
 
@@ -2591,6 +2609,13 @@ impl eframe::App for App {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
         crate::stability::frame_end(self, &ctx);
+    }
+
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        crate::selftest::inject(self, raw_input);
+        if let Some(size) = crate::selftest::forced_screen() {
+            raw_input.screen_rect = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size));
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

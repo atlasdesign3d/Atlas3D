@@ -35,6 +35,7 @@ pub mod shapegen;
 pub mod stability;
 pub mod stats;
 pub mod texture;
+pub mod ux;
 pub mod uv;
 pub mod video;
 pub mod world;

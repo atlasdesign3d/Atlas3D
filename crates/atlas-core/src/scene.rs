@@ -680,6 +680,9 @@ pub struct Scene {
     /// Hierarchical collections of objects.
     #[serde(default)]
     pub collections: Vec<Collection>,
+    /// Freehand viewport notes: each stroke is a list of world points.
+    #[serde(default)]
+    pub annotations: Vec<Vec<Vec3>>,
 }
 
 /// The evaluated frame. Not saved and never counts as a change, so moving
@@ -732,6 +735,7 @@ impl Default for Scene {
             look: crate::look::Look::default(),
             clock: EvalClock::default(),
             collections: Vec::new(),
+            annotations: Vec::new(),
         }
     }
 }

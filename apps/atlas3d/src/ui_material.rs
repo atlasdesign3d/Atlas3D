@@ -413,6 +413,9 @@ fn preview(app: &mut App, ui: &mut egui::Ui, m: &Material) {
         outline: false,
         grid_scale: 1.,
         post: None,
+        wire_on_top: false,
+        face_orient: false,
+        matcap: 0,
     };
     let renderer = app.renderer.clone();
     ui.painter().add(egui::PaintCallback {
