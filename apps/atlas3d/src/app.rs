@@ -321,6 +321,7 @@ pub struct App {
     pub graph: crate::graph_editor::GraphState,
     pub uv_open: bool,
     pub material_editor: crate::ui_material::MaterialEditor,
+    pub bake: crate::ui_bake::BakeState,
     /// Selected UV corners (face, corner).
     pub uv_sel: HashSet<(u32, u32)>,
     pub uv_drag: Option<crate::ui_uv::UvDrag>,
@@ -457,6 +458,7 @@ impl App {
             graph: Default::default(),
             uv_open: false,
             material_editor: crate::ui_material::MaterialEditor::default(),
+            bake: Default::default(),
             uv_sel: HashSet::new(),
             uv_drag: None,
             uv_adjust: (1.0, 0.0),
@@ -2557,6 +2559,7 @@ impl eframe::App for App {
         }
 
         self.poll_render(&ctx);
+        crate::ui_bake::poll(self, &ctx);
         if self.render_job.is_some() {
             ctx.request_repaint();
         }

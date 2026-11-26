@@ -1462,3 +1462,34 @@ Sculpt Brush: Scrape§Pincel de escultura: Alisar plano
 Sculpt Brush: Alpha Stamp§Pincel de escultura: Estampar alfa
 Mirror Y§Simetría Y
 Mirror Z§Simetría Z
+Bake Textures…§Hornear texturas…
+Bake Textures§Hornear texturas
+Ambient Occlusion§Oclusión ambiental
+Normals§Normales
+Color + Lighting§Color con iluminación
+Select a mesh object to bake§Selecciona un objeto de malla para hornear
+No UVs found: unwrapped automatically§Sin UV: se desplegó automáticamente
+This object has no usable UVs (check its modifiers)§Este objeto no tiene UV utilizables (revisa sus modificadores)
+Choose the detailed object to copy normals from§Elige el objeto detallado del que copiar las normales
+No lights in the scene: baking with ambient light only§Sin luces en la escena: se hornea solo con luz ambiental
+Bake cancelled§Horneado cancelado
+Bake finished: texture assigned to the material§Horneado terminado: textura asignada al material
+Bake onto§Hornear sobre
+Bake type§Tipo de horneado
+Shadows in crevices, for a baked ambient shadow§Sombras en las grietas, como sombra ambiental horneada
+Normal map copied from a detailed object§Mapa de normales copiado de un objeto detallado
+Base color with the scene lights and shadows§Color base con las luces y sombras de la escena
+Margin§Margen
+Pixels painted beyond UV islands so seams do not show§Píxeles pintados fuera de las islas UV para que no se vean costuras
+Samples§Muestras
+More samples = smoother result, slower bake§Más muestras = resultado más suave, horneado más lento
+Projection distance§Distancia de proyección
+Auto§Auto
+How far to look for occluders or detail. 0 = automatic§Hasta dónde buscar oclusores o detalle. 0 = automático
+Detailed object§Objeto detallado
+Add the detailed model to the scene first§Añade antes el modelo detallado a la escena
+Uses the object's UVs; unwraps automatically when it has none.§Usa las UV del objeto; si no tiene, las despliega automáticamente.
+Bake§Hornear
+Last result§Último resultado
+Save PNG…§Guardar PNG…
+Bake occlusion, normals or lighting into an image§Hornea oclusión, normales o luz en una imagen

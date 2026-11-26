@@ -521,6 +521,12 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                 "ws_model" => crate::ux::apply_workspace(app, atlas_core::ux::Workspace::Modeling),
                 "ws_anim" => crate::ux::apply_workspace(app, atlas_core::ux::Workspace::Animation),
                 "ws_render" => crate::ux::apply_workspace(app, atlas_core::ux::Workspace::Render),
+                "bake" => {
+                    app.add_primitive(atlas_core::primitives::Primitive::Cube);
+                    app.bake.settings.size = 256;
+                    app.bake.open = true;
+                    crate::ui_bake::start(app);
+                }
                 "pcf" => {
                     let p = std::env::var("ATLAS_PCF").unwrap_or("/tmp/test.pcf".to_string());
                     let p = std::path::PathBuf::from(p);

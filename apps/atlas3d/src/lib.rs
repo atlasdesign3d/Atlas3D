@@ -27,6 +27,7 @@ mod theme;
 mod ui_cinema;
 mod ui_constraints;
 mod ui_curve;
+mod ui_bake;
 mod ui_fx;
 mod ui_look;
 mod ui_outliner;

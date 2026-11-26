@@ -9,6 +9,7 @@ pub mod constraints;
 pub mod csg;
 pub mod decimate;
 pub mod expr;
+pub mod bake;
 pub mod history;
 pub mod text3d;
 pub mod i18n;
