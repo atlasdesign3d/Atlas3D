@@ -5,13 +5,16 @@ pub mod gif;
 pub mod blend;
 pub mod blockbench;
 pub mod fbx;
+pub mod fbx_export;
 pub mod gltf;
 pub mod obj;
 pub mod pcf;
 pub mod ply;
 pub mod prisma;
 pub mod source_mdl;
+pub mod scene_export;
 pub mod stl;
+pub mod usd;
 
 use crate::mesh::Mesh;
 use crate::scene::Material;

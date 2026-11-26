@@ -202,7 +202,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 }
                 ui.separator();
                 menu_acts(ui, app, &[Act::Import, Act::ImportPcf]);
-                ui.menu_button(format!("📤  {}", tr("Export")), |ui| menu_acts(ui, app, &[Act::ExportGlb, Act::ExportObj, Act::ExportStl]));
+                ui.menu_button(format!("📤  {}", tr("Export")), |ui| menu_acts(ui, app, &[Act::ExportGlb, Act::ExportObj, Act::ExportStl, Act::ExportFbx, Act::ExportUsd, Act::ExportUsdz]));
                 ui.separator();
                 menu_acts(ui, app, &[Act::Preferences, Act::Quit]);
             });
@@ -1424,6 +1424,10 @@ fn windows(app: &mut App, ctx: &egui::Context) {
         welcome(app, ctx);
     }
 
+    if app.ui_state.export_for.is_some() {
+        export_options_window(app, ctx);
+    }
+
     if app.ui_state.prefs_open {
         let mut open = true;
         egui::Window::new(format!("⚙ {}", tr("Preferences"))).open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| prefs_ui(app, ui));
@@ -1856,5 +1860,46 @@ fn palette(app: &mut App, ctx: &egui::Context) {
     }
     if keep && app.ui_state.palette.is_none() {
         app.ui_state.palette = Some(q);
+    }
+}
+
+/// Options shown before exporting FBX / USD: what to include, scale and up axis.
+fn export_options_window(app: &mut App, ctx: &egui::Context) {
+    use atlas_core::io::scene_export::UpAxis;
+    let Some(ext) = app.ui_state.export_for else { return };
+    let mut open = true;
+    let mut go = false;
+    let mut cancel = false;
+    let h = if app.prefs.touch { app.prefs.touch_button_size } else { 30.0 };
+    egui::Window::new(format!("📤 {}", tr("Export options"))).open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+        ui.spacing_mut().interact_size.y = h.min(44.0);
+        let o = &mut app.ui_state.export;
+        ui.checkbox(&mut o.selection_only, tr("Selection only"));
+        ui.checkbox(&mut o.apply_modifiers, tr("Apply modifiers"));
+        ui.checkbox(&mut o.animation, tr("Animation"));
+        ui.horizontal(|ui| {
+            ui.label(tr("Scale"));
+            ui.add(egui::DragValue::new(&mut o.scale).speed(0.01).range(0.0001..=10000.0));
+        });
+        ui.horizontal(|ui| {
+            ui.label(tr("Up axis"));
+            ui.selectable_value(&mut o.up, UpAxis::Y, "Y");
+            ui.selectable_value(&mut o.up, UpAxis::Z, "Z");
+        });
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            if ui.add_sized([120.0, h.min(44.0)], egui::Button::new(format!("📤 {}", tr("Export…")))).clicked() {
+                go = true;
+            }
+            if ui.add_sized([90.0, h.min(44.0)], egui::Button::new(tr("Cancel"))).clicked() {
+                cancel = true;
+            }
+        });
+    });
+    if go {
+        app.ui_state.export_for = None;
+        app.export_dialog(ext);
+    } else if cancel || !open {
+        app.ui_state.export_for = None;
     }
 }
