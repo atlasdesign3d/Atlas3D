@@ -854,7 +854,7 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     let lattices: Vec<_> = cands.iter().filter(|c| app.scene.get(c.0).is_some_and(|o| matches!(o.kind, ObjKind::Lattice(_)))).collect();
                     target_combo(ui, ("lat", i), target, &lattices);
                     if target.is_none() {
-                        ui.label(RichText::new(tr("Add a lattice with Add ▸ Lattice, then pick it here.")).weak());
+                        ui.label(RichText::new(tr("Add a lattice with Add > Lattice, then pick it here.")).weak());
                     }
                     ui.add(egui::Slider::new(strength, 0.0..=1.0).text(tr("Strength")));
                 }
@@ -1129,7 +1129,7 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 }
                 app.label("Metaball");
             }
-            ui.label(RichText::new(tr("Metaballs with the same name (Ball, Ball.001…) fuse into one surface. Add ▸ Metaball again to add more.")).weak());
+            ui.label(RichText::new(tr("Metaballs with the same name (Ball, Ball.001…) fuse into one surface. Add > Metaball again to add more.")).weak());
             ui.add_space(6.0);
             act_button(ui, app, Act::ConvertMetaball, true);
         }
@@ -1139,7 +1139,7 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
 fn lattice_props(app: &mut App, ui: &mut egui::Ui, id: ObjId, o: &Object, l: &atlas_core::deform::Lattice) {
     let mut l2 = l.clone();
     ui.heading(tr("Lattice"));
-    ui.label(RichText::new(tr("Move the points to deform every mesh that uses this lattice (Modifiers ▸ Lattice). Scale the lattice object to resize it.")).weak());
+    ui.label(RichText::new(tr("Move the points to deform every mesh that uses this lattice (Modifiers > Lattice). Scale the lattice object to resize it.")).weak());
     let mut res = l.res;
     ui.horizontal(|ui| {
         ui.label(tr("Points"));
@@ -1158,7 +1158,7 @@ fn lattice_props(app: &mut App, ui: &mut egui::Ui, id: ObjId, o: &Object, l: &at
     let sel = app.ui_state.lat_pt.min(n - 1);
     let mut sel2 = sel;
     ui.horizontal(|ui| {
-        ui.label(tr("Point"));
+        ui.label(tr("Active point"));
         ui.add(egui::Slider::new(&mut sel2, 0..=n - 1));
     });
     app.ui_state.lat_pt = sel2;

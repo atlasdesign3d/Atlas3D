@@ -34,6 +34,39 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     o.modifiers.push(atlas_core::modifiers::Modifier { kind: atlas_core::modifiers::ModKind::Subdivision { levels: 2 }, enabled: true });
                     app.ui_state.props_tab = crate::app::PropsTab::Modifiers;
                 }
+                "deform" => {
+                    // A lattice around a cube (with a taper), two fused metaballs and a Cast.
+                    app.add_primitive(atlas_core::primitives::Primitive::Cube);
+                    app.add_lattice();
+                    let lid = app.active().unwrap();
+                    if let Some(o) = app.scene.get_mut(lid) {
+                        if let atlas_core::scene::ObjKind::Lattice(l) = &mut o.kind {
+                            for i in 0..l.points.len() {
+                                let r = l.rest_of(i);
+                                let k = 1.0 - 0.6 * (r.z + 0.5);
+                                l.points[i] = atlas_core::glam::Vec3::new(r.x * k, r.y * k, r.z);
+                            }
+                        }
+                    }
+                    app.add_metaball();
+                    app.add_metaball();
+                    let id = app.active().unwrap();
+                    for (i, o) in app.scene.objects.iter_mut().filter(|o| matches!(o.kind, atlas_core::scene::ObjKind::Meta(_))).enumerate() {
+                        o.location = atlas_core::glam::Vec3::new(4.0 + i as f32 * 1.2, 0.0, 0.0);
+                    }
+                    let _ = id;
+                    app.select_only(lid);
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                }
+                "modtab" => {
+                    if let Some(o) = app.scene.objects.first_mut() {
+                        o.visible = false;
+                    }
+                    if let Some(id) = app.scene.objects.iter().rev().find(|o| !o.modifiers.is_empty()).map(|o| o.id) {
+                        app.select_only(id);
+                        app.ui_state.props_tab = crate::app::PropsTab::Modifiers;
+                    }
+                }
                 "anim" => {
                     app.select_all();
                     app.set_frame(1.0);

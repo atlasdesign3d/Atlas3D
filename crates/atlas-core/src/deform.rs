@@ -606,8 +606,7 @@ mod tests {
 
     #[test]
     fn screw_lathe_closes_ring() {
-        let mut profile = Mesh::default();
-        profile.verts = vec![Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 1.0)];
+        let mut profile = Mesh { verts: vec![Vec3::new(1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 1.0)], ..Default::default() };
         let r = screw(&profile, 360.0, 0.0, 8, 1);
         assert_eq!(r.verts.len(), 16);
         assert_eq!(r.faces.len(), 0); // no edges in the profile, no faces
