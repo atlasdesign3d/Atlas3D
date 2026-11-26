@@ -222,6 +222,11 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.set_frame(30.0);
                 }
                 "terrain" => app.add_terrain(atlas_core::world::TerrainPreset::Mountains),
+                "record" => {
+                    app.set_frame(12.0);
+                    app.recorder.demo(12);
+                    app.playing = true;
+                }
                 "touch" => app.prefs.touch = true,
                 "pcf" => {
                     let p = std::env::var("ATLAS_PCF").unwrap_or("/tmp/test.pcf".to_string());

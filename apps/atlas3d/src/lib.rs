@@ -15,6 +15,7 @@ mod onion;
 mod panels;
 mod platform;
 mod postfx;
+mod record;
 mod render;
 mod sculpt_tool;
 mod selftest;

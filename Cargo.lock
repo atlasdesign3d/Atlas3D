@@ -163,7 +163,9 @@ dependencies = [
  "glam",
  "glow",
  "image",
+ "jni",
  "log",
+ "ndk-context",
  "rfd",
  "rodio",
  "serde",
@@ -2264,6 +2266,7 @@ dependencies = [
  "cpal",
  "dasp_sample",
  "num-rational",
+ "rtrb",
  "symphonia",
  "thiserror 2.0.21",
 ]
@@ -2280,6 +2283,12 @@ dependencies = [
  "typeid",
  "unicode-ident",
 ]
+
+[[package]]
+name = "rtrb"
+version = "0.3.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "342e1478a6e1c839e7405033eabfdc954d4d5dabd39f34e83420a43a95acfb04"
 
 [[package]]
 name = "rustc-hash"

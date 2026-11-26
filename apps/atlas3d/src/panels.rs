@@ -333,7 +333,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 menu_acts(ui, app, &[Act::GraphEditor, Act::ToggleOnion]);
                 ui.separator();
-                menu_acts(ui, app, &[Act::AddSound, Act::Sounds]);
+                menu_acts(ui, app, &[Act::AddSound, Act::RecordVoice, Act::StopRecording, Act::Sounds]);
                 menu_acts(ui, app, &[Act::BakePhysics]);
                 ui.separator();
                 menu_acts(ui, app, &[Act::PlayPause, Act::JumpStart, Act::JumpEnd, Act::PrevKey, Act::NextKey]);
@@ -1290,6 +1290,15 @@ fn timeline_contents(app: &mut App, ui: &mut egui::Ui, scroll: bool) {
                 Act::JumpEnd.run(app, ui.ctx());
             }
             ui.separator();
+            // Record the voice over the animation (becomes one more sound).
+            let rec = app.recorder.busy();
+            let rec_btn = egui::Button::new(RichText::new(if rec { "■" } else { "🎙" }).size(15.0).color(if rec { Color32::WHITE } else { Color32::PLACEHOLDER }))
+                .fill(if rec { Color32::from_rgb(200, 45, 45) } else { Color32::TRANSPARENT });
+            let tip = if rec { tr("Stop Recording") } else { tr("Record Voice: records the microphone while the animation plays from this frame") };
+            if ui.add(rec_btn).on_hover_text(tip).clicked() {
+                if rec { Act::StopRecording.run(app, ui.ctx()) } else { Act::RecordVoice.run(app, ui.ctx()) }
+            }
+            ui.separator();
             let mut f = app.frame as i32;
             ui.label(tr("Frame"));
             if ui.add(egui::DragValue::new(&mut f).speed(0.3)).changed() {
@@ -1643,6 +1652,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     if app.ui_state.sounds_open {
         sounds_window(app, ctx);
     }
+    crate::record::banner(app, ctx);
 
     if let Some(c) = &app.ui_state.confirm {
         let what = match c {
@@ -1697,7 +1707,14 @@ fn sounds_window(app: &mut App, ctx: &egui::Context) {
     let mut remove = None;
     let mut changed = false;
     egui::Window::new(format!("♪ {}", tr("Sounds"))).open(&mut open).default_size([460.0, 300.0]).show(ctx, |ui| {
-        act_button(ui, app, Act::AddSound, false);
+        ui.horizontal(|ui| {
+            act_button(ui, app, Act::AddSound, false);
+            if app.recorder.busy() {
+                act_button(ui, app, Act::StopRecording, false);
+            } else {
+                act_button(ui, app, Act::RecordVoice, false);
+            }
+        });
         ui.separator();
         if app.scene.sounds.is_empty() {
             ui.label(RichText::new(tr("No sounds yet: add one to hear it with the animation.")).weak());

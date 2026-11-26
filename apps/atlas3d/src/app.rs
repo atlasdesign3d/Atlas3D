@@ -209,6 +209,7 @@ pub struct App {
     pub ui_state: UiState,
     pub toasts: Vec<(String, f64)>,
     pub audio: crate::media::AudioEngine,
+    pub recorder: crate::record::VoiceRecorder,
     pub video_cache: crate::media::VideoCache,
     pub eval: HashMap<ObjId, EvalEntry>,
     pub fx_cache: crate::ui_fx::FxCache,
@@ -305,6 +306,7 @@ impl App {
             prefs,
             toasts: Vec::new(),
             audio: crate::media::AudioEngine::new(),
+            recorder: crate::record::VoiceRecorder::default(),
             video_cache: crate::media::VideoCache::new(),
             eval: HashMap::new(),
             fx_cache: HashMap::new(),
@@ -1841,7 +1843,9 @@ impl eframe::App for App {
             let steps = ((now - last) * fps).floor();
             if steps >= 1.0 {
                 let mut f = self.frame + steps as f32;
-                if f > self.scene.frame_end as f32 {
+                // While recording the voice the take keeps going past the end
+                // (the sound lengthens the animation when it is saved).
+                if f > self.scene.frame_end as f32 && !self.recorder.is_recording() {
                     f = self.scene.frame_start as f32;
                 }
                 self.set_frame(f);
@@ -1858,6 +1862,7 @@ impl eframe::App for App {
         if self.render_job.is_some() {
             ctx.request_repaint();
         }
+        self.poll_voice_recording(&ctx);
         // Timeline sounds follow playback and scrubbing; silent while rendering.
         self.audio.sync(&self.scene.sounds, self.file.as_deref(), self.playing, self.render_job.is_some(), self.frame, self.scene.fps);
         for f in std::mem::take(&mut self.audio.errors) {
