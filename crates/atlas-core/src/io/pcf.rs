@@ -793,7 +793,7 @@ fn has(s: &str, words: &[&str]) -> bool {
 /// No sprite comes with the file: pick the closest sprite by the
 /// material's name.
 fn guess_look(fx: &mut PcfFx) {
-    let m = (fx.material.clone() + " " + &fx.name).to_lowercase().replace('\\', "/");
+    let m = (fx.material.clone() + " " + fx.name.as_str()).to_lowercase().replace('\\', "/");
     let smoke = has(&m, &["smoke", "dust", "sand", "cloud", "fog", "steam", "leftover", "puff", "dirt", "debris", "mist", "vapor"]);
     fx.distortion = has(&m, &["distort", "refract", "warp", "heatwave", "heat_haze", "anomaly"]);
     if fx.rope || has(&m, &["beam", "laser", "trail", "streak", "tracer", "rope"]) {

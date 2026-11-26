@@ -286,6 +286,11 @@ pub enum Act {
     ToolRuler,
     ToolAnnotate,
     ClearAnnotations,
+    ScriptEditor,
+    ScriptConsole,
+    RunScript,
+    Addons,
+    ReloadAddons,
     Workspace(Ws),
 }
 
@@ -350,6 +355,7 @@ impl Act {
             ReportBug, ToggleStats, FreeMemory,
             PieMain, PieMode, PieShading, PieView, Favorites, UndoHistory,
             ToggleFaceOrientation, ToggleWireOnTop, CycleMatcap, ToolRuler, ToolAnnotate, ClearAnnotations,
+            ScriptEditor, ScriptConsole, RunScript, Addons, ReloadAddons,
         ]);
         v.extend(Ws::ALL.iter().map(|w| Workspace(*w)));
         v.extend(LookPreset::ALL.iter().map(|p| ApplyLook(*p)));
@@ -683,6 +689,11 @@ impl Act {
                 Ws::Animation => "Workspace: Animation",
                 Ws::Render => "Workspace: Render",
             },
+            ScriptEditor => "Script Editor…",
+            ScriptConsole => "Script Console",
+            RunScript => "Run Script",
+            Addons => "Manage Add-ons…",
+            ReloadAddons => "Reload Add-ons",
         }
     }
 
@@ -809,6 +820,8 @@ impl Act {
             ReportBug => "🐞",
             ToggleStats => "📊",
             FreeMemory => "🧹",
+            ScriptEditor | ScriptConsole | Addons | ReloadAddons => "✎",
+            RunScript => "▶",
             ShadingWire => "◯",
             ShadingSolid => "⬤",
             ShadingMaterial => "🌕",
@@ -875,6 +888,7 @@ impl Act {
             ApplyTransform => sc(CTRL, Key::A),
             Parent => sc(CTRL, Key::P),
             ClearParent => sc(ALT, Key::P),
+            RunScript => sc(ALT, Key::P),
             ClearLocation => sc(ALT, Key::G),
             ClearRotation => sc(ALT, Key::R),
             ClearScale => sc(ALT, Key::S),
@@ -1161,6 +1175,9 @@ impl Act {
             // V is Rip in Edit Mode and Sculpt in Object Mode; Alt+S likewise.
             ToggleSculpt | ClearScale => !edit,
             SculptRadius | SculptStrength => app.mode == Mode::Sculpt,
+            // Alt+P runs the script while the script window is open, otherwise it clears the parent.
+            RunScript => app.script.open,
+            ClearParent => !app.script.open,
             SelectInvert => true,
             _ => true,
         }
@@ -1482,6 +1499,14 @@ impl Act {
             Shortcuts => app.ui_state.help_open = true,
             About => app.ui_state.about_open = true,
             Welcome => Act::Home.run(app, ctx),
+            ScriptEditor => crate::ui_script::open_editor(app, false),
+            ScriptConsole => crate::ui_script::open_editor(app, true),
+            RunScript => crate::ui_script::run_editor(app),
+            Addons => app.ui_state.prefs_open = true,
+            ReloadAddons => {
+                crate::ui_script::reload(app);
+                app.toast(format!("{} {}", app.script.addons.len(), crate::tr("add-ons found")));
+            }
             ToggleLanguage => {
                 let next = match app.prefs.lang {
                     atlas_core::i18n::Lang::En => atlas_core::i18n::Lang::Es,

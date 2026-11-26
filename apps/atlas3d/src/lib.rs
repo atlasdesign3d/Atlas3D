@@ -34,6 +34,7 @@ mod ui_outliner;
 mod ui_projects;
 mod ui_rig;
 mod project_workflows;
+mod ui_script;
 mod ui_uv;
 mod ui_material;
 mod ui_world;
@@ -155,6 +156,7 @@ mod tests {
             include_str!("ui_rig.rs"),
             include_str!("ui_cinema.rs"),
             include_str!("ui_world.rs"),
+            include_str!("ui_script.rs"),
             include_str!("sculpt_tool.rs"),
             include_str!("paint_tool.rs"),
             include_str!("stability.rs"),
@@ -218,6 +220,7 @@ mod tests {
                         (Act::MoveToCollection, Act::MergeCenter),
                         (Act::LoopCut, Act::SculptRemesh),
                         (Act::Fill, Act::SculptRadius),
+                        (Act::ClearParent, Act::RunScript),
                     ];
                     assert!(
                         pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),

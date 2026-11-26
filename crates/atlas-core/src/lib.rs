@@ -1,6 +1,7 @@
 //! ATLAS 3D core library: everything that is not drawing or windows.
 //! It has no GUI dependencies so it can be tested on its own.
 
+pub mod addon;
 pub mod anim;
 pub mod curve;
 pub mod deform;
@@ -33,6 +34,7 @@ pub mod projects;
 pub mod report;
 pub mod rig;
 pub mod scene;
+pub mod script;
 pub mod sculpt;
 pub mod shapegen;
 pub mod stability;

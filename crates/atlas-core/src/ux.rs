@@ -157,7 +157,7 @@ impl Combo {
         if self.alt {
             t += "Alt+";
         }
-        t + &self.key
+        t + self.key.as_str()
     }
 }
 

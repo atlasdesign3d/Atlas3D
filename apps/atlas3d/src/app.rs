@@ -108,6 +108,10 @@ pub struct Prefs {
     pub keymap: atlas_core::ux::Keymap,
     pub workspace: atlas_core::ux::Workspace,
     pub overlays: atlas_core::ux::Overlays,
+    /// File names (no extension) of the add-ons the user turned on.
+    pub addons_on: Vec<String>,
+    /// Add-ons allowed to read/write any file.
+    pub addons_files: Vec<String>,
 }
 
 /// Effects resolution for preferences files saved before this setting
@@ -148,6 +152,8 @@ impl Default for Prefs {
             keymap: Default::default(),
             workspace: Default::default(),
             overlays: Default::default(),
+            addons_on: Vec::new(),
+            addons_files: Vec::new(),
         }
     }
 }
@@ -259,6 +265,7 @@ pub struct EvalEntry {
 pub struct App {
     pub scene: Scene,
     pub history: History,
+    pub script: crate::ui_script::State,
     last_snapshot: Scene,
     saved_scene: Scene,
     pub pending_label: Option<String>,
@@ -359,6 +366,7 @@ impl App {
             saved_scene: scene.clone(),
             scene,
             history: History::with_limit(prefs.undo_steps),
+            script: Default::default(),
             pending_label: None,
             mode: Mode::Object,
             tool: Tool::Move,
