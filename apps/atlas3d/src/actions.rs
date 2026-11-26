@@ -201,6 +201,9 @@ pub enum Act {
     AddShapeKey,
     AssignWeight,
     RemoveWeight,
+    AddLattice,
+    AddMetaball,
+    ConvertMetaball,
     AddEffect(FxPreset),
     AddWater(WaterPreset),
     AddTerrain(TerrainPreset),
@@ -329,7 +332,7 @@ impl Act {
         v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight]);
         v.extend(CurvePreset::ALL.iter().map(|p| AddCurve(*p)));
         v.extend([AddText, ConvertToMesh, CurveAddPoint, CurveRemovePoint]);
-        v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty]);
+        v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddLattice, AddMetaball, ConvertMetaball]);
         v.extend(FxPreset::MENU.iter().map(|p| AddEffect(*p)));
         v.extend(ShakeStyle::ALL.iter().map(|s| CameraShake(*s)));
         v.extend([ShakeOff, LookAtSelected, FollowSelected, ClearLookFollow]);
@@ -562,6 +565,9 @@ impl Act {
             AddShapeKey => "Add Shape Key",
             AssignWeight => "Assign Weight to Bone",
             RemoveWeight => "Remove Weight from Bone",
+            AddLattice => "Lattice",
+            AddMetaball => "Metaball",
+            ConvertMetaball => "Convert Metaball to Mesh",
             AddEffect(p) => p.name(),
             AddWater(WaterPreset::Sea) => "Water: Sea",
             AddWater(WaterPreset::Lake) => "Water: Lake",
@@ -768,6 +774,8 @@ impl Act {
             AddShapeKey => "◉",
             AssignWeight => "➕",
             RemoveWeight => "➖",
+            AddLattice => "▦",
+            AddMetaball | ConvertMetaball => "◍",
             AddEffect(_) => "◎",
             AddWater(_) => "🌊",
             AddTerrain(_) => "▲",
@@ -1119,7 +1127,8 @@ impl Act {
             ConvertToMesh => !edit && !pose && active_generated,
             CurveAddPoint => active_curve,
             CurveRemovePoint => active_curve && app.active_object().is_some_and(|o| matches!(&o.kind, ObjKind::Curve(c) if c.points.len() > 2)),
-            AddPrim(_) | AddCurve(_) | AddText | AddLight(_) | AddCamera | AddEmpty | AddArmature | AddMenu => true,
+            AddPrim(_) | AddCurve(_) | AddText | AddLight(_) | AddCamera | AddEmpty | AddArmature | AddMenu | AddLattice | AddMetaball => true,
+            ConvertMetaball => !edit && app.active_object().is_some_and(|o| matches!(o.kind, atlas_core::scene::ObjKind::Meta(_))),
             AddEffect(_) | AddWater(_) | AddTerrain(_) => !edit,
             Geometry => !edit && crate::ui_world::has_settings(app),
             RecordVoice => !app.recorder.busy(),
@@ -1395,6 +1404,9 @@ impl Act {
             AddShapeKey => app.add_shape_key(),
             AssignWeight => app.assign_weight(true),
             RemoveWeight => app.assign_weight(false),
+            AddLattice => app.add_lattice(),
+            AddMetaball => app.add_metaball(),
+            ConvertMetaball => app.convert_metaball(),
             AddEffect(p) => app.add_effect(p),
             AddWater(p) => app.add_water(p),
             AddTerrain(p) => app.add_terrain(p),

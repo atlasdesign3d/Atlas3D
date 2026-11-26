@@ -3,6 +3,7 @@
 
 pub mod anim;
 pub mod curve;
+pub mod deform;
 pub mod audio;
 pub mod camera_fx;
 pub mod constraints;
@@ -16,6 +17,7 @@ pub mod i18n;
 pub mod io;
 pub mod look;
 pub mod material_lib;
+pub mod metaball;
 pub mod mesh;
 pub mod mesh_ops;
 pub mod mesh_tools;

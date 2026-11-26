@@ -484,7 +484,16 @@ impl App {
             } else {
                 let pos = w.w_axis.truncate();
                 let lim = if self.prefs.touch { 26.0 } else { 16.0 };
-                eye.project(pos).filter(|s| s.distance(m) < lim).map(|_| (pos - o).length() * 0.5)
+                let near = |p: Vec3| eye.project(p).is_some_and(|s| s.distance(m) < lim);
+                let on_lattice = match self.scene.get(id).map(|o| &o.kind) {
+                    Some(ObjKind::Lattice(l)) => l.points.iter().any(|p| near(w.transform_point3(*p))),
+                    _ => false,
+                };
+                if on_lattice || near(pos) {
+                    Some((pos - o).length() * 0.5)
+                } else {
+                    None
+                }
             };
             if let Some(t) = t {
                 if best.is_none_or(|(bt, _)| t < bt) {
@@ -905,7 +914,7 @@ impl App {
             let o = self.scene.get(id).unwrap().clone();
             let ocol = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
             match &o.kind {
-                ObjKind::Mesh(_) | ObjKind::Curve(_) | ObjKind::Text(_) => {
+                ObjKind::Mesh(_) | ObjKind::Curve(_) | ObjKind::Text(_) | ObjKind::Meta(_) => {
                     // Sculpting edits the base mesh, so that is what is shown (like Blender).
                     let base_view = self.mode == Mode::Sculpt || (self.mode == Mode::Paint && self.paint.target == crate::paint_tool::PaintTarget::Vertex);
                     let rm = if !for_render && base_view && Some(id) == active {
@@ -1059,6 +1068,14 @@ impl App {
                         let c = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
                         for a in Vec3::AXES {
                             extras.line(w.transform_point3(-a * 0.5), w.transform_point3(a * 0.5), c);
+                        }
+                    }
+                }
+                ObjKind::Lattice(l) => {
+                    if !for_render {
+                        let c = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
+                        for (a, b) in l.segments() {
+                            extras.line(w.transform_point3(a), w.transform_point3(b), c);
                         }
                     }
                 }

@@ -1,9 +1,10 @@
 //! Non-destructive modifier stack (Blender's Modifier Properties).
 
 use crate::csg::{self, BooleanOp};
-use crate::mesh::Mesh;
+use crate::deform::{self, CastShape, Lattice, ShrinkMode};
+use crate::mesh::{Mesh, MeshRef};
 use crate::scene::ObjId;
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -11,6 +12,27 @@ pub type ModTemplate = (&'static str, fn() -> ModKind);
 
 pub type ResolveMesh<'a> = &'a dyn Fn(ObjId) -> Option<Mesh>;
 pub type ResolveCurve<'a> = &'a dyn Fn(ObjId) -> Option<Vec<Vec3>>;
+
+/// What a modifier may read from another object.
+#[derive(Clone, Debug)]
+pub struct Target {
+    pub world: Mat4,
+    pub mesh: Option<MeshRef>,
+    pub lattice: Option<Lattice>,
+}
+
+/// Scene access for modifiers that use other objects.
+pub struct EvalCtx<'a> {
+    /// World matrix of the object being evaluated.
+    pub world: Mat4,
+    pub target: &'a dyn Fn(ObjId) -> Option<Target>,
+}
+
+impl EvalCtx<'_> {
+    pub fn none() -> EvalCtx<'static> {
+        EvalCtx { world: Mat4::IDENTITY, target: &|_| None }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Modifier {
@@ -56,7 +78,6 @@ pub enum ModKind {
     Twist {
         angle_deg: f32,
     },
-    Triangulate,
     Bend {
         axis: usize,
         angle_deg: f32,
@@ -83,10 +104,51 @@ pub enum ModKind {
         #[serde(default)]
         axis: usize,
     },
+    Triangulate,
+    /// Deform by a lattice object.
+    Lattice { target: Option<ObjId>, strength: f32 },
+    /// Stick onto another mesh.
+    Shrinkwrap { target: Option<ObjId>, mode: ShrinkMode, offset: f32 },
+    /// An empty (or any object) pulls the vertices near it.
+    Hook {
+        target: Option<ObjId>,
+        /// Target matrix when the hook was set (`None` = current one).
+        rest: Option<Mat4>,
+        radius: f32,
+        strength: f32,
+    },
+    Cast { shape: CastShape, factor: f32, radius: f32 },
+    Screw { angle_deg: f32, offset: f32, steps: u32, iterations: u32 },
+    Wireframe { thickness: f32, depth: f32 },
+    Skin { radius: f32 },
+    Bevel { width: f32 },
 }
 
 impl ModKind {
-    pub const TEMPLATES: [ModTemplate; 15] = [
+    /// The object this modifier reads, if any.
+    pub fn target(&self) -> Option<ObjId> {
+        match self {
+            ModKind::Lattice { target, .. }
+            | ModKind::Shrinkwrap { target, .. }
+            | ModKind::Hook { target, .. }
+            | ModKind::Boolean { target, .. }
+            | ModKind::Curve { target, .. } => *target,
+            _ => None,
+        }
+    }
+
+    pub fn target_mut(&mut self) -> Option<&mut Option<ObjId>> {
+        match self {
+            ModKind::Lattice { target, .. }
+            | ModKind::Shrinkwrap { target, .. }
+            | ModKind::Hook { target, .. }
+            | ModKind::Boolean { target, .. }
+            | ModKind::Curve { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    pub const TEMPLATES: [ModTemplate; 23] = [
         ("Subdivision Surface", || ModKind::Subdivision { levels: 1 }),
         ("Mirror", || ModKind::Mirror { axis: [true, false, false], merge: true }),
         ("Array", || ModKind::Array { count: 3, offset: Vec3::new(2.2, 0.0, 0.0) }),
@@ -102,6 +164,14 @@ impl ModKind {
         ("Boolean", || ModKind::Boolean { target: None, op: BooleanOp::Difference }),
         ("Curve", || ModKind::Curve { target: None, axis: 0 }),
         ("Triangulate", || ModKind::Triangulate),
+        ("Lattice", || ModKind::Lattice { target: None, strength: 1.0 }),
+        ("Shrinkwrap", || ModKind::Shrinkwrap { target: None, mode: ShrinkMode::Nearest, offset: 0.0 }),
+        ("Hook", || ModKind::Hook { target: None, rest: None, radius: 0.0, strength: 1.0 }),
+        ("Cast", || ModKind::Cast { shape: CastShape::Sphere, factor: 1.0, radius: 0.0 }),
+        ("Screw", || ModKind::Screw { angle_deg: 360.0, offset: 0.0, steps: 16, iterations: 1 }),
+        ("Wireframe", || ModKind::Wireframe { thickness: 0.05, depth: 0.0 }),
+        ("Skin", || ModKind::Skin { radius: 0.1 }),
+        ("Bevel", || ModKind::Bevel { width: 0.1 }),
     ];
 
     pub fn name(&self) -> &'static str {
@@ -121,6 +191,14 @@ impl ModKind {
             ModKind::Boolean { .. } => "Boolean",
             ModKind::Curve { .. } => "Curve",
             ModKind::Triangulate => "Triangulate",
+            ModKind::Lattice { .. } => "Lattice",
+            ModKind::Shrinkwrap { .. } => "Shrinkwrap",
+            ModKind::Hook { .. } => "Hook",
+            ModKind::Cast { .. } => "Cast",
+            ModKind::Screw { .. } => "Screw",
+            ModKind::Wireframe { .. } => "Wireframe",
+            ModKind::Skin { .. } => "Skin",
+            ModKind::Bevel { .. } => "Bevel",
         }
     }
 
@@ -132,26 +210,28 @@ impl ModKind {
 
 /// Evaluate the stack. `frame` drives time-based modifiers.
 pub fn evaluate(base: &Mesh, mods: &[Modifier], frame: f32) -> Mesh {
-    evaluate_with(base, mods, frame, &|_| None, &|_| None)
+    evaluate_with(base, mods, frame, &|_| None, &|_| None, &EvalCtx::none())
 }
 
 /// Evaluate the stack with resolver callbacks for target objects (Boolean mesh, Curve).
+/// `ctx` carries world matrices and lattice data for the deform modifiers.
 pub fn evaluate_with(
     base: &Mesh,
     mods: &[Modifier],
     frame: f32,
     resolve_mesh: ResolveMesh,
     resolve_curve: ResolveCurve,
+    ctx: &EvalCtx,
 ) -> Mesh {
     let mut m = base.clone();
     for md in mods.iter().filter(|m| m.enabled) {
-        m = apply_with(&m, &md.kind, frame, resolve_mesh, resolve_curve);
+        m = apply_with(&m, &md.kind, frame, resolve_mesh, resolve_curve, ctx);
     }
     m
 }
 
 pub fn apply(m: &Mesh, kind: &ModKind, frame: f32) -> Mesh {
-    apply_with(m, kind, frame, &|_| None, &|_| None)
+    apply_with(m, kind, frame, &|_| None, &|_| None, &EvalCtx::none())
 }
 
 pub fn apply_with(
@@ -160,6 +240,7 @@ pub fn apply_with(
     frame: f32,
     resolve_mesh: ResolveMesh,
     resolve_curve: ResolveCurve,
+    ctx: &EvalCtx,
 ) -> Mesh {
     match *kind {
         ModKind::Subdivision { levels } => {
@@ -243,6 +324,23 @@ pub fn apply_with(
             let pts = target.and_then(resolve_curve);
             curve_deform(m, pts.as_deref(), axis)
         }
+        ModKind::Lattice { target, strength } => match target.and_then(|t| (ctx.target)(t)) {
+            Some(Target { lattice: Some(l), world, .. }) => deform::lattice_deform(m, ctx.world, &l, world, strength),
+            _ => m.clone(),
+        },
+        ModKind::Shrinkwrap { target, mode, offset } => match target.and_then(|t| (ctx.target)(t)) {
+            Some(Target { mesh: Some(t), world, .. }) => deform::shrinkwrap(m, ctx.world, t.get(), world, mode, offset),
+            _ => m.clone(),
+        },
+        ModKind::Hook { target, rest, radius, strength } => match target.and_then(|t| (ctx.target)(t)) {
+            Some(t) => deform::hook(m, ctx.world, t.world, rest.unwrap_or(t.world), radius, strength),
+            None => m.clone(),
+        },
+        ModKind::Cast { shape, factor, radius } => deform::cast(m, shape, factor, radius),
+        ModKind::Screw { angle_deg, offset, steps, iterations } => deform::screw(m, angle_deg, offset, steps, iterations),
+        ModKind::Wireframe { thickness, depth } => deform::wireframe(m, thickness, depth),
+        ModKind::Skin { radius } => deform::skin(m, radius),
+        ModKind::Bevel { width } => deform::bevel(m, width),
         ModKind::Triangulate => {
             let faces: Vec<Vec<u32>> = m.triangles().map(|t| t.to_vec()).collect();
             let uvs = if m.uvs.is_empty() {
@@ -607,6 +705,7 @@ mod tests {
             0.0,
             &|id| if id == b_id { Some(b.clone()) } else { None },
             &|_| None,
+            &EvalCtx::none(),
         );
         assert!(res.faces.len() > 6);
     }
