@@ -279,8 +279,8 @@ pub fn empty_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         }
     });
     if let Some(j) = s.joint.as_mut() {
-        body_combo(app, ui, (id, 0), &tr("Body A"), &mut j.a);
-        body_combo(app, ui, (id, 1), &tr("Body B"), &mut j.b);
+        body_combo(app, ui, (id, 0), tr("Body A"), &mut j.a);
+        body_combo(app, ui, (id, 1), tr("Body B"), &mut j.b);
         match j.kind {
             JointKind::Fixed => {}
             JointKind::Spring => {
