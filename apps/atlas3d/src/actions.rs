@@ -10,6 +10,7 @@ use atlas_core::anim::Interp;
 use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::{LightKind, ObjKind};
+use atlas_core::world::{TerrainPreset, WaterPreset};
 use eframe::egui::{Key, Modifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +110,9 @@ pub enum Act {
     AssignWeight,
     RemoveWeight,
     AddEffect(FxPreset),
+    AddWater(WaterPreset),
+    AddTerrain(TerrainPreset),
+    Geometry,
     FrameSelected,
     FrameAll,
     ViewFront,
@@ -207,6 +211,9 @@ impl Act {
         v.extend(FxPreset::MENU.iter().map(|p| AddEffect(*p)));
         v.extend(ShakeStyle::ALL.iter().map(|s| CameraShake(*s)));
         v.extend([ShakeOff, LookAtSelected, FollowSelected, ClearLookFollow]);
+        v.extend(WaterPreset::ALL.iter().map(|p| AddWater(*p)));
+        v.extend(TerrainPreset::ALL.iter().map(|p| AddTerrain(*p)));
+        v.push(Geometry);
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
             ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
@@ -322,6 +329,15 @@ impl Act {
             AssignWeight => "Assign Weight to Bone",
             RemoveWeight => "Remove Weight from Bone",
             AddEffect(p) => p.name(),
+            AddWater(WaterPreset::Sea) => "Water: Sea",
+            AddWater(WaterPreset::Lake) => "Water: Lake",
+            AddWater(WaterPreset::Pool) => "Water: Pool",
+            AddWater(WaterPreset::Lava) => "Water: Lava",
+            AddTerrain(TerrainPreset::Hills) => "Terrain: Hills",
+            AddTerrain(TerrainPreset::Mountains) => "Terrain: Snowy Mountains",
+            AddTerrain(TerrainPreset::Desert) => "Terrain: Desert",
+            AddTerrain(TerrainPreset::Island) => "Terrain: Island",
+            Geometry => "Geometry Settings",
             FrameSelected => "Frame Selected",
             FrameAll => "Frame All",
             ViewFront => "Front View",
@@ -453,6 +469,9 @@ impl Act {
             AssignWeight => "➕",
             RemoveWeight => "➖",
             AddEffect(_) => "◎",
+            AddWater(_) => "🌊",
+            AddTerrain(_) => "▲",
+            Geometry => "⚙",
             BakePhysics => "↓",
             CameraShake(_) | ShakeOff => "🎬",
             LookAtSelected => "👁",
@@ -693,7 +712,8 @@ impl Act {
             CurveAddPoint => active_curve,
             CurveRemovePoint => active_curve && app.active_object().is_some_and(|o| matches!(&o.kind, ObjKind::Curve(c) if c.points.len() > 2)),
             AddPrim(_) | AddCurve(_) | AddText | AddLight(_) | AddCamera | AddEmpty | AddArmature | AddMenu => true,
-            AddEffect(_) => !edit,
+            AddEffect(_) | AddWater(_) | AddTerrain(_) => !edit,
+            Geometry => !edit && crate::ui_world::has_settings(app),
             FocusOnSelected => app.focus_target().is_some(),
             CameraShake(_) | ShakeOff | ClearLookFollow => !edit && (has_sel || app.scene.active_camera.is_some()),
             LookAtSelected | FollowSelected => {
@@ -859,6 +879,9 @@ impl Act {
             AssignWeight => app.assign_weight(true),
             RemoveWeight => app.assign_weight(false),
             AddEffect(p) => app.add_effect(p),
+            AddWater(p) => app.add_water(p),
+            AddTerrain(p) => app.add_terrain(p),
+            Geometry => app.ui_state.geo_open = !app.ui_state.geo_open,
             FrameSelected => app.frame_selected(),
             FrameAll => app.frame_all(),
             ViewFront => app.set_view(-90.0, 0.0),

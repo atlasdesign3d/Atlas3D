@@ -26,6 +26,7 @@ mod ui_fx;
 mod ui_look;
 mod ui_rig;
 mod ui_uv;
+mod ui_world;
 mod viewport;
 
 use std::sync::OnceLock;
@@ -115,6 +116,7 @@ mod tests {
             include_str!("ui_look.rs"),
             include_str!("ui_rig.rs"),
             include_str!("ui_cinema.rs"),
+            include_str!("ui_world.rs"),
             include_str!("sculpt_tool.rs"),
             include_str!("textures.rs"),
             include_str!("ui_curve.rs"),
@@ -136,6 +138,9 @@ mod tests {
         keys.extend(atlas_core::look::LookPreset::ALL.iter().flat_map(|p| [p.name().to_string(), p.tip().to_string()]));
         keys.extend(atlas_core::look::Tonemap::ALL.iter().map(|t| t.name().to_string()));
         keys.extend(atlas_core::look::Quality::ALL.iter().map(|q| q.name().to_string()));
+        keys.extend(atlas_core::world::WaterPreset::ALL.iter().map(|p| p.name().to_string()));
+        keys.extend(atlas_core::world::TerrainPreset::ALL.iter().map(|p| p.name().to_string()));
+        keys.extend(atlas_core::shapegen::ShapeKind::ALL.iter().map(|k| k.name().to_string()));
         keys.extend(["Down", "Up", "Emitter"].iter().map(|s| s.to_string()));
         keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));
         keys.sort();

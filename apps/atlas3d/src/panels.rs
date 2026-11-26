@@ -13,6 +13,7 @@ use atlas_core::modifiers::{ModKind, Modifier};
 use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::*;
+use atlas_core::world::{TerrainPreset, WaterPreset};
 use eframe::egui::{self, Color32, RichText};
 
 use crate::theme::ACCENT;
@@ -180,6 +181,17 @@ fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
             act_button(ui, app, Act::AddCurve(p), true);
         }
         act_button(ui, app, Act::AddText, true);
+        ui.label(RichText::new(tr("World")).weak());
+        ui.menu_button(format!("🌊  {}", tr("Water")), |ui| {
+            for p in WaterPreset::ALL {
+                act_button(ui, app, Act::AddWater(p), true);
+            }
+        });
+        ui.menu_button(format!("▲  {}", tr("Terrain")), |ui| {
+            for p in TerrainPreset::ALL {
+                act_button(ui, app, Act::AddTerrain(p), true);
+            }
+        });
         ui.separator();
         ui.label(RichText::new(tr("Light")).weak());
         menu_acts(ui, app, &[Act::AddLight(LightKind::Point), Act::AddLight(LightKind::Sun), Act::AddLight(LightKind::Spot)]);
@@ -1025,6 +1037,13 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             if ui.checkbox(&mut smooth, tr("Smooth shading")).changed() {
                 app.set_smooth(smooth);
             }
+            if crate::ui_world::has_settings(app) {
+                ui.add_space(6.0);
+                let on = app.ui_state.geo_open;
+                if ui.selectable_label(on, format!("⚙ {}", tr("Geometry settings"))).on_hover_text(tr("Size, segments, deformation and topology")).clicked() {
+                    app.ui_state.geo_open = !on;
+                }
+            }
             ui.add_space(6.0);
             if ui.button(format!("✏ {}", tr("Edit this mesh"))).on_hover_text("Tab").clicked() && app.mode == Mode::Object {
                 app.toggle_edit();
@@ -1517,6 +1536,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
 
     palette(app, ctx);
     crate::ui_uv::uv_window(app, ctx);
+    crate::ui_world::geometry_window(app, ctx);
 
     if app.ui_state.welcome {
         welcome(app, ctx);

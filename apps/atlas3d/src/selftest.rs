@@ -205,6 +205,23 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.selection = vec![id];
                     app.ui_state.sounds_open = true;
                 }
+                "geo" => {
+                    app.add_primitive(atlas_core::primitives::Primitive::Cylinder);
+                    let id = app.active().unwrap();
+                    if let Some(g) = app.scene.get_mut(id).and_then(|o| o.geo.as_mut()) {
+                        g.deform = 0.5;
+                        g.twist = 90.0;
+                        g.radius2 = 0.5;
+                    }
+                    let g = app.scene.get(id).unwrap().geo.clone().unwrap();
+                    app.scene.get_mut(id).unwrap().kind = atlas_core::scene::ObjKind::Mesh(atlas_core::mesh::MeshRef::new(g.build_mesh()));
+                    app.ui_state.geo_open = true;
+                }
+                "water" => {
+                    app.add_water(atlas_core::world::WaterPreset::Sea);
+                    app.set_frame(30.0);
+                }
+                "terrain" => app.add_terrain(atlas_core::world::TerrainPreset::Mountains),
                 "touch" => app.prefs.touch = true,
                 "pcf" => {
                     let p = std::env::var("ATLAS_PCF").unwrap_or("/tmp/test.pcf".to_string());

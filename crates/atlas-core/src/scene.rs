@@ -143,6 +143,12 @@ pub struct Object {
     /// Travel with this object at a fixed offset.
     #[serde(default)]
     pub follow: Option<crate::constraints::Follow>,
+    /// Parametric geometry parameters (if created or configured as a parametric shape).
+    #[serde(default)]
+    pub geo: Option<crate::shapegen::GeoParams>,
+    /// World piece configuration (water, terrain, etc.), if any.
+    #[serde(default)]
+    pub world: Option<crate::world::WorldPiece>,
 }
 
 fn yes() -> bool {
@@ -192,6 +198,8 @@ impl Object {
             shake: Default::default(),
             look_at: None,
             follow: None,
+            geo: None,
+            world: None,
         }
     }
 
@@ -300,8 +308,17 @@ impl Object {
     }
 
     /// Mesh after the modifier stack (generated objects build their base
-    /// mesh from parameters first).
+    /// mesh from parameters first; procedural world pieces like water
+    /// evaluate from their settings and animate with the frame).
     pub fn evaluated_mesh(&self, frame: f32) -> Option<Mesh> {
+        if let Some(crate::world::WorldPiece::Water(w)) = &self.world {
+            let base = w.evaluate_mesh(frame, 24.0);
+            return Some(if self.modifiers.is_empty() {
+                base
+            } else {
+                modifiers::evaluate(&base, &self.modifiers, frame)
+            });
+        }
         let base = match &self.kind {
             ObjKind::Mesh(m) => m.get().clone(),
             ObjKind::Curve(c) => c.build_mesh(),
@@ -807,6 +824,11 @@ impl Scene {
     /// modifier stack. Bone, shape and IK values come from `apply_animation`.
     pub fn evaluated(&self, id: ObjId, frame: f32) -> Option<Mesh> {
         let o = self.get(id)?;
+        // Procedural water animates with the frame: evaluate it directly
+        // (it has no skinned base mesh to start from).
+        if matches!(o.world, Some(crate::world::WorldPiece::Water(_))) {
+            return o.evaluated_mesh(frame);
+        }
         let Some(mut m) = o.shaped_mesh() else {
             // Curves and text: generated mesh with modifiers.
             return o.evaluated_mesh(frame);

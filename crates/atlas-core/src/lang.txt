@@ -833,3 +833,64 @@ Include animation§Incluir animación
 Frame range§Rango de fotogramas
 Cameras, lights and parents are kept. Animation is sampled once per frame.§Se conservan cámaras, luces y jerarquía. La animación se muestrea una vez por fotograma.
 Nothing to export§No hay nada que exportar
+Sea§Mar
+Lake§Lago
+Pool§Piscina
+Lava§Lava
+Hills§Colinas
+Mountains§Montañas
+Desert§Desierto
+Island§Isla
+Capsule§Cápsula
+Pyramid§Pirámide
+Sphere§Esfera
+Water§Agua
+Terrain§Terreno
+Geometry§Geometría
+New§Nueva
+Trees§Árboles
+Detail§Detalle
+Segments§Segmentos
+Rings§Anillos
+Quads§Cuadriláteros
+Waves§Ondas
+Sink§Hundir
+Extend§Extender
+Depth§Profundidad
+Divisions§Divisiones
+Divisions X§Divisiones X
+Divisions Y§Divisiones Y
+Sides§Lados
+Bottom radius§Radio de abajo
+Top radius§Radio de arriba
+Height cuts§Cortes de altura
+Rounding§Redondeo
+Rounded§Redondeado
+Topology§Topología
+Radial deformation§Deformación radial
+Twist (°)§Torsión (°)
+Holes (checker)§Huecos (rejilla)
+Wave height§Altura de las olas
+Wave speed§Velocidad de las olas
+Tree density§Densidad de árboles
+Water: Sea§Agua: mar
+Water: Lake§Agua: lago
+Water: Pool§Agua: piscina
+Water: Lava§Agua: lava
+Terrain: Hills§Terreno: colinas
+Terrain: Snowy Mountains§Terreno: montañas nevadas
+Terrain: Desert§Terreno: desierto
+Terrain: Island§Terreno: isla
+Geometry Settings§Ajustes de geometría
+Geometry settings§Ajustes de geometría
+Size, segments, deformation and topology§Tamaño, segmentos, deformación y topología
+Add Water§Añadir agua
+Add Terrain§Añadir terreno
+Plain Mesh§Malla simple
+Make it a plain mesh§Convertir en malla simple
+Keep the mesh as it is and stop showing these settings§Deja la malla como está y oculta estos ajustes
+Waves move with the timeline: press Play§Las olas se mueven con la línea de tiempo: pulsa Reproducir
+Water is generated: change it in the Geometry panel§El agua se genera sola: cámbiala en el panel de Geometría
+Go back to Object Mode to change the geometry.§Vuelve al modo Objeto para cambiar la geometría.
+Changing the geometry builds the shape again: hand-made edits are lost (Undo brings them back).§Cambiar la geometría vuelve a crear la forma: se pierde lo modelado a mano (Deshacer lo recupera).
+Changing the terrain makes it again: sculpting and its colours are replaced (Undo brings them back).§Cambiar el terreno lo vuelve a crear: se sustituyen el esculpido y sus colores (Deshacer lo recupera).
