@@ -29,6 +29,7 @@ mod ui_constraints;
 mod ui_curve;
 mod ui_fx;
 mod ui_look;
+mod ui_outliner;
 mod ui_projects;
 mod ui_rig;
 mod project_workflows;
@@ -184,6 +185,7 @@ mod tests {
                         (Act::ToggleSculpt, Act::Rip),
                         (Act::ClearScale, Act::ShrinkFatten),
                         (Act::SeparateSelection, Act::TogglePaintTexture),
+                        (Act::MoveToCollection, Act::MergeCenter),
                     ];
                     assert!(
                         pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),

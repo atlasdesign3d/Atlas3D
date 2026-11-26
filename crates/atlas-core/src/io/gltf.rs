@@ -940,7 +940,7 @@ mod scene_exchange {
                     lights.push(lj);
                     n["extensions"] = json!({"KHR_lights_punctual": {"light": lights.len() - 1}});
                 }
-                ObjKind::Empty | ObjKind::Emitter(_) | ObjKind::Armature(_) => {}
+                ObjKind::Empty | ObjKind::Emitter(_) | ObjKind::Armature(_) | ObjKind::CollectionInstance(_) => {}
             }
             nodes.push(n);
         }

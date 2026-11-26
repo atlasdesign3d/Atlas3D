@@ -149,7 +149,25 @@ pub enum Confirm {
     Quit,
 }
 
+/// What the collection picker window is for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ColPick {
+    /// Move the selected objects into a collection (M).
+    Move,
+    /// Place an instance of a collection.
+    Instance,
+}
+
 pub struct UiState {
+    pub col_pick: Option<ColPick>,
+    /// Collection being renamed in the scene panel (old name, text).
+    pub rename_col: Option<(String, String)>,
+    /// Collection new objects go into (empty = scene root).
+    pub active_col: String,
+    /// Collections folded in the scene panel (UI only, not saved).
+    pub col_collapsed: HashSet<String>,
+    /// Search text of the scene panel.
+    pub outliner_filter: String,
     pub palette: Option<String>,
     pub palette_sel: usize,
     pub palette_focus_pending: bool,
@@ -353,6 +371,11 @@ impl App {
             xform: None,
             file: None,
             ui_state: UiState {
+                col_pick: None,
+                rename_col: None,
+                active_col: String::new(),
+                col_collapsed: HashSet::new(),
+                outliner_filter: String::new(),
                 palette: None,
                 palette_sel: 0,
                 palette_focus_pending: false,
@@ -476,6 +499,9 @@ impl App {
 
     /// Record an undo step if the scene changed since the last one.
     pub fn commit(&mut self) {
+        if self.mode != Mode::Object {
+            self.sync_linked_meshes();
+        }
         if self.scene != self.last_snapshot {
             let label = self.pending_label.take().unwrap_or_else(|| "Edit".into());
             let prev = std::mem::replace(&mut self.last_snapshot, self.scene.clone());
@@ -483,6 +509,14 @@ impl App {
         } else {
             self.pending_label = None;
         }
+    }
+
+    /// Edit / sculpt made new mesh data for the active object: linked
+    /// duplicates (objects still on the old data) follow it.
+    fn sync_linked_meshes(&mut self) {
+        let Some(id) = self.active() else { return };
+        let Some(old) = self.last_snapshot.get(id).and_then(|o| o.mesh_ref()).map(|m| m.ptr()) else { return };
+        self.scene.share_mesh_from(id, old);
     }
 
     fn after_history_jump(&mut self, s: Scene, label: String, undo: bool) {
@@ -924,7 +958,7 @@ impl App {
         let ids: Vec<ObjId> = {
             let sel: Vec<ObjId> = self.selection.iter().copied().filter(|id| self.scene.get(*id).is_some_and(|o| o.has_surface())).collect();
             if sel.is_empty() {
-                self.scene.objects.iter().filter(|o| o.visible && o.has_surface()).map(|o| o.id).collect()
+                self.scene.objects.iter().filter(|o| self.scene.is_obj_visible(o) && o.has_surface()).map(|o| o.id).collect()
             } else {
                 sel
             }
@@ -1099,7 +1133,7 @@ impl App {
                 self.edit_sel = (0..n as u32).collect();
             }
         } else {
-            self.selection = self.scene.objects.iter().filter(|o| o.visible && !o.locked).map(|o| o.id).collect();
+            self.selection = self.scene.objects.iter().filter(|o| self.scene.is_obj_visible(o) && !o.locked).map(|o| o.id).collect();
         }
     }
 
@@ -1129,7 +1163,7 @@ impl App {
             }
         } else {
             let cur: HashSet<ObjId> = self.selection.iter().copied().collect();
-            self.selection = self.scene.objects.iter().filter(|o| o.visible && !o.locked && !cur.contains(&o.id)).map(|o| o.id).collect();
+            self.selection = self.scene.objects.iter().filter(|o| self.scene.is_obj_visible(o) && !o.locked && !cur.contains(&o.id)).map(|o| o.id).collect();
         }
     }
 
@@ -1551,6 +1585,9 @@ impl App {
     pub fn add_object(&mut self, mut o: Object, label: &str) {
         self.set_object_mode();
         o.location = self.scene.cursor;
+        if o.collection.is_empty() {
+            o.collection = self.active_collection();
+        }
         let id = self.scene.add(o);
         self.select_only(id);
         self.label(label);
@@ -1708,6 +1745,8 @@ impl App {
                     let mut c = o;
                     // Keep the parent only if it is not duplicated too.
                     let nid = self.scene.add(c.clone());
+                    // Shift+D makes an independent copy; Alt+D shares the mesh.
+                    self.scene.make_single_user(nid);
                     c.id = nid;
                     new.push(nid);
                 }
@@ -1717,6 +1756,173 @@ impl App {
         }
         if let Some(ctx) = crate::CTX.get() {
             self.start_modal(XKind::Move, ctx);
+        }
+    }
+
+    /// Alt+D: the copies share the mesh with the originals.
+    pub fn duplicate_linked(&mut self) {
+        let ids = self.selection.clone();
+        let mut new = Vec::new();
+        for id in ids {
+            if let Some(n) = self.scene.duplicate_linked(id) {
+                new.push(n);
+            }
+        }
+        if new.is_empty() {
+            return;
+        }
+        self.selection = new;
+        self.label("Duplicate Linked");
+        if let Some(ctx) = crate::CTX.get() {
+            self.start_modal(XKind::Move, ctx);
+        }
+    }
+
+    /// Give the selected meshes their own copy of the shared data.
+    pub fn make_single_user(&mut self) {
+        let mut n = 0;
+        for id in self.selection.clone() {
+            if self.scene.mesh_users(id) > 1 {
+                self.scene.make_single_user(id);
+                n += 1;
+            }
+        }
+        if n > 0 {
+            self.label("Make Single User");
+        }
+    }
+
+    // ------------------------------------------------------------ collections
+
+    /// Collection that new objects are added to ("" = scene root).
+    pub fn active_collection(&self) -> String {
+        let c = &self.ui_state.active_col;
+        if self.scene.collection(c).is_some() {
+            c.clone()
+        } else {
+            String::new()
+        }
+    }
+
+    /// New collection (inside the active one unless `parent` is given); the
+    /// scene panel opens its name for editing.
+    pub fn new_collection(&mut self, name: Option<&str>, parent: Option<String>) {
+        // `Some("")` = top level; `None` = inside the active collection.
+        let parent = match parent {
+            Some(p) => Some(p).filter(|p| !p.is_empty()),
+            None => Some(self.active_collection()).filter(|c| !c.is_empty()),
+        };
+        let n = self.scene.add_collection(name.unwrap_or("Collection"), parent);
+        self.ui_state.active_col = n.clone();
+        self.ui_state.rename_col = Some((n.clone(), n));
+        self.label("New Collection");
+    }
+
+    pub fn rename_collection(&mut self, old: &str, new: &str) {
+        let n = new.trim();
+        if n.is_empty() || n == old {
+            return;
+        }
+        let unique = self.scene.rename_collection(old, n);
+        if self.ui_state.active_col == old {
+            self.ui_state.active_col = unique.clone();
+        }
+        if self.ui_state.col_collapsed.remove(old) {
+            self.ui_state.col_collapsed.insert(unique);
+        }
+        self.label("Rename");
+    }
+
+    pub fn delete_collection(&mut self, name: &str, with_objects: bool) {
+        let ids: Vec<ObjId> = if with_objects { self.scene.objects.iter().filter(|o| o.collection == name).map(|o| o.id).collect() } else { Vec::new() };
+        self.scene.remove_collection(name, with_objects);
+        for id in &ids {
+            self.eval.remove(id);
+        }
+        self.selection.retain(|id| self.scene.get(*id).is_some());
+        self.ui_state.col_collapsed.remove(name);
+        if self.ui_state.active_col == name {
+            self.ui_state.active_col.clear();
+        }
+        self.label("Delete Collection");
+    }
+
+    /// Move objects into a collection ("" = scene root).
+    pub fn move_to_collection(&mut self, ids: &[ObjId], col: &str) {
+        let ids: Vec<ObjId> = ids.iter().copied().filter(|id| self.scene.get(*id).is_some_and(|o| !o.locked)).collect();
+        if ids.is_empty() {
+            return;
+        }
+        self.scene.move_to_collection(&ids, col);
+        // An instance inside the collection it instances would show itself.
+        for id in &ids {
+            let bad = matches!(self.scene.get(*id).map(|o| &o.kind), Some(ObjKind::CollectionInstance(t)) if self.scene.collection_tree(t).iter().any(|c| c == col));
+            if bad {
+                self.scene.move_to_collection(&[*id], "");
+            }
+        }
+        self.label("Move to Collection");
+        let shown = if col.is_empty() { tr("Scene Collection").to_string() } else { col.to_string() };
+        self.toast(format!("{} → {shown}", tr("Moved")));
+    }
+
+    /// Place an instance of a collection at the 3D cursor.
+    pub fn add_collection_instance(&mut self, name: &str) {
+        if self.scene.collection(name).is_none() {
+            return;
+        }
+        let mut o = Object::new(0, name, ObjKind::CollectionInstance(name.to_string()));
+        let active = self.active_collection();
+        if !self.scene.collection_tree(name).contains(&active) {
+            o.collection = active.clone();
+        }
+        self.add_object(o, "Add Collection Instance");
+    }
+
+    // ------------------------------------------------------------ hierarchy selection
+
+    /// `[`: select the parent of the selected objects.
+    pub fn select_parent(&mut self) {
+        let mut parents: Vec<ObjId> = Vec::new();
+        for id in &self.selection {
+            if let Some(p) = self.scene.get(*id).and_then(|o| o.parent).filter(|p| self.scene.get(*p).is_some_and(|o| !o.locked)) {
+                if !parents.contains(&p) {
+                    parents.push(p);
+                }
+            }
+        }
+        if parents.is_empty() {
+            self.toast(tr("No parent to select"));
+        } else {
+            self.selection = parents;
+        }
+    }
+
+    /// `]` selects the direct children, Shift+G all the levels below.
+    pub fn select_children(&mut self, all: bool) {
+        let mut out: Vec<ObjId> = Vec::new();
+        for id in &self.selection {
+            let kids = if all { self.scene.descendants(*id) } else { self.scene.children_of(*id) };
+            for k in kids {
+                if !out.contains(&k) && self.scene.get(k).is_some_and(|o| !o.locked && self.scene.is_obj_visible(o)) {
+                    out.push(k);
+                }
+            }
+        }
+        if out.is_empty() {
+            self.toast(tr("No children to select"));
+        } else {
+            self.selection = out;
+        }
+    }
+
+    /// F2: rename the active object (or the active collection).
+    pub fn start_rename(&mut self) {
+        if let Some(o) = self.active_object() {
+            self.ui_state.rename = Some((o.id, o.name.clone()));
+        } else if !self.ui_state.active_col.is_empty() {
+            let c = self.ui_state.active_col.clone();
+            self.ui_state.rename_col = Some((c.clone(), c));
         }
     }
 
@@ -2139,7 +2345,7 @@ impl App {
 
     pub fn frame_all(&mut self) {
         self.camera_view = false;
-        let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| o.visible).map(|o| o.id).collect();
+        let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| self.scene.is_obj_visible(o)).map(|o| o.id).collect();
         if let Some((lo, hi)) = self.bounds_of(&ids) {
             self.view.frame(lo, hi);
         }

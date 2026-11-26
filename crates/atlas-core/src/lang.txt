@@ -609,6 +609,7 @@ Touch button size§Tamaño de los botones táctiles
 
 
 
+
 Add a camera to use depth of field.§Añade una cámara para usar la profundidad de campo.
 Aperture§Apertura
 Bloom§Bloom
@@ -1299,3 +1300,36 @@ Modeling§Modelado
 Import / export§Importar / exportar
 Slow§Lento
 Idea§Idea
+
+Collection§Colección
+Collection Instance§Instancia de colección
+Collection Instance…§Instancia de colección…
+Add Collection Instance§Añadir instancia de colección
+Add Instance§Añadir instancia
+Delete Collection§Eliminar colección
+Delete Collection and Objects§Eliminar colección y objetos
+Its objects move to the parent collection§Sus objetos pasan a la colección superior
+Collection Visibility§Visibilidad de colección
+Duplicate Linked§Duplicado enlazado
+Make Single User§Hacer único
+Move to Collection§Mover a colección
+Move Selection Here§Mover selección aquí
+Moved§Movido
+New Collection§Nueva colección
+No children to select§No hay hijos que seleccionar
+No parent to select§No hay padre que seleccionar
+Scene Collection§Colección de escena
+Select All Children§Seleccionar todos los hijos
+Select Children§Seleccionar hijos
+Select Parent§Seleccionar padre
+Select Objects§Seleccionar objetos
+Filter objects and collections§Filtrar objetos y colecciones
+Clear filter§Borrar filtro
+Fold / unfold§Plegar / desplegar
+Drag to move§Arrastra para mover
+Include in the scene (uncheck to exclude it)§Incluir en la escena (desmarca para excluirla)
+Click to make active · double-click to rename · drag objects here§Clic para activarla · doble clic para renombrar · arrastra objetos aquí
+New objects go into the active collection · drop here to take things out of collections§Los objetos nuevos van a la colección activa · suelta aquí para sacar cosas de las colecciones
+Click to select · Shift+click to add · double-click to rename · drag onto another object to parent, onto a collection to move§Clic para seleccionar · Mayús+clic para añadir · doble clic para renombrar · arrastra sobre otro objeto para emparentar, o sobre una colección para mover
+Mesh shared by§Malla compartida por
+objects (linked duplicates)§objetos (duplicados enlazados)
