@@ -9,7 +9,9 @@ mod android;
 mod app;
 mod camera;
 mod file_dialog;
+mod graph_editor;
 mod media;
+mod onion;
 mod panels;
 mod platform;
 mod postfx;
@@ -116,6 +118,8 @@ mod tests {
             include_str!("sculpt_tool.rs"),
             include_str!("textures.rs"),
             include_str!("ui_curve.rs"),
+            include_str!("graph_editor.rs"),
+            include_str!("onion.rs"),
         ] {
             keys.extend(literals(src));
         }

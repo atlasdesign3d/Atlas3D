@@ -74,6 +74,8 @@ pub struct Prefs {
     pub post_scale: f32,
     /// Looks saved by the user (available in every file).
     pub user_looks: Vec<atlas_core::look::NamedLook>,
+    /// Onion skin ghosts in the viewport.
+    pub onion: atlas_core::onion::OnionSettings,
 }
 
 /// Effects resolution for preferences files saved before this setting
@@ -101,6 +103,7 @@ impl Default for Prefs {
             render_quality: crate::platform::default_quality(),
             post_scale: if cfg!(target_os = "android") { 0.5 } else { 1.0 },
             user_looks: Vec::new(),
+            onion: Default::default(),
         }
     }
 }
@@ -216,6 +219,8 @@ pub struct App {
     pub box_sel: Option<egui::Pos2>,
     pub edit_cache: Option<crate::viewport::EditCache>,
     pub drag_key: Option<(f32, f32)>,
+    /// Graph Editor (animation curves) state.
+    pub graph: crate::graph_editor::GraphState,
     pub uv_open: bool,
     /// Selected UV corners (face, corner).
     pub uv_sel: HashSet<(u32, u32)>,
@@ -307,6 +312,7 @@ impl App {
             box_sel: None,
             edit_cache: None,
             drag_key: None,
+            graph: Default::default(),
             uv_open: false,
             uv_sel: HashSet::new(),
             uv_drag: None,

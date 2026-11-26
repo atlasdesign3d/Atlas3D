@@ -112,6 +112,33 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.props_tab = crate::app::PropsTab::Data;
                     app.scene.cursor = atlas_core::glam::Vec3::ZERO;
                 }
+                "onion" | "graph" => {
+                    // The cube moves and turns between frames 1 and 40.
+                    let id = app.scene.objects.iter().find(|o| o.mesh().is_some()).map(|o| o.id);
+                    if let Some(id) = id {
+                        app.selection = vec![id];
+                        app.set_frame(1.0);
+                        app.insert_key();
+                        app.set_frame(40.0);
+                        if let Some(o) = app.scene.get_mut(id) {
+                            o.location += atlas_core::glam::Vec3::new(4.0, 2.0, 1.5);
+                            o.rotation.z += 90.0;
+                        }
+                        app.insert_key();
+                        app.commit();
+                        app.set_frame(20.0);
+                    }
+                    if part == "onion" {
+                        app.prefs.onion.enabled = true;
+                        app.prefs.onion.step = 5;
+                    } else {
+                        app.graph.open = true;
+                        app.prefs.show_timeline = true;
+                        if let Some(id) = id {
+                            app.graph.selected.insert(crate::graph_editor::KeyRef { obj: id, path: "location.0".into(), idx: 1 });
+                        }
+                    }
+                }
                 "palette" => app.ui_state.palette = Some("ext".into()),
                 "add" => app.ui_state.add_menu_at = Some(egui::pos2(500.0, 300.0)),
                 "curve" => {

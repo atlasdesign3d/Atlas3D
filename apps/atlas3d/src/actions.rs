@@ -6,6 +6,7 @@ use crate::app::{App, Mode, Tool};
 use atlas_core::look::LookPreset;
 use atlas_core::curve::CurvePreset;
 use atlas_core::camera_fx::ShakeStyle;
+use atlas_core::anim::Interp;
 use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::{LightKind, ObjKind};
@@ -129,6 +130,14 @@ pub enum Act {
     InsertKey,
     DeleteKey,
     ClearAnimation,
+    ToggleOnion,
+    GraphEditor,
+    GraphFrameAll,
+    GraphFrameSelected,
+    GraphSelectAll,
+    GraphDeleteKeys,
+    GraphAutoHandles,
+    GraphInterp(Interp),
     BakePhysics,
     CameraShake(ShakeStyle),
     ShakeOff,
@@ -204,9 +213,11 @@ impl Act {
             ToggleSidebar, ToggleTimeline, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, Sounds, AddVideoPlane, RenderImage,
             RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage,
+            ToggleOnion, GraphEditor, GraphFrameAll, GraphFrameSelected, GraphSelectAll, GraphDeleteKeys, GraphAutoHandles,
         ]);
         v.extend(LookPreset::ALL.iter().map(|p| ApplyLook(*p)));
         v.extend([ToggleLook, SaveLook, LookSettings, FocusOnSelected]);
+        v.extend(Interp::ALL.iter().map(|i| GraphInterp(*i)));
         v
     }
 
@@ -332,6 +343,22 @@ impl Act {
             InsertKey => "Insert Keyframe",
             DeleteKey => "Delete Keyframe",
             ClearAnimation => "Clear Animation",
+            ToggleOnion => "Onion Skin",
+            GraphEditor => "Graph Editor",
+            GraphFrameAll => "Frame All Keys",
+            GraphFrameSelected => "Frame Selected Keys",
+            GraphSelectAll => "Select All Keys",
+            GraphDeleteKeys => "Delete Selected Keys",
+            GraphAutoHandles => "Auto Handles",
+            GraphInterp(i) => match i {
+                Interp::Constant => "Key Interpolation: Constant",
+                Interp::Linear => "Key Interpolation: Linear",
+                Interp::Bezier => "Key Interpolation: Bezier",
+                Interp::EaseIn => "Key Interpolation: Ease In",
+                Interp::EaseOut => "Key Interpolation: Ease Out",
+                Interp::Bounce => "Key Interpolation: Bounce",
+                Interp::Elastic => "Key Interpolation: Elastic",
+            },
             BakePhysics => "Bake Physics to Keyframes",
             CameraShake(ShakeStyle::Handheld) => "Camera Shake: Handheld",
             CameraShake(ShakeStyle::Walking) => "Camera Shake: Walking",
@@ -452,7 +479,12 @@ impl Act {
             ShadingWire => "◯",
             ShadingSolid => "⬤",
             ShadingMaterial => "🌕",
-            ToggleXray => "◐",
+            ToggleXray | ToggleOnion => "◐",
+            GraphEditor | GraphInterp(_) => "〰",
+            GraphFrameAll | GraphFrameSelected => "⛶",
+            GraphSelectAll => "⬚",
+            GraphDeleteKeys => "🗑",
+            GraphAutoHandles => "〰",
             _ => "•",
         }
     }
@@ -526,6 +558,8 @@ impl Act {
             NextFrame => sc(NONE, Key::ArrowRight),
             PrevKey => sc(NONE, Key::ArrowDown),
             NextKey => sc(NONE, Key::ArrowUp),
+            ToggleOnion => sc(SHIFT, Key::O),
+            GraphEditor => sc(SHIFT, Key::F6),
             RenderImage => sc(NONE, Key::F12),
             RenderAnimation => sc(CTRL, Key::F12),
             Shortcuts => sc(NONE, Key::F1),
@@ -665,6 +699,8 @@ impl Act {
             LookAtSelected | FollowSelected => {
                 !edit && app.scene.active_camera.is_some_and(|c| app.active().is_some_and(|a| a != c))
             }
+            GraphFrameAll | GraphSelectAll => crate::graph_editor::has_curves(app),
+            GraphFrameSelected | GraphDeleteKeys | GraphAutoHandles | GraphInterp(_) => !app.graph.selected.is_empty(),
             BakePhysics => {
                 !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.has_surface())
             }
@@ -854,6 +890,14 @@ impl Act {
             InsertKey => app.insert_key(),
             DeleteKey => app.delete_key(),
             ClearAnimation => app.clear_animation(),
+            ToggleOnion => app.prefs.onion.enabled = !app.prefs.onion.enabled,
+            GraphEditor => app.graph.open = !app.graph.open,
+            GraphFrameAll => crate::graph_editor::frame_all(app),
+            GraphFrameSelected => crate::graph_editor::frame_selected(app),
+            GraphSelectAll => crate::graph_editor::select_all(app),
+            GraphDeleteKeys => crate::graph_editor::delete_selected(app),
+            GraphAutoHandles => crate::graph_editor::auto_handles(app),
+            GraphInterp(i) => crate::graph_editor::set_interp(app, i),
             BakePhysics => app.bake_physics(),
             CameraShake(s) => app.set_shake(Some(s)),
             ShakeOff => app.set_shake(None),

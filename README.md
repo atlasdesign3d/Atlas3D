@@ -42,7 +42,7 @@ is needed.
 | Modifiers | Subdivision Surface (Catmull-Clark), Mirror, Array, Solidify, Smooth, Displace, Wave (animated), Twist, Triangulate — reorder, toggle, apply |
 | Materials | Base color, opacity, metallic, roughness, emission, toon; one-click presets; image textures (base color, normal, emission) |
 | UV & sculpt | Per-face UVs, unwrap (smart/box/planar/cylindrical/spherical), UV editor, sculpt mode (draw, smooth, grab, inflate, flatten, mask) |
-| Animation | Keyframes for location / rotation / scale / color / light power / camera FOV / shake, auto keying, 7 interpolations, timeline with draggable keys, playback, timeline sounds |
+| Animation | Keyframes for location / rotation / scale / color / light power / camera FOV / shake, auto keying, 7 interpolations, timeline with draggable keys, Graph Editor (F-curves per property, move keys and Bezier handles, interpolation per key, frame all/selected, mouse and touch zoom/pan), onion skinning (ghosts before/after, step or keyframes, selected only), playback, timeline sounds |
 | Rigging | Armatures and bones (add, extrude, parent), Pose Mode with bone keyframes, automatic skin weights + CPU skinning, IK chains (CCD), animatable shape keys, imported glTF/FBX/.blend skins |
 | Camera | Procedural, repeatable camera shake (Handheld / Walking / Earthquake / Explosion) with keyframeable intensity and speed, Look At and Follow (with offset) for cameras and objects — added at playback/render time, keys untouched |
 | Render | PNG image, PNG sequence, GIF or MP4 (external ffmpeg) from the scene camera, supersampled, transparent background option |

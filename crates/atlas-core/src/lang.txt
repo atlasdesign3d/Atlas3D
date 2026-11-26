@@ -766,3 +766,63 @@ That would make a loop: the object already depends on the camera§Eso haría un 
 The camera travels with§La cámara viaja con
 The camera always looks at§La cámara mira siempre a
 Dust Cloud§Polvareda
+Onion Skin§Papel cebolla
+Graph Editor§Editor de curvas
+Frame All Keys§Encuadrar todas las claves
+Frame Selected Keys§Encuadrar claves seleccionadas
+Select All Keys§Seleccionar todas las claves
+Delete Selected Keys§Eliminar claves seleccionadas
+Auto Handles§Tiradores automáticos
+Key Interpolation: Constant§Interpolación de clave: constante
+Key Interpolation: Linear§Interpolación de clave: lineal
+Key Interpolation: Bezier§Interpolación de clave: Bézier
+Key Interpolation: Ease In§Interpolación de clave: entrada suave
+Key Interpolation: Ease Out§Interpolación de clave: salida suave
+Key Interpolation: Bounce§Interpolación de clave: rebote
+Key Interpolation: Elastic§Interpolación de clave: elástica
+Curves§Curvas
+Keyframes of the scene over time§Fotogramas clave de la escena en el tiempo
+Graph Editor: edit the animation curves (Shift+F6)§Editor de curvas: edita las curvas de animación (Mayús+F6)
+Show ghosts of earlier frames (warm) and later frames (cool) in the viewport§Muestra fantasmas de los fotogramas anteriores (cálido) y siguientes (frío) en el visor
+Onion skin settings§Ajustes del papel cebolla
+Before§Antes
+After§Después
+Every§Cada
+frames§fotogramas
+How many earlier frames to show§Cuántos fotogramas anteriores mostrar
+How many later frames to show§Cuántos fotogramas siguientes mostrar
+Frames between two ghosts§Fotogramas entre dos fantasmas
+On keyframes only§Solo en fotogramas clave
+Ghosts on the nearest keyframes instead of every few frames§Fantasmas en los fotogramas clave más cercanos en vez de cada pocos fotogramas
+Selected objects only§Solo objetos seleccionados
+X Location§Posición X
+Y Location§Posición Y
+Z Location§Posición Z
+X Rotation§Rotación X
+Y Rotation§Rotación Y
+Z Rotation§Rotación Z
+X Scale§Escala X
+Y Scale§Escala Y
+Z Scale§Escala Z
+Color Red§Color rojo
+Color Green§Color verde
+Color Blue§Color azul
+Color Alpha§Color alfa
+Light Power§Potencia de la luz
+Field of View§Campo de visión
+Set Interpolation§Cambiar interpolación
+Delete Keyframes§Eliminar fotogramas clave
+Move Keyframes§Mover fotogramas clave
+Move Handle§Mover tirador
+Select an animated object to see its curves (insert keyframes with I)§Selecciona un objeto animado para ver sus curvas (inserta claves con I)
+Fit every curve in view§Ajusta todas las curvas a la vista
+Fit the selected keys in view§Ajusta las claves seleccionadas a la vista
+Zoom out (mouse wheel or pinch)§Alejar (rueda del ratón o pellizco)
+Zoom in (mouse wheel or pinch)§Acercar (rueda del ratón o pellizco)
+How the selected keys blend into the next one§Cómo pasan las claves seleccionadas a la siguiente
+Make the handles of the selected keys smooth and automatic again§Vuelve a poner suaves y automáticos los tiradores de las claves seleccionadas
+Delete the selected keys§Elimina las claves seleccionadas
+Show / hide this curve§Mostrar / ocultar esta curva
+Click to select all keys of this curve§Clic para seleccionar todas las claves de esta curva
+Tap a key to select it · drag keys or handles to move them · one finger pans, pinch zooms§Toca una clave para seleccionarla · arrastra claves o tiradores para moverlos · un dedo desplaza, pellizca para ampliar
+Click a key to select (Shift adds) · drag to move keys or handles (Alt: one handle) · drag empty space to box select · wheel zooms (Ctrl: time, Shift: values) · middle or right drag pans · double-click frames all§Clic en una clave para seleccionar (Mayús añade) · arrastra para mover claves o tiradores (Alt: un solo tirador) · arrastra en vacío para seleccionar con caja · la rueda amplía (Ctrl: tiempo, Mayús: valores) · arrastre con botón central o derecho desplaza · doble clic encuadra todo

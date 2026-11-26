@@ -12,6 +12,7 @@ pub mod i18n;
 pub mod io;
 pub mod look;
 pub mod mesh;
+pub mod onion;
 pub mod modifiers;
 pub mod particles;
 pub mod physics;

@@ -114,8 +114,9 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
         });
     });
     if panel == Some(MobilePanel::Timeline) {
-        let height = (ctx.content_rect().height() * 0.36).clamp(88.0, 156.0);
-        egui::Panel::bottom("mobile_timeline").resizable(false).exact_size(height).show(ui, |ui| {
+        let h = ctx.content_rect().height();
+        let height = if app.graph.open { (h * 0.55).clamp(160.0, 420.0) } else { (h * 0.36).clamp(88.0, 156.0) };
+        egui::Panel::bottom(if app.graph.open { "mobile_graph" } else { "mobile_timeline" }).resizable(false).exact_size(height).show(ui, |ui| {
             ui.spacing_mut().interact_size.y = app.prefs.touch_button_size.min(40.0);
             timeline_contents(app, ui, true);
         });
@@ -311,9 +312,14 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.checkbox(&mut app.prefs.show_sidebar, tr("Show Properties"));
                 ui.checkbox(&mut app.prefs.show_timeline, tr("Show Timeline"));
                 ui.checkbox(&mut app.show_grid, tr("Show Grid"));
+                ui.separator();
+                menu_acts(ui, app, &[Act::GraphEditor]);
+                ui.menu_button(format!("◐  {}", tr("Onion Skin")), |ui| crate::onion::settings_ui(app, ui));
             });
             ui.menu_button(tr("Animation"), |ui| {
                 menu_acts(ui, app, &[Act::InsertKey, Act::DeleteKey, Act::ClearAnimation]);
+                ui.separator();
+                menu_acts(ui, app, &[Act::GraphEditor, Act::ToggleOnion]);
                 ui.separator();
                 menu_acts(ui, app, &[Act::AddSound, Act::Sounds]);
                 menu_acts(ui, app, &[Act::BakePhysics]);
@@ -1211,15 +1217,31 @@ fn render_props(app: &mut App, ui: &mut egui::Ui) {
 // ------------------------------------------------------------------ timeline
 
 fn timeline(app: &mut App, ui: &mut egui::Ui) {
-    egui::Panel::bottom("timeline").resizable(true).default_size(118.0).min_size(70.0).show(ui, |ui| {
+    // The curves get their own (taller) panel size, remembered separately.
+    let (id, size) = if app.graph.open { ("graph_panel", 300.0) } else { ("timeline", 118.0) };
+    egui::Panel::bottom(id).resizable(true).default_size(size).min_size(70.0).show(ui, |ui| {
         timeline_contents(app, ui, false);
     });
+}
+
+/// "Timeline / Curves" switch at the left of the bottom panel header.
+fn bottom_tabs(app: &mut App, ui: &mut egui::Ui) {
+    if ui.add(egui::Button::selectable(!app.graph.open, format!("⏱ {}", tr("Timeline")))).on_hover_text(tr("Keyframes of the scene over time")).clicked() {
+        app.graph.open = false;
+    }
+    let curves = egui::Button::selectable(app.graph.open, format!("〰 {}", tr("Curves")));
+    if ui.add(curves).on_hover_text(tr("Graph Editor: edit the animation curves (Shift+F6)")).clicked() {
+        app.graph.open = true;
+    }
+    crate::onion::header_controls(app, ui);
+    ui.separator();
 }
 
 fn timeline_contents(app: &mut App, ui: &mut egui::Ui, scroll: bool) {
     ui.add_space(2.0);
     let mut controls = |ui: &mut egui::Ui| {
         ui.horizontal(|ui| {
+            bottom_tabs(app, ui);
             let b = |ui: &mut egui::Ui, t: &str, tip: &str| ui.button(RichText::new(t).size(15.0)).on_hover_text(tr(tip));
             if b(ui, "⏮", "Jump to Start (Shift+←)").clicked() {
                 Act::JumpStart.run(app, ui.ctx());
@@ -1273,12 +1295,14 @@ fn timeline_contents(app: &mut App, ui: &mut egui::Ui, scroll: bool) {
             }
         });
     };
-    if scroll {
-        egui::ScrollArea::horizontal().show(ui, &mut controls);
+    // Scrolls sideways when the window is too narrow for every control.
+    egui::ScrollArea::horizontal().id_salt("timeline_header").show(ui, &mut controls);
+    if app.graph.open {
+        let compact = scroll || ui.available_width() < 700.0;
+        crate::graph_editor::show(app, ui, compact);
     } else {
-        controls(ui);
+        track_area(app, ui, scroll);
     }
-    track_area(app, ui, scroll);
 }
 
 fn track_area(app: &mut App, ui: &mut egui::Ui, compact: bool) {

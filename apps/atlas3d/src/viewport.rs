@@ -886,6 +886,9 @@ impl App {
             }
         }
         if !for_render {
+            tint.extend(crate::onion::ghosts(self));
+        }
+        if !for_render {
             batches.extend(self.rig_batches());
             // 3D cursor.
             let c = self.scene.cursor;
