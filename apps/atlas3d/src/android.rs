@@ -43,6 +43,8 @@ fn android_main(app: android_activity::AndroidApp) {
         let _ = std::fs::create_dir_all(dir);
     }
     let _ = EXTERNAL_DIR.set(external);
+    // Error log file + panic capture (chains to the hook above).
+    crate::stability::install();
     log::info!("ATLAS 3D starting, files at {}", internal.display());
 
     if let Err(e) = receive_intent(&app, &internal.join("incoming")) {

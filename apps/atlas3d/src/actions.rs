@@ -8,6 +8,7 @@ use atlas_core::curve::CurvePreset;
 use atlas_core::camera_fx::ShakeStyle;
 use atlas_core::anim::Interp;
 use atlas_core::mesh_ops::AlignAxis;
+use crate::tr;
 use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::{LightKind, ObjKind};
@@ -236,6 +237,9 @@ pub enum Act {
     About,
     Welcome,
     ToggleLanguage,
+    ReportBug,
+    ToggleStats,
+    FreeMemory,
 }
 
 pub struct Shortcut {
@@ -293,6 +297,7 @@ impl Act {
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, RecordVoice, StopRecording, Sounds, AddVideoPlane, RenderImage,
             RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage,
             ToggleOnion, GraphEditor, GraphFrameAll, GraphFrameSelected, GraphSelectAll, GraphDeleteKeys, GraphAutoHandles,
+            ReportBug, ToggleStats, FreeMemory,
         ]);
         v.extend(LookPreset::ALL.iter().map(|p| ApplyLook(*p)));
         v.extend([ToggleLook, SaveLook, LookSettings, FocusOnSelected]);
@@ -554,6 +559,9 @@ impl Act {
             About => "About ATLAS 3D",
             Welcome => "Welcome Screen",
             ToggleLanguage => "Language: English / Español",
+            ReportBug => "Report a Bug…",
+            ToggleStats => "Show Statistics",
+            FreeMemory => "Free Memory",
         }
     }
 
@@ -664,6 +672,9 @@ impl Act {
             FocusOnSelected => "◎",
             Shortcuts | About | Welcome => "❓",
             ToggleLanguage => "🌐",
+            ReportBug => "🐞",
+            ToggleStats => "📊",
+            FreeMemory => "🧹",
             ShadingWire => "◯",
             ShadingSolid => "⬤",
             ShadingMaterial => "🌕",
@@ -1257,6 +1268,12 @@ impl Act {
                 };
                 app.prefs.lang = next;
                 atlas_core::i18n::set_lang(next);
+            }
+            ReportBug => app.open_bug_report(ctx),
+            ToggleStats => app.prefs.show_stats = !app.prefs.show_stats,
+            FreeMemory => {
+                crate::stability::free_memory(app, ctx);
+                app.toast(tr("Memory freed. Your work was auto-saved."));
             }
         }
     }

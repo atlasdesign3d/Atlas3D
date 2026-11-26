@@ -90,7 +90,7 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.menu_button(RichText::new("ATLAS 3D").strong().color(ACCENT), |ui| {
                     menu_acts(ui, app, &[Act::Home, Act::New, Act::Open, Act::Versions, Act::Library, Act::SaveToLibrary, Act::Downloads, Act::ExportBackup, Act::ImportBackup, Act::Save, Act::SaveAs, Act::Import,
-                        Act::Undo, Act::Redo, Act::Preferences, Act::RenderImage]);
+                        Act::Undo, Act::Redo, Act::Preferences, Act::RenderImage, Act::ToggleStats, Act::ReportBug]);
                 });
                 ui.menu_button(tr(match app.mode {
                     Mode::Object => "Object Mode",
@@ -387,6 +387,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 menu_acts(ui, app, &[Act::GraphEditor]);
                 ui.menu_button(format!("◐  {}", tr("Onion Skin")), |ui| crate::onion::settings_ui(app, ui));
+                ui.checkbox(&mut app.prefs.show_stats, tr("Show Statistics"));
             });
             ui.menu_button(tr("Animation"), |ui| {
                 menu_acts(ui, app, &[Act::InsertKey, Act::DeleteKey, Act::ClearAnimation]);
@@ -409,7 +410,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 });
                 menu_acts(ui, app, &[Act::ToggleLook, Act::SaveLook, Act::LookSettings, Act::FocusOnSelected]);
             });
-            ui.menu_button(tr("Help"), |ui| menu_acts(ui, app, &[Act::Shortcuts, Act::Welcome, Act::About]));
+            ui.menu_button(tr("Help"), |ui| menu_acts(ui, app, &[Act::Shortcuts, Act::Welcome, Act::ReportBug, Act::About]));
 
         });
     });
@@ -1776,6 +1777,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     palette(app, ctx);
     crate::ui_uv::uv_window(app, ctx);
     crate::ui_world::geometry_window(app, ctx);
+    crate::stability::windows(app, ctx);
 
 
 
@@ -1785,7 +1787,12 @@ fn windows(app: &mut App, ctx: &egui::Context) {
 
     if app.ui_state.prefs_open {
         let mut open = true;
-        egui::Window::new(format!("⚙ {}", tr("Preferences"))).open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| prefs_ui(app, ui));
+        let max_h = (ctx.content_rect().height() - 60.0).max(120.0);
+        egui::Window::new(format!("⚙ {}", tr("Preferences")))
+            .open(&mut open)
+            .resizable(false)
+            .collapsible(false)
+            .show(ctx, |ui| egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| prefs_ui(app, ui)));
         app.ui_state.prefs_open = open;
     }
 
@@ -2025,6 +2032,7 @@ fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
         ui.add(egui::Slider::new(&mut app.prefs.autosave_min, 0..=30).suffix(" min")).on_hover_text(tr("0 turns auto-save off"));
         ui.end_row();
     });
+    crate::stability::prefs_ui(app, ui);
     crate::theme::apply(ui.ctx(), &app.prefs);
 }
 

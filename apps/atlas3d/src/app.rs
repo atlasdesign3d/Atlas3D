@@ -90,6 +90,17 @@ pub struct Prefs {
     /// Automatic version snapshot cadence and history length.
     pub version_every_min: u32,
     pub version_keep: usize,
+    /// Quality profile; `None` until one is picked for this device.
+    pub quality: Option<atlas_core::perf::Profile>,
+    /// Fraction of the view's pixels drawn (renders ignore it).
+    pub view_res: f32,
+    /// The view gets smaller by itself when it runs under ~24 FPS.
+    pub auto_res: bool,
+    /// Redraw a playing animation only as often as its own frame rate.
+    pub save_battery: bool,
+    /// Particles are drawn in the view (renders always draw them).
+    pub view_effects: bool,
+    pub show_stats: bool,
 }
 
 /// Effects resolution for preferences files saved before this setting
@@ -120,6 +131,12 @@ impl Default for Prefs {
             onion: Default::default(),
             version_every_min: 3,
             version_keep: 10,
+            quality: None,
+            view_res: 1.0,
+            auto_res: crate::platform::is_mobile(),
+            save_battery: true,
+            view_effects: true,
+            show_stats: false,
         }
     }
 }
@@ -289,6 +306,8 @@ pub struct App {
     /// (mesh identity, mask hash, overlay mesh) for the sculpt mask tint.
     pub sculpt_tint: Option<(usize, u64, Option<std::sync::Arc<crate::render::RenderMesh>>)>,
     frames: u64,
+    /// Frame meter, auto resolution, bug report form, error log hooks.
+    pub health: crate::stability::Health,
     /// Android-only: the in-app file browser (rfd has no Android backend).
     #[cfg(target_os = "android")]
     pub file_browser: Option<crate::file_dialog::FileBrowser>,
@@ -412,12 +431,14 @@ impl App {
             paint: crate::paint_tool::PaintState::default(),
             sculpt_tint: None,
             frames: 0,
+            health: crate::stability::Health::default(),
             #[cfg(target_os = "android")]
             file_browser: None,
         };
         if let Some(first) = app.scene.objects.first() {
             app.selection = vec![first.id];
         }
+        crate::stability::choose_first_profile(&mut app);
         crate::theme::install_fonts(&cc.egui_ctx);
         crate::theme::apply(&cc.egui_ctx, &app.prefs);
         // Open a file given on the command line.
@@ -2263,6 +2284,7 @@ impl eframe::App for App {
         self.time = ctx.input(|i| i.time);
         self.toasts.retain(|(_, t)| *t > self.time);
         self.frames += 1;
+        crate::stability::frame_begin(self, &ctx);
         crate::selftest::step(self, &ctx, self.frames);
 
         // Window close with unsaved changes asks first.
@@ -2299,7 +2321,12 @@ impl eframe::App for App {
             } else if self.play_clock.is_none() {
                 self.play_clock = Some(now);
             }
-            ctx.request_repaint();
+            // Saving battery: wake up for the next animation frame only,
+            // not for every display refresh.
+            match atlas_core::perf::next_frame_wait(now, self.play_clock.unwrap_or(now), self.scene.fps).filter(|_| self.prefs.save_battery) {
+                Some(wait) => ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait)),
+                None => ctx.request_repaint(),
+            }
         } else {
             self.play_clock = None;
         }
@@ -2355,6 +2382,7 @@ impl eframe::App for App {
         if !self.toasts.is_empty() {
             ctx.request_repaint_after(std::time::Duration::from_millis(250));
         }
+        crate::stability::frame_end(self, &ctx);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
@@ -2366,6 +2394,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
+        crate::stability::on_exit();
         if self.is_dirty() {
             self.autosave();
         }

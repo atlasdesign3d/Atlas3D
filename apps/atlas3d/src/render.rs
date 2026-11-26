@@ -213,6 +213,32 @@ pub struct Renderer {
     hdr: (i32, i32, f32),
     /// Post-processing, created on first use (`Err` = unsupported here).
     post: Option<Result<crate::postfx::PostFx, String>>,
+    /// What the GPU says it is (shown in bug reports).
+    pub gpu_name: String,
+    /// Smaller off-screen target for drawing the view at a lower resolution.
+    scale_target: Option<ScaleTarget>,
+    stretch_prog: glow::Program,
+    stretch_vao: glow::VertexArray,
+}
+
+/// Off-screen target the view is drawn into when its resolution is lowered.
+struct ScaleTarget {
+    fb: glow::Framebuffer,
+    color: glow::Texture,
+    depth: glow::Renderbuffer,
+    w: i32,
+    h: i32,
+}
+
+/// How a view frame is placed on screen.
+#[derive(Clone, Copy)]
+pub struct PaintOpts {
+    /// Fraction of the view's pixels to draw (1 = all).
+    pub scale: f32,
+    /// Where the view is in the window: x, y (from the bottom), width, height in pixels.
+    pub dest: [i32; 4],
+    /// Free the GPU memory that is not needed right now.
+    pub trim: bool,
 }
 
 const MESH_VS: &str = r#"
@@ -354,6 +380,26 @@ void main() {
         col = aces(col);
     }
     o_color = vec4(pow(col, vec3(1.0 / 2.2)), alpha);
+}
+"#;
+
+/// Stretches the small off-screen picture over the view (one big triangle).
+const STRETCH_VS: &str = r#"
+out vec2 v_uv;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    v_uv = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+"#;
+
+const STRETCH_FS: &str = r#"
+precision highp float;
+in vec2 v_uv;
+uniform sampler2D u_tex;
+out vec4 o_color;
+void main() {
+    o_color = texture(u_tex, v_uv);
 }
 "#;
 
@@ -592,10 +638,13 @@ impl Renderer {
     pub fn new(gl: &glow::Context) -> Result<Self, String> {
         let embedded = gl.version().is_embedded;
         unsafe {
+            let gpu_name = format!("{} ({})", gl.get_parameter_string(glow::RENDERER), gl.get_parameter_string(glow::VERSION));
             let mesh_prog = compile(gl, embedded, MESH_VS, MESH_FS)?;
             let line_prog = compile(gl, embedded, LINE_VS, LINE_FS)?;
             let tex_prog = compile(gl, embedded, TEX_VS, TEX_FS)?;
             let part_prog = compile(gl, embedded, PART_VS, PART_FS)?;
+            let stretch_prog = compile(gl, embedded, STRETCH_VS, STRETCH_FS)?;
+            let stretch_vao = gl.create_vertex_array()?;
             let (batch_vao, batch_vbo) = upload(gl, &[], &LINE_LAYOUT)?;
             let (part_vao, part_vbo) = upload(gl, &[], &PART_LAYOUT)?;
             let mut grid = Batch::lines();
@@ -629,6 +678,10 @@ impl Renderer {
                 embedded,
                 hdr: (0, 0, 1.0),
                 post: None,
+                gpu_name,
+                scale_target: None,
+                stretch_prog,
+                stretch_vao,
             })
         }
     }
@@ -647,6 +700,9 @@ impl Renderer {
             if let Some(Ok(mut p)) = self.post.take() {
                 p.destroy(gl);
             }
+            self.free_scale_target(gl);
+            gl.delete_program(self.stretch_prog);
+            gl.delete_vertex_array(self.stretch_vao);
             gl.delete_program(self.mesh_prog);
             gl.delete_program(self.line_prog);
             gl.delete_program(self.tex_prog);
@@ -848,8 +904,11 @@ impl Renderer {
     }
 
     /// Draw the viewport. GL viewport/scissor are already set by egui.
-    pub fn paint(&mut self, gl: &glow::Context, d: &FrameDesc, vp_px: [f32; 2]) {
+    pub fn paint(&mut self, gl: &glow::Context, d: &FrameDesc, vp_px: [f32; 2], o: PaintOpts) {
         self.frame += 1;
+        if o.trim {
+            self.trim(gl);
+        }
         if let Some(p) = &d.post {
             if self.paint_post(gl, d, p, vp_px) {
                 self.evict(gl);
@@ -863,6 +922,42 @@ impl Renderer {
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
             self.draw_scene(gl, d, vp_px, true, true);
             self.restore(gl);
+        }
+        unsafe {
+            let size = [(vp_px[0] * o.scale).round() as i32, (vp_px[1] * o.scale).round() as i32];
+            let target = if o.scale < 0.999 && size[0] >= 16 && size[1] >= 16 { self.scale_target(gl, size[0], size[1]) } else { None };
+            if let Some((fb, tex, tw, th)) = target {
+                // Draw small, then stretch onto the view.
+                let prev_fb = gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING);
+                let mut prev_vp = [0i32; 4];
+                gl.get_parameter_i32_slice(glow::VIEWPORT, &mut prev_vp);
+                let scissor = gl.is_enabled(glow::SCISSOR_TEST);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+                gl.disable(glow::SCISSOR_TEST);
+                gl.viewport(0, 0, tw, th);
+                self.clear_view(gl, d);
+                self.draw_scene(gl, d, [tw as f32, th as f32], true, true);
+                self.restore(gl);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, prev_fb);
+                if scissor {
+                    gl.enable(glow::SCISSOR_TEST);
+                }
+                gl.viewport(o.dest[0], o.dest[1], o.dest[2], o.dest[3]);
+                gl.disable(glow::DEPTH_TEST);
+                gl.disable(glow::BLEND);
+                gl.use_program(Some(self.stretch_prog));
+                gl.active_texture(glow::TEXTURE0);
+                gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+                gl.uniform_1_i32(gl.get_uniform_location(self.stretch_prog, "u_tex").as_ref(), 0);
+                gl.bind_vertex_array(Some(self.stretch_vao));
+                gl.draw_arrays(glow::TRIANGLES, 0, 3);
+                self.restore(gl);
+                gl.viewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+            } else {
+                self.clear_view(gl, d);
+                self.draw_scene(gl, d, vp_px, true, true);
+                self.restore(gl);
+            }
         }
         self.evict(gl);
     }
@@ -919,6 +1014,76 @@ impl Renderer {
         post.evict(gl, self.frame);
         self.post = Some(Ok(post));
         ok
+    }
+
+    unsafe fn clear_view(&self, gl: &glow::Context, d: &FrameDesc) {
+        gl.clear_color(d.background[0], d.background[1], d.background[2], d.background[3]);
+        gl.clear_depth_f32(1.0);
+        gl.clear_stencil(0);
+        gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
+    }
+
+    /// The off-screen target for the lowered resolution (made when the size changes).
+    unsafe fn scale_target(&mut self, gl: &glow::Context, w: i32, h: i32) -> Option<(glow::Framebuffer, glow::Texture, i32, i32)> {
+        if let Some(t) = &self.scale_target {
+            if t.w == w && t.h == h {
+                return Some((t.fb, t.color, w, h));
+            }
+        }
+        self.free_scale_target(gl);
+        let max = gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE);
+        if w > max || h > max {
+            return None;
+        }
+        let prev_fb = gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING);
+        let (fb, color, depth) = (gl.create_framebuffer().ok()?, gl.create_texture().ok()?, gl.create_renderbuffer().ok()?);
+        gl.bind_texture(glow::TEXTURE_2D, Some(color));
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None));
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+        gl.bind_texture(glow::TEXTURE_2D, None);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(color), 0);
+        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
+        gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH24_STENCIL8, w, h);
+        gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_STENCIL_ATTACHMENT, glow::RENDERBUFFER, Some(depth));
+        let ok = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+        gl.bind_framebuffer(glow::FRAMEBUFFER, prev_fb);
+        if !ok {
+            gl.delete_framebuffer(fb);
+            gl.delete_texture(color);
+            gl.delete_renderbuffer(depth);
+            return None;
+        }
+        self.scale_target = Some(ScaleTarget { fb, color, depth, w, h });
+        Some((fb, color, w, h))
+    }
+
+    unsafe fn free_scale_target(&mut self, gl: &glow::Context) {
+        if let Some(t) = self.scale_target.take() {
+            gl.delete_framebuffer(t.fb);
+            gl.delete_texture(t.color);
+            gl.delete_renderbuffer(t.depth);
+        }
+    }
+
+    /// Frees every GPU buffer and texture; what is still needed is uploaded
+    /// again by the frame being drawn. Used when the device is low on memory.
+    fn trim(&mut self, gl: &glow::Context) {
+        unsafe {
+            for (_, m) in self.cache.drain() {
+                Self::free(gl, &m);
+            }
+            for (_, t) in self.video_cache.drain() {
+                gl.delete_texture(t.tex);
+            }
+            for (_, t) in self.tex_cache.drain() {
+                gl.delete_texture(t.tex);
+            }
+            self.free_scale_target(gl);
+        }
     }
 
     pub(crate) unsafe fn restore(&self, gl: &glow::Context) {

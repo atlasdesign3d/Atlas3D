@@ -26,6 +26,11 @@ impl TextureCache {
         Self { map: HashMap::new() }
     }
 
+    /// Drops the decoded pixels (they are decoded again when needed).
+    pub fn clear(&mut self) {
+        self.map.clear();
+    }
+
     /// Decoded pixels for a slot (embedded bytes first, then the file, tried
     /// as-is and relative to `base_dir`, the `.atlas` file's folder).
     pub fn get(&mut self, slot: &TextureSlot, base_dir: Option<&Path>) -> Option<Arc<TexImage>> {

@@ -20,10 +20,11 @@ atlas-core = { path = "../../crates/atlas-core" }
 glam.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "persistence"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "persistence", "links"] }
 egui = { version = "0.37", features = ["monochrome_emoji_fonts"] }
 egui_glow = "0.37"
 glow = "0.17"
+log = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif"] }
 
 rodio = { version = "0.23", default-features = false, features = ["playback", "recording", "wav", "mp3", "vorbis"] }

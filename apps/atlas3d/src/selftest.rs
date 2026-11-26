@@ -295,6 +295,10 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1000.0, 520.0)));
                 },
                 "compact" => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(900.0, 480.0))),
+                "stats" => app.prefs.show_stats = true,
+                "lowres" => app.prefs.view_res = 0.5,
+                "prefs" => app.ui_state.prefs_open = true,
+                "report" => app.open_bug_report(ctx),
                 "pcf" => {
                     let p = std::env::var("ATLAS_PCF").unwrap_or("/tmp/test.pcf".to_string());
                     let p = std::path::PathBuf::from(p);
@@ -583,6 +587,9 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         Act::ToggleEdit.run(app, ctx);
         Act::EdgeMode.run(app, ctx);
         eprintln!("SELFTEST modeling: loop cut, undo/redo, bevel, subdivision, groups and snap OK");
+    }
+    if frame == 12 && setup.contains("reportsave") {
+        crate::stability::save_report_file(app, ctx);
     }
     if frame == 10 && setup.contains("ops") {
         // Drive real operations and report the results on stderr.
