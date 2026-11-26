@@ -19,6 +19,7 @@ mod selftest;
 mod textures;
 mod theme;
 mod ui_curve;
+mod ui_cinema;
 mod ui_fx;
 mod ui_look;
 mod ui_rig;
@@ -111,6 +112,7 @@ mod tests {
             include_str!("ui_fx.rs"),
             include_str!("ui_look.rs"),
             include_str!("ui_rig.rs"),
+            include_str!("ui_cinema.rs"),
             include_str!("sculpt_tool.rs"),
             include_str!("textures.rs"),
             include_str!("ui_curve.rs"),
@@ -124,6 +126,7 @@ mod tests {
         keys.extend(atlas_core::anim::Interp::ALL.iter().map(|i| i.name().to_string()));
         keys.extend(atlas_core::sculpt::Brush::ALL.iter().flat_map(|b| [b.name().to_string(), b.tip().to_string()]));
         keys.extend(atlas_core::particles::FxPreset::MENU.iter().map(|p| p.name().to_string()));
+        keys.extend(atlas_core::camera_fx::ShakeStyle::ALL.iter().flat_map(|s| [s.name().to_string(), s.tip().to_string()]));
         keys.extend(atlas_core::physics::BodyKind::ALL.iter().map(|b| b.name().to_string()));
         keys.extend(atlas_core::particles::ParticleTex::ALL.iter().map(|t| t.name().to_string()));
         keys.extend(atlas_core::look::LookPreset::ALL.iter().flat_map(|p| [p.name().to_string(), p.tip().to_string()]));

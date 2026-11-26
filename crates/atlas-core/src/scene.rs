@@ -134,6 +134,15 @@ pub struct Object {
     pub bounciness: f32,
     #[serde(default = "default_friction")]
     pub friction: f32,
+    /// Procedural shake added when the scene is evaluated (never stored in keys).
+    #[serde(default)]
+    pub shake: crate::camera_fx::Shake,
+    /// Always turn toward this object.
+    #[serde(default)]
+    pub look_at: Option<ObjId>,
+    /// Travel with this object at a fixed offset.
+    #[serde(default)]
+    pub follow: Option<crate::constraints::Follow>,
 }
 
 fn yes() -> bool {
@@ -180,6 +189,9 @@ impl Object {
             mass: 1.0,
             bounciness: 0.4,
             friction: 0.5,
+            shake: Default::default(),
+            look_at: None,
+            follow: None,
         }
     }
 
@@ -346,6 +358,11 @@ impl Object {
         if let Some(v) = self.get_rig_prop(path) {
             return v;
         }
+        match path {
+            crate::camera_fx::KEY_SHAKE_INTENSITY => return Some(self.shake.intensity),
+            crate::camera_fx::KEY_SHAKE_SPEED => return Some(self.shake.speed),
+            _ => {}
+        }
         let (name, idx) = path.split_once('.').unwrap_or((path, "0"));
         let i: usize = idx.parse().ok()?;
         Some(match name {
@@ -448,6 +465,11 @@ impl Object {
     pub fn set_prop(&mut self, path: &str, v: f32) {
         if self.set_rig_prop(path, v) {
             return;
+        }
+        match path {
+            crate::camera_fx::KEY_SHAKE_INTENSITY => return self.shake.intensity = v,
+            crate::camera_fx::KEY_SHAKE_SPEED => return self.shake.speed = v,
+            _ => {}
         }
         let (name, idx) = path.split_once('.').unwrap_or((path, "0"));
         let Ok(i) = idx.parse::<usize>() else { return };
@@ -555,6 +577,40 @@ pub struct Scene {
     /// Post-processing Look (tonemap, grade, bloom, fog, lens effects…).
     #[serde(default)]
     pub look: crate::look::Look,
+    /// Frame the scene was last evaluated at (drives the camera shake).
+    #[serde(skip)]
+    pub clock: EvalClock,
+}
+
+/// The evaluated frame. Not saved and never counts as a change, so moving
+/// along the timeline does not mark the file as modified.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EvalClock {
+    pub frame: f32,
+}
+
+impl PartialEq for EvalClock {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// Ids being evaluated, to stop parent/constraint loops (fixed size: no
+/// allocation per call).
+struct Chain {
+    ids: [ObjId; 64],
+    n: usize,
+}
+
+impl Chain {
+    fn push(&mut self, id: ObjId) -> bool {
+        if self.n >= self.ids.len() || self.ids[..self.n].contains(&id) {
+            return false;
+        }
+        self.ids[self.n] = id;
+        self.n += 1;
+        true
+    }
 }
 
 impl Default for Scene {
@@ -574,6 +630,7 @@ impl Default for Scene {
             gravity: default_gravity(),
             physics_ground: true,
             look: crate::look::Look::default(),
+            clock: EvalClock::default(),
         }
     }
 }
@@ -630,27 +687,50 @@ impl Scene {
         self.objects.iter_mut().find(|o| o.id == id)
     }
 
+    /// Evaluated world matrix: parents, then Follow / Look At / shake
+    /// (see `constraints`). Everything that draws, renders or exports uses it.
     pub fn world_matrix(&self, id: ObjId) -> Mat4 {
-        let mut m = Mat4::IDENTITY;
-        let mut cur = self.get(id);
-        let mut guard = 0;
-        while let Some(o) = cur {
-            m = o.local_matrix() * m;
-            cur = o.parent.and_then(|p| self.get(p));
-            guard += 1;
-            if guard > 64 {
-                break; // broken parent cycle
-            }
+        self.eval_world(id, &mut Chain { ids: [0; 64], n: 0 })
+    }
+
+    fn eval_world(&self, id: ObjId, chain: &mut Chain) -> Mat4 {
+        let Some(o) = self.get(id) else { return Mat4::IDENTITY };
+        if !chain.push(id) {
+            return Mat4::IDENTITY; // broken parent cycle
         }
+        let parent = o.parent.filter(|p| self.get(*p).is_some()).map(|p| self.eval_world(p, chain)).unwrap_or(Mat4::IDENTITY);
+        let mut m = parent * o.local_matrix();
+        if crate::constraints::has_rig(o) {
+            let fps = self.fps.max(1) as f32;
+            m = crate::constraints::apply(o, m, self.clock.frame, fps, |t| {
+                (self.get(t).is_some() && !chain.ids[..chain.n].contains(&t)).then(|| self.eval_world(t, chain))
+            });
+        }
+        chain.n -= 1;
         m
+    }
+
+    /// World matrix from the object's own transform and parents only,
+    /// without its Follow / Look At / shake.
+    pub fn base_world_matrix(&self, id: ObjId) -> Mat4 {
+        self.parent_matrix(id) * self.get(id).map(|o| o.local_matrix()).unwrap_or(Mat4::IDENTITY)
     }
 
     pub fn parent_matrix(&self, id: ObjId) -> Mat4 {
         self.get(id).and_then(|o| o.parent).map(|p| self.world_matrix(p)).unwrap_or(Mat4::IDENTITY)
     }
 
-    /// Set an object's world matrix (keeps its parent).
+    /// Set an object's world matrix (keeps its parent). For objects with a
+    /// rig, `world` is the evaluated pose and the rig's own offset is taken
+    /// out again, so moving a shaking camera does not bake the shake in.
     pub fn set_world_matrix(&mut self, id: ObjId, world: Mat4) {
+        let mut world = world;
+        if self.get(id).is_some_and(crate::constraints::has_rig) {
+            let rig = self.base_world_matrix(id).inverse() * self.world_matrix(id);
+            if rig.is_finite() && rig.determinant().abs() > 1e-8 {
+                world *= rig.inverse();
+            }
+        }
         let local = self.parent_matrix(id).inverse() * world;
         if let Some(o) = self.get_mut(id) {
             o.set_local_matrix(local);
@@ -701,12 +781,21 @@ impl Scene {
             }
         }
         self.objects.retain(|o| !ids.contains(&o.id));
+        for o in &mut self.objects {
+            if o.look_at.is_some_and(|t| ids.contains(&t)) {
+                o.look_at = None;
+            }
+            if o.follow.is_some_and(|f| ids.contains(&f.target)) {
+                o.follow = None;
+            }
+        }
         if self.active_camera.is_some_and(|c| ids.contains(&c)) {
             self.active_camera = self.objects.iter().find(|o| matches!(o.kind, ObjKind::Camera(_))).map(|o| o.id);
         }
     }
 
     pub fn apply_animation(&mut self, frame: f32) {
+        self.clock.frame = frame;
         for o in &mut self.objects {
             if !o.action.curves.is_empty() {
                 o.apply_animation(frame);

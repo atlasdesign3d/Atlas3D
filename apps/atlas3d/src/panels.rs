@@ -252,6 +252,13 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     menu_acts(ui, app, &[Act::ToggleSculpt, Act::UvEditor]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::Parent, Act::ParentArmature, Act::ClearParent, Act::SetActiveCamera]);
+                    ui.menu_button(format!("🎬  {}", tr("Camera Motion")), |ui| {
+                        let shakes: Vec<Act> = atlas_core::camera_fx::ShakeStyle::ALL.iter().map(|s| Act::CameraShake(*s)).collect();
+                        menu_acts(ui, app, &shakes);
+                        menu_acts(ui, app, &[Act::ShakeOff]);
+                        ui.separator();
+                        menu_acts(ui, app, &[Act::LookAtSelected, Act::FollowSelected, Act::ClearLookFollow]);
+                    });
                     ui.separator();
                     ui.menu_button(format!("✛  {}", tr("Snap")), |ui| menu_acts(ui, app, &[Act::CursorToSelected, Act::SelectionToCursor, Act::CursorToOrigin]));
                     menu_acts(ui, app, &[Act::Hide, Act::UnhideAll]);
@@ -799,6 +806,7 @@ fn object_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         }
     }
     crate::ui_fx::physics_props(app, ui, id);
+    crate::ui_cinema::cinema_props(app, ui, id);
 }
 
 fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
