@@ -356,7 +356,7 @@ pub fn mesh_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let mut s = o.sim.clone();
     let mut phys = o.physics;
     ui.separator();
-    ui.heading(format!("🫧 {}", tr("Soft Body")));
+    ui.heading(format!("◍ {}", tr("Soft Body")));
     let mut soft = s.soft.is_some();
     ui.checkbox(&mut soft, tr("Soft body (squashes and bounces)")).on_hover_text(tr("Subdivide the mesh first for a smoother squish"));
     if soft && s.soft.is_none() {
