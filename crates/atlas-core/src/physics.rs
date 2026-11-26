@@ -11,6 +11,8 @@
 //! the scene is Z-up and the ground plane (when enabled) is z = 0.
 
 use crate::anim::Interp;
+use crate::forces::{self, FieldSrc};
+use crate::joints::{self, JointC};
 use crate::mesh::Mesh;
 use crate::scene::{ObjId, Scene};
 use glam::{Quat, Vec3};
@@ -73,7 +75,7 @@ const REST_THRESHOLD: f32 = 0.75;
 const SLOP: f32 = 0.002;
 
 impl Body {
-    fn inv_inertia_world(&self, v: Vec3) -> Vec3 {
+    pub(crate) fn inv_inertia_world(&self, v: Vec3) -> Vec3 {
         // I^-1 (world) = R * I^-1 (local) * R^T for a diagonal tensor.
         self.quat * (self.inv_inertia * (self.quat.inverse() * v))
     }
@@ -148,10 +150,27 @@ fn body_point_velocity(b: &Body, p: Vec3) -> Vec3 {
     b.vel + b.angvel.cross(p - b.pos)
 }
 
+/// Extra things that act on the bodies during a step.
+#[derive(Clone, Copy, Default)]
+pub struct Extras<'a> {
+    pub joints: &'a [JointC],
+    pub fields: &'a [FieldSrc],
+    /// Seconds into the animation (turbulence changes with it).
+    pub time: f32,
+}
+
 /// One fixed simulation step for all bodies.
 pub fn step(bodies: &mut [Body], gravity: Vec3, ground: bool, dt: f32) {
+    step_with(bodies, gravity, ground, dt, &Extras::default());
+}
+
+/// A step with joints and force fields.
+pub fn step_with(bodies: &mut [Body], gravity: Vec3, ground: bool, dt: f32, extras: &Extras) {
     for b in bodies.iter_mut().filter(|b| b.active) {
         b.vel += gravity * dt;
+        if !extras.fields.is_empty() {
+            b.vel += forces::accel(extras.fields, b.pos, extras.time) * dt;
+        }
         // Mild damping so stacks settle; balls still roll for a long while.
         b.vel *= 1.0 / (1.0 + 0.02 * dt);
         b.angvel *= 1.0 / (1.0 + 0.1 * dt);
@@ -168,10 +187,12 @@ pub fn step(bodies: &mut [Body], gravity: Vec3, ground: bool, dt: f32) {
         b.quat = Quat::from_xyzw(b.quat.x + k * dq.x, b.quat.y + k * dq.y, b.quat.z + k * dq.z, b.quat.w + k * dq.w).normalize();
     }
     let mut contacts = collide(bodies, ground);
+    joints::apply_springs(bodies, extras.joints, dt);
     for _ in 0..SOLVER_ITERS {
         for c in contacts.iter_mut() {
             solve_contact(bodies, c);
         }
+        joints::solve(bodies, extras.joints, dt);
     }
     // Positional correction (split from the impulses, like most small solvers).
     for c in contacts.iter() {
@@ -418,6 +439,10 @@ pub fn bake_to_keys(scene: &mut Scene, start: i32, end: i32) -> Result<usize, St
         if o.physics != BodyKind::Active && o.physics != BodyKind::Passive {
             continue;
         }
+        // Soft bodies and fluids have their own solvers.
+        if o.sim.soft.is_some() || o.sim.fluid.is_some() {
+            continue;
+        }
         let Some(mesh) = o.evaluated_mesh(start as f32) else { continue };
         let world = posed.world_matrix(o.id);
         let (scale, quat, origin) = world.to_scale_rotation_translation();
@@ -449,10 +474,16 @@ pub fn bake_to_keys(scene: &mut Scene, start: i32, end: i32) -> Result<usize, St
     let gravity = scene.gravity;
     let ground = scene.physics_ground;
     let mut bodies: Vec<Body> = baked.iter().map(|b| b.body.clone()).collect();
+    let joints = joints::compile(&posed, &bodies);
+    let has_fields = posed.objects.iter().any(|o| o.sim.field.is_some());
     for f in start..=end {
         if f > start {
-            for _ in 0..SUBSTEPS {
-                step(&mut bodies, gravity, ground, dt);
+            // Fields may be animated: look at them on every frame.
+            posed.apply_animation(f as f32);
+            let fields = if has_fields { forces::sources(&posed) } else { Vec::new() };
+            for sub in 0..SUBSTEPS {
+                let time = ((f - 1 - start) as f32 + sub as f32 / SUBSTEPS as f32) / fps;
+                step_with(&mut bodies, gravity, ground, dt, &Extras { joints: &joints, fields: &fields, time });
             }
         }
         for (b, body) in baked.iter().zip(&bodies) {

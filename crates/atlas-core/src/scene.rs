@@ -117,6 +117,9 @@ pub struct Object {
     pub bounciness: f32,
     #[serde(default = "default_friction")]
     pub friction: f32,
+    /// Joints, force fields, soft body and fluid settings plus their baked caches.
+    #[serde(default)]
+    pub sim: crate::sim::ObjSim,
 }
 
 fn yes() -> bool {
@@ -161,6 +164,7 @@ impl Object {
             mass: 1.0,
             bounciness: 0.4,
             friction: 0.5,
+            sim: Default::default(),
         }
     }
 
@@ -235,7 +239,15 @@ impl Object {
 
     /// Mesh after the modifier stack.
     pub fn evaluated_mesh(&self, frame: f32) -> Option<Mesh> {
-        self.mesh().map(|m| modifiers::evaluate(m, &self.modifiers, frame))
+        self.mesh().map(|m| match self.soft_verts(frame) {
+            // A baked soft body: the cached vertices replace the mesh's own.
+            Some(verts) => {
+                let mut base = m.clone();
+                base.verts = verts;
+                modifiers::evaluate(&base, &self.modifiers, frame)
+            }
+            None => modifiers::evaluate(m, &self.modifiers, frame),
+        })
     }
 
     // ---- Animation: property paths --------------------------------------
