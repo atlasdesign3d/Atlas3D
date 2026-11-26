@@ -168,6 +168,7 @@ mod tests {
             include_str!("graph_editor.rs"),
             include_str!("onion.rs"),
             include_str!("ui_constraints.rs"),
+            include_str!("ui_nla.rs"),
             include_str!("mesh_tools.rs"),
             include_str!("ux.rs"),
         ] {

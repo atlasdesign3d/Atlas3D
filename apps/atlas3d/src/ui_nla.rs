@@ -50,12 +50,12 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     ui.checkbox(&mut strip.mute, tr("Mute"));
                     ui.checkbox(&mut strip.additive, tr("Additive layer"));
                     for (label, value, range) in [
-                        ("Start", &mut strip.start, -100000. ..=100000.),
-                        ("Speed", &mut strip.speed, 0.05 ..=100.),
-                        ("Fade In", &mut strip.blend_in, 0. ..=100000.),
-                        ("Fade Out", &mut strip.blend_out, 0. ..=100000.),
-                        ("Influence", &mut strip.influence, 0. ..=1.),
-                    ] { ui.horizontal(|ui| { ui.label(tr(label)); ui.add(DragValue::new(value).range(range).speed(0.1)); }); }
+                        (tr("Start"), &mut strip.start, -100000. ..=100000.),
+                        (tr("Speed"), &mut strip.speed, 0.05 ..=100.),
+                        (tr("Fade In"), &mut strip.blend_in, 0. ..=100000.),
+                        (tr("Fade Out"), &mut strip.blend_out, 0. ..=100000.),
+                        (tr("Influence"), &mut strip.influence, 0. ..=1.),
+                    ] { ui.horizontal(|ui| { ui.label(label); ui.add(DragValue::new(value).range(range).speed(0.1)); }); }
                     ui.horizontal(|ui| { ui.label(tr("Repeats")); ui.add(DragValue::new(&mut strip.repeat).range(1..=10000)); });
                     if ui.button(tr("Move to Current Frame")).clicked() { strip.start = app.frame; }
                     if ui.button(tr("Duplicate")).clicked() { duplicate = Some(strip.clone()); }
