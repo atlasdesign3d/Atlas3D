@@ -26,6 +26,7 @@ mod textures;
 mod theme;
 mod ui_cinema;
 mod ui_constraints;
+mod ui_nla;
 mod ui_curve;
 mod ui_bake;
 mod ui_fx;

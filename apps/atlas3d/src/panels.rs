@@ -440,7 +440,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.checkbox(&mut app.prefs.show_stats, tr("Show Statistics"));
             });
             ui.menu_button(tr("Animation"), |ui| {
-                menu_acts(ui, app, &[Act::InsertKey, Act::DeleteKey, Act::ClearAnimation]);
+                menu_acts(ui, app, &[Act::InsertKey, Act::DeleteKey, Act::ClearAnimation, Act::SaveAction, Act::AddAction, Act::BakeActions]);
                 ui.separator();
                 menu_acts(ui, app, &[Act::GraphEditor, Act::ToggleOnion]);
                 ui.separator();
@@ -836,7 +836,7 @@ fn properties(app: &mut App, ui: &mut egui::Ui) {
                 return;
             };
             match tab {
-                PropsTab::Object => object_props(app, ui, id),
+                PropsTab::Object => { object_props(app, ui, id); crate::ui_nla::props(app, ui, id); },
                 PropsTab::Modifiers => modifier_props(app, ui, id),
                 PropsTab::Constraints => crate::ui_constraints::constraint_props(app, ui, id),
                 PropsTab::Material => material_props(app, ui, id),

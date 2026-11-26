@@ -1,7 +1,7 @@
 //! Scene data: objects, materials, lights, cameras, world and render settings.
 //! Everything here is plain data saved as JSON (`.atlas` files).
 
-use crate::anim::{Action, Interp};
+use crate::anim::{Action, Interp, NamedAction, NlaStrip};
 use crate::curve::CurveData;
 use crate::audio::AudioClip;
 use crate::constraints::{Constraint, ConstraintState, Driver};
@@ -153,6 +153,10 @@ pub struct Object {
     pub reduction: f32,
     #[serde(default)]
     pub action: Action,
+    #[serde(default)]
+    pub strips: Vec<NlaStrip>,
+    #[serde(default)]
+    pub nla_base: std::collections::BTreeMap<String, f32>,
     #[serde(default = "yes")]
     pub visible: bool,
     #[serde(default = "yes")]
@@ -250,6 +254,8 @@ impl Object {
             modifiers: Vec::new(),
             reduction: 0.0,
             action: Action::default(),
+            strips: Vec::new(),
+            nla_base: Default::default(),
             visible: true,
             render: true,
             locked: false,
@@ -697,6 +703,8 @@ impl Default for RenderSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
     #[serde(default)]
+    pub actions: Vec<NamedAction>,
+    #[serde(default)]
     pub version: u32,
     pub objects: Vec<Object>,
     pub next_id: ObjId,
@@ -767,6 +775,7 @@ impl Chain {
 impl Default for Scene {
     fn default() -> Self {
         Self {
+            actions: Vec::new(),
             version: FILE_VERSION,
             objects: Vec::new(),
             next_id: 1,
@@ -1096,11 +1105,83 @@ impl Scene {
         }
     }
 
+    /// Bake onto a new object, preserving the source and its strips.
+    pub fn bake_strips(&mut self, id: ObjId) -> Option<ObjId> {
+        let source = self.get(id)?.clone();
+        if source.strips.is_empty() { return None; }
+        let mut baked = source.clone();
+        baked.name = format!("{} Baked", source.name);
+        let mut paths: std::collections::BTreeSet<String> = source.action.curves.keys().cloned().collect();
+        for strip in &source.strips {
+            if let Some(action) = self.actions.iter().find(|a| a.name == strip.action) {
+                paths.extend(action.animation.curves.keys().cloned());
+            }
+        }
+        baked.action = Action::default();
+        for frame in self.frame_start..=self.frame_end {
+            let sampled = self.sample_animation(frame as f32);
+            let object = sampled.get(id)?;
+            for path in &paths {
+                if let Some(value) = object.get_prop(path) {
+                    baked.action.curves.entry(path.clone()).or_default().insert(frame as f32, value, Interp::Linear);
+                }
+            }
+        }
+        baked.strips.clear();
+        baked.nla_base.clear();
+        Some(self.add(baked))
+    }
+
+    pub fn save_action(&mut self, id: ObjId) -> bool {
+        let Some(object) = self.get(id) else { return false };
+        let frames = object.action.key_frames();
+        let (Some(first), Some(last)) = (frames.first(), frames.last()) else { return false };
+        let mut animation = object.action.clone();
+        for curve in animation.curves.values_mut() {
+            for key in &mut curve.keys { key.frame -= first; }
+        }
+        self.actions.push(NamedAction { name: format!("{} {}", object.name, self.actions.len() + 1), animation, length: (last - first).max(1.) });
+        true
+    }
+
+    pub fn add_strip(&mut self, id: ObjId, index: usize, start: f32) -> bool {
+        let Some(action) = self.actions.get(index).cloned() else { return false };
+        let Some(object) = self.get_mut(id) else { return false };
+        for path in action.animation.curves.keys() {
+            if !object.nla_base.contains_key(path) {
+                if let Some(value) = object.get_prop(path) { object.nla_base.insert(path.clone(), value); }
+            }
+        }
+        object.strips.push(NlaStrip { action: action.name, start, ..Default::default() });
+        self.frame_end = self.frame_end.max((start + action.length).ceil() as i32);
+        true
+    }
+
+    /// Canonical sampling boundary for render/export callers. Always sample the
+    /// same authored scene; each result owns its evaluated pose and clock.
+    /// Order: authored base, object curves, NLA layers, constraints and drivers.
+    pub fn sample_animation(&self, frame: f32) -> Self {
+        let mut sampled = self.clone();
+        sampled.apply_animation(frame);
+        sampled
+    }
+
     pub fn apply_animation(&mut self, frame: f32) {
         self.clock.frame = frame;
         for o in &mut self.objects {
-            if !o.action.curves.is_empty() {
-                o.apply_animation(frame);
+            // Restore the authored pose before every sample, including outside strips.
+            for (path, value) in o.nla_base.clone() { o.set_prop(&path, value); }
+            o.apply_animation(frame);
+            for strip in o.strips.clone() {
+                let Some(action) = self.actions.iter().find(|a| a.name == strip.action) else { continue };
+                let Some((time, weight)) = strip.sample(action, frame) else { continue };
+                for (path, curve) in &action.animation.curves {
+                    let (Some(value), Some(base)) = (curve.eval(time), o.get_prop(path)) else { continue };
+                    let value = if strip.additive {
+                        base + (value - curve.eval(0.).unwrap_or(value)) * weight
+                    } else { base + (value - base) * weight };
+                    o.set_prop(path, value);
+                }
             }
         }
         crate::constraints::evaluate_scene(self, frame);
@@ -1939,5 +2020,120 @@ mod deform_tests {
         assert!(s.metaball_mesh(b).faces.len() < 100); // marker
         let other = s.add(Object::new(0, "Other", ObjKind::Meta(Metaball::default())));
         assert_eq!(s.meta_family(other), vec![other]);
+    }
+}
+
+#[cfg(test)]
+mod nla_tests {
+    use super::*;
+    fn animated() -> (Scene, ObjId) {
+        let mut scene = Scene::startup();
+        let id = scene.objects[0].id;
+        let object = scene.get_mut(id).unwrap();
+        object.set_prop("location.0", 0.);
+        object.key_props(&["location.0"], 10., Interp::Linear);
+        object.set_prop("location.0", 10.);
+        object.key_props(&["location.0"], 20., Interp::Linear);
+        assert!(scene.save_action(id));
+        (scene, id)
+    }
+    #[test]
+    fn repeats_speed_endpoint_and_scrubbing_do_not_drift() {
+        let (mut scene, source) = animated();
+        let target = scene.add(Object::new(0, "Target", ObjKind::Empty));
+        scene.get_mut(target).unwrap().location.x = 20.;
+        scene.add_strip(target, 0, 30.);
+        let strip = &mut scene.get_mut(target).unwrap().strips[0];
+        strip.repeat = 2;
+        strip.speed = 2.;
+        strip.influence = 0.5;
+        for (frame, expected) in [(32.5, 12.5), (37.5, 12.5), (40., 15.), (31., 11.), (29., 20.), (32.5, 12.5)] {
+            scene.apply_animation(frame);
+            assert!((scene.get(target).unwrap().location.x - expected).abs() < 1e-4);
+        }
+        assert_eq!(scene.get(source).unwrap().action.curves["location.0"].keys[0].frame, 10.);
+    }
+    #[test]
+    fn fades_additive_baking_and_roundtrip() {
+        let (mut scene, _) = animated();
+        let id = scene.add(Object::new(0, "Target", ObjKind::Empty));
+        scene.get_mut(id).unwrap().location.x = 20.;
+        scene.add_strip(id, 0, 1.);
+        let strip = &mut scene.get_mut(id).unwrap().strips[0];
+        strip.additive = true;
+        strip.blend_in = 10.;
+        scene.apply_animation(6.);
+        assert_eq!(scene.get(id).unwrap().location.x, 22.5);
+        scene.apply_animation(6.);
+        assert_eq!(scene.get(id).unwrap().location.x, 22.5);
+        let baked = scene.bake_strips(id).unwrap();
+        assert_eq!(scene.get(id).unwrap().strips.len(), 1);
+        scene.apply_animation(6.);
+        assert_eq!(scene.get(baked).unwrap().location.x, 22.5);
+        let mut loaded = Scene::from_json(&scene.to_json()).unwrap();
+        loaded.apply_animation(6.);
+        assert_eq!(loaded.get(id).unwrap().location.x, 22.5);
+        let mut old = serde_json::to_value(&scene).unwrap();
+        old.as_object_mut().unwrap().remove("actions");
+        for object in old["objects"].as_array_mut().unwrap() {
+            object.as_object_mut().unwrap().remove("strips");
+            object.as_object_mut().unwrap().remove("nla_base");
+        }
+        assert!(Scene::from_json(&old.to_string()).unwrap().actions.is_empty());
+    }
+    #[test]
+    fn crossfade_and_muted_missing_actions() {
+        let (mut scene, _) = animated();
+        let id = scene.add(Object::new(0, "Target", ObjKind::Empty));
+        scene.add_strip(id, 0, 1.);
+        let mut second = scene.actions[0].clone();
+        second.name = "Other".into();
+        for key in &mut second.animation.curves.get_mut("location.0").unwrap().keys { key.value += 10.; }
+        scene.actions.push(second);
+        scene.add_strip(id, 1, 1.);
+        scene.get_mut(id).unwrap().strips[1].blend_in = 10.;
+        scene.apply_animation(6.);
+        assert_eq!(scene.get(id).unwrap().location.x, 10.);
+        scene.get_mut(id).unwrap().strips[1].mute = true;
+        scene.apply_animation(6.);
+        assert_eq!(scene.get(id).unwrap().location.x, 5.);
+        scene.actions.clear();
+        scene.apply_animation(6.);
+        assert_eq!(scene.get(id).unwrap().location.x, 0.);
+    }
+}
+
+#[cfg(test)]
+mod nla_sampling_tests {
+    use super::*;
+    #[test]
+    fn strip_only_bones_shapes_and_transform_sample_from_authored_clone() {
+        let mut scene = Scene::startup();
+        let arm = scene.add(Object::new(0, "Rig", ObjKind::Armature(crate::rig::Armature::new())));
+        let mesh = scene.objects[0].id;
+        let basis = scene.get(mesh).unwrap().mesh().unwrap().verts.clone();
+        scene.get_mut(mesh).unwrap().shape_keys.basis = basis;
+        scene.get_mut(mesh).unwrap().shape_keys.capture(&[Vec3::Z; 8], "Up".into());
+        let mut animation = Action::default();
+        for path in ["location.0", "bone.0.rotation.1", "shape.0"] {
+            let curve = animation.curves.entry(path.into()).or_default();
+            curve.insert(0., 0., Interp::Linear);
+            curve.insert(10., 1., Interp::Linear);
+        }
+        scene.actions.push(NamedAction { name: "Motion".into(), animation, length: 10. });
+        for id in [arm, mesh] {
+            scene.add_strip(id, 0, 1.);
+            scene.get_mut(id).unwrap().strips[0].repeat = 2;
+        }
+        let json = scene.to_json();
+        for frame in [16., 6., 21., 1., 6.] {
+            let sampled = scene.sample_animation(frame);
+            let expected = if frame == 21. { 1. } else { ((frame - 1.) % 10.) / 10. };
+            assert!((sampled.get(arm).unwrap().get_prop("bone.0.rotation.1").unwrap() - expected).abs() < 1e-5);
+            assert!((sampled.get(mesh).unwrap().get_prop("shape.0").unwrap() - expected).abs() < 1e-5);
+            assert!((sampled.get(mesh).unwrap().location.x - expected).abs() < 1e-5);
+            assert!(sampled.evaluated(mesh, frame).is_some());
+        }
+        assert_eq!(scene.to_json(), json);
     }
 }

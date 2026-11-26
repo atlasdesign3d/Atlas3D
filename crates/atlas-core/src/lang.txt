@@ -1622,3 +1622,15 @@ Pulls toward it; a negative strength pushes away.§Atrae hacia él; una fuerza n
 Fewest particles: best for phones§Menos partículas: lo mejor para móviles
 Balanced§Equilibrada
 Most particles: slow to bake§Más partículas: tarda en hornear
+
+Save Action§Guardar acción
+Add Action§Añadir acción
+Bake Actions§Hornear acciones
+Actions (NLA)§Acciones (NLA)
+Additive layer§Capa aditiva
+Fade In§Fundido de entrada
+Fade Out§Fundido de salida
+Repeats§Repeticiones
+Move to Current Frame§Mover al fotograma actual
+Mute§Silenciar
+Delete Action§Borrar acción

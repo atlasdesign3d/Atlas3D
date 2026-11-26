@@ -222,6 +222,21 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.downloads_open = part == "downloads";
                     eprintln!("SELFTEST projects: restore/undo/redo, library reuse, ZIP export/import passed");
                 }
+                "nla" => {
+                    let id = app.active().unwrap();
+                    let object = app.scene.get_mut(id).unwrap();
+                    object.location.x = 0.;
+                    object.key_props(&["location.0"], 1., atlas_core::anim::Interp::Linear);
+                    object.location.x = 4.;
+                    object.key_props(&["location.0"], 25., atlas_core::anim::Interp::Linear);
+                    app.scene.save_action(id);
+                    app.scene.add_strip(id, 0, 1.);
+                    app.scene.get_mut(id).unwrap().strips[0].repeat = 3;
+                    app.scene.get_mut(id).unwrap().strips[0].blend_in = 6.;
+                    app.set_frame(13.);
+                    app.ui_state.props_tab = crate::app::PropsTab::Object;
+                    eprintln!("SELFTEST NLA: action saved, strip repeated, scrubbed to frame 13");
+                }
                 "edit" => {
                     app.toggle_edit();
                     app.set_edit_sel_mode(crate::app::EditSelMode::Face);
