@@ -668,6 +668,57 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                 "drivers" => {
                     if let Some(o) = app.active().and_then(|id| app.scene.get_mut(id)) {
                         o.constraints.clear();
+                      }
+                  }
+                "sim" => {
+                    use atlas_core::forces::FieldKind;
+                    use atlas_core::glam::Vec3;
+                    use atlas_core::joints::JointKind;
+                    use atlas_core::physics::BodyKind;
+                    use atlas_core::primitives::Primitive;
+                    app.add_primitive(Primitive::Plane);
+                    let fl = app.active().unwrap();
+                    let o = app.scene.get_mut(fl).unwrap();
+                    o.scale = Vec3::new(6.0, 6.0, 1.0);
+                    o.physics = BodyKind::Passive;
+                    // Soft ball.
+                    app.add_primitive(Primitive::UvSphere);
+                    let jelly = app.active().unwrap();
+                    let o = app.scene.get_mut(jelly).unwrap();
+                    o.location = Vec3::new(-2.5, 0.0, 3.0);
+                    o.sim.soft = Some(atlas_core::softbody::SoftBody::default());
+                    // Fluid block.
+                    app.add_primitive(Primitive::Cube);
+                    let water = app.active().unwrap();
+                    let o = app.scene.get_mut(water).unwrap();
+                    o.location = Vec3::new(1.5, 0.0, 1.6);
+                    o.scale = Vec3::splat(0.8);
+                    o.material.base_color = [0.2, 0.5, 0.95, 1.0];
+                    o.sim.fluid = Some(atlas_core::fluid::Fluid { quality: atlas_core::fluid::Quality::Low, ..Default::default() });
+                    // A door on a hinge, and a wind field.
+                    app.add_primitive(Primitive::Cube);
+                    let door = app.active().unwrap();
+                    let o = app.scene.get_mut(door).unwrap();
+                    o.location = Vec3::new(0.0, 3.0, 2.0);
+                    o.scale = Vec3::new(0.1, 0.6, 1.0);
+                    o.physics = BodyKind::Active;
+                    app.select_only(door);
+                    app.add_joint(JointKind::Hinge);
+                    app.add_force_field(FieldKind::Wind);
+                    let w = app.active().unwrap();
+                    let o = app.scene.get_mut(w).unwrap();
+                    o.location = Vec3::new(-4.0, 3.0, 2.0);
+                    o.rotation = Vec3::new(0.0, 90.0, 0.0);
+                    app.bake_physics();
+                    app.set_frame(40.0);
+                    app.select_only(jelly);
+                    app.ui_state.props_tab = crate::app::PropsTab::Object;
+                }
+                "simhelper" => {
+                    // Select the joint's Empty and show its Data tab.
+                    if let Some(id) = app.scene.objects.iter().find(|o| o.sim.joint.is_some()).map(|o| o.id) {
+                        app.select_only(id);
+                        app.ui_state.props_tab = crate::app::PropsTab::Data;
                     }
                 }
                 "uv" => {

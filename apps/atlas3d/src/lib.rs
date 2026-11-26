@@ -35,6 +35,7 @@ mod ui_projects;
 mod ui_rig;
 mod project_workflows;
 mod ui_script;
+mod ui_sim;
 mod ui_uv;
 mod ui_material;
 mod ui_world;
@@ -157,6 +158,7 @@ mod tests {
             include_str!("ui_cinema.rs"),
             include_str!("ui_world.rs"),
             include_str!("ui_script.rs"),
+            include_str!("ui_sim.rs"),
             include_str!("sculpt_tool.rs"),
             include_str!("paint_tool.rs"),
             include_str!("stability.rs"),
@@ -179,6 +181,9 @@ mod tests {
         keys.extend(atlas_core::paint::PaintBrush::ALL.iter().flat_map(|b| [b.name().to_string(), b.tip().to_string()]));
         keys.extend(atlas_core::particles::FxPreset::MENU.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::camera_fx::ShakeStyle::ALL.iter().flat_map(|s| [s.name().to_string(), s.tip().to_string()]));
+        keys.extend(atlas_core::joints::JointKind::ALL.iter().map(|k| k.name().to_string()));
+        keys.extend(atlas_core::forces::FieldKind::ALL.iter().map(|k| k.name().to_string()));
+        keys.extend(atlas_core::fluid::Quality::ALL.iter().map(|k| k.name().to_string()));
         keys.extend(atlas_core::physics::BodyKind::ALL.iter().map(|b| b.name().to_string()));
         keys.extend(atlas_core::particles::ParticleTex::ALL.iter().map(|t| t.name().to_string()));
         keys.extend(atlas_core::look::LookPreset::ALL.iter().flat_map(|p| [p.name().to_string(), p.tip().to_string()]));

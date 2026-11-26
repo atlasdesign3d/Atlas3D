@@ -14,6 +14,8 @@ use atlas_core::primitives::Primitive;
 use atlas_core::scene::{LightKind, ObjKind};
 use atlas_core::world::{TerrainPreset, WaterPreset};
 use atlas_core::ux::{Combo, Keymap, Workspace as Ws};
+use atlas_core::forces::FieldKind;
+use atlas_core::joints::JointKind;
 use eframe::egui::{Key, Modifiers};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -208,6 +210,8 @@ pub enum Act {
     AddWater(WaterPreset),
     AddTerrain(TerrainPreset),
     Geometry,
+    AddJoint(JointKind),
+    AddForceField(FieldKind),
     FrameSelected,
     FrameAll,
     ViewFront,
@@ -243,6 +247,9 @@ pub enum Act {
     LookAtSelected,
     FollowSelected,
     ClearLookFollow,
+    ClearSimCache,
+    FluidToMesh,
+    FluidToPoints,
     PlayPause,
     JumpStart,
     JumpEnd,
@@ -344,6 +351,9 @@ impl Act {
         v.extend(WaterPreset::ALL.iter().map(|p| AddWater(*p)));
         v.extend(TerrainPreset::ALL.iter().map(|p| AddTerrain(*p)));
         v.push(Geometry);
+        v.extend(JointKind::ALL.iter().map(|k| AddJoint(*k)));
+        v.extend(FieldKind::ALL.iter().map(|k| AddForceField(*k)));
+        v.extend([ClearSimCache, FluidToMesh, FluidToPoints]);
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
             ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
@@ -584,6 +594,11 @@ impl Act {
             AddTerrain(TerrainPreset::Desert) => "Terrain: Desert",
             AddTerrain(TerrainPreset::Island) => "Terrain: Island",
             Geometry => "Geometry Settings",
+            AddJoint(k) => k.name(),
+            AddForceField(FieldKind::Wind) => "Wind Field",
+            AddForceField(FieldKind::Vortex) => "Vortex Field",
+            AddForceField(FieldKind::Turbulence) => "Turbulence Field",
+            AddForceField(FieldKind::Attractor) => "Attractor Field",
             FrameSelected => "Frame Selected",
             FrameAll => "Frame All",
             ViewFront => "Front View",
@@ -630,6 +645,9 @@ impl Act {
             LookAtSelected => "Camera Looks at Selected",
             FollowSelected => "Camera Follows Selected",
             ClearLookFollow => "Clear Look At / Follow",
+            ClearSimCache => "Clear Baked Simulation",
+            FluidToMesh => "Fluid to Mesh",
+            FluidToPoints => "Fluid to Points",
             PlayPause => "Play / Pause",
             JumpStart => "Jump to Start",
             JumpEnd => "Jump to End",
@@ -796,6 +814,10 @@ impl Act {
             LookAtSelected => "👁",
             FollowSelected => "→",
             ClearLookFollow => "×",
+            AddJoint(_) => "🔗",
+            AddForceField(_) => "🌀",
+            ClearSimCache => "✖",
+            FluidToMesh | FluidToPoints => "💧",
             FrameSelected | FrameAll => "⛶",
             InsertKey => "◆",
             DeleteKey => "◇",
@@ -1144,6 +1166,7 @@ impl Act {
             AddPrim(_) | AddCurve(_) | AddText | AddLight(_) | AddCamera | AddEmpty | AddArmature | AddMenu | AddLattice | AddMetaball => true,
             ConvertMetaball => !edit && app.active_object().is_some_and(|o| matches!(o.kind, atlas_core::scene::ObjKind::Meta(_))),
             AddEffect(_) | AddWater(_) | AddTerrain(_) => !edit,
+            AddJoint(_) | AddForceField(_) => !edit,
             Geometry => !edit && crate::ui_world::has_settings(app),
             RecordVoice => !app.recorder.busy(),
             StopRecording => app.recorder.busy(),
@@ -1157,6 +1180,8 @@ impl Act {
             BakePhysics => {
                 !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.has_surface())
             }
+            ClearSimCache => !edit && app.scene.objects.iter().any(|o| o.sim.cache.is_some()),
+            FluidToMesh | FluidToPoints => !edit && app.active_object().is_some_and(|o| o.fluid_points(app.frame).is_some()),
             _ => true,
         }
     }
@@ -1425,6 +1450,8 @@ impl Act {
             AddMetaball => app.add_metaball(),
             ConvertMetaball => app.convert_metaball(),
             AddEffect(p) => app.add_effect(p),
+            AddJoint(k) => app.add_joint(k),
+            AddForceField(k) => app.add_force_field(k),
             AddWater(p) => app.add_water(p),
             AddTerrain(p) => app.add_terrain(p),
             Geometry => app.ui_state.geo_open = !app.ui_state.geo_open,
@@ -1468,6 +1495,9 @@ impl Act {
             GraphAutoHandles => crate::graph_editor::auto_handles(app),
             GraphInterp(i) => crate::graph_editor::set_interp(app, i),
             BakePhysics => app.bake_physics(),
+            ClearSimCache => app.clear_sim_cache(),
+            FluidToMesh => app.fluid_to_mesh(false),
+            FluidToPoints => app.fluid_to_mesh(true),
             CameraShake(s) => app.set_shake(Some(s)),
             ShakeOff => app.set_shake(None),
             LookAtSelected => app.camera_rig_to_active(false),

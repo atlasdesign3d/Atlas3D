@@ -631,7 +631,7 @@ impl App {
                 self.scene.world_matrix(target.id).to_cols_array().map(f32::to_bits).hash(&mut h);
             }
         }
-        if o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) || rigged {
+        if o.has_vertex_cache() || o.sim.fluid.is_some() || o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) || rigged {
             self.frame.to_bits().hash(&mut h);
         }
         if rigged {

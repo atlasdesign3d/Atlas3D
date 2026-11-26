@@ -2,13 +2,14 @@
 //! properties panels, the particle simulation cache and the drawing of
 //! emitters (viewport marker plus camera-facing quads, also in renders).
 
+use crate::actions::Act;
 use crate::app::App;
 use crate::camera::Eye;
 use crate::render::{Batch, ParticleDraw};
 use crate::tr;
 use atlas_core::glam::{Mat4, Vec3};
 use atlas_core::particles::{self, Emitter, EmitterParams, EmitterSystem, FxPreset, ParticleTex, ParticleView, SysState, PRESET_CUSTOM, PRESET_PCF};
-use atlas_core::physics::{self, BodyKind};
+use atlas_core::physics::BodyKind;
 use atlas_core::scene::{ObjId, ObjKind, Object};
 use eframe::egui;
 use std::collections::HashMap;
@@ -21,6 +22,8 @@ pub struct FxEntry {
     fps: u32,
     t: f32,
     systems: Vec<(EmitterParams, SysState)>,
+    /// Force fields it was simulated with.
+    fields: String,
 }
 
 pub type FxCache = HashMap<ObjId, FxEntry>;
@@ -51,14 +54,16 @@ impl App {
         self.set_object_mode();
         let start = self.frame.round() as i32;
         let end = self.scene.frame_end.max(start);
-        match physics::bake_to_keys(&mut self.scene, start, end) {
-            Ok(n) => {
+        match atlas_core::sim::bake_all(&mut self.scene, start, end) {
+            Ok(b) => {
+                let n = b.total();
                 // Baking leaves objects at the end pose: show this frame again.
                 self.scene.apply_animation(self.frame);
                 self.label("Bake Physics");
                 self.toast(format!("{} {n} {}", tr("Baked"), tr("objects")));
             }
-            Err(_) => self.toast(tr("Nothing falls: give an object physics with Active first")),
+            Err(e) if e.contains("too many") => self.toast(e),
+            Err(_) => self.toast(tr("Nothing to bake: give an object physics Active, or make it a soft body or fluid")),
         }
     }
 
@@ -135,17 +140,20 @@ impl App {
         let matrix = self.scene.world_matrix(id);
         let size_k = particles::uniform_scale(matrix);
         let systems = particles::resolve_systems(e);
-        let entry = self.fx_cache.entry(id).or_insert_with(|| FxEntry { emitter: Emitter::default(), matrix: Mat4::ZERO, fps: 0, t: -1.0, systems: Vec::new() });
-        let cached = entry.emitter == **e && entry.matrix == matrix && entry.fps == fps && entry.systems.len() == systems.len();
+        let fields = atlas_core::forces::sources(&self.scene);
+        let fkey = if fields.is_empty() { String::new() } else { format!("{fields:?}") };
+        let entry = self.fx_cache.entry(id).or_insert_with(|| FxEntry { emitter: Emitter::default(), matrix: Mat4::ZERO, fps: 0, t: -1.0, systems: Vec::new(), fields: String::new() });
+        let cached = entry.emitter == **e && entry.matrix == matrix && entry.fps == fps && entry.systems.len() == systems.len() && entry.fields == fkey;
         if !(cached && entry.t <= t && t - entry.t < 10.0) {
             entry.emitter = (**e).clone();
             entry.matrix = matrix;
             entry.fps = fps;
+            entry.fields = fkey;
             entry.systems = systems
                 .iter()
                 .map(|(_, p)| {
                     let lt = e.local_time(t, fps as f32, p.one_shot);
-                    (p.clone(), particles::state_at(p, e.seed, matrix, size_k, lt))
+                    (p.clone(), particles::state_at_fields(p, e.seed, matrix, size_k, lt, &fields))
                 })
                 .collect();
             entry.t = t;
@@ -153,7 +161,7 @@ impl App {
             for ((_, p), (_, s)) in systems.iter().zip(entry.systems.iter_mut()) {
                 let lt = e.local_time(t, fps as f32, p.one_shot);
                 if lt > e.local_time(entry.t, fps as f32, p.one_shot) {
-                    particles::step_to(s, p, e.seed, matrix, size_k, lt);
+                    particles::step_to_fields(s, p, e.seed, matrix, size_k, lt, &fields);
                 }
             }
             entry.t = t;
@@ -479,12 +487,15 @@ pub fn gravity_props(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(4.0);
     if ui
         .add_enabled(
-            app.scene.objects.iter().any(|o| o.physics == BodyKind::Active && o.has_surface()),
+            app.scene.has_bakeable(),
             egui::Button::new(egui::RichText::new(format!("↓ {}", tr("Bake Physics to Keyframes"))).size(15.0)),
         )
         .on_hover_text(tr("Simulate from this frame to the end; undo removes it"))
         .clicked()
     {
         app.bake_physics();
+    }
+    if app.scene.objects.iter().any(|o| o.sim.cache.is_some()) {
+        crate::panels::act_button(ui, app, Act::ClearSimCache, false);
     }
 }

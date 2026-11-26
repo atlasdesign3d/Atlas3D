@@ -18,6 +18,8 @@ use atlas_core::world::{TerrainPreset, WaterPreset};
 use eframe::egui::{self, Color32, RichText};
 
 use crate::theme::ACCENT;
+use atlas_core::forces::FieldKind;
+use atlas_core::joints::JointKind;
 const KEYED: Color32 = Color32::from_rgb(222, 190, 40);
 
 /// Button for a command: icon + translated label + shortcut, greyed if it
@@ -251,6 +253,17 @@ fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
                 act_button(ui, app, Act::AddEffect(p), true);
             }
         });
+        ui.menu_button(format!("🔗  {}", tr("Physics")), |ui| {
+            ui.label(RichText::new(tr("Joint")).weak());
+            for k in JointKind::ALL {
+                act_button(ui, app, Act::AddJoint(k), true);
+            }
+            ui.separator();
+            ui.label(RichText::new(tr("Force Field")).weak());
+            for k in FieldKind::ALL {
+                act_button(ui, app, Act::AddForceField(k), true);
+            }
+        });
     }
 }
 
@@ -432,7 +445,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 menu_acts(ui, app, &[Act::GraphEditor, Act::ToggleOnion]);
                 ui.separator();
                 menu_acts(ui, app, &[Act::AddSound, Act::RecordVoice, Act::StopRecording, Act::Sounds]);
-                menu_acts(ui, app, &[Act::BakePhysics]);
+                menu_acts(ui, app, &[Act::BakePhysics, Act::ClearSimCache]);
                 ui.separator();
                 menu_acts(ui, app, &[Act::PlayPause, Act::JumpStart, Act::JumpEnd, Act::PrevKey, Act::NextKey]);
                 ui.separator();
@@ -951,6 +964,7 @@ fn object_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         }
     }
     crate::ui_fx::physics_props(app, ui, id);
+    crate::ui_sim::mesh_props(app, ui, id);
     crate::ui_cinema::cinema_props(app, ui, id);
     ui.separator();
     ui.horizontal(|ui| {
@@ -1401,6 +1415,7 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         }
         ObjKind::Empty => {
             ui.label(RichText::new(tr("An empty is a helper: use it as a parent or pivot.")).weak());
+            crate::ui_sim::empty_props(app, ui, id);
         }
         ObjKind::Armature(_) => {
             crate::ui_rig::armature_panel(app, ui, id);

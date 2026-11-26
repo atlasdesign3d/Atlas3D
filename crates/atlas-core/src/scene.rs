@@ -208,6 +208,9 @@ pub struct Object {
     pub drivers: Vec<Driver>,
     #[serde(skip)]
     pub constraint_state: ConstraintState,
+    /// Joints, force fields, soft body and fluid settings plus their baked caches.
+    #[serde(default)]
+    pub sim: crate::sim::ObjSim,
 }
 
 fn default_uv() -> [f32; 4] { [1.0, 1.0, 0.0, 0.0] }
@@ -268,6 +271,7 @@ impl Object {
             constraints: Vec::new(),
             drivers: Vec::new(),
             constraint_state: ConstraintState::default(),
+            sim: Default::default(),
         }
     }
 
@@ -400,12 +404,16 @@ impl Object {
                 modifiers::evaluate(&base, &self.modifiers, frame)
             });
         }
-        let base = match &self.kind {
+        let mut base = match &self.kind {
             ObjKind::Mesh(m) => m.get().clone(),
             ObjKind::Curve(c) => c.build_mesh(),
             ObjKind::Text(t) => t.build_mesh(),
             _ => return None,
         };
+        // A baked soft body: the cached vertices replace the mesh's own.
+        if let Some(verts) = self.soft_verts(frame) {
+            base.verts = verts;
+        }
         // Polygon reduction first (skipped entirely at 0 so untouched
         // scenes evaluate exactly as before), then the modifier stack.
         let keep = 1.0 - self.reduction.clamp(0.0, 0.95);
@@ -799,7 +807,11 @@ impl Scene {
 
     fn evaluate_stack(&self, id: ObjId, mods: &[Modifier], frame: f32, path: &[ObjId]) -> Option<Mesh> {
         let o = self.get(id)?;
-        let base = crate::decimate::decimate(o.mesh()?, 1.0 - o.reduction.clamp(0.0, 0.95));
+        let mut base = crate::decimate::decimate(o.mesh()?, 1.0 - o.reduction.clamp(0.0, 0.95));
+        // A baked soft body: the cached vertices replace the mesh's own.
+        if let Some(verts) = o.soft_verts(frame) {
+            base.verts = verts;
+        }
         let mut path = path.to_vec();
         path.push(id);
         let t = |target| if target == id || path.contains(&target) { None } else { self.target_data(target) };
@@ -1114,6 +1126,10 @@ impl Scene {
             // Curves and text: generated mesh with modifiers.
             return o.evaluated_mesh(frame);
         };
+        // A baked soft body: the cached vertices replace the mesh's own.
+        if let Some(verts) = o.soft_verts(frame) {
+            m.verts = verts;
+        }
         if let Some(skin) = &o.skin {
             if let Some(ObjKind::Armature(arm)) = self.get(skin.armature).map(|a| &a.kind) {
                 m.verts = crate::rig::skinning(&m, skin, arm, self.world_matrix(id), self.world_matrix(skin.armature));
