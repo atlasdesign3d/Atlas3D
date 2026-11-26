@@ -21,6 +21,7 @@ pub mod modifiers;
 pub mod particles;
 pub mod physics;
 pub mod primitives;
+pub mod projects;
 pub mod rig;
 pub mod scene;
 pub mod sculpt;

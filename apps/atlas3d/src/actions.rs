@@ -15,6 +15,14 @@ use eframe::egui::{Key, Modifiers};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Act {
+    Home,
+    SaveVersion,
+    Versions,
+    Library,
+    SaveToLibrary,
+    Downloads,
+    ExportBackup,
+    ImportBackup,
     New,
     Open,
     Save,
@@ -214,7 +222,7 @@ impl Act {
     pub fn all() -> Vec<Act> {
         use Act::*;
         let mut v = vec![
-            New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
+            Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, ExportBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
             SelectAll, SelectNone, SelectInvert, SelectLinked, Duplicate, Delete, DeleteMenu, Hide, UnhideAll, Join,
             ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent, ClearConstraints,
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
@@ -259,7 +267,15 @@ impl Act {
     pub fn label(self) -> &'static str {
         use Act::*;
         match self {
-            New => "New Scene",
+            SaveVersion => "Save a version now",
+            Home => "Projects Home",
+            Versions => "Previous Versions",
+            Library => "Model Library",
+            SaveToLibrary => "Save to My Models",
+            Downloads => "Direct Downloads",
+            ExportBackup => "Export Project Backup…",
+            ImportBackup => "Import Project Backup…",
+            New => "New Project",
             Open => "Open…",
             Save => "Save",
             SaveAs => "Save As…",
@@ -699,6 +715,7 @@ impl Act {
     /// Can it run right now? Disabled commands are greyed out, never hidden.
     pub fn enabled(self, app: &App) -> bool {
         use Act::*;
+        if self == SaveToLibrary { return app.active_object().is_some(); }
         let edit = app.mode == Mode::Edit;
         let pose = app.mode == Mode::Pose;
         let has_sel = !app.selection.is_empty();
@@ -836,7 +853,15 @@ impl Act {
     pub fn run(self, app: &mut App, ctx: &eframe::egui::Context) {
         use Act::*;
         match self {
-            New => app.new_scene(),
+            Home => { if app.project_dir().is_some() && app.is_dirty() { app.save(false); } app.ui_state.home_open = true; },
+            SaveVersion => app.keep_version_now(),
+            Versions => app.ui_state.versions_open = true,
+            Library => app.ui_state.library_open = true,
+            Downloads => app.ui_state.downloads_open = true,
+            SaveToLibrary => { if let Some(o) = app.active_object() { app.ui_state.save_to_library_dialog = Some((o.id, o.name.clone())); } },
+            ExportBackup => crate::file_dialog::request_backup(app, true),
+            ImportBackup => crate::file_dialog::request_backup(app, false),
+            New => app.ui_state.new_project_dialog = Some(atlas_core::projects::unique_project_name(&crate::platform::projects_dir(), crate::tr("Project"))),
             Open => app.open_dialog(),
             Save => app.save(false),
             SaveAs => app.save(true),
@@ -1072,7 +1097,7 @@ impl Act {
             FocusOnSelected => app.focus_on_selected(),
             Shortcuts => app.ui_state.help_open = true,
             About => app.ui_state.about_open = true,
-            Welcome => app.ui_state.welcome = true,
+            Welcome => Act::Home.run(app, ctx),
             ToggleLanguage => {
                 let next = match app.prefs.lang {
                     atlas_core::i18n::Lang::En => atlas_core::i18n::Lang::Es,

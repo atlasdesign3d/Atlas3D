@@ -6,6 +6,9 @@ use std::path::PathBuf;
 /// `eframe::storage_dir` returns `None` on Android, so there we use the
 /// app-private files directory captured at startup (see `android.rs`).
 pub fn storage_dir() -> Option<PathBuf> {
+    if std::env::var_os("ATLAS_SHOT").is_some() {
+        return Some(std::env::temp_dir().join("atlas3d-projects-selftest"));
+    }
     #[cfg(target_os = "android")]
     {
         crate::android::internal_data_dir()
@@ -33,4 +36,43 @@ pub fn default_quality() -> atlas_core::look::Quality {
 /// Use the device's native scale so compact layouts have room for the viewport.
 pub fn default_ui_scale() -> f32 {
     1.0
+}
+
+/// Directory where user projects are stored.
+pub fn projects_dir() -> PathBuf {
+    let d = storage_dir().unwrap_or_else(|| PathBuf::from(".")).join("Proyectos");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// Directory for user models library ("Mis modelos").
+pub fn library_dir() -> PathBuf {
+    let d = storage_dir().unwrap_or_else(|| PathBuf::from(".")).join("MisModelos");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// Directory for downloaded model files.
+pub fn downloads_dir() -> PathBuf {
+    let d = storage_dir().unwrap_or_else(|| PathBuf::from(".")).join("Descargas");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// Directory where files shared from other apps are dropped.
+pub fn incoming_dir() -> PathBuf {
+    #[cfg(target_os = "android")]
+    {
+        let d = crate::android::internal_data_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("incoming");
+        let _ = std::fs::create_dir_all(&d);
+        d
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        let d = storage_dir().unwrap_or_else(|| PathBuf::from(".")).join("incoming");
+        let _ = std::fs::create_dir_all(&d);
+        d
+    }
 }

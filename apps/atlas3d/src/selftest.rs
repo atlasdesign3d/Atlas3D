@@ -31,6 +31,41 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         }
         for part in setup.split(',') {
             match part {
+                "projects" | "versions" | "library" | "downloads" => {
+                    let root = crate::platform::projects_dir();
+                    let name = atlas_core::projects::unique_project_name(&root, "Proyecto de prueba");
+                    app.open_project(&name);
+                    app.keep_version_now();
+                    let version = atlas_core::projects::list_versions(&app.project_dir().unwrap())[0].path.clone();
+                    let before = app.scene.clone();
+                    app.scene.objects[0].location.x += 5.0;
+                    app.label("Move");
+                    app.commit();
+                    let changed = app.scene.clone();
+                    app.restore_version_file(&version, "test");
+                    assert_eq!(app.scene, before);
+                    app.undo();
+                    assert_eq!(app.scene, changed);
+                    app.redo();
+                    assert_eq!(app.scene, before);
+                    let id = app.scene.objects[0].id;
+                    app.save_object_to_library(id, "Cubo de prueba");
+                    let item = atlas_core::projects::list_library_items(&crate::platform::library_dir()).pop().unwrap();
+                    app.add_from_library(&item.dir);
+                    assert_eq!(app.scene.objects.len(), before.objects.len() + 1);
+                    let backup = root.parent().unwrap().join("backup.zip");
+                    app.export_backup(&backup);
+                    assert!(backup.exists());
+                    app.saved_marker();
+                    app.import_backup(&backup);
+                    assert_ne!(app.project_name().unwrap(), name);
+                    app.save_project_thumbnail();
+                    app.ui_state.home_open = part == "projects";
+                    app.ui_state.versions_open = part == "versions";
+                    app.ui_state.library_open = part == "library";
+                    app.ui_state.downloads_open = part == "downloads";
+                    eprintln!("SELFTEST projects: restore/undo/redo, library reuse, ZIP export/import passed");
+                }
                 "edit" => {
                     app.toggle_edit();
                     app.set_edit_sel_mode(crate::app::EditSelMode::Face);
@@ -248,6 +283,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.prefs.touch = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(1000.0, 520.0)));
                 },
+                "compact" => ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(900.0, 480.0))),
                 "pcf" => {
                     let p = std::env::var("ATLAS_PCF").unwrap_or("/tmp/test.pcf".to_string());
                     let p = std::path::PathBuf::from(p);

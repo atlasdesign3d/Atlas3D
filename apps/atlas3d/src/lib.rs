@@ -26,7 +26,9 @@ mod ui_constraints;
 mod ui_curve;
 mod ui_fx;
 mod ui_look;
+mod ui_projects;
 mod ui_rig;
+mod project_workflows;
 mod ui_uv;
 mod ui_world;
 mod viewport;
@@ -114,6 +116,8 @@ mod tests {
             include_str!("panels.rs"),
             include_str!("viewport.rs"),
             include_str!("ui_uv.rs"),
+            include_str!("ui_projects.rs"),
+            include_str!("project_workflows.rs"),
             include_str!("ui_fx.rs"),
             include_str!("ui_look.rs"),
             include_str!("ui_rig.rs"),

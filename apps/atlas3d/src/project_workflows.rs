@@ -1,0 +1,442 @@
+//! Project workflows shared by actions, dialogs and incoming files.
+use crate::{
+    app::{App, Confirm},
+    tr,
+};
+use atlas_core::{projects, scene::Scene};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
+
+impl App {
+    pub fn project_dir(&self) -> Option<PathBuf> {
+        let parent = self.file.as_ref()?.parent()?;
+        (parent.parent()? == crate::platform::projects_dir()).then(|| parent.to_path_buf())
+    }
+
+    pub fn project_name(&self) -> Option<String> {
+        self.project_dir()?.file_name()?.to_str().map(str::to_owned)
+    }
+
+    pub fn open_project(&mut self, name: &str) {
+        if self.is_dirty() {
+            self.ui_state.confirm = Some(Confirm::Project(name.to_owned()));
+            self.ui_state.home_open = false;
+            self.ui_state.welcome = false;
+            return;
+        }
+        let root = crate::platform::projects_dir();
+        let dir = root.join(projects::clean_project_name(name));
+        let result = if dir.exists() {
+            projects::load_project_scene(&dir).and_then(|(json, recovered)| {
+                let scene = Scene::from_json(&json)?;
+                if recovered.is_some() {
+                    projects::save_project_scene(&dir, &json)?;
+                    self.toast(tr("Project recovered from backup"));
+                }
+                Ok(scene)
+            })
+        } else {
+            projects::create_project(&root, name).and_then(|dir| {
+                let scene = Scene::startup();
+                projects::save_project_scene(&dir, &scene.to_json())?;
+                Ok(scene)
+            })
+        };
+        match result {
+            Ok(scene) => {
+                self.reset_to(scene, Some(dir.join("scene.atlas")));
+                self.last_version_at = self.time;
+                self.ui_state.home_open = false;
+                self.ui_state.welcome = false;
+                self.frame_all();
+                self.save_project_thumbnail();
+            }
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not open the file"))),
+        }
+    }
+
+    pub fn keep_version_now(&mut self) {
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
+        self.embed_small_textures();
+        let result = projects::save_project_scene(&dir, &self.scene.to_json())
+            .and_then(|_| projects::keep_version(&dir, self.prefs.version_keep));
+        match result {
+            Ok(_) => self.toast(tr("Version saved")),
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not save"))),
+        }
+    }
+
+    pub fn restore_version_file(&mut self, path: &Path, _label: &str) {
+        let result = std::fs::read_to_string(path)
+            .map_err(|e| e.to_string())
+            .and_then(|s| Scene::from_json(&s));
+        match result {
+            Ok(scene) => {
+                if let Some(dir) = self.project_dir() {
+                    self.embed_small_textures();
+                    let snapshot = projects::save_project_scene(&dir, &self.scene.to_json())
+                        .and_then(|_| projects::keep_version(&dir, self.prefs.version_keep));
+                    if let Err(e) = snapshot {
+                        self.toast(e);
+                        return;
+                    }
+                }
+                self.commit();
+                self.scene = scene;
+                self.selection.clear();
+                self.eval.clear();
+                self.audio.clear();
+                self.set_object_mode();
+                self.label("Restore version");
+                self.commit();
+                self.frame_all();
+            }
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not open the file"))),
+        }
+    }
+
+    pub fn save_object_to_library(&mut self, id: atlas_core::scene::ObjId, name: &str) {
+        let Some(mut object) = self.scene.get(id).cloned() else {
+            return;
+        };
+        object.set_local_matrix(self.scene.world_matrix(id));
+        object.parent = None;
+        let base = self.file.as_ref().and_then(|p| p.parent());
+        for slot in [
+            &mut object.material.base_tex,
+            &mut object.material.normal_tex,
+            &mut object.material.emit_tex,
+        ] {
+            if slot.empty() || slot.embedded.is_some() {
+                continue;
+            }
+            let path = Path::new(&slot.path);
+            let bytes = std::fs::read(path)
+                .or_else(|_| std::fs::read(base.unwrap_or(Path::new(".")).join(path)));
+            match bytes {
+                Ok(bytes) => {
+                    slot.embed_force(&bytes, atlas_core::texture::mime_for_path(&slot.path))
+                }
+                Err(e) => {
+                    self.toast(format!("{}: {e}", tr("Could not save")));
+                    return;
+                }
+            }
+        }
+        let root = crate::platform::library_dir();
+        let unique = projects::unique_project_name(&root, name);
+        match projects::save_to_library(&root, &unique, &object) {
+            Ok(_) => self.toast(tr("Saved to My Models")),
+            Err(e) => self.toast(e),
+        }
+    }
+
+    fn prepare_library_project(&mut self, name: &str) -> Result<(), String> {
+        if (self.ui_state.welcome || self.ui_state.home_open) && !self.is_dirty() {
+            let root = crate::platform::projects_dir();
+            let name = projects::unique_project_name(&root, name);
+            let dir = projects::create_project(&root, &name)?;
+            let scene = Scene::default();
+            projects::save_project_scene(&dir, &scene.to_json())?;
+            self.reset_to(scene, Some(dir.join("scene.atlas")));
+            self.last_version_at = self.time;
+        }
+        Ok(())
+    }
+
+    pub fn add_from_library(&mut self, path: &Path) {
+        match projects::load_from_library(path) {
+            Ok(mut object) => {
+                if let Err(e) = self.prepare_library_project(&object.name) {
+                    self.toast(e);
+                    return;
+                }
+                object.parent = None;
+                self.add_object(object, "Use library model");
+                self.frame_selected();
+                self.ui_state.library_open = false;
+                self.ui_state.home_open = false;
+                self.ui_state.welcome = false;
+            }
+            Err(e) => self.toast(e),
+        }
+    }
+
+    pub fn use_downloaded_model(&mut self, path: &Path) {
+        if path
+            .extension()
+            .is_some_and(|s| s.eq_ignore_ascii_case("zip"))
+        {
+            self.import_backup(path);
+        } else {
+            let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Model");
+            if let Err(e) = self.prepare_library_project(name) {
+                self.toast(e);
+                return;
+            }
+            self.import_path(path);
+        }
+        self.ui_state.welcome = false;
+        self.ui_state.home_open = false;
+        self.ui_state.library_open = false;
+        self.ui_state.downloads_open = false;
+    }
+
+    pub fn export_backup(&mut self, path: &Path) {
+        // A backup must survive removal of the original texture files, including
+        // images above the normal scene embedding limit.
+        let base = self.file.as_ref().and_then(|p| p.parent());
+        let embedded = (|| -> Result<(), String> {
+            for object in &mut self.scene.objects {
+                for slot in [
+                    &mut object.material.base_tex,
+                    &mut object.material.normal_tex,
+                    &mut object.material.emit_tex,
+                ] {
+                    if slot.empty() || slot.embedded.is_some() {
+                        continue;
+                    }
+                    let texture = Path::new(&slot.path);
+                    let bytes = std::fs::read(texture)
+                        .or_else(|_| std::fs::read(base.unwrap_or(Path::new(".")).join(texture)))
+                        .map_err(|e| e.to_string())?;
+                    slot.embed_force(&bytes, atlas_core::texture::mime_for_path(&slot.path));
+                }
+            }
+            Ok(())
+        })();
+        if let Err(e) = embedded {
+            self.toast(format!("{}: {e}", tr("Could not save")));
+            return;
+        }
+        if let Some(dir) = self.project_dir() {
+            self.embed_small_textures();
+            if let Err(e) = projects::save_project_scene(&dir, &self.scene.to_json()) {
+                self.toast(e);
+                return;
+            }
+        }
+        let result =
+            if self.project_dir().is_none() && !self.ui_state.home_open && !self.ui_state.welcome {
+                Ok(projects::create_scene_zip(&self.export_stem(), &self.scene))
+            } else {
+                projects::create_projects_zip(
+                    &crate::platform::projects_dir(),
+                    self.project_name().as_deref(),
+                )
+            }
+            .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()));
+        match result {
+            Ok(()) => self.toast(tr("Backup exported")),
+            Err(e) => self.toast(e),
+        }
+    }
+
+    pub fn import_backup(&mut self, path: &Path) {
+        let result = std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| {
+                projects::restore_projects_from_zip(&bytes, &crate::platform::projects_dir())
+            });
+        match result {
+            Ok((_, name)) => self.open_project(&name),
+            Err(e) => self.toast(e),
+        }
+    }
+
+    pub fn save_project_thumbnail(&mut self) {
+        if let Some(dir) = self.project_dir() {
+            let eye = self.view.eye(
+                atlas_core::glam::Vec2::ZERO,
+                atlas_core::glam::Vec2::new(384.0, 216.0),
+            );
+            self.thumbnail_request = Some((dir.join("thumb.png"), self.build_desc(&eye, false)));
+            self.project_thumbnails.clear();
+        }
+    }
+
+    pub fn start_direct_download(&mut self) {
+        let url = self.ui_state.download_url_input.trim().to_owned();
+        if !(url.starts_with("https://") || url.starts_with("http://")) {
+            self.toast(tr("Use a direct HTTP or HTTPS link"));
+            return;
+        }
+        if self.download_thread.is_some() {
+            return;
+        }
+        let root = crate::platform::downloads_dir();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.download_thread = Some(rx);
+        self.ui_state.downloading = true;
+        self.ui_state.download_status = Some(tr("Downloading…").into());
+        std::thread::spawn(move || {
+            let _ = tx.send(download(&url, &root));
+        });
+    }
+
+    pub fn poll_projects(&mut self, ctx: &eframe::egui::Context) {
+        if let Some(rx) = &self.download_thread {
+            match rx.try_recv() {
+                Ok(result) => {
+                    self.download_thread = None;
+                    self.ui_state.downloading = false;
+                    self.ui_state.download_status = Some(match result {
+                        Ok((name, _)) => format!("{}: {name}", tr("Downloaded")),
+                        Err(e) => format!("{}: {e}", tr("Download failed")),
+                    });
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    self.download_thread = None;
+                    self.ui_state.downloading = false;
+                    self.ui_state.download_status = Some(tr("Download failed").into());
+                }
+                Err(_) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+            }
+        }
+        if self.time - self.last_incoming_check >= 2.0 {
+            self.last_incoming_check = self.time;
+            let incoming = crate::platform::incoming_dir();
+            if let Ok(entries) = std::fs::read_dir(&incoming) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let ext = path
+                        .extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_ascii_lowercase();
+                    if ext == "atlas" {
+                        let root = crate::platform::projects_dir();
+                        let name = projects::unique_project_name(
+                            &root,
+                            path.file_stem().and_then(|s| s.to_str()).unwrap_or("Model"),
+                        );
+                        match projects::create_project(&root, &name).and_then(|dir| {
+                            std::fs::copy(&path, dir.join("scene.atlas")).map_err(|e| e.to_string())
+                        }) {
+                            Ok(_) => self.open_project(&name),
+                            Err(e) => {
+                                self.toast(e);
+                                continue;
+                            }
+                        }
+                    } else if ext == "zip" {
+                        self.import_backup(&path);
+                    } else if atlas_core::io::IMPORT_EXTS.contains(&ext.as_str()) {
+                        let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Model");
+                        if let Err(e) = self.prepare_library_project(name) {
+                            self.toast(e);
+                            continue;
+                        }
+                        self.import_path(&path);
+                    } else {
+                        continue;
+                    }
+                    // Keep the received source beside its dependencies after handling it once.
+                    let _ = std::fs::rename(&path, path.with_extension(format!("{ext}.received")));
+                    self.ui_state.welcome = false;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+fn download(url: &str, root: &Path) -> Result<(String, PathBuf), String> {
+    let response = ureq::AgentBuilder::new()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .get(url)
+        .call()
+        .map_err(|e| e.to_string())?;
+    let disposition = response
+        .header("Content-Disposition")
+        .and_then(|s| s.split("filename=").nth(1))
+        .map(|s| s.split(';').next().unwrap_or(s).trim_matches('"'));
+    let name = disposition
+        .or_else(|| url.split('?').next()?.rsplit('/').next())
+        .unwrap_or("model.glb")
+        .to_owned();
+    let name = Path::new(&name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model.glb")
+        .to_owned();
+    let ext = Path::new(&name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ext != "zip" && ext != "atlas" && !atlas_core::io::IMPORT_EXTS.contains(&ext.as_str()) {
+        return Err("unsupported model extension".into());
+    }
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take(128 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > 128 * 1024 * 1024 {
+        return Err("download exceeds 128 MB".into());
+    }
+    if bytes.starts_with(b"<!DOCTYPE") || bytes.starts_with(b"<html") {
+        return Err("the link returned a web page".into());
+    }
+    let base = Path::new(&name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("model");
+    let mut path = root.join(format!("{}.{ext}", projects::clean_project_name(base)));
+    for i in 2.. {
+        if !path.exists() {
+            break;
+        }
+        path = root.join(format!("{} {i}.{ext}", projects::clean_project_name(base)));
+    }
+    std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+    Ok((
+        path.file_name().unwrap().to_string_lossy().into_owned(),
+        path,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn direct_download_keeps_existing_files_and_rejects_html() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/cube.obj", server.local_addr().unwrap());
+        let worker = std::thread::spawn(move || {
+            for body in ["v 0 0 0\n", "v 1 0 0\n", "<html>sharing page</html>"] {
+                let (mut socket, _) = server.accept().unwrap();
+                let mut request = [0; 4096];
+                let _ = socket.read(&mut request).unwrap();
+                write!(
+                    socket,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let root =
+            std::env::temp_dir().join(format!("atlas-direct-download-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let first = download(&url, &root).unwrap().1;
+        let second = download(&url, &root).unwrap().1;
+        assert_ne!(first, second);
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "v 0 0 0\n");
+        assert!(download(&url, &root).is_err());
+        worker.join().unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

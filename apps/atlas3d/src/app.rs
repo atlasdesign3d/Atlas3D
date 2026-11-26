@@ -85,6 +85,9 @@ pub struct Prefs {
     pub user_looks: Vec<atlas_core::look::NamedLook>,
     /// Onion skin ghosts in the viewport.
     pub onion: atlas_core::onion::OnionSettings,
+    /// Automatic version snapshot cadence and history length.
+    pub version_every_min: u32,
+    pub version_keep: usize,
 }
 
 /// Effects resolution for preferences files saved before this setting
@@ -113,6 +116,8 @@ impl Default for Prefs {
             post_scale: if cfg!(target_os = "android") { 0.5 } else { 1.0 },
             user_looks: Vec::new(),
             onion: Default::default(),
+            version_every_min: 3,
+            version_keep: 10,
         }
     }
 }
@@ -121,6 +126,7 @@ pub enum Confirm {
     New,
     Open,
     OpenPath(PathBuf),
+    Project(String),
     Quit,
 }
 
@@ -135,6 +141,22 @@ pub struct UiState {
     pub help_open: bool,
     pub about_open: bool,
     pub welcome: bool,
+    pub home_open: bool,
+    pub home_filter: String,
+    pub home_order: usize,
+    pub new_project_dialog: Option<String>,
+    pub rename_project_dialog: Option<(String, String)>,
+    pub delete_project_dialog: Option<String>,
+    pub versions_open: bool,
+    pub restore_version_confirm: Option<(PathBuf, String)>,
+    pub library_open: bool,
+    pub library_filter: String,
+    pub save_to_library_dialog: Option<(ObjId, String)>,
+    pub delete_library_dialog: Option<(PathBuf, String)>,
+    pub downloads_open: bool,
+    pub download_url_input: String,
+    pub download_status: Option<String>,
+    pub downloading: bool,
     pub add_menu_at: Option<egui::Pos2>,
     pub ctx_menu_at: Option<egui::Pos2>,
     pub props_tab: PropsTab,
@@ -236,6 +258,11 @@ pub struct App {
     pub render_tex: Option<egui::TextureHandle>,
     pub last_eye: Option<Eye>,
     pub last_autosave: f64,
+    pub thumbnail_request: Option<(PathBuf, crate::render::FrameDesc)>,
+    pub project_thumbnails: HashMap<String, egui::TextureHandle>,
+    pub last_version_at: f64,
+    pub last_incoming_check: f64,
+    pub download_thread: Option<std::sync::mpsc::Receiver<Result<(String, PathBuf), String>>>,
     pub play_clock: Option<f64>,
     pub time: f64,
     pub gizmo_hover: Option<crate::viewport::Handle>,
@@ -312,6 +339,22 @@ impl App {
                 help_open: false,
                 about_open: false,
                 welcome,
+                home_open: false,
+                home_filter: String::new(),
+                home_order: 0,
+                new_project_dialog: None,
+                rename_project_dialog: None,
+                delete_project_dialog: None,
+                versions_open: false,
+                restore_version_confirm: None,
+                library_open: false,
+                library_filter: String::new(),
+                save_to_library_dialog: None,
+                delete_library_dialog: None,
+                downloads_open: false,
+                download_url_input: String::new(),
+                download_status: None,
+                downloading: false,
                 add_menu_at: None,
                 ctx_menu_at: None,
                 props_tab: PropsTab::Object,
@@ -340,6 +383,11 @@ impl App {
             render_tex: None,
             last_eye: None,
             last_autosave: 0.0,
+            thumbnail_request: None,
+            project_thumbnails: HashMap::new(),
+            last_version_at: 0.0,
+            last_incoming_check: 0.0,
+            download_thread: None,
             play_clock: None,
             time: 0.0,
             gizmo_hover: None,
@@ -559,7 +607,7 @@ impl App {
         self.toast(tr("New scene"));
     }
 
-    fn reset_to(&mut self, s: Scene, file: Option<PathBuf>) {
+    pub(crate) fn reset_to(&mut self, s: Scene, file: Option<PathBuf>) {
         self.scene = s;
         self.last_snapshot = self.scene.clone();
         self.saved_scene = self.scene.clone();
@@ -635,11 +683,15 @@ impl App {
     pub fn save_to(&mut self, p: PathBuf) {
         self.commit();
         self.embed_small_textures();
-        match write_atomic(&p, self.scene.to_json().as_bytes()) {
+        let result = if p.file_name().is_some_and(|name| name == "scene.atlas") && p.parent().and_then(|d| d.parent()) == Some(crate::platform::projects_dir().as_path()) {
+            atlas_core::projects::save_project_scene(p.parent().unwrap(), &self.scene.to_json()).map(|_| ()).map_err(std::io::Error::other)
+        } else { write_atomic(&p, self.scene.to_json().as_bytes()) };
+        match result {
             Ok(()) => {
                 self.saved_scene = self.scene.clone();
                 self.file = Some(p.clone());
                 self.add_recent(&p);
+                self.save_project_thumbnail();
                 self.toast(format!("{} {}", tr("Saved"), p.display()));
             }
             Err(e) => self.toast(format!("{}: {e}", tr("Could not save"))),
@@ -648,7 +700,7 @@ impl App {
 
     /// Embed small file-backed textures so the `.atlas` stays portable.
     /// Quiet (no undo step): it only caches bytes the file already uses.
-    fn embed_small_textures(&mut self) {
+    pub(crate) fn embed_small_textures(&mut self) {
         let base = self.file.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
         let mut touched = false;
         for o in &mut self.scene.objects {
@@ -673,6 +725,10 @@ impl App {
     }
 
     pub fn autosave(&mut self) {
+        self.embed_small_textures();
+        if let Some(project) = self.project_dir() {
+            if let Err(e) = atlas_core::projects::save_project_scene(&project, &self.scene.to_json()) { self.toast(e); }
+        }
         if let Some(dir) = crate::platform::storage_dir() {
             let _ = std::fs::create_dir_all(&dir);
             let _ = write_atomic(&dir.join("autosave.atlas"), self.scene.to_json().as_bytes());
@@ -2200,7 +2256,9 @@ impl eframe::App for App {
             self.redo();
         }
 
+        self.poll_projects(&ctx);
         crate::panels::show(self, ui);
+        crate::ui_projects::show(self, &ctx);
 
         // Android: in-app file browser on top of everything else.
         #[cfg(target_os = "android")]
@@ -2212,6 +2270,11 @@ impl eframe::App for App {
             self.commit();
         }
 
+        if self.prefs.version_every_min > 0 && self.time - self.last_version_at >= f64::from(self.prefs.version_every_min) * 60.0 {
+            self.last_version_at = self.time;
+            if self.project_dir().is_some() && self.is_dirty() { self.keep_version_now(); }
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs(2));
         if self.prefs.autosave_min > 0 && self.time - self.last_autosave > self.prefs.autosave_min as f64 * 60.0 {
             self.last_autosave = self.time;
             if self.is_dirty() {

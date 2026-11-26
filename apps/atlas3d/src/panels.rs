@@ -89,7 +89,7 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
         egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.menu_button(RichText::new("ATLAS 3D").strong().color(ACCENT), |ui| {
-                    menu_acts(ui, app, &[Act::New, Act::Open, Act::Save, Act::SaveAs, Act::Import,
+                    menu_acts(ui, app, &[Act::Home, Act::New, Act::Open, Act::Versions, Act::Library, Act::SaveToLibrary, Act::Downloads, Act::ExportBackup, Act::ImportBackup, Act::Save, Act::SaveAs, Act::Import,
                         Act::Undo, Act::Redo, Act::Preferences, Act::RenderImage]);
                 });
                 ui.menu_button(tr(match app.mode {
@@ -230,7 +230,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.label(RichText::new("ATLAS 3D").strong().color(ACCENT));
             ui.menu_button(tr("File"), |ui| {
-                menu_acts(ui, app, &[Act::New, Act::Open, Act::Save, Act::SaveAs]);
+                menu_acts(ui, app, &[Act::Home, Act::New, Act::Open, Act::Versions, Act::Library, Act::SaveToLibrary, Act::Downloads, Act::ExportBackup, Act::ImportBackup, Act::Save, Act::SaveAs]);
                 if !app.prefs.recent.is_empty() {
                     ui.menu_button(format!("🕘  {}", tr("Open Recent")), |ui| {
                         for r in app.prefs.recent.clone() {
@@ -1717,9 +1717,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     crate::ui_uv::uv_window(app, ctx);
     crate::ui_world::geometry_window(app, ctx);
 
-    if app.ui_state.welcome {
-        welcome(app, ctx);
-    }
+
 
     if app.ui_state.export_for.is_some() {
         export_options_window(app, ctx);
@@ -1851,6 +1849,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
                     Confirm::New => app.new_scene(),
                     Confirm::Open => app.open_dialog(),
                     Confirm::OpenPath(p) => app.load_path(p),
+                    Confirm::Project(name) => app.open_project(&name),
                     Confirm::Quit => {
                         app.ui_state.allow_close = true;
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1967,133 +1966,6 @@ fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
         ui.end_row();
     });
     crate::theme::apply(ui.ctx(), &app.prefs);
-}
-
-fn welcome(app: &mut App, ctx: &egui::Context) {
-    if !app.prefs.first_run_done {
-        egui::Modal::new(egui::Id::unique("first_language")).show(ctx, |ui| {
-            ui.heading(RichText::new("ATLAS 3D").color(ACCENT));
-            ui.label(RichText::new("Choose your language / Elige tu idioma"));
-            ui.horizontal(|ui| {
-                for lang in Lang::ALL {
-                    if ui.add_sized([104.0, 44.0], egui::Button::new(lang.native_name())).clicked() {
-                        app.prefs.lang = lang;
-                        atlas_core::i18n::set_lang(lang);
-                        app.prefs.first_run_done = true;
-                        ctx.request_repaint();
-                    }
-                }
-            });
-        });
-        return;
-    }
-    let mut close = false;
-    egui::Modal::new(egui::Id::unique("welcome")).show(ctx, |ui| {
-        if compact_layout(app, ctx) {
-            ui.set_width((ctx.content_rect().width() - 40.0).clamp(170.0, 420.0));
-            egui::ScrollArea::vertical().max_height(ctx.content_rect().height() * 0.72).show(ui, |ui| {
-                ui.heading(RichText::new("ATLAS 3D").color(ACCENT));
-                if ui.button(tr("New Scene")).clicked() {
-                    app.reset_startup();
-                    close = true;
-                }
-                if ui.button(tr("Open…")).clicked() {
-                    app.open_dialog();
-                    close = true;
-                }
-                if ui.button(tr("Import Model…")).clicked() {
-                    app.import_dialog();
-                    close = true;
-                }
-                if let Some(path) = App::autosave_path() {
-                    if ui.button(tr("Recover Last Session")).clicked() {
-                        app.load_path(path);
-                        app.file = None;
-                        close = true;
-                    }
-                }
-                if ui.button(tr("Close")).clicked() {
-                    close = true;
-                }
-            });
-            return;
-        }
-        ui.set_width(520.0);
-        ui.horizontal(|ui| {
-            ui.heading(RichText::new("ATLAS 3D").size(30.0).color(ACCENT).strong());
-            ui.label(RichText::new(format!("v{}", crate::app::VERSION)).weak());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                for l in Lang::ALL.iter().rev() {
-                    if ui.selectable_label(app.prefs.lang == *l, l.native_name()).clicked() {
-                        app.prefs.lang = *l;
-                        atlas_core::i18n::set_lang(*l);
-                    }
-                }
-            });
-        });
-        ui.label(tr("Model, animate and render in 3D. Light and fast."));
-        ui.add_space(10.0);
-        ui.columns(2, |cols| {
-            let big = egui::vec2(cols[0].available_width(), 38.0);
-            let ui = &mut cols[0];
-            ui.label(RichText::new(tr("Start")).strong());
-            if ui.add_sized(big, egui::Button::new(RichText::new(format!("🗋  {}", tr("New Scene"))).size(16.0))).clicked() {
-                app.reset_startup();
-                close = true;
-            }
-            if ui.add_sized(big, egui::Button::new(RichText::new(format!("🗁  {}", tr("Open…"))).size(16.0))).clicked() {
-                close = true;
-                app.open_dialog();
-            }
-            if ui.add_sized(big, egui::Button::new(RichText::new(format!("📥  {}", tr("Import Model…"))).size(16.0))).clicked() {
-                close = true;
-                app.import_dialog();
-            }
-            if let Some(p) = App::autosave_path() {
-                if ui.add_sized(big, egui::Button::new(format!("🛟  {}", tr("Recover Last Session")))).clicked() {
-                    app.load_path(p);
-                    app.file = None;
-                    close = true;
-                }
-            }
-            ui.add_space(6.0);
-            ui.checkbox(&mut app.prefs.touch, tr("Touch mode (tablet / phone)"));
-            let ui = &mut cols[1];
-            ui.label(RichText::new(tr("Recent")).strong());
-            if app.prefs.recent.is_empty() {
-                ui.label(RichText::new(tr("No recent files yet.")).weak());
-            }
-            for r in app.prefs.recent.clone().iter().take(6) {
-                let name = std::path::Path::new(r).file_name().and_then(|n| n.to_str()).unwrap_or(r).to_string();
-                if ui.button(format!("🗎 {name}")).on_hover_text(r).clicked() {
-                    app.load_path(r.into());
-                    close = true;
-                }
-            }
-            ui.add_space(8.0);
-            ui.label(RichText::new(tr("Quick tips")).strong());
-            for t in [
-                "Shift+A adds objects · F3 finds any command",
-                "G move · R rotate · S scale (then X/Y/Z)",
-                "Tab switches to Edit Mode to change the shape",
-                "I inserts a keyframe · Space plays the animation",
-            ] {
-                ui.label(RichText::new(format!("• {}", tr(t))).size(12.0));
-            }
-        });
-        ui.add_space(6.0);
-        ui.separator();
-        ui.horizontal(|ui| {
-            if ui.button(tr("Close")).clicked() {
-                close = true;
-            }
-        });
-    });
-    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-        app.ui_state.welcome = false;
-        app.prefs.first_run_done = true;
-        crate::theme::apply(ctx, &app.prefs);
-    }
 }
 
 fn palette(app: &mut App, ctx: &egui::Context) {
