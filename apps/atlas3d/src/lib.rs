@@ -17,6 +17,7 @@ mod sculpt_tool;
 mod selftest;
 mod textures;
 mod theme;
+mod ui_bake;
 mod ui_fx;
 mod ui_uv;
 mod viewport;

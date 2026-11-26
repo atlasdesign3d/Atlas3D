@@ -187,6 +187,7 @@ pub struct App {
     pub edit_cache: Option<crate::viewport::EditCache>,
     pub drag_key: Option<(f32, f32)>,
     pub uv_open: bool,
+    pub bake: crate::ui_bake::BakeState,
     /// Selected UV corners (face, corner).
     pub uv_sel: HashSet<(u32, u32)>,
     pub uv_drag: Option<crate::ui_uv::UvDrag>,
@@ -273,6 +274,7 @@ impl App {
             edit_cache: None,
             drag_key: None,
             uv_open: false,
+            bake: Default::default(),
             uv_sel: HashSet::new(),
             uv_drag: None,
             uv_adjust: (1.0, 0.0),
@@ -1503,6 +1505,7 @@ impl eframe::App for App {
         }
 
         self.poll_render(&ctx);
+        crate::ui_bake::poll(self, &ctx);
         if self.render_job.is_some() {
             ctx.request_repaint();
         }

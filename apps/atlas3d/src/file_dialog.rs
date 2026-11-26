@@ -72,6 +72,15 @@ pub fn request_save_render(app: &mut App) {
     app.save_render_to(p);
 }
 
+/// Save-bake dialog → [`crate::ui_bake::save_to`].
+#[cfg(not(target_os = "android"))]
+pub fn request_save_bake(app: &mut App) {
+    let Some(p) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("bake.png").save_file() else {
+        return;
+    };
+    crate::ui_bake::save_to(app, p);
+}
+
 // ------------------------------------------------------------ Android
 
 #[cfg(target_os = "android")]
@@ -97,6 +106,7 @@ pub enum BrowserKind {
     Export { ext: String, suggested: String },
     FramesDir,
     SavePng { suggested: String },
+    SaveBake { suggested: String },
 }
 
 #[cfg(target_os = "android")]
@@ -117,7 +127,7 @@ impl BrowserKind {
             BrowserKind::ImportPcf => tr("SFM particles").into(),
             BrowserKind::Export { .. } => tr("Export model").into(),
             BrowserKind::FramesDir => tr("Choose a folder for the frames").into(),
-            BrowserKind::SavePng { .. } => tr("Save Image…").into(),
+            BrowserKind::SavePng { .. } | BrowserKind::SaveBake { .. } => tr("Save Image…").into(),
         }
     }
 
@@ -125,7 +135,7 @@ impl BrowserKind {
     fn suggested(&self) -> Option<&str> {
         match self {
             BrowserKind::Media { suggested, .. } => suggested.as_deref(),
-            BrowserKind::SaveScene { suggested } | BrowserKind::Export { suggested, .. } | BrowserKind::SavePng { suggested } => Some(suggested),
+            BrowserKind::SaveScene { suggested } | BrowserKind::Export { suggested, .. } | BrowserKind::SavePng { suggested } | BrowserKind::SaveBake { suggested } => Some(suggested),
             _ => None,
         }
     }
@@ -161,7 +171,7 @@ impl BrowserKind {
         let want = match self {
             BrowserKind::SaveScene { .. } => Some("atlas"),
             BrowserKind::Export { ext, .. } => Some(ext.as_str()),
-            BrowserKind::SavePng { .. } => Some("png"),
+            BrowserKind::SavePng { .. } | BrowserKind::SaveBake { .. } => Some("png"),
             _ => None,
         };
         if let Some(ext) = want {
@@ -195,6 +205,7 @@ impl BrowserKind {
             BrowserKind::Export { ext, .. } => app.export_to(ext, path),
             BrowserKind::FramesDir => app.begin_render(true, Some(path)),
             BrowserKind::SavePng { .. } => app.save_render_to(path),
+            BrowserKind::SaveBake { .. } => crate::ui_bake::save_to(app, path),
         }
     }
 }
@@ -439,6 +450,11 @@ pub fn request_begin_render(app: &mut App, anim: bool) {
 #[cfg(target_os = "android")]
 pub fn request_save_render(app: &mut App) {
     app.file_browser = Some(FileBrowser::new(BrowserKind::SavePng { suggested: "render.png".into() }));
+}
+
+#[cfg(target_os = "android")]
+pub fn request_save_bake(app: &mut App) {
+    app.file_browser = Some(FileBrowser::new(BrowserKind::SaveBake { suggested: "bake.png".into() }));
 }
 
 /// Draws the pending browser (if any) and runs the picked action.

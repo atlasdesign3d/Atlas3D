@@ -435,4 +435,7 @@ pub fn material_textures_ui(app: &mut App, ui: &mut egui::Ui, m: &mut Material) 
     if ui.button(format!("◩ {}", tr("Open UV Editor"))).on_hover_text("U").clicked() {
         app.uv_open = true;
     }
+    if ui.button(format!("🔥 {}", tr("Bake Textures…"))).on_hover_text(tr("Bake occlusion, normals or lighting into an image")).clicked() {
+        crate::ui_bake::open(app);
+    }
 }

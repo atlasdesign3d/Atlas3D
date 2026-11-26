@@ -279,7 +279,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 ui.checkbox(&mut app.auto_key, format!("⏺ {}", tr("Auto Keying")));
             });
-            ui.menu_button(tr("Render"), |ui| menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation, Act::RenderGif, Act::RenderMp4]));
+            ui.menu_button(tr("Render"), |ui| menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation, Act::RenderGif, Act::RenderMp4, Act::BakeTextures]));
             ui.menu_button(tr("Help"), |ui| menu_acts(ui, app, &[Act::Shortcuts, Act::Welcome, Act::About]));
 
         });
@@ -1492,6 +1492,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
         app.ui_state.render_view = open;
     }
 
+    crate::ui_bake::window(app, ctx);
     if app.ui_state.sounds_open {
         sounds_window(app, ctx);
     }

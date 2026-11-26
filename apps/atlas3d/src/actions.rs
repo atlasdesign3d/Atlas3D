@@ -121,6 +121,7 @@ pub enum Act {
     Sounds,
     AddVideoPlane,
     RenderImage,
+    BakeTextures,
     RenderAnimation,
     RenderGif,
     RenderMp4,
@@ -166,7 +167,7 @@ impl Act {
             ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
             ToggleSidebar, ToggleTimeline, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, Sounds, AddVideoPlane, RenderImage,
-            RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage,
+            BakeTextures, RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage,
         ]);
         v
     }
@@ -288,6 +289,7 @@ impl Act {
             Sounds => "Sounds…",
             AddVideoPlane => "Video Plane…",
             RenderImage => "Render Image",
+            BakeTextures => "Bake Textures…",
             RenderAnimation => "Render Animation…",
             RenderGif => "Render Animation as GIF…",
             RenderMp4 => "Render Animation as MP4…",
@@ -347,6 +349,7 @@ impl Act {
             AddSound | Sounds => "♪",
             AddVideoPlane => "🎬",
             RenderImage | RenderAnimation => "📷",
+            BakeTextures => "🔥",
             RenderGif => "🎞",
             RenderMp4 => "🎥",
             Shortcuts | About | Welcome => "❓",
@@ -428,6 +431,7 @@ impl Act {
             NextKey => sc(NONE, Key::ArrowUp),
             RenderImage => sc(NONE, Key::F12),
             RenderAnimation => sc(CTRL, Key::F12),
+            BakeTextures => sc(CTRL_SHIFT, Key::B),
             Shortcuts => sc(NONE, Key::F1),
             _ => None,
         }
@@ -503,6 +507,7 @@ impl Act {
             Delete | Grab | Rotate | Scale => if edit { edit_sel } else { has_sel },
             Join | Parent => !edit && app.selection.len() >= 2,
             SetActiveCamera => !edit && app.active_object().is_some_and(|o| matches!(o.kind, atlas_core::scene::ObjKind::Camera(_))),
+            BakeTextures => !edit && app.active_object().is_some_and(|o| o.mesh().is_some()),
             ToggleEdit => edit || app.active_object().is_some_and(|o| o.mesh().is_some()),
             VertexMode | FaceMode | SelectLinked | MergeByDistance | RecalcNormals => edit,
             Extrude | Inset | MergeCenter | Fill | FlipNormals | Subdivide => edit_sel || (edit && self == Subdivide),
@@ -689,6 +694,7 @@ impl Act {
             Sounds => app.ui_state.sounds_open = true,
             AddVideoPlane => app.add_video_plane_dialog(),
             RenderImage => app.start_render(false),
+            BakeTextures => crate::ui_bake::open(app),
             RenderAnimation => app.start_render(true),
             RenderGif => app.start_render_gif(),
             RenderMp4 => app.start_render_mp4(),

@@ -76,6 +76,12 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.selection = vec![id];
                     app.ui_state.sounds_open = true;
                 }
+                "bake" => {
+                    app.add_primitive(atlas_core::primitives::Primitive::Cube);
+                    app.bake.settings.size = 256;
+                    app.bake.open = true;
+                    crate::ui_bake::start(app);
+                }
                 "touch" => app.prefs.touch = true,
                 "pcf" => {
                     let p = std::env::var("ATLAS_PCF").unwrap_or("/tmp/test.pcf".to_string());
