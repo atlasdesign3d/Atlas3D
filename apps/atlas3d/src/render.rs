@@ -145,6 +145,8 @@ pub struct FrameDesc {
     pub grid: bool,
     pub outline: bool,
     pub grid_scale: f32,
+    /// Post-processing (Look). `None` draws straight to the screen.
+    pub post: Option<crate::postfx::PostDesc>,
 }
 
 struct GpuMesh {
@@ -196,6 +198,10 @@ pub struct Renderer {
     grid_count: i32,
     frame: u64,
     embedded: bool,
+    /// HDR mode for the next scene pass: 0 display, 1 float, 2 encoded.
+    hdr: (i32, i32, f32),
+    /// Post-processing, created on first use (`Err` = unsupported here).
+    post: Option<Result<crate::postfx::PostFx, String>>,
 }
 
 const MESH_VS: &str = r#"
@@ -251,6 +257,7 @@ uniform sampler2D u_norm;
 uniform int u_has_norm;
 uniform sampler2D u_emit_tex;
 uniform int u_has_emit;
+uniform int u_hdr;      // 0 display colors, 1 linear HDR, 2 HDR squeezed into 8 bits
 out vec4 o_color;
 
 vec3 aces(vec3 x) {
@@ -327,6 +334,8 @@ void main() {
             col += u_lcol[i].rgb * att * ndl * (diff + F * spec * 0.25);
         }
         col += base * u_emit * emit_map;
+        if (u_hdr == 1) { o_color = vec4(max(col, vec3(0.0)), alpha); return; }
+        if (u_hdr == 2) { col = max(col, vec3(0.0)); o_color = vec4(pow(col / (vec3(1.0) + col), vec3(1.0 / 2.2)), alpha); return; }
         col = aces(col);
     }
     o_color = vec4(pow(col, vec3(1.0 / 2.2)), alpha);
@@ -354,9 +363,34 @@ precision highp float;
 in vec2 v_uv;
 uniform sampler2D u_tex;
 out vec4 o_color;
+
+// Display-ready colors (video frames, particles) drawn into the HDR image:
+// undo the tonemap so they look the same after it.
+uniform int u_hdr;
+uniform int u_tm;
+uniform float u_expo;
+vec3 to_scene(vec3 s) {
+    if (u_hdr == 0) return s;
+    vec3 y = clamp(pow(max(s, vec3(0.0)), vec3(2.2)), 0.0, 0.985);
+    vec3 x;
+    if (u_tm == 0) {
+        vec3 a = 2.43 * y - 2.51;
+        vec3 b = 0.59 * y - 0.03;
+        vec3 c = 0.14 * y;
+        x = (-b - sqrt(max(b * b - 4.0 * a * c, vec3(0.0)))) / (2.0 * a);
+    } else if (u_tm == 1) {
+        x = y / (vec3(1.0) - y);
+    } else {
+        x = y;
+    }
+    x = max(x, vec3(0.0)) / max(u_expo, 1e-4);
+    if (u_hdr == 2) return pow(x / (vec3(1.0) + x), vec3(1.0 / 2.2));
+    return x;
+}
 void main() {
     // Pixels are display-ready sRGB: no lighting, no gamma curve.
-    o_color = texture(u_tex, vec2(v_uv.x, 1.0 - v_uv.y));
+    vec4 t = texture(u_tex, vec2(v_uv.x, 1.0 - v_uv.y));
+    o_color = vec4(to_scene(t.rgb), t.a);
 }
 "#;
 
@@ -415,6 +449,30 @@ in vec4 v_col;
 in vec2 v_uv;
 in float v_tex;
 out vec4 o_color;
+
+// Display-ready colors (video frames, particles) drawn into the HDR image:
+// undo the tonemap so they look the same after it.
+uniform int u_hdr;
+uniform int u_tm;
+uniform float u_expo;
+vec3 to_scene(vec3 s) {
+    if (u_hdr == 0) return s;
+    vec3 y = clamp(pow(max(s, vec3(0.0)), vec3(2.2)), 0.0, 0.985);
+    vec3 x;
+    if (u_tm == 0) {
+        vec3 a = 2.43 * y - 2.51;
+        vec3 b = 0.59 * y - 0.03;
+        vec3 c = 0.14 * y;
+        x = (-b - sqrt(max(b * b - 4.0 * a * c, vec3(0.0)))) / (2.0 * a);
+    } else if (u_tm == 1) {
+        x = y / (vec3(1.0) - y);
+    } else {
+        x = y;
+    }
+    x = max(x, vec3(0.0)) / max(u_expo, 1e-4);
+    if (u_hdr == 2) return pow(x / (vec3(1.0) + x), vec3(1.0 / 2.2));
+    return x;
+}
 void main() {
     vec2 p = v_uv * 2.0 - 1.0;
     float r = length(p);
@@ -445,12 +503,26 @@ void main() {
         a = clamp(a + hl, 0.0, 1.0);
     }
     if (a < 0.004) discard;
-    o_color = vec4(v_col.rgb, v_col.a * a);
+    o_color = vec4(to_scene(v_col.rgb), v_col.a * a);
 }
 "#;
 
-unsafe fn compile(gl: &glow::Context, embedded: bool, vs: &str, fs: &str) -> Result<glow::Program, String> {
-    let header = if embedded { "#version 300 es\nprecision highp float;\n" } else { "#version 330 core\n" };
+/// Every scene shader (name, vertex, fragment), for the compile test.
+#[cfg(test)]
+pub const SCENE_SHADERS: [(&str, &str, &str); 4] =
+    [("mesh", MESH_VS, MESH_FS), ("line", LINE_VS, LINE_FS), ("tex", TEX_VS, TEX_FS), ("part", PART_VS, PART_FS)];
+
+/// `#version` line (+ default precision on GLES).
+pub fn shader_header(embedded: bool) -> &'static str {
+    if embedded {
+        "#version 300 es\nprecision highp float;\n"
+    } else {
+        "#version 330 core\n"
+    }
+}
+
+pub(crate) unsafe fn compile(gl: &glow::Context, embedded: bool, vs: &str, fs: &str) -> Result<glow::Program, String> {
+    let header = shader_header(embedded);
     let prog = gl.create_program()?;
     let mut shaders = Vec::new();
     for (ty, src) in [(glow::VERTEX_SHADER, vs), (glow::FRAGMENT_SHADER, fs)] {
@@ -539,6 +611,8 @@ impl Renderer {
                 grid_count: (grid.data.len() / 7) as i32,
                 frame: 0,
                 embedded,
+                hdr: (0, 0, 1.0),
+                post: None,
             })
         }
     }
@@ -553,6 +627,9 @@ impl Renderer {
             }
             for (_, t) in self.tex_cache.drain() {
                 gl.delete_texture(t.tex);
+            }
+            if let Some(Ok(mut p)) = self.post.take() {
+                p.destroy(gl);
             }
             gl.delete_program(self.mesh_prog);
             gl.delete_program(self.line_prog);
@@ -733,18 +810,78 @@ impl Renderer {
     /// Draw the viewport. GL viewport/scissor are already set by egui.
     pub fn paint(&mut self, gl: &glow::Context, d: &FrameDesc, vp_px: [f32; 2]) {
         self.frame += 1;
+        if let Some(p) = &d.post {
+            if self.paint_post(gl, d, p, vp_px) {
+                self.evict(gl);
+                return;
+            }
+        }
         unsafe {
             gl.clear_color(d.background[0], d.background[1], d.background[2], d.background[3]);
             gl.clear_depth_f32(1.0);
             gl.clear_stencil(0);
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
-            self.draw_scene(gl, d, vp_px, true);
+            self.draw_scene(gl, d, vp_px, true, true);
             self.restore(gl);
         }
         self.evict(gl);
     }
 
-    unsafe fn restore(&self, gl: &glow::Context) {
+    pub fn frame_count(&self) -> u64 {
+        self.frame
+    }
+
+    /// Set how the next scene pass writes color (see `u_hdr`).
+    pub fn set_hdr(&mut self, mode: i32, tonemap: i32, exposure: f32) {
+        self.hdr = (mode, tonemap, exposure);
+    }
+
+    /// The post pipeline, created on first use. `None` if this GPU cannot run it.
+    fn take_post(&mut self, gl: &glow::Context) -> Option<crate::postfx::PostFx> {
+        if self.post.is_none() {
+            let p = crate::postfx::PostFx::new(gl, self.embedded);
+            if let Err(e) = &p {
+                eprintln!("post-processing disabled: {e}");
+            }
+            self.post = Some(p);
+        }
+        match self.post.take() {
+            Some(Ok(p)) => Some(p),
+            other => {
+                self.post = other;
+                None
+            }
+        }
+    }
+
+    /// Viewport through the post pipeline. False = not available (draw directly).
+    fn paint_post(&mut self, gl: &glow::Context, d: &FrameDesc, p: &crate::postfx::PostDesc, vp_px: [f32; 2]) -> bool {
+        let Some(mut post) = self.take_post(gl) else { return false };
+        let ok = unsafe {
+            let prev_fb = gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING);
+            let mut prev_vp = [0i32; 4];
+            gl.get_parameter_i32_slice(glow::VIEWPORT, &mut prev_vp);
+            let scissor = gl.is_enabled(glow::SCISSOR_TEST);
+            let (w, h) = ((vp_px[0] as i32).max(1), (vp_px[1] as i32).max(1));
+            let res = post.run(self, gl, d, p, crate::postfx::Slot::View, w, h, true);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, prev_fb);
+            gl.viewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
+            if scissor {
+                gl.enable(glow::SCISSOR_TEST);
+            }
+            if let Err(e) = &res {
+                eprintln!("post-processing failed: {e}");
+            } else {
+                post.present(gl, crate::postfx::Slot::View);
+            }
+            res.is_ok()
+        };
+        post.evict(gl, self.frame);
+        self.post = Some(Ok(post));
+        ok
+    }
+
+    pub(crate) unsafe fn restore(&self, gl: &glow::Context) {
         gl.disable(glow::DEPTH_TEST);
         gl.disable(glow::STENCIL_TEST);
         gl.disable(glow::CULL_FACE);
@@ -761,7 +898,10 @@ impl Renderer {
         gl.use_program(None);
     }
 
-    unsafe fn draw_scene(&mut self, gl: &glow::Context, d: &FrameDesc, vp_px: [f32; 2], overlays: bool) {
+    /// Draw the scene (`scene`: meshes, video planes, particles) and/or the
+    /// viewport helpers (`overlays`: grid, edit tint, outline, wires, gizmo
+    /// lines). The post pipeline draws them in two passes.
+    pub(crate) unsafe fn draw_scene(&mut self, gl: &glow::Context, d: &FrameDesc, vp_px: [f32; 2], scene: bool, overlays: bool) {
         let vp = d.proj * d.view;
         gl.enable(glow::DEPTH_TEST);
         gl.depth_func(glow::LEQUAL);
@@ -786,6 +926,7 @@ impl Renderer {
         gl.uniform_3_f32_slice(u("u_ambient").as_ref(), &d.ambient);
         gl.uniform_2_f32(u("u_vp").as_ref(), vp_px[0], vp_px[1]);
         gl.uniform_1_f32(u("u_outline").as_ref(), 0.0);
+        gl.uniform_1_i32(u("u_hdr").as_ref(), self.hdr.0);
         let n = d.lights.len().min(8);
         gl.uniform_1_i32(u("u_nlights").as_ref(), n as i32);
         for (i, l) in d.lights.iter().take(8).enumerate() {
@@ -827,7 +968,7 @@ impl Renderer {
             gl.enable(glow::STENCIL_TEST);
             gl.stencil_op(glow::KEEP, glow::KEEP, glow::REPLACE);
             let xray_a = if d.xray { 0.45 } else { 1.0 };
-            for pass in 0..2 {
+            for pass in 0..if scene { 2 } else { 0 } {
                 for (it, g) in d.items.iter().zip(&gpu) {
                     let Some((vao, count, _, _)) = *g else { continue };
                     let transparent = it.color[3] * xray_a < 0.999;
@@ -847,7 +988,7 @@ impl Renderer {
             gl.stencil_mask(0x00);
 
             // Edit-mode face tint.
-            if !d.tint.is_empty() {
+            if overlays && !d.tint.is_empty() {
                 gl.uniform_1_i32(u_mode.as_ref(), 2);
                 gl.enable(glow::POLYGON_OFFSET_FILL);
                 gl.polygon_offset(-1.0, -1.0);
@@ -890,9 +1031,10 @@ impl Renderer {
         }
 
         // Video planes: the frame stretched over each mesh's local XY.
-        if d.shading != Shading::Wireframe && !d.quads.is_empty() {
+        if scene && d.shading != Shading::Wireframe && !d.quads.is_empty() {
             let p = self.tex_prog;
             gl.use_program(Some(p));
+            self.hdr_uniforms(gl, p);
             gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_view").as_ref(), false, &d.view.to_cols_array());
             gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_proj").as_ref(), false, &d.proj.to_cols_array());
             gl.uniform_1_i32(gl.get_uniform_location(p, "u_tex").as_ref(), 0);
@@ -913,7 +1055,7 @@ impl Renderer {
 
         // Wires (wireframe mode, edit mode cage, selected in wireframe).
         let wire_all = d.shading == Shading::Wireframe;
-        if overlays || wire_all {
+        if overlays || (scene && wire_all) {
             for (it, g) in d.items.iter().zip(&gpu) {
                 let Some((_, _, evao, ecount)) = *g else { continue };
                 let color = match (it.wire, wire_all) {
@@ -931,10 +1073,11 @@ impl Renderer {
 
         // Particles (viewport and renders alike): depth-tested against the
         // scene, but they never write depth themselves.
-        if !d.particles.is_empty() {
+        if scene && !d.particles.is_empty() {
             gl.depth_mask(false);
             let p = self.part_prog;
             gl.use_program(Some(p));
+            self.hdr_uniforms(gl, p);
             gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_mvp").as_ref(), false, &vp.to_cols_array());
             for b in &d.particles {
                 if b.data.is_empty() {
@@ -975,6 +1118,12 @@ impl Renderer {
             }
             gl.enable(glow::DEPTH_TEST);
         }
+    }
+
+    unsafe fn hdr_uniforms(&self, gl: &glow::Context, p: glow::Program) {
+        gl.uniform_1_i32(gl.get_uniform_location(p, "u_hdr").as_ref(), self.hdr.0);
+        gl.uniform_1_i32(gl.get_uniform_location(p, "u_tm").as_ref(), self.hdr.1);
+        gl.uniform_1_f32(gl.get_uniform_location(p, "u_expo").as_ref(), self.hdr.2);
     }
 
     unsafe fn line_uniforms(&self, gl: &glow::Context, mvp: Mat4, model: Mat4, psize: f32, cam: Vec3, fade: f32) {
@@ -1018,11 +1167,13 @@ impl Renderer {
     }
 
     /// Render the scene to an image (RGBA8, top row first) with supersampling.
+    /// With a Look (`d.post`) it goes through the same post pipeline as the
+    /// viewport; without one (or if this GPU cannot) it draws directly.
     pub fn render_image(&mut self, gl: &glow::Context, d: &FrameDesc, w: u32, h: u32, samples: u32) -> Result<Vec<u8>, String> {
         let s = samples.clamp(1, 4);
         let (rw, rh) = ((w * s) as i32, (h * s) as i32);
         unsafe {
-            let max = gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE);
+            let max = gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE).min(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE));
             if rw > max || rh > max {
                 return Err(format!("render size {rw}x{rh} is larger than this GPU allows ({max})"));
             }
@@ -1030,60 +1181,90 @@ impl Renderer {
             let mut prev_vp = [0i32; 4];
             gl.get_parameter_i32_slice(glow::VIEWPORT, &mut prev_vp);
             let scissor = gl.is_enabled(glow::SCISSOR_TEST);
-            let fb = gl.create_framebuffer()?;
-            let color = gl.create_renderbuffer()?;
-            let depth = gl.create_renderbuffer()?;
-            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
-            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, rw, rh);
-            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(color));
-            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
-            gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH24_STENCIL8, rw, rh);
-            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_STENCIL_ATTACHMENT, glow::RENDERBUFFER, Some(depth));
-            let ok = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
             let mut px = vec![0u8; (rw * rh * 4) as usize];
-            if ok {
-                gl.disable(glow::SCISSOR_TEST);
-                gl.viewport(0, 0, rw, rh);
-                gl.clear_color(d.background[0], d.background[1], d.background[2], d.background[3]);
-                gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
-                self.draw_scene(gl, d, [rw as f32, rh as f32], false);
-                gl.read_pixels(0, 0, rw, rh, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px)));
+            let mut done = false;
+            if let Some(p) = &d.post {
+                if let Some(mut post) = self.take_post(gl) {
+                    // Final renders: best blur quality at full resolution;
+                    // supersampling already smooths edges, so MSAA only without it.
+                    let mut p = p.clone();
+                    p.px_scale = s as f32;
+                    p.quality = atlas_core::look::Quality::High;
+                    p.msaa = if s >= 2 { 1 } else { 4 };
+                    p.post_scale = 1.0;
+                    let res = post.run(self, gl, d, &p, crate::postfx::Slot::Render, rw, rh, false);
+                    match res {
+                        Ok(()) => {
+                            post.read(gl, crate::postfx::Slot::Render, &mut px);
+                            done = true;
+                        }
+                        Err(e) => eprintln!("post-processing failed, rendering without it: {e}"),
+                    }
+                    self.post = Some(Ok(post));
+                }
             }
-            self.restore(gl);
+            let mut ok = true;
+            if !done {
+                let fb = gl.create_framebuffer()?;
+                let color = gl.create_renderbuffer()?;
+                let depth = gl.create_renderbuffer()?;
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
+                gl.renderbuffer_storage(glow::RENDERBUFFER, glow::RGBA8, rw, rh);
+                gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(color));
+                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
+                gl.renderbuffer_storage(glow::RENDERBUFFER, glow::DEPTH24_STENCIL8, rw, rh);
+                gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_STENCIL_ATTACHMENT, glow::RENDERBUFFER, Some(depth));
+                ok = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+                if ok {
+                    gl.disable(glow::SCISSOR_TEST);
+                    gl.viewport(0, 0, rw, rh);
+                    gl.clear_color(d.background[0], d.background[1], d.background[2], d.background[3]);
+                    gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
+                    self.draw_scene(gl, d, [rw as f32, rh as f32], true, false);
+                    gl.read_pixels(0, 0, rw, rh, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(&mut px)));
+                }
+                self.restore(gl);
+                gl.delete_framebuffer(fb);
+                gl.delete_renderbuffer(color);
+                gl.delete_renderbuffer(depth);
+            }
             gl.bind_framebuffer(glow::FRAMEBUFFER, prev_fb);
             gl.viewport(prev_vp[0], prev_vp[1], prev_vp[2], prev_vp[3]);
             if scissor {
                 gl.enable(glow::SCISSOR_TEST);
             }
-            gl.delete_framebuffer(fb);
-            gl.delete_renderbuffer(color);
-            gl.delete_renderbuffer(depth);
             if !ok {
                 return Err("could not create the render target".into());
             }
-            // Downsample and flip (GL rows start at the bottom).
-            let mut out = vec![0u8; (w * h * 4) as usize];
-            let n = s * s;
-            for y in 0..h {
-                for x in 0..w {
-                    let mut acc = [0u32; 4];
-                    for sy in 0..s {
-                        for sx in 0..s {
-                            let gy = (h - 1 - y) * s + sy;
-                            let i = ((gy * rw as u32 + x * s + sx) * 4) as usize;
-                            for c in 0..4 {
-                                acc[c] += px[i + c] as u32;
-                            }
-                        }
-                    }
-                    let o = ((y * w + x) * 4) as usize;
+            Ok(downsample(&px, w, h, s))
+        }
+    }
+}
+
+/// Box-filter a `w*s`×`h*s` image (rows bottom-first) down to `w`×`h`
+/// (rows top-first).
+fn downsample(px: &[u8], w: u32, h: u32, s: u32) -> Vec<u8> {
+    let rw = w * s;
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    let n = s * s;
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0u32; 4];
+            for sy in 0..s {
+                for sx in 0..s {
+                    let gy = (h - 1 - y) * s + sy;
+                    let i = ((gy * rw + x * s + sx) * 4) as usize;
                     for c in 0..4 {
-                        out[o + c] = (acc[c] / n) as u8;
+                        acc[c] += px[i + c] as u32;
                     }
                 }
             }
-            Ok(out)
+            let o = ((y * w + x) * 4) as usize;
+            for c in 0..4 {
+                out[o + c] = (acc[c] / n) as u8;
+            }
         }
     }
+    out
 }

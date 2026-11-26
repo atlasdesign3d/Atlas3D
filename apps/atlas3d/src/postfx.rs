@@ -1,0 +1,1003 @@
+//! Post-processing pipeline shared by the viewport (Material Preview) and
+//! the final renders (PNG / PNG sequence / GIF / MP4).
+//!
+//! ```text
+//!  scene ─► HDR target (RGBA16F, or encoded RGBA8 on GPUs without float
+//!  │        render targets) + depth/stencil, MSAA resolved
+//!  ├─► HDR stack, in order (full resolution, ping-pong):   Fog
+//!  │      (#15 adds SSAO, reflections, volumetrics here; #16 toon/outline)
+//!  ├─► Depth of field  (post resolution, side image + blend mask)
+//!  ├─► Bloom           (post resolution / 2, down + up chain)
+//!  └─► Final: lens rain, chroma, DoF mix, bloom + lens dirt, exposure,
+//!      white balance, tonemap, saturation, contrast, vignette, grain ─► LDR
+//!      └─► viewport overlays (grid, outline, gizmos) ─► screen / readback
+//! ```
+//!
+//! To add a pass: add a [`Stage`] variant, its shader + program, build it
+//! in [`stack`], and run it in [`PostFx::run`]. Passes read `cur` (the
+//! current HDR image) and the depth texture, and write the other ping-pong
+//! image (then flip `cur`) or a side texture the final pass reads.
+
+use crate::render::{compile, FrameDesc, Renderer};
+use atlas_core::look::{Look, Quality};
+use glow::HasContext;
+
+/// Depth-of-field settings resolved for one frame.
+#[derive(Clone, Copy, Debug)]
+pub struct DofDesc {
+    /// Focus distance (metres, along the view direction).
+    pub focus: f32,
+    /// Blur size factor (fraction of the target width; see `Dof::coc_factor`).
+    pub coc: f32,
+}
+
+/// What the post pipeline needs besides the scene itself.
+#[derive(Clone, Debug)]
+pub struct PostDesc {
+    pub look: Look,
+    pub quality: Quality,
+    /// Multisample anti-aliasing samples for the scene image (1 = off).
+    pub msaa: i32,
+    /// Resolution of the blur passes relative to the image (0.25–1).
+    pub post_scale: f32,
+    /// World background color (linear).
+    pub world: [f32; 3],
+    pub transparent: bool,
+    /// Seconds (scene time): animates rain and grain, same in renders.
+    pub time: f32,
+    pub dof: Option<DofDesc>,
+    /// Size of one output pixel in target pixels (supersampling).
+    pub px_scale: f32,
+}
+
+/// The ordered post stack for a frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stage {
+    Fog,
+    Dof,
+    Bloom,
+}
+
+pub fn stack(p: &PostDesc) -> Vec<Stage> {
+    let l = &p.look;
+    let mut s = Vec::new();
+    if l.fog {
+        s.push(Stage::Fog);
+    }
+    if p.dof.is_some() {
+        s.push(Stage::Dof);
+    }
+    if l.bloom {
+        s.push(Stage::Bloom);
+    }
+    s
+}
+
+const FULL_VS: &str = r#"
+out vec2 v_uv;
+void main() {
+    vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2));
+    v_uv = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
+}
+"#;
+
+/// Shared by every post fragment shader (after `#define ENC 0|1`).
+const COMMON: &str = r#"
+#ifdef GL_ES
+precision highp sampler2D;
+#endif
+in vec2 v_uv;
+out vec4 o_color;
+// HDR images are float, or (ENC 1) squeezed into 0..1 for RGBA8 targets.
+vec3 dec(vec3 c) {
+#if ENC
+    c = pow(c, vec3(2.2));
+    return c / max(vec3(1.0) - c, vec3(1e-3));
+#else
+    return c;
+#endif
+}
+vec3 enc(vec3 c) {
+    c = max(c, vec3(0.0));
+#if ENC
+    return pow(c / (vec3(1.0) + c), vec3(1.0 / 2.2));
+#else
+    return c;
+#endif
+}
+float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+"#;
+
+const FOG_FS: &str = r#"
+uniform sampler2D u_src;
+uniform highp sampler2D u_depth;
+uniform mat4 u_inv_vp;
+uniform vec3 u_cam;
+uniform vec3 u_fog_col;
+uniform vec4 u_fog; // density, start, height, falloff
+void main() {
+    vec4 s = texture(u_src, v_uv);
+    float d = texture(u_depth, v_uv).r;
+    bool bg = d >= 0.999999;
+    if (bg && s.a < 0.5) { o_color = s; return; } // transparent background
+    vec4 wp = u_inv_vp * vec4(v_uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+    vec3 ray = wp.xyz / wp.w - u_cam;
+    float dist = length(ray);
+    if (bg) { ray = ray / max(dist, 1e-4) * 1000.0; dist = 1000.0; }
+    float start = min(u_fog.y, dist);
+    float de = dist - start;
+    float hf = 1.0;
+    if (u_fog.w > 0.0) {
+        float za = u_cam.z + ray.z * (start / max(dist, 1e-4)) - u_fog.z;
+        float zb = u_cam.z + ray.z - u_fog.z;
+        float f = u_fog.w;
+        float ea = exp(-f * clamp(za, -4.0, 60.0));
+        float eb = exp(-f * clamp(zb, -4.0, 60.0));
+        hf = abs(zb - za) > 1e-3 ? (ea - eb) / (f * (zb - za)) : ea;
+        hf = clamp(hf, 0.0, 1.0);
+    }
+    float amount = 1.0 - exp(-u_fog.x * de * hf);
+    o_color = vec4(enc(mix(dec(s.rgb), u_fog_col, amount)), s.a);
+}
+"#;
+
+const DOF_FS: &str = r#"
+uniform sampler2D u_src;
+uniform highp sampler2D u_depth;
+uniform mat4 u_inv_proj;
+uniform vec3 u_dof; // focus, blur factor, max blur (fractions of the width)
+uniform vec2 u_px;  // one texel of this pass
+uniform float u_aspect;
+uniform int u_n;
+vec2 coc_z(vec2 uv) {
+    float d = texture(u_depth, uv).r;
+    vec4 v = u_inv_proj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+    float z = max(-v.z / v.w, 1e-3);
+    return vec2(min(u_dof.y * abs(z - u_dof.x) / z, u_dof.z), z);
+}
+void main() {
+    vec2 c0 = coc_z(v_uv);
+    vec3 sum = dec(texture(u_src, v_uv).rgb);
+    float wsum = 1.0;
+    float near = 0.0;
+    float rmax = u_dof.z * 0.5;
+    for (int i = 0; i < 96; i++) {
+        if (i >= u_n) break;
+        float fi = float(i) + 0.5;
+        float r = sqrt(fi / float(u_n)) * rmax;
+        float a = fi * 2.39996;
+        vec2 uv = v_uv + vec2(cos(a), sin(a) * u_aspect) * r;
+        vec2 cs = coc_z(uv);
+        // Things behind cannot blur over something sharper in front.
+        float c = cs.y > c0.y ? min(cs.x, c0.x) : cs.x;
+        float w = clamp((c * 0.5 - r) / u_px.x + 1.0, 0.0, 1.0);
+        sum += dec(texture(u_src, uv).rgb) * w;
+        wsum += w;
+        if (cs.y < c0.y) near += w;
+    }
+    float mixf = max(smoothstep(1.0, 3.0, c0.x / u_px.x), clamp(near / (float(u_n) * 0.25), 0.0, 1.0));
+    o_color = vec4(enc(sum / wsum), mixf);
+}
+"#;
+
+const BLOOM_PRE_FS: &str = r#"
+uniform sampler2D u_src;
+uniform vec2 u_px;  // source texel
+uniform float u_thr;
+vec3 tap(vec2 o) {
+    vec3 c = dec(texture(u_src, v_uv + o * u_px).rgb);
+    return c / (1.0 + max(c.r, max(c.g, c.b)) * 0.25); // tame single bright pixels
+}
+void main() {
+    vec3 c = (tap(vec2(-1.0, -1.0)) + tap(vec2(1.0, -1.0)) + tap(vec2(-1.0, 1.0)) + tap(vec2(1.0, 1.0))) * 0.25;
+    c = c / max(1.0 - max(c.r, max(c.g, c.b)) * 0.25, 0.25);
+    float br = max(c.r, max(c.g, c.b));
+    float knee = u_thr * 0.5 + 1e-4;
+    float soft = clamp(br - u_thr + knee, 0.0, 2.0 * knee);
+    soft = soft * soft / (4.0 * knee);
+    float k = max(soft, br - u_thr) / max(br, 1e-4);
+    o_color = vec4(enc(c * k), 1.0);
+}
+"#;
+
+const BLOOM_DOWN_FS: &str = r#"
+uniform sampler2D u_src;
+uniform vec2 u_px;
+void main() {
+    vec3 c = dec(texture(u_src, v_uv + vec2(-1.0, -1.0) * u_px).rgb)
+           + dec(texture(u_src, v_uv + vec2(1.0, -1.0) * u_px).rgb)
+           + dec(texture(u_src, v_uv + vec2(-1.0, 1.0) * u_px).rgb)
+           + dec(texture(u_src, v_uv + vec2(1.0, 1.0) * u_px).rgb);
+    o_color = vec4(enc(c * 0.25), 1.0);
+}
+"#;
+
+const BLOOM_UP_FS: &str = r#"
+uniform sampler2D u_low;  // smaller, already blurred level
+uniform sampler2D u_cur;  // this level of the down chain
+uniform vec2 u_px;        // texel of u_low
+uniform float u_scatter;
+void main() {
+    vec3 t = dec(texture(u_low, v_uv).rgb) * 4.0;
+    t += (dec(texture(u_low, v_uv + vec2(-1.0, 0.0) * u_px).rgb) + dec(texture(u_low, v_uv + vec2(1.0, 0.0) * u_px).rgb)
+        + dec(texture(u_low, v_uv + vec2(0.0, -1.0) * u_px).rgb) + dec(texture(u_low, v_uv + vec2(0.0, 1.0) * u_px).rgb)) * 2.0;
+    t += dec(texture(u_low, v_uv + vec2(-1.0, -1.0) * u_px).rgb) + dec(texture(u_low, v_uv + vec2(1.0, -1.0) * u_px).rgb)
+       + dec(texture(u_low, v_uv + vec2(-1.0, 1.0) * u_px).rgb) + dec(texture(u_low, v_uv + vec2(1.0, 1.0) * u_px).rgb);
+    o_color = vec4(enc(mix(dec(texture(u_cur, v_uv).rgb), t / 16.0, u_scatter)), 1.0);
+}
+"#;
+
+const FINAL_FS: &str = r#"
+uniform sampler2D u_src;
+uniform sampler2D u_dof;
+uniform sampler2D u_bloom;
+uniform sampler2D u_dirt;
+uniform int u_flags; // 1 dof, 2 bloom, 4 dirt, 8 rain, 16 grain, 32 chroma, 64 vignette
+uniform int u_tm;
+uniform float u_expo;
+uniform vec3 u_wb;
+uniform float u_sat;
+uniform float u_con;
+uniform float u_bloom_k;
+uniform float u_dirt_k;
+uniform vec2 u_vig;
+uniform float u_grain;
+uniform float u_chroma;
+uniform float u_rain;
+uniform float u_time;
+uniform float u_aspect;
+uniform float u_px_scale;
+
+vec3 tonemap(vec3 x) {
+    x = max(x, vec3(0.0));
+    if (u_tm == 0) return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    if (u_tm == 1) return x / (vec3(1.0) + x);
+    return min(x, vec3(1.0));
+}
+
+// Water on the lens: beads that come and go, and drops sliding down with
+// a trail. Returns the refraction offset (uv) and how wet the pixel is.
+vec3 drop(vec2 d, float r) {
+    float l = length(d) / max(r, 1e-4);
+    if (l >= 1.0) return vec3(0.0);
+    float m = smoothstep(1.0, 0.75, l);
+    return vec3(-d * m * 0.9, m);
+}
+vec3 rain_fx(vec2 uv) {
+    vec2 a = vec2(u_aspect, 1.0);
+    vec3 acc = vec3(0.0);
+    // Static beads.
+    for (int layer = 0; layer < 2; layer++) {
+        float sc = layer == 0 ? 9.0 : 17.0;
+        vec2 p = uv * a * sc;
+        vec2 id = floor(p);
+        float h = hash12(id + float(layer) * 37.0);
+        if (h < u_rain) {
+            vec2 c = id + 0.5 + (vec2(hash12(id + 3.1), hash12(id + 7.7)) - 0.5) * 0.6;
+            float life = fract(u_time * 0.15 + h * 7.0);
+            float r = mix(0.12, 0.32, hash12(id + 1.3)) * smoothstep(0.0, 0.05, life) * smoothstep(1.0, 0.6, life);
+            vec3 dr = drop(p - c, r);
+            acc += vec3(dr.xy / (a * sc), dr.z);
+        }
+    }
+    // Sliding drops with trails (tall cells, one drop each).
+    vec2 q = uv * a * vec2(5.0, 1.6);
+    float col = floor(q.x);
+    float h = hash12(vec2(col, 11.0));
+    if (h < u_rain * 1.2) {
+        float sp = 0.25 + h * 0.5;
+        q.y += u_time * sp + h * 13.0;
+        vec2 id = floor(q);
+        vec2 f = fract(q) - 0.5;
+        float wig = sin(q.y * 9.0 + h * 20.0) * 0.08;
+        float y = fract(h * 3.0 + id.y * 0.37) - 0.5;
+        vec3 dr = drop(vec2((f.x - wig) * 1.0, (f.y - y) * 0.6), 0.12);
+        acc += vec3(dr.xy / (a * vec2(5.0, 1.6)), dr.z);
+        // Trail of tiny beads above the drop.
+        if (f.y > y) {
+            float ty = fract((f.y - y) * 7.0) - 0.5;
+            vec3 tr = drop(vec2(f.x - wig, ty * 0.14), 0.035 * (1.0 - (f.y - y)));
+            acc += vec3(tr.xy / (a * vec2(5.0, 1.6)) * 0.6, tr.z * 0.6);
+        }
+    }
+    return acc;
+}
+
+void main() {
+    vec2 uv = v_uv;
+    float wet = 0.0;
+    if ((u_flags & 8) != 0) {
+        vec3 r = rain_fx(v_uv);
+        uv = clamp(uv + r.xy * 0.6, 0.0, 1.0);
+        wet = clamp(r.z, 0.0, 1.0);
+    }
+    vec4 s = texture(u_src, uv);
+    vec3 c = dec(s.rgb);
+    if ((u_flags & 32) != 0) {
+        vec2 o = (uv - 0.5) * u_chroma * 0.012;
+        c.r = dec(texture(u_src, uv + o).rgb).r;
+        c.b = dec(texture(u_src, uv - o).rgb).b;
+    }
+    if ((u_flags & 1) != 0) {
+        vec4 d = texture(u_dof, uv);
+        c = mix(c, dec(d.rgb), d.a);
+    }
+    vec3 b = vec3(0.0);
+    if ((u_flags & 2) != 0) {
+        b = dec(texture(u_bloom, uv).rgb) * u_bloom_k;
+        c += b;
+        if ((u_flags & 4) != 0) c += b * texture(u_dirt, v_uv).rgb * u_dirt_k * 4.0;
+    }
+    c *= 1.0 + wet * 0.12;
+    c = tonemap(c * u_expo * u_wb);
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    c = max(mix(vec3(l), c, u_sat), vec3(0.0));
+    c = pow(c, vec3(1.0 / 2.2));
+    c = clamp((c - 0.5) * u_con + 0.5, 0.0, 1.0);
+    if ((u_flags & 64) != 0) {
+        vec2 q = (v_uv - 0.5) * 2.0 * vec2(u_aspect, 1.0) / sqrt(u_aspect * u_aspect + 1.0);
+        c *= 1.0 - u_vig.x * smoothstep(mix(1.0, 0.1, u_vig.y), 1.2, length(q));
+    }
+    if ((u_flags & 16) != 0) {
+        vec2 cell = floor(gl_FragCoord.xy / u_px_scale);
+        float n = hash12(cell + fract(u_time * 7.31) * 913.0) - 0.5;
+        float g = dot(c, vec3(0.333));
+        c = clamp(c + n * u_grain * (0.4 + 2.4 * g * (1.0 - g)), 0.0, 1.0);
+    }
+    float a = s.a;
+    if ((u_flags & 2) != 0) a = max(a, clamp(dot(b, vec3(0.333)), 0.0, 1.0));
+    o_color = vec4(c, a);
+}
+"#;
+
+const BLIT_FS: &str = r#"
+uniform sampler2D u_src;
+void main() { o_color = texture(u_src, v_uv); }
+"#;
+
+/// Every post shader (name, fragment source), for the compile test.
+#[cfg(test)]
+pub const SHADERS: [(&str, &str); 7] = [
+    ("fog", FOG_FS),
+    ("dof", DOF_FS),
+    ("bloom_pre", BLOOM_PRE_FS),
+    ("bloom_down", BLOOM_DOWN_FS),
+    ("bloom_up", BLOOM_UP_FS),
+    ("final", FINAL_FS),
+    ("blit", BLIT_FS),
+];
+
+pub fn fragment_source(fs: &str, encoded: bool) -> String {
+    format!("#define ENC {}\n{COMMON}{fs}", encoded as i32)
+}
+
+pub fn vertex_source() -> &'static str {
+    FULL_VS
+}
+
+/// A color texture with its own framebuffer.
+struct Tex {
+    tex: glow::Texture,
+    fb: glow::Framebuffer,
+    w: i32,
+    h: i32,
+}
+
+/// Render targets for one image size.
+struct Targets {
+    key: (i32, i32, i32, u32, usize),
+    w: i32,
+    h: i32,
+    samples: i32,
+    depth: glow::Texture,
+    /// Full-res HDR ping-pong (color only).
+    hdr: [Tex; 2],
+    /// hdr[0] + depth: the scene pass (no MSAA) / MSAA resolve target.
+    scene_fb: glow::Framebuffer,
+    /// MSAA scene: HDR color + depth/stencil renderbuffers.
+    ms: Option<(glow::Framebuffer, glow::Renderbuffer, glow::Renderbuffer)>,
+    /// MSAA LDR (final + overlays, shares the MSAA depth).
+    ms_ldr: Option<(glow::Framebuffer, glow::Renderbuffer)>,
+    dof: Tex,
+    down: Vec<Tex>,
+    up: Vec<Tex>,
+    /// Final 8-bit image, and the same + depth for overlays.
+    ldr: Tex,
+    ldr_depth_fb: glow::Framebuffer,
+    last_used: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Fmt {
+    internal: u32,
+    ty: u32,
+    encoded: bool,
+}
+
+const FLOAT_FMT: Fmt = Fmt { internal: glow::RGBA16F, ty: glow::HALF_FLOAT, encoded: false };
+const BYTE_FMT: Fmt = Fmt { internal: glow::RGBA8, ty: glow::UNSIGNED_BYTE, encoded: true };
+
+unsafe fn color_tex(gl: &glow::Context, w: i32, h: i32, internal: u32, ty: u32) -> Result<Tex, String> {
+    let tex = gl.create_texture()?;
+    gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+    gl.tex_image_2d(glow::TEXTURE_2D, 0, internal as i32, w, h, 0, glow::RGBA, ty, glow::PixelUnpackData::Slice(None));
+    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE as i32);
+    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE as i32);
+    let fb = gl.create_framebuffer()?;
+    gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+    gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0);
+    let ok = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+    let t = Tex { tex, fb, w, h };
+    if !ok {
+        free_tex(gl, &t);
+        return Err("post-processing image is not supported".into());
+    }
+    Ok(t)
+}
+
+unsafe fn free_tex(gl: &glow::Context, t: &Tex) {
+    gl.delete_framebuffer(t.fb);
+    gl.delete_texture(t.tex);
+}
+
+impl Targets {
+    unsafe fn new(gl: &glow::Context, fmt: Fmt, w: i32, h: i32, samples: i32, scale: f32, levels: usize) -> Result<Targets, String> {
+        let key = (w, h, samples, scale.to_bits(), levels);
+        let mut made: Vec<Tex> = Vec::new();
+        let (depth, scene_fb, ms, ms_ldr, ldr_depth_fb) = match Self::build(gl, fmt, w, h, samples, scale, levels, &mut made) {
+            Ok(x) => x,
+            Err(e) => {
+                for t in made {
+                    free_tex(gl, &t);
+                }
+                return Err(e);
+            }
+        };
+        let mut it = made.into_iter();
+        let mut next = || it.next().unwrap();
+        let hdr = [next(), next()];
+        let dof = next();
+        let ldr = next();
+        let rest: Vec<Tex> = it.collect();
+        let (down, up) = {
+            let mut down = Vec::new();
+            let mut up = Vec::new();
+            for (i, t) in rest.into_iter().enumerate() {
+                if i % 2 == 0 {
+                    down.push(t);
+                } else {
+                    up.push(t);
+                }
+            }
+            (down, up)
+        };
+        Ok(Targets { key, w, h, samples, depth, hdr, scene_fb, ms, ms_ldr, dof, down, up, ldr, ldr_depth_fb, last_used: 0 })
+    }
+
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    unsafe fn build(
+        gl: &glow::Context,
+        fmt: Fmt,
+        w: i32,
+        h: i32,
+        samples: i32,
+        scale: f32,
+        levels: usize,
+        made: &mut Vec<Tex>,
+    ) -> Result<
+        (
+            glow::Texture,
+            glow::Framebuffer,
+            Option<(glow::Framebuffer, glow::Renderbuffer, glow::Renderbuffer)>,
+            Option<(glow::Framebuffer, glow::Renderbuffer)>,
+            glow::Framebuffer,
+        ),
+        String,
+    > {
+        made.push(color_tex(gl, w, h, fmt.internal, fmt.ty)?);
+        made.push(color_tex(gl, w, h, fmt.internal, fmt.ty)?);
+        let (pw, ph) = (((w as f32 * scale) as i32).max(4), ((h as f32 * scale) as i32).max(4));
+        made.push(color_tex(gl, pw, ph, fmt.internal, fmt.ty)?);
+        made.push(color_tex(gl, w, h, glow::RGBA8, glow::UNSIGNED_BYTE)?);
+        let (mut bw, mut bh) = ((pw / 2).max(2), (ph / 2).max(2));
+        for _ in 0..levels {
+            made.push(color_tex(gl, bw, bh, fmt.internal, fmt.ty)?);
+            made.push(color_tex(gl, bw, bh, fmt.internal, fmt.ty)?);
+            if bw <= 4 || bh <= 4 {
+                break;
+            }
+            bw = (bw / 2).max(2);
+            bh = (bh / 2).max(2);
+        }
+        let depth = gl.create_texture()?;
+        gl.bind_texture(glow::TEXTURE_2D, Some(depth));
+        gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::DEPTH24_STENCIL8 as i32, w, h, 0, glow::DEPTH_STENCIL, glow::UNSIGNED_INT_24_8, glow::PixelUnpackData::Slice(None));
+        for (k, v) in [
+            (glow::TEXTURE_MIN_FILTER, glow::NEAREST),
+            (glow::TEXTURE_MAG_FILTER, glow::NEAREST),
+            (glow::TEXTURE_WRAP_S, glow::CLAMP_TO_EDGE),
+            (glow::TEXTURE_WRAP_T, glow::CLAMP_TO_EDGE),
+        ] {
+            gl.tex_parameter_i32(glow::TEXTURE_2D, k, v as i32);
+        }
+        let attach = |fb: glow::Framebuffer, color: glow::Texture| -> bool {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(color), 0);
+            gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::DEPTH_STENCIL_ATTACHMENT, glow::TEXTURE_2D, Some(depth), 0);
+            gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE
+        };
+        let scene_fb = gl.create_framebuffer()?;
+        let ldr_depth_fb = gl.create_framebuffer()?;
+        let ok = attach(scene_fb, made[0].tex) && attach(ldr_depth_fb, made[3].tex);
+        let mut ms = None;
+        let mut ms_ldr = None;
+        let mut ok_ms = true;
+        if ok && samples > 1 {
+            let fb = gl.create_framebuffer()?;
+            let c = gl.create_renderbuffer()?;
+            let d = gl.create_renderbuffer()?;
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(c));
+            gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, samples, fmt.internal, w, h);
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(d));
+            gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, samples, glow::DEPTH24_STENCIL8, w, h);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(c));
+            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_STENCIL_ATTACHMENT, glow::RENDERBUFFER, Some(d));
+            ok_ms &= gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+            let lfb = gl.create_framebuffer()?;
+            let lc = gl.create_renderbuffer()?;
+            gl.bind_renderbuffer(glow::RENDERBUFFER, Some(lc));
+            gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, samples, glow::RGBA8, w, h);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(lfb));
+            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(lc));
+            gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_STENCIL_ATTACHMENT, glow::RENDERBUFFER, Some(d));
+            ok_ms &= gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+            ms = Some((fb, c, d));
+            ms_ldr = Some((lfb, lc));
+        }
+        gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+        if !ok || !ok_ms {
+            gl.delete_framebuffer(scene_fb);
+            gl.delete_framebuffer(ldr_depth_fb);
+            gl.delete_texture(depth);
+            if let Some((fb, c, d)) = ms {
+                gl.delete_framebuffer(fb);
+                gl.delete_renderbuffer(c);
+                gl.delete_renderbuffer(d);
+            }
+            if let Some((fb, c)) = ms_ldr {
+                gl.delete_framebuffer(fb);
+                gl.delete_renderbuffer(c);
+            }
+            return Err(if ok { "multisampling is not supported here".into() } else { "depth image is not supported".into() });
+        }
+        Ok((depth, scene_fb, ms, ms_ldr, ldr_depth_fb))
+    }
+
+    unsafe fn free(self, gl: &glow::Context) {
+        for t in self.hdr.iter().chain([&self.dof, &self.ldr]).chain(self.down.iter()).chain(self.up.iter()) {
+            free_tex(gl, t);
+        }
+        gl.delete_framebuffer(self.scene_fb);
+        gl.delete_framebuffer(self.ldr_depth_fb);
+        gl.delete_texture(self.depth);
+        if let Some((fb, c, d)) = self.ms {
+            gl.delete_framebuffer(fb);
+            gl.delete_renderbuffer(c);
+            gl.delete_renderbuffer(d);
+        }
+        if let Some((fb, c)) = self.ms_ldr {
+            gl.delete_framebuffer(fb);
+            gl.delete_renderbuffer(c);
+        }
+    }
+}
+
+struct Progs {
+    fog: glow::Program,
+    dof: glow::Program,
+    pre: glow::Program,
+    down: glow::Program,
+    up: glow::Program,
+    fin: glow::Program,
+    blit: glow::Program,
+}
+
+/// Which cached target set: the viewport or the final render.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    View = 0,
+    Render = 1,
+}
+
+pub struct PostFx {
+    fmt: Fmt,
+    progs: Progs,
+    vao: glow::VertexArray,
+    dirt: glow::Texture,
+    targets: [Option<Targets>; 2],
+    max_samples: i32,
+    /// MSAA failed once for this slot: stay without it.
+    no_ms: [bool; 2],
+}
+
+unsafe fn uloc(gl: &glow::Context, p: glow::Program, n: &str) -> Option<glow::UniformLocation> {
+    gl.get_uniform_location(p, n)
+}
+
+unsafe fn bind_tex(gl: &glow::Context, p: glow::Program, unit: u32, name: &str, tex: glow::Texture) {
+    gl.active_texture(glow::TEXTURE0 + unit);
+    gl.bind_texture(glow::TEXTURE_2D, Some(tex));
+    gl.uniform_1_i32(uloc(gl, p, name).as_ref(), unit as i32);
+}
+
+impl PostFx {
+    pub fn new(gl: &glow::Context, embedded: bool) -> Result<PostFx, String> {
+        unsafe {
+            // Float render targets: always on desktop GL 3.3, optional on GLES 3.
+            let fmt = match color_tex(gl, 4, 4, FLOAT_FMT.internal, FLOAT_FMT.ty) {
+                Ok(t) => {
+                    free_tex(gl, &t);
+                    FLOAT_FMT
+                }
+                Err(_) => BYTE_FMT,
+            };
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            let mk = |fs: &str| compile(gl, embedded, vertex_source(), &fragment_source(fs, fmt.encoded));
+            let progs = Progs {
+                fog: mk(FOG_FS)?,
+                dof: mk(DOF_FS)?,
+                pre: mk(BLOOM_PRE_FS)?,
+                down: mk(BLOOM_DOWN_FS)?,
+                up: mk(BLOOM_UP_FS)?,
+                fin: mk(FINAL_FS)?,
+                blit: mk(BLIT_FS)?,
+            };
+            let vao = gl.create_vertex_array()?;
+            let size = 256;
+            let px = atlas_core::look::lens_dirt(size);
+            let dirt = gl.create_texture()?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(dirt));
+            gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, size as i32, size as i32, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(Some(&px)));
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            let max_samples = gl.get_parameter_i32(glow::MAX_SAMPLES).max(1);
+            Ok(PostFx { fmt, progs, vao, dirt, targets: [None, None], max_samples, no_ms: [false; 2] })
+        }
+    }
+
+    pub fn destroy(&mut self, gl: &glow::Context) {
+        unsafe {
+            for t in self.targets.iter_mut().filter_map(|t| t.take()) {
+                t.free(gl);
+            }
+            let p = &self.progs;
+            for prog in [p.fog, p.dof, p.pre, p.down, p.up, p.fin, p.blit] {
+                gl.delete_program(prog);
+            }
+            gl.delete_vertex_array(self.vao);
+            gl.delete_texture(self.dirt);
+        }
+    }
+
+    /// Free render targets not used for a while (renders are occasional).
+    pub fn evict(&mut self, gl: &glow::Context, frame: u64) {
+        if let Some(t) = &self.targets[1] {
+            if frame.saturating_sub(t.last_used) > 120 {
+                if let Some(t) = self.targets[1].take() {
+                    unsafe { t.free(gl) };
+                }
+            }
+        }
+    }
+
+    unsafe fn targets(&mut self, gl: &glow::Context, slot: Slot, w: i32, h: i32, p: &PostDesc, frame: u64) -> Result<&Targets, String> {
+        let s = slot as usize;
+        let levels = p.quality.bloom_levels();
+        let scale = p.post_scale.clamp(0.25, 1.0);
+        let mut samples = p.msaa.min(self.max_samples).max(1);
+        if self.no_ms[s] {
+            samples = 1;
+        }
+        let key = (w, h, samples, scale.to_bits(), levels);
+        if self.targets[s].as_ref().is_none_or(|t| t.key != key) {
+            if let Some(old) = self.targets[s].take() {
+                old.free(gl);
+            }
+            let t = match Targets::new(gl, self.fmt, w, h, samples, scale, levels) {
+                Ok(t) => t,
+                Err(_) if samples > 1 => {
+                    self.no_ms[s] = true;
+                    Targets::new(gl, self.fmt, w, h, 1, scale, levels)?
+                }
+                Err(e) => return Err(e),
+            };
+            self.targets[s] = Some(t);
+        }
+        let t = self.targets[s].as_mut().unwrap();
+        t.last_used = frame;
+        Ok(t)
+    }
+
+    unsafe fn draw_to(&self, gl: &glow::Context, fb: glow::Framebuffer, w: i32, h: i32) {
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+        gl.viewport(0, 0, w, h);
+        gl.bind_vertex_array(Some(self.vao));
+        gl.draw_arrays(glow::TRIANGLES, 0, 3);
+    }
+
+    /// Draw `d` through the whole pipeline into the slot's 8-bit image
+    /// (`w`×`h` pixels). `overlays` adds the viewport helpers on top.
+    /// Leaves the 8-bit image's framebuffer bound.
+    #[allow(clippy::too_many_arguments)]
+    pub fn run(&mut self, r: &mut Renderer, gl: &glow::Context, d: &FrameDesc, p: &PostDesc, slot: Slot, w: i32, h: i32, overlays: bool) -> Result<(), String> {
+        let frame = r.frame_count();
+        unsafe {
+            gl.disable(glow::SCISSOR_TEST);
+            let t = self.targets(gl, slot, w, h, p, frame)?;
+            let (ms, ms_ldr, scene_fb, ldr_depth_fb, depth) = (t.ms, t.ms_ldr, t.scene_fb, t.ldr_depth_fb, t.depth);
+            let (tw, th, _samples) = (t.w, t.h, t.samples);
+            let hdr = [(t.hdr[0].tex, t.hdr[0].fb), (t.hdr[1].tex, t.hdr[1].fb)];
+            let (dof_tex, dof_fb, dw, dh) = (t.dof.tex, t.dof.fb, t.dof.w, t.dof.h);
+            let down: Vec<(glow::Texture, glow::Framebuffer, i32, i32)> = t.down.iter().map(|x| (x.tex, x.fb, x.w, x.h)).collect();
+            let up: Vec<(glow::Texture, glow::Framebuffer, i32, i32)> = t.up.iter().map(|x| (x.tex, x.fb, x.w, x.h)).collect();
+            let (ldr_tex, ldr_fb) = (t.ldr.tex, t.ldr.fb);
+            let look = &p.look;
+
+            // ---- 1. scene into the HDR image
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(ms.map(|m| m.0).unwrap_or(scene_fb)));
+            gl.viewport(0, 0, tw, th);
+            let bg = look.background_hdr(p.world);
+            let bg = if self.fmt.encoded { bg.map(|c| (c / (1.0 + c)).powf(1.0 / 2.2)) } else { bg };
+            gl.clear_color(bg[0], bg[1], bg[2], if p.transparent { 0.0 } else { 1.0 });
+            gl.clear_depth_f32(1.0);
+            gl.clear_stencil(0);
+            gl.depth_mask(true);
+            gl.stencil_mask(0xff);
+            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
+            r.set_hdr(if self.fmt.encoded { 2 } else { 1 }, look.tonemap.id(), look.exposure_gain());
+            r.draw_scene(gl, d, [tw as f32, th as f32], true, false);
+            r.set_hdr(0, 0, 1.0);
+            r.restore(gl);
+            if let Some((fb, _, _)) = ms {
+                gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fb));
+                gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(scene_fb));
+                gl.blit_framebuffer(0, 0, tw, th, 0, 0, tw, th, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+                gl.blit_framebuffer(0, 0, tw, th, 0, 0, tw, th, glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT, glow::NEAREST);
+                gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            }
+            gl.disable(glow::BLEND);
+            gl.disable(glow::DEPTH_TEST);
+            gl.depth_mask(false);
+
+            // ---- 2. the post stack
+            let mut cur = 0usize;
+            let stages = stack(p);
+            let inv_vp = (d.proj * d.view).inverse();
+            let aspect = tw as f32 / th.max(1) as f32;
+            let mut have_dof = false;
+            let mut have_bloom = false;
+            for st in &stages {
+                match st {
+                    Stage::Fog => {
+                        let pr = self.progs.fog;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl, pr, 0, "u_src", hdr[cur].0);
+                        bind_tex(gl, pr, 1, "u_depth", depth);
+                        gl.uniform_matrix_4_f32_slice(uloc(gl, pr, "u_inv_vp").as_ref(), false, &inv_vp.to_cols_array());
+                        gl.uniform_3_f32_slice(uloc(gl, pr, "u_cam").as_ref(), &d.cam_pos.to_array());
+                        let fc = look.background_hdr(if look.fog_world_color { p.world } else { look.fog_color });
+                        gl.uniform_3_f32_slice(uloc(gl, pr, "u_fog_col").as_ref(), &fc);
+                        gl.uniform_4_f32(uloc(gl, pr, "u_fog").as_ref(), look.fog_density.max(0.0), look.fog_start.max(0.0), look.fog_height, look.fog_falloff.max(0.0));
+                        self.draw_to(gl, hdr[1 - cur].1, tw, th);
+                        cur = 1 - cur;
+                    }
+                    Stage::Dof => {
+                        let Some(dd) = p.dof else { continue };
+                        let pr = self.progs.dof;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl, pr, 0, "u_src", hdr[cur].0);
+                        bind_tex(gl, pr, 1, "u_depth", depth);
+                        gl.uniform_matrix_4_f32_slice(uloc(gl, pr, "u_inv_proj").as_ref(), false, &d.proj.inverse().to_cols_array());
+                        // Cap the blur: wider needs more samples than a frame can afford.
+                        let max = dd.coc.clamp(1.0 / dw as f32, 0.04);
+                        gl.uniform_3_f32(uloc(gl, pr, "u_dof").as_ref(), dd.focus, dd.coc, max);
+                        gl.uniform_2_f32(uloc(gl, pr, "u_px").as_ref(), 1.0 / dw as f32, 1.0 / dh as f32);
+                        gl.uniform_1_f32(uloc(gl, pr, "u_aspect").as_ref(), aspect);
+                        gl.uniform_1_i32(uloc(gl, pr, "u_n").as_ref(), p.quality.dof_samples());
+                        self.draw_to(gl, dof_fb, dw, dh);
+                        have_dof = true;
+                    }
+                    Stage::Bloom => {
+                        if down.is_empty() {
+                            continue;
+                        }
+                        let pr = self.progs.pre;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl, pr, 0, "u_src", hdr[cur].0);
+                        gl.uniform_2_f32(uloc(gl, pr, "u_px").as_ref(), 0.5 / down[0].2 as f32, 0.5 / down[0].3 as f32);
+                        gl.uniform_1_f32(uloc(gl, pr, "u_thr").as_ref(), look.bloom_threshold.max(0.0));
+                        self.draw_to(gl, down[0].1, down[0].2, down[0].3);
+                        let pr = self.progs.down;
+                        gl.use_program(Some(pr));
+                        for i in 1..down.len() {
+                            bind_tex(gl, pr, 0, "u_src", down[i - 1].0);
+                            gl.uniform_2_f32(uloc(gl, pr, "u_px").as_ref(), 1.0 / down[i - 1].2 as f32, 1.0 / down[i - 1].3 as f32);
+                            self.draw_to(gl, down[i].1, down[i].2, down[i].3);
+                        }
+                        let pr = self.progs.up;
+                        gl.use_program(Some(pr));
+                        let n = down.len();
+                        let scatter = 0.45 + 0.5 * look.bloom_radius.clamp(0.0, 1.0);
+                        gl.uniform_1_f32(uloc(gl, pr, "u_scatter").as_ref(), scatter);
+                        // The smallest level is its own "up" image.
+                        let mut low = down[n - 1];
+                        for i in (0..n - 1).rev() {
+                            bind_tex(gl, pr, 0, "u_low", low.0);
+                            bind_tex(gl, pr, 1, "u_cur", down[i].0);
+                            gl.uniform_2_f32(uloc(gl, pr, "u_px").as_ref(), 1.0 / low.2 as f32, 1.0 / low.3 as f32);
+                            self.draw_to(gl, up[i].1, up[i].2, up[i].3);
+                            low = up[i];
+                        }
+                        have_bloom = true;
+                    }
+                }
+            }
+            let bloom_tex = if down.len() > 1 { up[0].0 } else { down.first().map(|x| x.0).unwrap_or(ldr_tex) };
+
+            // ---- 3. final: lens, tonemap, grade → 8-bit
+            let pr = self.progs.fin;
+            gl.use_program(Some(pr));
+            bind_tex(gl, pr, 0, "u_src", hdr[cur].0);
+            bind_tex(gl, pr, 1, "u_dof", dof_tex);
+            bind_tex(gl, pr, 2, "u_bloom", bloom_tex);
+            bind_tex(gl, pr, 3, "u_dirt", self.dirt);
+            let mut flags = 0;
+            for (on, bit) in [
+                (have_dof, 1),
+                (have_bloom, 2),
+                (have_bloom && look.lens_dirt, 4),
+                (look.rain, 8),
+                (look.grain, 16),
+                (look.chroma, 32),
+                (look.vignette, 64),
+            ] {
+                if on {
+                    flags |= bit;
+                }
+            }
+            gl.uniform_1_i32(uloc(gl, pr, "u_flags").as_ref(), flags);
+            gl.uniform_1_i32(uloc(gl, pr, "u_tm").as_ref(), look.tonemap.id());
+            gl.uniform_1_f32(uloc(gl, pr, "u_expo").as_ref(), look.exposure_gain());
+            gl.uniform_3_f32_slice(uloc(gl, pr, "u_wb").as_ref(), &look.warmth_gain());
+            gl.uniform_1_f32(uloc(gl, pr, "u_sat").as_ref(), look.saturation.max(0.0));
+            gl.uniform_1_f32(uloc(gl, pr, "u_con").as_ref(), look.contrast.max(0.0));
+            gl.uniform_1_f32(uloc(gl, pr, "u_bloom_k").as_ref(), look.bloom_intensity.max(0.0));
+            gl.uniform_1_f32(uloc(gl, pr, "u_dirt_k").as_ref(), look.lens_dirt_amount.max(0.0));
+            gl.uniform_2_f32(uloc(gl, pr, "u_vig").as_ref(), look.vignette_amount.clamp(0.0, 1.0), look.vignette_size.clamp(0.0, 1.0));
+            gl.uniform_1_f32(uloc(gl, pr, "u_grain").as_ref(), look.grain_amount.max(0.0));
+            gl.uniform_1_f32(uloc(gl, pr, "u_chroma").as_ref(), look.chroma_amount.max(0.0));
+            gl.uniform_1_f32(uloc(gl, pr, "u_rain").as_ref(), look.rain_amount.clamp(0.0, 1.0));
+            gl.uniform_1_f32(uloc(gl, pr, "u_time").as_ref(), p.time);
+            gl.uniform_1_f32(uloc(gl, pr, "u_aspect").as_ref(), aspect);
+            gl.uniform_1_f32(uloc(gl, pr, "u_px_scale").as_ref(), p.px_scale.max(1.0));
+            let out_fb = match (overlays, ms_ldr) {
+                (true, Some((fb, _))) => fb,
+                (true, None) => ldr_depth_fb,
+                _ => ldr_fb,
+            };
+            self.draw_to(gl, out_fb, tw, th);
+            gl.active_texture(glow::TEXTURE0);
+
+            // ---- 4. viewport overlays on top (depth-tested against the scene)
+            if overlays {
+                r.draw_scene(gl, d, [tw as f32, th as f32], false, true);
+                r.restore(gl);
+                if let Some((fb, _)) = ms_ldr {
+                    gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(fb));
+                    gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(ldr_fb));
+                    gl.blit_framebuffer(0, 0, tw, th, 0, 0, tw, th, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+                }
+            }
+            gl.disable(glow::BLEND);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(ldr_fb));
+            r.restore(gl);
+        }
+        Ok(())
+    }
+
+    /// Read the slot's 8-bit image (rows bottom-first).
+    pub fn read(&self, gl: &glow::Context, slot: Slot, out: &mut [u8]) {
+        let Some(t) = &self.targets[slot as usize] else { return };
+        unsafe {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(t.ldr.fb));
+            gl.read_pixels(0, 0, t.w, t.h, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelPackData::Slice(Some(out)));
+        }
+    }
+
+    /// Draw the slot's 8-bit image into the currently bound framebuffer
+    /// and viewport (egui's, for the 3D view).
+    pub fn present(&self, gl: &glow::Context, slot: Slot) {
+        let Some(t) = &self.targets[slot as usize] else { return };
+        unsafe {
+            let pr = self.progs.blit;
+            gl.use_program(Some(pr));
+            gl.disable(glow::BLEND);
+            gl.disable(glow::DEPTH_TEST);
+            bind_tex(gl, pr, 0, "u_src", t.ldr.tex);
+            gl.bind_vertex_array(Some(self.vao));
+            gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            gl.bind_vertex_array(None);
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.use_program(None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Compile every shader for desktop GL 3.3 and GLES 3.0 with
+    /// glslangValidator when it is installed (skipped otherwise).
+    #[test]
+    fn shaders_compile_for_gl33_and_gles3() {
+        if std::process::Command::new("glslangValidator").arg("--version").output().is_err() {
+            eprintln!("glslangValidator not found: skipping shader compile check");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("atlas3d-shaders-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut list: Vec<(String, String, &str)> = Vec::new();
+        for (name, fs) in SHADERS {
+            for enc in [false, true] {
+                list.push((format!("{name}{}", if enc { "_enc" } else { "" }), fragment_source(fs, enc), "frag"));
+            }
+        }
+        list.push(("full".into(), FULL_VS.to_string(), "vert"));
+        for (name, vs, fs) in crate::render::SCENE_SHADERS {
+            list.push((format!("{name}_vs"), vs.to_string(), "vert"));
+            list.push((format!("{name}_fs"), fs.to_string(), "frag"));
+        }
+        let mut errors = Vec::new();
+        for (name, src, stage) in &list {
+            for embedded in [false, true] {
+                let file = dir.join(format!("{name}_{}.{stage}", if embedded { "es" } else { "gl" }));
+                std::fs::write(&file, format!("{}{src}", crate::render::shader_header(embedded))).unwrap();
+                let out = std::process::Command::new("glslangValidator").arg(&file).output().unwrap();
+                if !out.status.success() {
+                    errors.push(format!("{}:\n{}", file.display(), String::from_utf8_lossy(&out.stdout)));
+                }
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(errors.is_empty(), "{}", errors.join("\n"));
+    }
+
+    #[test]
+    fn stack_order() {
+        let mut p = PostDesc {
+            look: Look { fog: true, bloom: true, ..Look::default() },
+            quality: Quality::Medium,
+            msaa: 2,
+            post_scale: 0.5,
+            world: [0.0; 3],
+            transparent: false,
+            time: 0.0,
+            dof: Some(DofDesc { focus: 5.0, coc: 0.005 }),
+            px_scale: 1.0,
+        };
+        assert_eq!(stack(&p), vec![Stage::Fog, Stage::Dof, Stage::Bloom]);
+        p.dof = None;
+        p.look.fog = false;
+        assert_eq!(stack(&p), vec![Stage::Bloom]);
+    }
+}

@@ -21,6 +21,15 @@ pub fn default_touch() -> bool {
     cfg!(target_os = "android")
 }
 
+/// Viewport effects quality: Medium on phones/tablets, High on desktop.
+pub fn default_quality() -> atlas_core::look::Quality {
+    if cfg!(target_os = "android") {
+        atlas_core::look::Quality::Medium
+    } else {
+        atlas_core::look::Quality::High
+    }
+}
+
 /// Use the device's native scale so compact layouts have room for the viewport.
 pub fn default_ui_scale() -> f32 {
     1.0

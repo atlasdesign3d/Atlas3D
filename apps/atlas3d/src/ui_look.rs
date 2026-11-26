@@ -1,0 +1,537 @@
+//! Look (post-processing) for the user: one-click Looks, the "Look"
+//! section of the Render properties, camera depth of field, and the
+//! per-frame settings handed to the renderer (`postfx.rs`).
+
+use crate::app::{App, PropsTab};
+use crate::postfx::{DofDesc, PostDesc};
+use crate::render::Shading;
+use crate::tr;
+use atlas_core::glam::Vec3;
+use atlas_core::look::{Look, LookPreset, NamedLook, Quality, Tonemap};
+use atlas_core::scene::{Camera, ObjId, ObjKind};
+use eframe::egui::{self, RichText};
+
+/// Icon of the Looks button and section.
+pub const ICON: &str = "🎨";
+
+impl App {
+    /// Post settings for this frame (`None` = draw without post-processing).
+    pub fn post_desc(&self, eye: &crate::camera::Eye, for_render: bool) -> Option<PostDesc> {
+        let look = &self.scene.look;
+        if !look.enabled || (!for_render && self.shading != Shading::Material) {
+            return None;
+        }
+        let quality = if for_render { Quality::High } else { self.prefs.render_quality };
+        Some(PostDesc {
+            look: look.clone(),
+            quality,
+            msaa: quality.msaa(),
+            post_scale: if for_render { 1.0 } else { self.prefs.post_scale },
+            world: self.scene.world.color,
+            transparent: for_render && self.scene.render.transparent,
+            time: (self.frame - 1.0) / self.scene.fps.max(1) as f32,
+            dof: self.dof_desc(eye, for_render),
+            px_scale: 1.0,
+        })
+    }
+
+    /// Depth of field of the active camera: in renders and when looking
+    /// through the camera (like Blender).
+    fn dof_desc(&self, eye: &crate::camera::Eye, for_render: bool) -> Option<DofDesc> {
+        if !for_render && !self.camera_view {
+            return None;
+        }
+        let cam_id = self.scene.active_camera?;
+        let ObjKind::Camera(c) = &self.scene.get(cam_id)?.kind else { return None };
+        if !c.dof.enabled {
+            return None;
+        }
+        let focus = self.focus_distance(cam_id, c)?;
+        let (rw, rh) = (self.scene.render.width.max(1) as f32, self.scene.render.height.max(1) as f32);
+        let mut k = c.dof.coc_factor(c.fov_deg, focus);
+        if rh > rw {
+            // Portrait: the camera angle spans the height.
+            k *= rh / rw;
+        }
+        if !for_render {
+            // In camera view the render frame is 90 % of the viewport (see viewport.rs).
+            let (ra, size) = (rw / rh, eye.size);
+            let frame_w = if size.x / size.y.max(1.0) >= ra { size.y * 0.9 * ra } else { size.x * 0.9 };
+            k *= frame_w / size.x.max(1.0);
+        }
+        Some(DofDesc { focus, coc: k })
+    }
+
+    /// Distance from camera `cam_id` to its sharp plane.
+    pub fn focus_distance(&self, cam_id: ObjId, c: &Camera) -> Option<f32> {
+        let m = self.scene.world_matrix(cam_id);
+        let pos = m.w_axis.truncate();
+        let fwd = -m.z_axis.truncate().normalize_or(Vec3::Z);
+        let target = c.dof.focus_object.filter(|&id| id != cam_id && self.scene.get(id).is_some());
+        Some(match target {
+            Some(id) => (self.scene.world_matrix(id).w_axis.truncate() - pos).dot(fwd).max(0.05),
+            None => c.dof.focus_distance.max(0.05),
+        })
+    }
+
+    pub fn apply_look(&mut self, p: LookPreset) {
+        self.scene.look = p.look();
+        self.label("Look");
+        self.commit();
+        self.show_look_in_viewport();
+        self.toast(format!("{} {}", ICON, tr(p.name())));
+    }
+
+    pub fn apply_user_look(&mut self, i: usize) {
+        let Some(n) = self.prefs.user_looks.get(i).cloned() else { return };
+        self.scene.look = Look { enabled: true, ..n.look };
+        self.label("Look");
+        self.commit();
+        self.show_look_in_viewport();
+        self.toast(format!("{} {}", ICON, n.name));
+    }
+
+    pub fn toggle_look(&mut self) {
+        self.scene.look.enabled = !self.scene.look.enabled;
+        self.label("Look");
+        self.commit();
+        if self.scene.look.enabled {
+            self.show_look_in_viewport();
+        }
+    }
+
+    /// Looks are drawn in Material Preview: switch to it so a click shows something.
+    fn show_look_in_viewport(&mut self) {
+        if self.shading != Shading::Material {
+            self.shading = Shading::Material;
+        }
+    }
+
+    /// Store the scene's look in the preferences under `name`.
+    pub fn save_look(&mut self, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let look = Look { enabled: true, ..self.scene.look.clone() };
+        if let Some(n) = self.prefs.user_looks.iter_mut().find(|n| n.name == name) {
+            n.look = look;
+        } else {
+            self.prefs.user_looks.push(NamedLook { name: name.to_string(), look });
+        }
+        self.toast(format!("{}: {name}", tr("Look saved")));
+    }
+
+    /// Make the active camera keep the selected object in focus.
+    pub fn focus_on_selected(&mut self) {
+        let (Some(cam), Some(target)) = (self.scene.active_camera, self.focus_target()) else { return };
+        if let Some(ObjKind::Camera(c)) = self.scene.get_mut(cam).map(|o| &mut o.kind) {
+            c.dof.enabled = true;
+            c.dof.focus_object = Some(target);
+        }
+        self.label("Camera Focus");
+        self.commit();
+        let name = self.scene.get(target).map(|o| o.name.clone()).unwrap_or_default();
+        self.toast(format!("{}: {name}", tr("Camera focus")));
+    }
+
+    /// The object "Focus on Selected" would use.
+    pub fn focus_target(&self) -> Option<ObjId> {
+        let cam = self.scene.active_camera?;
+        self.active().filter(|&id| id != cam)
+    }
+}
+
+fn big(app: &App) -> f32 {
+    if app.prefs.touch {
+        app.prefs.touch_button_size.min(44.0)
+    } else {
+        0.0
+    }
+}
+
+/// The preset buttons (+ the user's saved looks), used by the header
+/// popup and the Render properties.
+pub fn looks_grid(app: &mut App, ui: &mut egui::Ui) -> bool {
+    let current = LookPreset::matching(&app.scene.look).filter(|_| app.scene.look.enabled);
+    let h = big(app);
+    let mut clicked = false;
+    ui.horizontal_wrapped(|ui| {
+        for p in LookPreset::ALL {
+            let b = egui::Button::selectable(current == Some(p), tr(p.name())).min_size(egui::vec2(h * 2.0, h));
+            if ui.add(b).on_hover_text(tr(p.tip())).clicked() {
+                crate::actions::Act::ApplyLook(p).run(app, ui.ctx());
+                clicked = true;
+            }
+        }
+    });
+    if !app.prefs.user_looks.is_empty() {
+        ui.label(RichText::new(tr("My Looks")).weak());
+        let mut remove = None;
+        ui.horizontal_wrapped(|ui| {
+            for (i, n) in app.prefs.user_looks.clone().iter().enumerate() {
+                let on = app.scene.look.enabled && Look { enabled: true, ..app.scene.look.clone() } == n.look;
+                let r = ui.add(egui::Button::selectable(on, format!("★ {}", n.name)).min_size(egui::vec2(h * 2.0, h)));
+                if r.clicked() {
+                    app.apply_user_look(i);
+                    clicked = true;
+                }
+                r.context_menu(|ui| {
+                    if ui.button(format!("🗑 {}", tr("Delete"))).clicked() {
+                        remove = Some(i);
+                        ui.close();
+                    }
+                });
+                if ui.small_button("×").on_hover_text(tr("Delete")).clicked() {
+                    remove = Some(i);
+                }
+            }
+        });
+        if let Some(i) = remove {
+            app.prefs.user_looks.remove(i);
+        }
+    }
+    clicked
+}
+
+/// Quick "Look" button for the header (desktop and touch).
+pub fn looks_button(app: &mut App, ui: &mut egui::Ui) {
+    let on = app.scene.look.enabled;
+    let name = match LookPreset::matching(&app.scene.look) {
+        _ if !on => tr("Off").to_string(),
+        Some(p) => tr(p.name()).to_string(),
+        None => tr("Custom").to_string(),
+    };
+    let r = ui.menu_button(format!("{ICON} {name}"), |ui| {
+        ui.set_max_width(if app.prefs.touch { 420.0 } else { 340.0 });
+        let mut en = app.scene.look.enabled;
+        if ui.checkbox(&mut en, tr("Effects on")).changed() {
+            crate::actions::Act::ToggleLook.run(app, ui.ctx());
+        }
+        if looks_grid(app, ui) {
+            ui.close();
+        }
+        ui.separator();
+        ui.horizontal_wrapped(|ui| {
+            if crate::panels::act_button(ui, app, crate::actions::Act::SaveLook, false) {
+                ui.close();
+            }
+            if crate::panels::act_button(ui, app, crate::actions::Act::LookSettings, false) {
+                ui.close();
+            }
+        });
+        if app.shading != Shading::Material {
+            ui.label(RichText::new(tr("Looks show in Material Preview (🌕) and renders.")).weak());
+        }
+    });
+    r.response.on_hover_text(tr("Look: one-click post-processing (bloom, fog, grain…)"));
+}
+
+/// Open the Render tab with the Look settings.
+pub fn open_settings(app: &mut App) {
+    app.ui_state.props_tab = PropsTab::Render;
+    app.prefs.show_sidebar = true;
+}
+
+fn effect_row(ui: &mut egui::Ui, on: &mut bool, name: &str, tip: &str, body: impl FnOnce(&mut egui::Ui)) {
+    ui.checkbox(on, RichText::new(tr(name)).strong()).on_hover_text(tr(tip));
+    if *on {
+        ui.indent(name, |ui| {
+            egui::Grid::new(("look", name)).num_columns(2).spacing([8.0, 4.0]).show(ui, body);
+        });
+    }
+}
+
+fn slider(ui: &mut egui::Ui, label: &str, v: &mut f32, r: std::ops::RangeInclusive<f32>) {
+    ui.label(tr(label));
+    ui.add(egui::Slider::new(v, r));
+    ui.end_row();
+}
+
+/// The "Look" section (Render properties).
+pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
+    ui.separator();
+    ui.horizontal(|ui| {
+        ui.heading(format!("{ICON} {}", tr("Look")));
+        let mut en = app.scene.look.enabled;
+        if ui.checkbox(&mut en, tr("On")).on_hover_text(tr("Post-processing for Material Preview and renders")).changed() {
+            app.toggle_look();
+        }
+    });
+    if app.shading != Shading::Material {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(tr("Looks show in Material Preview (🌕) and renders.")).weak());
+            if ui.small_button(tr("Show")).clicked() {
+                app.shading = Shading::Material;
+            }
+        });
+    }
+    looks_grid(app, ui);
+    ui.horizontal(|ui| {
+        crate::panels::act_button(ui, app, crate::actions::Act::SaveLook, false);
+    });
+    let mut l = app.scene.look.clone();
+    ui.add_enabled_ui(l.enabled, |ui| {
+        egui::CollapsingHeader::new(RichText::new(tr("Color")).strong()).default_open(true).show(ui, |ui| {
+            egui::Grid::new("look_color").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+                ui.label(tr("Tone curve"));
+                egui::ComboBox::from_id_salt("tonemap").selected_text(tr(l.tonemap.name())).show_ui(ui, |ui| {
+                    for t in Tonemap::ALL {
+                        ui.selectable_value(&mut l.tonemap, t, tr(t.name()));
+                    }
+                });
+                ui.end_row();
+                ui.label(tr("Exposure"));
+                ui.add(egui::Slider::new(&mut l.exposure, -3.0..=3.0).suffix(" EV"));
+                ui.end_row();
+                slider(ui, "Contrast", &mut l.contrast, 0.5..=1.8);
+                slider(ui, "Saturation", &mut l.saturation, 0.0..=2.0);
+                slider(ui, "Warmth", &mut l.warmth, -1.0..=1.0);
+            });
+        });
+        effect_row(ui, &mut l.bloom, "Bloom", "Bright things glow", |ui| {
+            slider(ui, "Intensity", &mut l.bloom_intensity, 0.0..=2.0);
+            slider(ui, "Threshold", &mut l.bloom_threshold, 0.0..=4.0);
+            slider(ui, "Radius", &mut l.bloom_radius, 0.0..=1.0);
+        });
+        if l.bloom {
+            ui.indent("dirt", |ui| {
+                effect_row(ui, &mut l.lens_dirt, "Dirty lens", "Smudges on the lens light up with the glow", |ui| {
+                    slider(ui, "Amount", &mut l.lens_dirt_amount, 0.0..=2.0);
+                });
+            });
+        }
+        effect_row(ui, &mut l.fog, "Fog", "Haze that grows with distance (and can stay near the ground)", |ui| {
+            slider(ui, "Density", &mut l.fog_density, 0.0..=0.5);
+            ui.label(tr("Start"));
+            ui.add(egui::DragValue::new(&mut l.fog_start).speed(0.1).range(0.0..=1000.0).suffix(" m"));
+            ui.end_row();
+            slider(ui, "Ground fog", &mut l.fog_falloff, 0.0..=4.0);
+            if l.fog_falloff > 0.0 {
+                ui.label(tr("Fog height"));
+                ui.add(egui::DragValue::new(&mut l.fog_height).speed(0.05).range(-100.0..=100.0).suffix(" m"));
+                ui.end_row();
+            }
+            ui.label(tr("Color"));
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut l.fog_world_color, tr("World"));
+                if !l.fog_world_color {
+                    ui.color_edit_button_rgb(&mut l.fog_color);
+                }
+            });
+            ui.end_row();
+        });
+        effect_row(ui, &mut l.vignette, "Vignette", "Darker corners", |ui| {
+            slider(ui, "Amount", &mut l.vignette_amount, 0.0..=1.0);
+            slider(ui, "Size", &mut l.vignette_size, 0.0..=1.0);
+        });
+        effect_row(ui, &mut l.rain, "Rain on the lens", "Water drops on the glass (animated with the timeline)", |ui| {
+            slider(ui, "Amount", &mut l.rain_amount, 0.0..=1.0);
+        });
+        effect_row(ui, &mut l.grain, "Film grain", "Fine moving noise like film", |ui| {
+            slider(ui, "Amount", &mut l.grain_amount, 0.0..=0.5);
+        });
+        effect_row(ui, &mut l.chroma, "Color fringes", "Subtle chromatic aberration at the edges", |ui| {
+            slider(ui, "Amount", &mut l.chroma_amount, 0.0..=1.0);
+        });
+    });
+    if l != app.scene.look {
+        app.scene.look = l;
+        app.label("Look");
+    }
+    let cam = app.scene.active_camera.and_then(|c| app.scene.get(c)).and_then(|o| match &o.kind {
+        ObjKind::Camera(c) => Some(c.dof.enabled),
+        _ => None,
+    });
+    ui.label(
+        RichText::new(match cam {
+            Some(true) => tr("Depth of field: on (camera settings)."),
+            Some(false) => tr("Depth of field is set on the camera (Data tab)."),
+            None => tr("Add a camera to use depth of field."),
+        })
+        .weak(),
+    );
+    ui.add_space(4.0);
+    quality_props(app, ui);
+}
+
+/// Viewport quality (saved per device, not in the file).
+pub fn quality_props(app: &mut App, ui: &mut egui::Ui) {
+    ui.label(RichText::new(tr("Viewport quality (this device)")).strong());
+    ui.horizontal(|ui| {
+        for q in Quality::ALL {
+            ui.selectable_value(&mut app.prefs.render_quality, q, tr(q.name()));
+        }
+    });
+    let mut pct = app.prefs.post_scale * 100.0;
+    if ui.add(egui::Slider::new(&mut pct, 25.0..=100.0).step_by(5.0).suffix(" %").text(tr("Effects resolution"))).changed() {
+        app.prefs.post_scale = pct / 100.0;
+    }
+    ui.label(RichText::new(tr("Renders always use high quality.")).weak());
+}
+
+/// Depth of field rows for the camera Data tab.
+pub fn camera_dof_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
+    let Some(ObjKind::Camera(c)) = app.scene.get(id).map(|o| o.kind.clone()) else { return };
+    let mut d = c.dof.clone();
+    ui.separator();
+    ui.checkbox(&mut d.enabled, RichText::new(tr("Depth of field")).strong()).on_hover_text(tr("Blur what is nearer or farther than the focus"));
+    if d.enabled {
+        egui::Grid::new("dof").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
+            ui.label(tr("Focus on object"));
+            let name = d.focus_object.and_then(|o| app.scene.get(o)).map(|o| o.name.clone()).unwrap_or_else(|| tr("None").into());
+            egui::ComboBox::from_id_salt("dof_obj").selected_text(name).show_ui(ui, |ui| {
+                ui.selectable_value(&mut d.focus_object, None, tr("None"));
+                for o in app.scene.objects.iter().filter(|o| o.id != id) {
+                    ui.selectable_value(&mut d.focus_object, Some(o.id), &o.name);
+                }
+            });
+            ui.end_row();
+            if d.focus_object.is_none() {
+                ui.label(tr("Focus distance"));
+                ui.add(egui::DragValue::new(&mut d.focus_distance).speed(0.05).range(0.05..=10000.0).suffix(" m"));
+                ui.end_row();
+            }
+            ui.label(tr("Aperture"));
+            ui.add(egui::Slider::new(&mut d.f_stop, 0.7..=22.0).logarithmic(true).prefix("f/")).on_hover_text(tr("Smaller number = blurrier background"));
+            ui.end_row();
+        });
+        if app.focus_target().is_some() && app.scene.active_camera == Some(id) {
+            crate::panels::act_button(ui, app, crate::actions::Act::FocusOnSelected, false);
+        }
+        if let Some(f) = app.focus_distance(id, &c) {
+            ui.label(RichText::new(format!("{}: {f:.2} m", tr("Sharp at"))).weak());
+        }
+        if !app.camera_view {
+            ui.label(RichText::new(tr("Seen in camera view (Numpad 0) with Material Preview, and in renders.")).weak());
+        }
+    }
+    if d != c.dof {
+        if let Some(ObjKind::Camera(cm)) = app.scene.get_mut(id).map(|o| &mut o.kind) {
+            cm.dof = d;
+        }
+        app.label("Camera");
+    }
+}
+
+/// "Save Look…" name dialog.
+pub fn windows(app: &mut App, ctx: &egui::Context) {
+    let id = egui::Id::unique("save_look_name");
+    let Some(mut name) = ctx.data(|d| d.get_temp::<String>(id)) else { return };
+    let mut open = true;
+    let mut done = false;
+    egui::Window::new(format!("{ICON} {}", tr("Save Look")))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+        .show(ctx, |ui| {
+            ui.label(tr("Name"));
+            let r = ui.text_edit_singleline(&mut name);
+            r.request_focus();
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.horizontal(|ui| {
+                if ui.button(tr("Save")).clicked() || enter {
+                    app.save_look(&name);
+                    done = true;
+                }
+                if ui.button(tr("Cancel")).clicked() {
+                    done = true;
+                }
+            });
+        });
+    ctx.data_mut(|d| {
+        if open && !done {
+            d.insert_temp(id, name);
+        } else {
+            d.remove::<String>(id);
+        }
+    });
+}
+
+/// Ask for a name, then save the current look (`Act::SaveLook`).
+pub fn ask_save(app: &App, ctx: &egui::Context) {
+    let n = app.prefs.user_looks.len() + 1;
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("save_look_name"), format!("{} {n}", tr("My Look"))));
+}
+
+/// Self-check setups: `look-<preset>` (e.g. `look-dream`), `look-panel`,
+/// `look-dof` (camera view with depth of field), `look-scene` (a few
+/// objects and a bright light to show the effects).
+pub fn selftest(app: &mut App, part: &str) {
+    let rest = &part["look-".len()..];
+    if let Some(p) = LookPreset::ALL.into_iter().find(|p| p.name().eq_ignore_ascii_case(rest)) {
+        app.apply_look(p);
+        return;
+    }
+    match rest {
+        "off" => {
+            app.scene.look.enabled = false;
+        }
+        "panel" => open_settings(app),
+        "scene" => {
+            use atlas_core::primitives::Primitive;
+            app.shading = Shading::Material;
+            for (i, (p, x, y, col, emit)) in [
+                (Primitive::UvSphere, -3.0, 4.0, [0.9, 0.25, 0.15, 1.0], 0.0),
+                (Primitive::Cylinder, 3.0, 8.0, [0.2, 0.5, 0.9, 1.0], 0.0),
+                (Primitive::IcoSphere, 0.0, -2.5, [1.0, 0.85, 0.4, 1.0], 6.0),
+                (Primitive::Cube, -6.0, 14.0, [0.3, 0.8, 0.35, 1.0], 0.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                app.add_primitive(p);
+                let id = app.active().unwrap();
+                let o = app.scene.get_mut(id).unwrap();
+                o.name = format!("LookTest{i}");
+                o.location = Vec3::new(x, y, 1.0);
+                o.material.base_color = col;
+                o.material.emission = emit;
+            }
+            app.add_primitive(Primitive::Plane);
+            let id = app.active().unwrap();
+            let o = app.scene.get_mut(id).unwrap();
+            o.scale = Vec3::new(30.0, 30.0, 1.0);
+            o.location = Vec3::new(0.0, 0.0, -1.0);
+            app.scene.world.color = [0.25, 0.3, 0.38];
+        }
+        "dof" => {
+            if let Some(cam) = app.scene.active_camera {
+                let target = app.scene.objects.iter().find(|o| o.name == "LookTest2").or_else(|| app.scene.objects.iter().find(|o| o.name == "Cube")).map(|o| o.id);
+                if let Some(ObjKind::Camera(c)) = app.scene.get_mut(cam).map(|o| &mut o.kind) {
+                    c.dof.enabled = true;
+                    c.dof.f_stop = 1.4;
+                    c.dof.focus_object = target;
+                }
+                app.camera_view = true;
+                app.shading = Shading::Material;
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `ATLAS_BENCH=<frames>`: after the setup, time `frames` viewport frames
+/// (vsync is off in this mode), print the average and quit. Returns true
+/// while it owns the self-check.
+pub fn bench_step(app: &mut App, ctx: &egui::Context, frame: u64) -> bool {
+    let Some(n) = std::env::var("ATLAS_BENCH").ok().and_then(|s| s.parse::<u64>().ok()) else { return false };
+    if frame < 15 {
+        return false;
+    }
+    let id = egui::Id::unique("bench_start");
+    ctx.request_repaint();
+    if frame == 15 {
+        ctx.data_mut(|d| d.insert_temp(id, std::time::Instant::now()));
+    } else if frame == 15 + n {
+        let t0 = ctx.data(|d| d.get_temp::<std::time::Instant>(id)).unwrap();
+        let ms = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
+        let setup = std::env::var("ATLAS_SETUP").unwrap_or_default();
+        eprintln!("BENCH setup={setup} quality={:?} frames={n} avg_frame_ms={ms:.3} fps={:.1}", app.prefs.render_quality, 1000.0 / ms);
+        app.saved_marker();
+        app.ui_state.allow_close = true;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+    true
+}

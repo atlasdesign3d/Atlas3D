@@ -12,12 +12,14 @@ mod file_dialog;
 mod media;
 mod panels;
 mod platform;
+mod postfx;
 mod render;
 mod sculpt_tool;
 mod selftest;
 mod textures;
 mod theme;
 mod ui_fx;
+mod ui_look;
 mod ui_uv;
 mod viewport;
 
@@ -48,6 +50,11 @@ pub(crate) fn native_options() -> eframe::NativeOptions {
         stencil_buffer: 8,
         multisampling,
         renderer: eframe::Renderer::Glow,
+        // `ATLAS_BENCH` measures frame time: no waiting for the display.
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: std::env::var_os("ATLAS_BENCH").is_none(),
+            ..Default::default()
+        },
         // Self-check runs keep their settings away from the user's.
         persistence_path: std::env::var_os("ATLAS_SHOT").map(|_| std::env::temp_dir().join("atlas3d-selftest.ron")),
         ..Default::default()
@@ -100,6 +107,7 @@ mod tests {
             include_str!("viewport.rs"),
             include_str!("ui_uv.rs"),
             include_str!("ui_fx.rs"),
+            include_str!("ui_look.rs"),
             include_str!("sculpt_tool.rs"),
             include_str!("textures.rs"),
         ] {
@@ -113,6 +121,9 @@ mod tests {
         keys.extend(atlas_core::particles::FxPreset::MENU.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::physics::BodyKind::ALL.iter().map(|b| b.name().to_string()));
         keys.extend(atlas_core::particles::ParticleTex::ALL.iter().map(|t| t.name().to_string()));
+        keys.extend(atlas_core::look::LookPreset::ALL.iter().flat_map(|p| [p.name().to_string(), p.tip().to_string()]));
+        keys.extend(atlas_core::look::Tonemap::ALL.iter().map(|t| t.name().to_string()));
+        keys.extend(atlas_core::look::Quality::ALL.iter().map(|q| q.name().to_string()));
         keys.extend(["Down", "Up", "Emitter"].iter().map(|s| s.to_string()));
         keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));
         keys.sort();

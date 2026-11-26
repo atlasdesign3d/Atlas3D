@@ -746,6 +746,7 @@ impl App {
             grid: self.show_grid && !for_render && !self.camera_view,
             outline: !for_render,
             grid_scale: 10.0_f32.powf(((self.view.target.length() + self.view.dist) / 30.0).max(1.0).log10().ceil()),
+            post: self.post_desc(eye, for_render),
         }
     }
 }

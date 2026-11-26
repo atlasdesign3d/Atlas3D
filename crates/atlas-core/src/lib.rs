@@ -6,6 +6,7 @@ pub mod audio;
 pub mod history;
 pub mod i18n;
 pub mod io;
+pub mod look;
 pub mod mesh;
 pub mod modifiers;
 pub mod particles;

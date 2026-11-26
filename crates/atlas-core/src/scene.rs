@@ -36,6 +36,9 @@ pub struct Camera {
     pub fov_deg: f32,
     pub near: f32,
     pub far: f32,
+    /// Depth of field (focus distance, aperture, focus object).
+    #[serde(default)]
+    pub dof: crate::look::Dof,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -365,6 +368,9 @@ pub struct Scene {
     /// Collide with the z = 0 ground plane when baking physics.
     #[serde(default = "yes")]
     pub physics_ground: bool,
+    /// Post-processing Look (tonemap, grade, bloom, fog, lens effects…).
+    #[serde(default)]
+    pub look: crate::look::Look,
 }
 
 impl Default for Scene {
@@ -383,6 +389,7 @@ impl Default for Scene {
             cursor: Vec3::ZERO,
             gravity: default_gravity(),
             physics_ground: true,
+            look: crate::look::Look::default(),
         }
     }
 }
@@ -400,7 +407,7 @@ impl Scene {
         );
         light.location = Vec3::new(4.08, 1.0, 5.9);
         s.add(light);
-        let mut cam = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 39.6, near: 0.1, far: 100.0 }));
+        let mut cam = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 39.6, near: 0.1, far: 100.0, dof: Default::default() }));
         cam.location = Vec3::new(7.36, -6.93, 4.96);
         cam.rotation = Vec3::new(63.6, 0.0, 46.7);
         let id = s.add(cam);

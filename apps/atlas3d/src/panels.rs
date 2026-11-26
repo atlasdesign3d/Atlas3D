@@ -107,6 +107,7 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
                 if ui.button(tr("Search")).clicked() {
                     Act::Search.run(app, &ctx);
                 }
+                crate::ui_look::looks_button(app, ui);
             });
         });
     });
@@ -279,7 +280,15 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 ui.checkbox(&mut app.auto_key, format!("⏺ {}", tr("Auto Keying")));
             });
-            ui.menu_button(tr("Render"), |ui| menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation, Act::RenderGif, Act::RenderMp4]));
+            ui.menu_button(tr("Render"), |ui| {
+                menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation, Act::RenderGif, Act::RenderMp4]);
+                ui.separator();
+                ui.menu_button(format!("{}  {}", crate::ui_look::ICON, tr("Looks")), |ui| {
+                    let acts: Vec<Act> = atlas_core::look::LookPreset::ALL.iter().map(|p| Act::ApplyLook(*p)).collect();
+                    menu_acts(ui, app, &acts);
+                });
+                menu_acts(ui, app, &[Act::ToggleLook, Act::SaveLook, Act::LookSettings, Act::FocusOnSelected]);
+            });
             ui.menu_button(tr("Help"), |ui| menu_acts(ui, app, &[Act::Shortcuts, Act::Welcome, Act::About]));
 
         });
@@ -318,6 +327,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     Act::ToggleLanguage.run(app, ui.ctx());
                 }
                 ui.separator();
+                crate::ui_look::looks_button(app, ui);
                 ui.toggle_value(&mut app.xray, "◐").on_hover_text(format!("{} (Alt+Z)", tr("X-Ray")));
                 for (s, icon, name) in [(Shading::Material, "🌕", "Material Preview"), (Shading::Solid, "⬤", "Solid"), (Shading::Wireframe, "◯", "Wireframe")] {
                     ui.selectable_value(&mut app.shading, s, icon).on_hover_text(format!("{} (Z)", tr(name)));
@@ -1008,6 +1018,7 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 }
                 app.label("Camera");
             }
+            crate::ui_look::camera_dof_props(app, ui, id);
             let active = app.scene.active_camera == Some(id);
             ui.horizontal(|ui| {
                 if ui.add_enabled(!active, egui::Button::new(format!("🎥 {}", tr("Set Active Camera")))).clicked() {
@@ -1124,6 +1135,7 @@ fn render_props(app: &mut App, ui: &mut egui::Ui) {
     });
     ui.label(RichText::new(tr("Animations are saved as numbered PNG images (frame_0001.png…).")).weak());
     ui.label(RichText::new(tr("GIF loops without sound; MP4 needs ffmpeg installed.")).weak());
+    crate::ui_look::look_props(app, ui);
 }
 
 // ------------------------------------------------------------------ timeline
@@ -1373,6 +1385,7 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
 // ------------------------------------------------------------------ windows
 
 fn windows(app: &mut App, ctx: &egui::Context) {
+    crate::ui_look::windows(app, ctx);
     // Toasts (bottom-center, above the timeline).
     if !app.toasts.is_empty() {
         egui::Area::new(egui::Id::unique("toasts")).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -150.0)).interactable(false).show(ctx, |ui| {
