@@ -8,6 +8,7 @@ use crate::tr;
 use atlas_core::anim::Interp;
 use atlas_core::glam::Vec3;
 use atlas_core::i18n::Lang;
+use atlas_core::deform::{CastShape, ShrinkMode};
 use atlas_core::modifiers::{ModKind, Modifier};
 use atlas_core::particles::FxPreset;
 use atlas_core::primitives::Primitive;
@@ -169,7 +170,7 @@ fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
         ui.label(RichText::new(tr("Light")).weak());
         menu_acts(ui, app, &[Act::AddLight(LightKind::Point), Act::AddLight(LightKind::Sun), Act::AddLight(LightKind::Spot)]);
         ui.separator();
-        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty, Act::AddVideoPlane]);
+        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty, Act::AddLattice, Act::AddMetaball, Act::AddVideoPlane]);
         ui.separator();
         ui.menu_button(format!("◎  {}", tr("Effect")), |ui| {
             for p in FxPreset::MENU {
@@ -584,6 +585,8 @@ fn properties(app: &mut App, ui: &mut egui::Ui) {
         Some(ObjKind::Light(_)) => "💡",
         Some(ObjKind::Camera(_)) => "🎥",
         Some(ObjKind::Emitter(_)) => "◎",
+        Some(ObjKind::Lattice(_)) => "▦",
+        Some(ObjKind::Meta(_)) => "◍",
         _ => "▲",
     };
     ui.add_space(4.0);
@@ -737,6 +740,20 @@ fn object_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     crate::ui_fx::physics_props(app, ui, id);
 }
 
+/// Drop-down to pick the object a modifier works with.
+fn target_combo(ui: &mut egui::Ui, salt: (&str, usize), target: &mut Option<ObjId>, choices: &[&(ObjId, String, bool)]) {
+    let name = target.and_then(|t| choices.iter().find(|c| c.0 == t)).map(|c| c.1.clone()).unwrap_or_else(|| tr("(none)").to_string());
+    ui.horizontal(|ui| {
+        ui.label(tr("Object"));
+        egui::ComboBox::from_id_salt(salt).selected_text(name).show_ui(ui, |ui| {
+            ui.selectable_value(target, None, tr("(none)"));
+            for c in choices {
+                ui.selectable_value(target, Some(c.0), &c.1);
+            }
+        });
+    });
+}
+
 fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let Some(o) = app.scene.get(id) else { return };
     if o.mesh().is_none() {
@@ -745,13 +762,29 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     }
     let mut mods = o.modifiers.clone();
     ui.menu_button(RichText::new(format!("➕ {}", tr("Add Modifier"))).strong(), |ui| {
-        for (name, make) in ModKind::TEMPLATES {
-            if ui.button(tr(name)).clicked() {
-                mods.push(Modifier { kind: make(), enabled: true });
-                ui.close();
-            }
+        const GROUPS: [(&str, &[&str]); 2] = [
+            ("Generate", &["Subdivision Surface", "Mirror", "Array", "Solidify", "Screw", "Wireframe", "Skin", "Bevel", "Triangulate"]),
+            ("Deform", &["Smooth", "Displace", "Wave", "Twist", "Lattice", "Shrinkwrap", "Hook", "Cast"]),
+        ];
+        for (group, names) in GROUPS {
+            ui.menu_button(tr(group), |ui| {
+                for name in names {
+                    let Some((_, make)) = ModKind::TEMPLATES.iter().find(|t| t.0 == *name) else { continue };
+                    if ui.button(tr(name)).clicked() {
+                        mods.push(Modifier { kind: make(), enabled: true });
+                        ui.close();
+                    }
+                }
+            });
         }
     });
+    let cands: Vec<(ObjId, String, bool)> = app
+        .scene
+        .objects
+        .iter()
+        .filter(|c| c.id != id)
+        .map(|c| (c.id, format!("{} {}", c.icon(), c.name), matches!(c.kind, ObjKind::Mesh(_))))
+        .collect();
     if mods.is_empty() {
         ui.label(RichText::new(tr("Modifiers change the shape without destroying it: try Subdivision Surface or Mirror.")).weak());
     }
@@ -817,6 +850,62 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     ui.add(egui::Slider::new(angle_deg, -720.0..=720.0).text(tr("Angle")).suffix("°"));
                 }
                 ModKind::Triangulate => {}
+                ModKind::Lattice { target, strength } => {
+                    let lattices: Vec<_> = cands.iter().filter(|c| app.scene.get(c.0).is_some_and(|o| matches!(o.kind, ObjKind::Lattice(_)))).collect();
+                    target_combo(ui, ("lat", i), target, &lattices);
+                    if target.is_none() {
+                        ui.label(RichText::new(tr("Add a lattice with Add ▸ Lattice, then pick it here.")).weak());
+                    }
+                    ui.add(egui::Slider::new(strength, 0.0..=1.0).text(tr("Strength")));
+                }
+                ModKind::Shrinkwrap { target, mode, offset } => {
+                    let meshes: Vec<_> = cands.iter().filter(|c| c.2).collect();
+                    target_combo(ui, ("shr", i), target, &meshes);
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(mode, ShrinkMode::Nearest, tr("Nearest surface")).on_hover_text(tr("Move each point to the closest spot of the target"));
+                        ui.selectable_value(mode, ShrinkMode::Project, tr("Project")).on_hover_text(tr("Move each point along its normal until it hits the target"));
+                    });
+                    ui.add(egui::Slider::new(offset, -2.0..=2.0).text(tr("Offset")));
+                }
+                ModKind::Hook { target, rest, radius, strength } => {
+                    let before = *target;
+                    target_combo(ui, ("hook", i), target, &cands.iter().collect::<Vec<_>>());
+                    if *target != before {
+                        *rest = target.map(|t| app.scene.world_matrix(t));
+                    }
+                    if target.is_none() {
+                        ui.label(RichText::new(tr("Pick an empty and move it to pull the points near it.")).weak());
+                    } else if ui.button(tr("Reset hook position")).on_hover_text(tr("Use the current place of the target as the rest position")).clicked() {
+                        *rest = target.map(|t| app.scene.world_matrix(t));
+                    }
+                    ui.add(egui::Slider::new(radius, 0.0..=10.0).text(tr("Radius"))).on_hover_text(tr("0 = every point"));
+                    ui.add(egui::Slider::new(strength, 0.0..=1.0).text(tr("Strength")));
+                }
+                ModKind::Cast { shape, factor, radius } => {
+                    ui.horizontal(|ui| {
+                        ui.selectable_value(shape, CastShape::Sphere, tr("Sphere"));
+                        ui.selectable_value(shape, CastShape::Cylinder, tr("Cylinder"));
+                        ui.selectable_value(shape, CastShape::Cube, tr("Cube"));
+                    });
+                    ui.add(egui::Slider::new(factor, -1.0..=2.0).text(tr("Factor")));
+                    ui.add(egui::Slider::new(radius, 0.0..=10.0).text(tr("Radius"))).on_hover_text(tr("0 = automatic"));
+                }
+                ModKind::Screw { angle_deg, offset, steps, iterations } => {
+                    ui.add(egui::Slider::new(angle_deg, -720.0..=720.0).text(tr("Angle")).suffix("°"));
+                    ui.add(egui::Slider::new(offset, -5.0..=5.0).text(tr("Screw")));
+                    ui.add(egui::Slider::new(steps, 3..=64).text(tr("Steps")));
+                    ui.add(egui::Slider::new(iterations, 1..=8).text(tr("Turns")));
+                }
+                ModKind::Wireframe { thickness, depth } => {
+                    ui.add(egui::Slider::new(thickness, 0.001..=1.0).logarithmic(true).text(tr("Thickness")));
+                    ui.add(egui::Slider::new(depth, 0.0..=1.0).text(tr("Depth")));
+                }
+                ModKind::Skin { radius } => {
+                    ui.add(egui::Slider::new(radius, 0.01..=1.0).logarithmic(true).text(tr("Radius")));
+                }
+                ModKind::Bevel { width } => {
+                    ui.add(egui::Slider::new(width, 0.0..=1.0).text(tr("Width")));
+                }
             }
         });
     }
@@ -829,11 +918,7 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let mut baked = None;
     if let Some(i) = apply {
         if let Some(base) = app.scene.get(id).and_then(|o| o.mesh()) {
-            let mut m = base.clone();
-            for md in mods[..=i].iter().filter(|m| m.enabled) {
-                m = atlas_core::modifiers::apply(&m, &md.kind, app.frame);
-            }
-            baked = Some(m);
+            baked = Some(app.scene.eval_modifiers(id, base, &mods[..=i], app.frame));
             mods.drain(..=i);
         }
     }
@@ -1031,6 +1116,86 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         ObjKind::Emitter(_) => {
             crate::ui_fx::emitter_props(app, ui, id);
         }
+        ObjKind::Lattice(l) => lattice_props(app, ui, id, &o, l),
+        ObjKind::Meta(mb) => {
+            let mut b = mb.clone();
+            ui.heading(tr("Metaball"));
+            ui.add(egui::Slider::new(&mut b.radius, 0.05..=5.0).logarithmic(true).text(tr("Radius")));
+            ui.add(egui::Slider::new(&mut b.stiffness, 0.1..=4.0).text(tr("Stiffness"))).on_hover_text(tr("Bigger values make the ball grow and fuse more"));
+            ui.add(egui::Slider::new(&mut b.resolution, 0.03..=0.5).logarithmic(true).text(tr("Cell size"))).on_hover_text(tr("Smaller = smoother surface, slower"));
+            if &b != mb {
+                if let Some(t) = app.scene.get_mut(id) {
+                    t.kind = ObjKind::Meta(b);
+                }
+                app.label("Metaball");
+            }
+            ui.label(RichText::new(tr("Metaballs with the same name (Ball, Ball.001…) fuse into one surface. Add ▸ Metaball again to add more.")).weak());
+            ui.add_space(6.0);
+            act_button(ui, app, Act::ConvertMetaball, true);
+        }
+    }
+}
+
+fn lattice_props(app: &mut App, ui: &mut egui::Ui, id: ObjId, o: &Object, l: &atlas_core::deform::Lattice) {
+    let mut l2 = l.clone();
+    ui.heading(tr("Lattice"));
+    ui.label(RichText::new(tr("Move the points to deform every mesh that uses this lattice (Modifiers ▸ Lattice). Scale the lattice object to resize it.")).weak());
+    let mut res = l.res;
+    ui.horizontal(|ui| {
+        ui.label(tr("Points"));
+        for (a, n) in ["U", "V", "W"].iter().enumerate() {
+            ui.label(*n);
+            ui.add(egui::DragValue::new(&mut res[a]).range(2..=atlas_core::deform::Lattice::MAX_RES));
+        }
+    });
+    if res != l.res {
+        l2.set_res(res);
+    }
+    let n = l2.points.len();
+    if n == 0 {
+        return;
+    }
+    let sel = app.ui_state.lat_pt.min(n - 1);
+    let mut sel2 = sel;
+    ui.horizontal(|ui| {
+        ui.label(tr("Point"));
+        ui.add(egui::Slider::new(&mut sel2, 0..=n - 1));
+    });
+    app.ui_state.lat_pt = sel2;
+    let sel = sel2;
+    let mut p = l2.points[sel];
+    if vec3_row(ui, "Position", &mut p, 0.01, "") {
+        l2.points[sel] = p;
+    }
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tr("Reset points")).on_hover_text(tr("Back to the undeformed grid")).clicked() {
+            l2.reset();
+        }
+        if ui.button(tr("Bulge")).on_hover_text(tr("Push the outer points away from the centre")).clicked() {
+            for i in 0..n {
+                let r = l2.rest_of(i);
+                l2.points[i] = r * 1.25;
+            }
+        }
+        if ui.button(tr("Taper")).on_hover_text(tr("Make the top narrower than the bottom")).clicked() {
+            for i in 0..n {
+                let r = l2.rest_of(i);
+                let k = 1.0 - 0.6 * (r.z + 0.5);
+                l2.points[i] = Vec3::new(r.x * k, r.y * k, r.z);
+            }
+        }
+    });
+    let paths = atlas_core::scene::lattice_paths(&l2);
+    let keyed = paths.iter().any(|p| o.action.curves.contains_key(p));
+    if ui.button(format!("{} {}", if keyed { "◆" } else { "◇" }, tr("Key all points"))).on_hover_text(tr("Insert a keyframe for every point on the current frame")).clicked() {
+        let refs: Vec<&str> = paths.iter().map(|s| s.as_str()).collect();
+        app.key_property(id, &refs);
+    }
+    if &l2 != l {
+        if let Some(t) = app.scene.get_mut(id) {
+            t.kind = ObjKind::Lattice(Box::new(l2));
+        }
+        app.label("Lattice");
     }
 }
 

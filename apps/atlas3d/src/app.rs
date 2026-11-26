@@ -9,6 +9,7 @@ use atlas_core::glam::{Mat4, Vec3};
 use atlas_core::history::History;
 use atlas_core::i18n::{self, Lang};
 use atlas_core::mesh::{Mesh, MeshRef};
+use atlas_core::modifiers::{ModKind, Modifier};
 use atlas_core::primitives::Primitive;
 use atlas_core::scene::*;
 use eframe::egui;
@@ -102,6 +103,7 @@ pub struct UiState {
     pub add_menu_at: Option<egui::Pos2>,
     pub ctx_menu_at: Option<egui::Pos2>,
     pub props_tab: PropsTab,
+    pub lat_pt: usize,
     pub rename: Option<(ObjId, String)>,
     pub confirm: Option<Confirm>,
     pub render_view: bool,
@@ -245,6 +247,7 @@ impl App {
                 add_menu_at: None,
                 ctx_menu_at: None,
                 props_tab: PropsTab::Object,
+                lat_pt: 0,
                 rename: None,
                 confirm: None,
                 render_view: false,
@@ -369,10 +372,14 @@ impl App {
     /// Evaluated mesh (modifiers applied) and its GPU-ready triangles.
     pub fn eval(&mut self, id: ObjId) -> Option<(Arc<Mesh>, Arc<RenderMesh>)> {
         let o = self.scene.get(id)?;
-        let ObjKind::Mesh(m) = &o.kind else { return None };
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        m.ptr().hash(&mut h);
+        match &o.kind {
+            ObjKind::Mesh(m) => m.ptr().hash(&mut h),
+            ObjKind::Meta(_) => {}
+            _ => return None,
+        }
         format!("{:?}", o.modifiers).hash(&mut h);
+        self.scene.dependency_key(id, &mut h);
         if o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) {
             self.frame.to_bits().hash(&mut h);
         }
@@ -382,7 +389,10 @@ impl App {
                 return Some((e.mesh.clone(), e.render.clone()));
             }
         }
-        let mesh = Arc::new(if o.modifiers.is_empty() { m.get().clone() } else { o.evaluated_mesh(self.frame).unwrap() });
+        let mesh = Arc::new(match &o.kind {
+            ObjKind::Mesh(m) if o.modifiers.is_empty() => m.get().clone(),
+            _ => self.scene.evaluated_mesh(id, self.frame)?,
+        });
         let render = Arc::new(RenderMesh::build(&mesh));
         self.eval.insert(id, EvalEntry { key, mesh: mesh.clone(), render: render.clone() });
         Some((mesh, render))
@@ -614,7 +624,7 @@ impl App {
             .iter()
             .filter_map(|&id| {
                 let o = self.scene.get(id)?;
-                Some((o.name.clone(), o.evaluated_mesh(frame)?, self.scene.world_matrix(id), o.material.clone()))
+                Some((o.name.clone(), self.scene.evaluated_mesh(id, frame)?, self.scene.world_matrix(id), o.material.clone()))
             })
             .collect();
         let base_dir = self.file.as_ref().and_then(|f| f.parent().map(|q| q.to_path_buf()));
@@ -941,6 +951,69 @@ impl App {
         }
     }
 
+    pub fn add_lattice(&mut self) {
+        let mut o = Object::new(0, "Lattice", ObjKind::Lattice(Box::new(atlas_core::deform::Lattice::new([3, 3, 3]))));
+        o.scale = Vec3::splat(2.0);
+        let mut at = None;
+        // Lattice around the selected mesh, if any, so it works at once.
+        let target = self.active().filter(|&id| self.scene.get(id).is_some_and(|o| o.mesh().is_some()));
+        if let Some(id) = target {
+            let w = self.scene.world_matrix(id);
+            if let Some((lo, hi)) = self.scene.evaluated_mesh(id, self.frame).and_then(|m| m.bounds()) {
+                let c = w.transform_point3((lo + hi) * 0.5);
+                at = Some(c);
+                o.scale = ((hi - lo) * w.to_scale_rotation_translation().0 * 1.1).max(Vec3::splat(0.1));
+                o.set_quat(w.to_scale_rotation_translation().1);
+            }
+        }
+        self.add_object(o, "Add");
+        if let (Some(lid), Some(c)) = (self.active(), at) {
+            if let Some(l) = self.scene.get_mut(lid) {
+                l.location = c;
+            }
+        }
+        if let (Some(lid), Some(mid)) = (self.active(), target) {
+            if let Some(m) = self.scene.get_mut(mid) {
+                m.modifiers.push(Modifier { kind: ModKind::Lattice { target: Some(lid), strength: 1.0 }, enabled: true });
+            }
+            self.toast(tr("Lattice added: select it and move its points in the Object tab"));
+        }
+    }
+
+    pub fn add_metaball(&mut self) {
+        // Next ball of the same family so they fuse right away.
+        let first = self.scene.objects.iter().find(|o| matches!(o.kind, ObjKind::Meta(_))).map(|o| o.name.clone());
+        let o = Object::new(0, first.as_deref().map(|n| n.split('.').next().unwrap_or(n)).unwrap_or("Metaball"), ObjKind::Meta(Default::default()));
+        let second = first.is_some();
+        self.add_object(o, "Add");
+        if let (true, Some(id)) = (second, self.active()) {
+            if let Some(b) = self.scene.get_mut(id) {
+                b.location += Vec3::new(1.2, 0.0, 0.0);
+            }
+        }
+    }
+
+    /// Replace the metaball surface by a normal mesh object.
+    pub fn convert_metaball(&mut self) {
+        let Some(id) = self.active() else { return };
+        let Some(o) = self.scene.get(id) else { return };
+        if !matches!(o.kind, ObjKind::Meta(_)) {
+            return;
+        }
+        let fam = self.scene.meta_family(id);
+        let mother = fam.first().copied().unwrap_or(id);
+        let mesh = self.scene.metaball_mesh(mother);
+        let mut mo = self.scene.get(mother).cloned().unwrap();
+        mo.kind = ObjKind::Mesh(MeshRef::new(mesh));
+        let others: Vec<ObjId> = fam.into_iter().filter(|&f| f != mother).collect();
+        if let Some(slot) = self.scene.get_mut(mother) {
+            *slot = mo;
+        }
+        self.scene.remove(&others);
+        self.selection = vec![mother];
+        self.label("Convert Metaball to Mesh");
+    }
+
     pub fn add_empty(&mut self) {
         self.add_object(Object::new(0, "Empty", ObjKind::Empty), "Add");
     }
@@ -1030,8 +1103,7 @@ impl App {
         let others: Vec<ObjId> = self.selection.iter().copied().filter(|&id| id != target && self.scene.get(id).is_some_and(|o| o.mesh().is_some())).collect();
         let mut parts = Vec::new();
         for &id in &others {
-            let o = self.scene.get(id).unwrap();
-            let mut m = o.evaluated_mesh(self.frame).unwrap();
+            let mut m = self.scene.evaluated_mesh(id, self.frame).unwrap();
             m.transform(inv * self.scene.world_matrix(id));
             parts.push(m);
         }
@@ -1100,15 +1172,18 @@ impl App {
 
     pub fn apply_modifiers(&mut self) {
         let frame = self.frame;
-        self.for_selected_meshes(|o| {
-            if o.modifiers.is_empty() {
-                return;
+        for id in self.selection.clone() {
+            let Some(o) = self.scene.get(id) else { continue };
+            if o.mesh().is_none() || o.modifiers.is_empty() {
+                continue;
             }
-            if let Some(m) = o.evaluated_mesh(frame) {
-                o.kind = ObjKind::Mesh(MeshRef::new(m));
-                o.modifiers.clear();
+            if let Some(m) = self.scene.evaluated_mesh(id, frame) {
+                if let Some(o) = self.scene.get_mut(id) {
+                    o.kind = ObjKind::Mesh(MeshRef::new(m));
+                    o.modifiers.clear();
+                }
             }
-        });
+        }
         self.label("Apply Modifiers");
     }
 

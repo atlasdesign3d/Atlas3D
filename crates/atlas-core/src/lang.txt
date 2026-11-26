@@ -537,3 +537,45 @@ Properties§Propiedades
 Timeline§Línea de tiempo
 
 Touch button size§Tamaño de los botones táctiles
+(none)§(ninguno)
+0 = automatic§0 = automático
+0 = every point§0 = todos los puntos
+Add a lattice with Add ▸ Lattice, then pick it here.§Añade una celosía con Añadir ▸ Celosía y elígela aquí.
+Back to the undeformed grid§Volver a la rejilla sin deformar
+Bevel§Bisel
+Bigger values make the ball grow and fuse more§Valores altos hacen crecer la bola y fundirse más
+Bulge§Hinchar
+Cast§Proyectar
+Cell size§Tamaño de celda
+Convert Metaball to Mesh§Convertir metabolas en malla
+Depth§Profundidad
+Hook§Gancho
+Insert a keyframe for every point on the current frame§Insertar un fotograma clave de cada punto en el fotograma actual
+Key all points§Animar todos los puntos
+Lattice§Celosía
+Lattice added: select it and move its points in the Object tab§Celosía añadida: selecciónala y mueve sus puntos en la pestaña Datos
+Make the top narrower than the bottom§Hacer la parte de arriba más estrecha que la de abajo
+Metaball§Metabola
+Metaballs with the same name (Ball, Ball.001…) fuse into one surface. Add ▸ Metaball again to add more.§Las metabolas con el mismo nombre (Ball, Ball.001…) se funden en una sola superficie. Usa Añadir ▸ Metabola otra vez para añadir más.
+Move each point along its normal until it hits the target§Mover cada punto por su normal hasta tocar el objetivo
+Move each point to the closest spot of the target§Mover cada punto al lugar más cercano del objetivo
+Move the points to deform every mesh that uses this lattice (Modifiers ▸ Lattice). Scale the lattice object to resize it.§Mueve los puntos para deformar toda malla que use esta celosía (Modificadores ▸ Celosía). Escala el objeto para cambiar su tamaño.
+Nearest surface§Superficie más cercana
+Pick an empty and move it to pull the points near it.§Elige un vacío y muévelo para arrastrar los puntos cercanos.
+Points§Puntos
+Project§Proyectar
+Push the outer points away from the centre§Separar los puntos exteriores del centro
+Reset hook position§Reiniciar posición del gancho
+Reset points§Reiniciar puntos
+Screw§Rosca
+Shrinkwrap§Envolver
+Skin§Piel
+Smaller = smoother surface, slower§Más pequeño = superficie más suave, más lento
+Sphere§Esfera
+Steps§Pasos
+Stiffness§Rigidez
+Taper§Afilar
+Turns§Vueltas
+Use the current place of the target as the rest position§Usar el lugar actual del objetivo como posición de reposo
+Generate§Generar
+Deform§Deformar

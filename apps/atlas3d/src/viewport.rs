@@ -367,7 +367,7 @@ impl App {
     fn pick_object(&mut self, eye: &Eye, m: Vec2) -> Option<ObjId> {
         let (o, d) = eye.ray(m);
         let mut best: Option<(f32, ObjId)> = None;
-        let ids: Vec<(ObjId, bool)> = self.scene.objects.iter().filter(|o| o.visible && !o.locked).map(|o| (o.id, o.mesh().is_some())).collect();
+        let ids: Vec<(ObjId, bool)> = self.scene.objects.iter().filter(|o| o.visible && !o.locked).map(|o| (o.id, matches!(o.kind, ObjKind::Mesh(_) | ObjKind::Meta(_)))).collect();
         for (id, is_mesh) in ids {
             let w = self.scene.world_matrix(id);
             let t = if is_mesh {
@@ -377,7 +377,16 @@ impl App {
             } else {
                 let pos = w.w_axis.truncate();
                 let lim = if self.prefs.touch { 26.0 } else { 16.0 };
-                eye.project(pos).filter(|s| s.distance(m) < lim).map(|_| (pos - o).length() * 0.5)
+                let near = |p: Vec3| eye.project(p).is_some_and(|s| s.distance(m) < lim);
+                let on_lattice = match self.scene.get(id).map(|o| &o.kind) {
+                    Some(ObjKind::Lattice(l)) => l.points.iter().any(|p| near(w.transform_point3(*p))),
+                    _ => false,
+                };
+                if on_lattice || near(pos) {
+                    Some((pos - o).length() * 0.5)
+                } else {
+                    None
+                }
             };
             if let Some(t) = t {
                 if best.is_none_or(|(bt, _)| t < bt) {
@@ -575,9 +584,9 @@ impl App {
             let o = self.scene.get(id).unwrap().clone();
             let ocol = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
             match &o.kind {
-                ObjKind::Mesh(_) => {
+                ObjKind::Mesh(_) | ObjKind::Meta(_) => {
                     // Sculpting edits the base mesh, so that is what is shown (like Blender).
-                    let rm = if !for_render && self.mode == Mode::Sculpt && Some(id) == active {
+                    let rm = if !for_render && self.mode == Mode::Sculpt && Some(id) == active && o.mesh().is_some() {
                         match self.scene.get(id).and_then(|o| o.mesh()) {
                             Some(m) => Arc::new(RenderMesh::build(m)),
                             None => continue,
@@ -671,6 +680,14 @@ impl App {
                         let c = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
                         for a in Vec3::AXES {
                             extras.line(w.transform_point3(-a), w.transform_point3(a), c);
+                        }
+                    }
+                }
+                ObjKind::Lattice(l) => {
+                    if !for_render {
+                        let c = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
+                        for (a, b) in l.segments() {
+                            extras.line(w.transform_point3(a), w.transform_point3(b), c);
                         }
                     }
                 }

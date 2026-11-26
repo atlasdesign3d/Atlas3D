@@ -86,6 +86,9 @@ pub enum Act {
     AddLight(LightKind),
     AddCamera,
     AddEmpty,
+    AddLattice,
+    AddMetaball,
+    ConvertMetaball,
     AddEffect(FxPreset),
     FrameSelected,
     FrameAll,
@@ -159,7 +162,7 @@ impl Act {
             MaskClear, MaskInvert, AddMenu,
         ];
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
-        v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty]);
+        v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddLattice, AddMetaball, ConvertMetaball]);
         v.extend(FxPreset::MENU.iter().map(|p| AddEffect(*p)));
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
@@ -253,6 +256,9 @@ impl Act {
             AddLight(LightKind::Spot) => "Spot Light",
             AddCamera => "Camera",
             AddEmpty => "Empty",
+            AddLattice => "Lattice",
+            AddMetaball => "Metaball",
+            ConvertMetaball => "Convert Metaball to Mesh",
             AddEffect(p) => p.name(),
             FrameSelected => "Frame Selected",
             FrameAll => "Frame All",
@@ -333,6 +339,8 @@ impl Act {
             AddLight(_) => "💡",
             AddCamera | SetActiveCamera | ViewCamera => "🎥",
             AddEmpty => "✚",
+            AddLattice => "▦",
+            AddMetaball | ConvertMetaball => "◍",
             AddEffect(_) => "◎",
             BakePhysics => "↓",
             FrameSelected | FrameAll => "⛶",
@@ -507,7 +515,8 @@ impl Act {
             VertexMode | FaceMode | SelectLinked | MergeByDistance | RecalcNormals => edit,
             Extrude | Inset | MergeCenter | Fill | FlipNormals | Subdivide => edit_sel || (edit && self == Subdivide),
             ViewFront | ViewBack | ViewRight | ViewLeft | ViewTop | ViewBottom | ViewCamera | ToggleOrtho => !edit || !matches!(self, ViewFront | ViewRight),
-            AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddMenu => true,
+            AddPrim(_) | AddLight(_) | AddCamera | AddEmpty | AddMenu | AddLattice | AddMetaball => true,
+            ConvertMetaball => !edit && app.active_object().is_some_and(|o| matches!(o.kind, atlas_core::scene::ObjKind::Meta(_))),
             AddEffect(_) => !edit,
             BakePhysics => {
                 !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.mesh().is_some())
@@ -644,6 +653,9 @@ impl Act {
             AddLight(k) => app.add_light(k),
             AddCamera => app.add_camera(),
             AddEmpty => app.add_empty(),
+            AddLattice => app.add_lattice(),
+            AddMetaball => app.add_metaball(),
+            ConvertMetaball => app.convert_metaball(),
             AddEffect(p) => app.add_effect(p),
             FrameSelected => app.frame_selected(),
             FrameAll => app.frame_all(),
