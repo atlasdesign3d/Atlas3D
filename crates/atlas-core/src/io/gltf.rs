@@ -92,6 +92,7 @@ pub(crate) fn read_node_mesh(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path
             continue;
         }
         let Some(pa) = prim["attributes"]["POSITION"].as_u64() else { continue };
+        if doc["accessors"][pa as usize]["type"] != "VEC3" { return Err("positions must be VEC3".into()); }
         let pos = read_accessor(doc, buffers, pa as usize)?;
         let base = mesh.verts.len() as u32;
         let col = prim["attributes"]["COLOR_0"].as_u64().and_then(|ca| read_colors(doc, buffers, ca as usize, pos.len() / 3));
@@ -148,7 +149,7 @@ pub(crate) fn read_node_mesh(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path
     }
     // glTF meshes often come split per triangle corner: weld them
     // (per-corner UVs keep texture seams intact).
-    mesh.merge_by_distance(1e-6);
+    if !node["skin"].is_u64() && !mdoc["primitives"].as_array().is_some_and(|ps| ps.iter().any(|p| p["targets"].is_array())) { mesh.merge_by_distance(1e-6); }
     let name = node["name"].as_str().or(mdoc["name"].as_str()).unwrap_or("Mesh").to_string();
     Ok(Some(NodeMesh { name, mesh, color, material }))
 }
@@ -749,7 +750,7 @@ mod tests {
 }
 
 // Scene exchange shares the mesh codec above.
-pub use scene_exchange::{export_scene, read_nodes, GlbOptions};
+pub use scene_exchange::{export_scene, try_export_scene, read_nodes, read_exchange, GlbOptions};
 
 mod scene_exchange {
     //! glTF scene exchange: node hierarchy, cameras, lights
@@ -765,12 +766,6 @@ mod scene_exchange {
     //! bounce, elastic…) plays the same in any engine. Rotations are written
     //! as quaternions with sign continuity (no 360° spins between samples).
     //!
-    //! Extension points (blocked by bones, issue #1): a skin is one more node
-    //! property (`"skin"`) plus a `skins` entry built from the armature, and
-    //! shape keys become morph `targets` on the mesh primitive plus a
-    //! `"weights"` channel. Both fit [`Channel`] and [`GlbBuilder`] without
-    //! changing the transform code.
-
     use super as gltf;
     use super::{ExportTex, GlbBuilder};
     use crate::anim::{FCurve, Interp};
@@ -825,12 +820,13 @@ mod scene_exchange {
         }
     }
 
-    /// The animated property of a glTF channel. Morph weights go here later.
+    /// The animated property of a glTF channel.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     enum Channel {
         Translation,
         Rotation,
         Scale,
+        Weights(usize),
     }
 
     impl Channel {
@@ -839,11 +835,28 @@ mod scene_exchange {
                 Channel::Translation => "translation",
                 Channel::Rotation => "rotation",
                 Channel::Scale => "scale",
+                Channel::Weights(_) => "weights",
             }
         }
     }
 
     // ---------------------------------------------------------------- export
+
+    /// Checked application entry point: live deformations need stable vertex topology.
+    pub fn try_export_scene(scene: &Scene, ids: &[ObjId], frame: f32, opts: &GlbOptions, tex: &TexLookup) -> Result<Vec<u8>, String> {
+        for object in scene.objects.iter().filter(|o| ids.contains(&o.id)) {
+            if object.skin.is_some() || !object.shape_keys.is_empty() {
+                if opts.apply_modifiers && (!object.modifiers.is_empty() || object.reduction > 0. || object.soft_verts(frame).is_some()) {
+                    return Err(format!("{}: live skin/morph export requires disabling Apply modifiers or baking a separate copy", object.name));
+                }
+                if let Some(skin) = &object.skin {
+                    let arm = scene.get(skin.armature).and_then(Object::armature).ok_or("missing skin armature")?;
+                    if arm.bones.len() > u16::MAX as usize { return Err("too many skin joints".into()); }
+                }
+            }
+        }
+        Ok(export_scene(scene, ids, frame, opts, tex))
+    }
 
     /// Write `ids` (in scene order) as a GLB with their hierarchy. Objects
     /// whose parent is not exported hang from the nearest exported ancestor
@@ -896,6 +909,7 @@ mod scene_exchange {
         for (i, o) in objs.iter().enumerate() {
             let (s, r, t) = local(&initial, i).to_scale_rotation_translation();
             let mut n = json!({"name": o.name, "translation": t.to_array(), "rotation": r.normalize().to_array(), "scale": s.to_array()});
+            n["extras"]["atlasNodeId"] = json!(o.exchange_node.unwrap_or(o.id));
             match &o.kind {
                 ObjKind::Mesh(_) | ObjKind::Curve(_) | ObjKind::Text(_) => {
                     let live = o.skin.is_some() || !o.shape_keys.is_empty();
@@ -990,7 +1004,10 @@ mod scene_exchange {
             if arm.bones.is_empty() { continue; }
             let mesh_world = scene.world_matrix(o.id);
             let arm_world = scene.world_matrix(skin.armature);
-            let binds: Vec<f32> = (0..arm.bones.len()).flat_map(|b| (c * (arm_world * arm.rest_global(b)).inverse() * mesh_world * ci).to_cols_array()).collect();
+            let binds: Vec<f32> = (0..arm.bones.len()).flat_map(|b| {
+                let bind = skin.inverse_bind.get(b).copied().unwrap_or_else(|| (arm_world * arm.rest_global(b)).inverse() * mesh_world);
+                (c * bind * ci).to_cols_array()
+            }).collect();
             let inverse = g.push_floats(&binds, "MAT4", None);
             let joint_nodes: Vec<usize> = (0..arm.bones.len()).map(|b| joints[&(skin.armature, b)]).collect();
             skins.push(json!({"joints": joint_nodes, "inverseBindMatrices": inverse}));
@@ -1016,6 +1033,23 @@ mod scene_exchange {
         }
 
         // Animation: one sample per frame, LINEAR, only for channels that move.
+        let mut animations = Vec::new();
+        let mut takes = vec![("Scene".to_string(), scene.clone())];
+        let mut clip_names = BTreeSet::new();
+        for action in &scene.actions {
+            if let (Some(_), Some(name)) = (action.target, &action.clip) { clip_names.insert(name.clone()); }
+        }
+        for name in clip_names {
+            let mut take = scene.clone();
+            for object in &mut take.objects { object.action = Default::default(); object.strips.clear(); }
+            for action in &scene.actions {
+                if action.clip.as_ref() == Some(&name) {
+                    if let Some(object) = action.target.and_then(|id| take.get_mut(id)) { object.action = action.animation.clone(); }
+                }
+            }
+            takes.push((name, take));
+        }
+        for (clip_name, take) in takes {
         let mut samplers: Vec<Value> = Vec::new();
         let mut channels: Vec<Value> = Vec::new();
         let (fs, fe) = (opts.frame_start as i64, (opts.frame_end as i64).min(opts.frame_start as i64 + MAX_FRAMES));
@@ -1028,7 +1062,7 @@ mod scene_exchange {
             let mut morph_samples = vec![Vec::new(); objs.len()];
             let mut samples = vec![Vec::with_capacity(frames.len()); objs.len()];
             for &f in &frames {
-                let sample = scene.sample_animation(f);
+                let sample = take.sample_animation(f);
                 for (i, values) in samples.iter_mut().enumerate() {
                     values.push(local(&sample, i));
                     let object = sample.get(objs[i].id).unwrap();
@@ -1044,7 +1078,7 @@ mod scene_exchange {
             }
             for (i, values) in morph_samples.iter().enumerate() {
                 let n = objs[i].shape_keys.keys.len();
-                if n == 0 || !values.chunks(n).any(|w| w != &values[..n]) { continue; }
+                if n == 0 || (clip_name == "Scene" && !values.chunks(n).any(|w| w != &values[..n])) { continue; }
                 let input = *time_acc.get_or_insert_with(|| g.push_floats(&times, "SCALAR", None));
                 let output = g.push_floats(values, "SCALAR", None);
                 samplers.push(json!({"input": input, "output": output, "interpolation": "LINEAR"}));
@@ -1075,7 +1109,7 @@ mod scene_exchange {
                     (Channel::Scale, ss.iter().flat_map(|v| v.to_array()).collect(), "VEC3", varies3(&ss)),
                 ];
                 for (ch, data, ty, varies) in tracks {
-                    if !varies {
+                    if !varies && clip_name == "Scene" {
                         continue;
                     }
                     let input = *time_acc.get_or_insert_with(|| g.push_floats(&times, "SCALAR", None));
@@ -1086,12 +1120,13 @@ mod scene_exchange {
             }
         }
 
+        if !channels.is_empty() { animations.push(json!({"name": clip_name, "samplers": samplers, "channels": channels})); }
+        }
+
         let roots: Vec<usize> = (0..objs.len()).filter(|&i| parent[i].is_none()).collect();
         let mut doc = json!({"scene": 0, "scenes": [{"nodes": roots}], "nodes": nodes, "cameras": cameras});
         if !skins.is_empty() { doc["skins"] = json!(skins); }
-        if !channels.is_empty() {
-            doc["animations"] = json!([{"name": "Scene", "samplers": samplers, "channels": channels}]);
-        }
+        if !animations.is_empty() { doc["animations"] = json!(animations); }
         if !lights.is_empty() {
             doc["extensionsUsed"] = json!(["KHR_lights_punctual"]);
             doc["extensions"] = json!({"KHR_lights_punctual": {"lights": lights}});
@@ -1120,11 +1155,7 @@ mod scene_exchange {
 
     impl Track {
         fn n(&self) -> usize {
-            if self.ch == Channel::Rotation {
-                4
-            } else {
-                3
-            }
+            match self.ch { Channel::Rotation => 4, Channel::Weights(n) => n, _ => 3 }
         }
 
         /// Value number `k` (the middle one for cubic splines).
@@ -1200,7 +1231,13 @@ mod scene_exchange {
                 "translation" => Channel::Translation,
                 "rotation" => Channel::Rotation,
                 "scale" => Channel::Scale,
-                _ => continue, // "weights": shape keys are not in the scene yet
+                "weights" => {
+                    let mi = doc["nodes"][node as usize]["mesh"].as_u64().unwrap_or(0) as usize;
+                    let n = doc["meshes"][mi]["primitives"][0]["targets"].as_array().map_or(0, Vec::len);
+                    if n == 0 { continue; }
+                    Channel::Weights(n)
+                }
+                _ => continue,
             };
             let s = &anim["samplers"][si as usize];
             let sampling = match s["interpolation"].as_str() {
@@ -1280,9 +1317,13 @@ mod scene_exchange {
     /// children (as the flat importer did), so plain models stay plain.
     pub fn read_nodes(bytes: &[u8], dir: Option<&Path>, tm: AnimTiming) -> Result<Vec<ImportNode>, String> {
         let (doc, buffers) = gltf::load(bytes, dir)?;
+        Ok(read_node_document(&doc, &buffers, dir, tm, false)?.0)
+    }
+
+    fn read_node_document(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path>, tm: AnimTiming, keep: bool) -> Result<(Vec<ImportNode>, Vec<usize>), String> {
         let yz = y_to_z_matrix();
         let zy = yz.inverse();
-        let tracks = read_tracks(&doc, &buffers);
+        let tracks = read_tracks(doc, buffers);
         let fix_of = |node: &Value| -> Mat4 {
             if node["camera"].is_u64() || node["extensions"]["KHR_lights_punctual"]["light"].is_u64() {
                 to_y()
@@ -1295,7 +1336,7 @@ mod scene_exchange {
         // Depth-first so parents come first. (Raw node, parent raw node.)
         let mut order: Vec<(usize, Option<usize>)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let mut stack: Vec<(usize, Option<usize>, u32)> = gltf::scene_roots(&doc).into_iter().rev().map(|n| (n, None, 0)).collect();
+        let mut stack: Vec<(usize, Option<usize>, u32)> = gltf::scene_roots(doc).into_iter().rev().map(|n| (n, None, 0)).collect();
         while let Some((ni, p, depth)) = stack.pop() {
             if depth > 64 || !seen.insert(ni) || doc["nodes"][ni].is_null() {
                 continue;
@@ -1310,6 +1351,7 @@ mod scene_exchange {
         // What a node hands its children: (output parent, folded matrix).
         let mut give: HashMap<usize, (Option<usize>, Mat4)> = HashMap::new();
         let mut out: Vec<ImportNode> = Vec::new();
+        let mut raw_ids = Vec::new();
         for (ni, p) in order {
             let node = &doc["nodes"][ni];
             let (out_parent, fold) = p.and_then(|p| give.get(&p).copied()).unwrap_or((None, Mat4::IDENTITY));
@@ -1321,7 +1363,7 @@ mod scene_exchange {
             let my_tracks: Vec<&Track> = tracks.iter().filter(|t| t.node == ni).collect();
 
             let name = node["name"].as_str().unwrap_or("").to_string();
-            let kind = if let Some(nm) = gltf::read_node_mesh(&doc, &buffers, dir, node)? {
+            let kind = if let Some(nm) = gltf::read_node_mesh(doc, buffers, dir, node)? {
                 ImportKind::Mesh { mesh: nm.mesh, color: nm.color, material: nm.material }
             } else if let Some(ci) = node["camera"].as_u64() {
                 ImportKind::Camera(read_camera(&doc["cameras"][ci as usize]))
@@ -1330,7 +1372,7 @@ mod scene_exchange {
             } else {
                 ImportKind::Empty
             };
-            if matches!(kind, ImportKind::Empty) && my_tracks.is_empty() {
+            if !keep && matches!(kind, ImportKind::Empty) && my_tracks.is_empty() {
                 give.insert(ni, (out_parent, to_local(rest)));
                 continue;
             }
@@ -1358,6 +1400,7 @@ mod scene_exchange {
                             Channel::Translation => tr = Vec3::from_slice(&v),
                             Channel::Rotation => r = Quat::from_slice(&v).normalize(),
                             Channel::Scale => s = Vec3::from_slice(&v),
+                            Channel::Weights(_) => {},
                         }
                     }
                     scratch.set_local_matrix(to_local(Mat4::from_scale_rotation_translation(s, r, tr)));
@@ -1382,10 +1425,183 @@ mod scene_exchange {
                     imp.action.curves.insert(path.to_string(), c);
                 }
             }
+            for track in my_tracks.iter().filter(|t| matches!(t.ch, Channel::Weights(_))) {
+                for f in sample_frames(&[track], tm) {
+                    let values = track.eval((f as f32 - tm.frame_start) / tm.fps);
+                    for (k, value) in values.into_iter().enumerate() {
+                        imp.action.curves.entry(format!("shape.{k}")).or_default().insert(f as f32, value, if track.sampling == Sampling::Step { Interp::Constant } else { Interp::Linear });
+                    }
+                }
+            }
             give.insert(ni, (Some(out.len()), Mat4::IDENTITY));
+            raw_ids.push(ni);
             out.push(imp);
         }
-        Ok(out)
+        Ok((out, raw_ids))
+    }
+
+    /// Read hierarchy, deformation data and every named animation take.
+    pub fn read_exchange(bytes: &[u8], dir: Option<&Path>, tm: AnimTiming) -> Result<crate::io::ExchangeScene, String> {
+        use crate::io::{ExchangeClip, ExchangeScene};
+        use crate::rig::{Armature, Bone, ShapeKey, Skin};
+        if !tm.fps.is_finite() || tm.fps <= 0. || !tm.frame_start.is_finite() { return Err("invalid animation timing".into()); }
+        let (doc, buffers) = gltf::load(bytes, dir)?;
+        for clip in doc["animations"].as_array().into_iter().flatten() {
+            for channel in clip["channels"].as_array().into_iter().flatten() {
+                let node = channel["target"]["node"].as_u64().ok_or("missing animation node")? as usize;
+                if doc["nodes"].get(node).is_none() { return Err("animation node out of bounds".into()); }
+                let sampler = channel["sampler"].as_u64().and_then(|i| clip["samplers"].get(i as usize)).ok_or("missing animation sampler")?;
+                let input = sampler["input"].as_u64().ok_or("missing animation input")? as usize;
+                let output = sampler["output"].as_u64().ok_or("missing animation output")? as usize;
+                let times = read_values(&doc, &buffers, input)?;
+                let values = read_values(&doc, &buffers, output)?;
+                if times.is_empty() || times.windows(2).any(|w| w[0] >= w[1]) || times.len() > MAX_FRAMES as usize { return Err("invalid animation times or frame limit".into()); }
+                let n = match channel["target"]["path"].as_str() {
+                    Some("translation" | "scale") => 3, Some("rotation") => 4,
+                    Some("weights") => {
+                        let mesh = doc["nodes"][node]["mesh"].as_u64().ok_or("weights without mesh")? as usize;
+                        doc["meshes"][mesh]["primitives"][0]["targets"].as_array().map_or(0, Vec::len)
+                    }
+                    _ => return Err("unsupported animation target".into()),
+                };
+                let multiplier = match sampler["interpolation"].as_str().unwrap_or("LINEAR") { "CUBICSPLINE" => 3, "STEP" | "LINEAR" => 1, _ => return Err("unsupported interpolation".into()) };
+                if n == 0 || values.len() != times.len() * n * multiplier { return Err("animation output count mismatch".into()); }
+                if (times[times.len()-1] - times[0]) * tm.fps > MAX_FRAMES as f32 { return Err("animation duration exceeds frame limit".into()); }
+            }
+        }
+        let (nodes, node_ids) = read_node_document(&doc, &buffers, dir, tm, true)?;
+        let mut rest_scene = Scene::default();
+        crate::io::add_to_scene(&mut rest_scene, nodes, Vec3::ZERO);
+        let mut objects = rest_scene.objects.clone();
+        let raw_index: HashMap<usize, usize> = node_ids.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+        let object_index: HashMap<ObjId, usize> = objects.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
+        for (i, object) in objects.iter_mut().enumerate() {
+            object.exchange_node = Some(doc["nodes"][node_ids[i]]["extras"]["atlasNodeId"].as_u64().unwrap_or(node_ids[i] as u64));
+            object.parent = object.parent.map(|p| object_index[&p] as ObjId);
+            object.action = Default::default();
+        }
+        let yz = y_to_z_matrix();
+        let zy = yz.inverse();
+        let mut rig_maps: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (oi, &raw) in node_ids.iter().enumerate() {
+            let node = &doc["nodes"][raw];
+            let Some(mi) = node["mesh"].as_u64() else { continue };
+            let mesh_doc = &doc["meshes"][mi as usize];
+            let primitives = mesh_doc["primitives"].as_array().ok_or("missing primitives")?;
+            let n = primitives.first().and_then(|p| p["targets"].as_array()).map_or(0, Vec::len);
+            let mut deltas = vec![Vec::new(); n];
+            let mut rows = Vec::new();
+            for primitive in primitives {
+                if primitive["mode"].as_u64().unwrap_or(4) != 4 { continue; }
+                let pa = primitive["attributes"]["POSITION"].as_u64().ok_or("missing positions")? as usize;
+                let count = gltf::read_accessor(&doc, &buffers, pa)?.len() / 3;
+                if primitive["targets"].as_array().map_or(0, Vec::len) != n { return Err("inconsistent morph target count".into()); }
+                for (k, delta) in deltas.iter_mut().enumerate() {
+                    let data = match primitive["targets"][k]["POSITION"].as_u64() {
+                        Some(a) => gltf::read_accessor(&doc, &buffers, a as usize)?,
+                        None => vec![0.; count * 3],
+                    };
+                    if data.len() != count * 3 { return Err("morph vertex count mismatch".into()); }
+                    delta.extend(data.as_chunks::<3>().0.iter().map(|v| yz.transform_vector3(Vec3::from_slice(v))));
+                }
+                let base = rows.len();
+                rows.resize(base + count, Vec::new());
+                let mut set = 0;
+                while let Some(ja) = primitive["attributes"][format!("JOINTS_{set}")].as_u64() {
+                    let wa = primitive["attributes"][format!("WEIGHTS_{set}")].as_u64().ok_or("missing skin weights")?;
+                    let js = gltf::read_accessor(&doc, &buffers, ja as usize)?;
+                    let ws = read_values(&doc, &buffers, wa as usize)?;
+                    if js.len() != count * 4 || ws.len() != count * 4 { return Err("skin vertex count mismatch".into()); }
+                    for v in 0..count { for k in 0..4 {
+                        let j = js[v * 4 + k]; let w = ws[v * 4 + k];
+                        if j < 0. || j.fract() != 0. || w < 0. { return Err("invalid skin influence".into()); }
+                        if w > 0. { rows[base + v].push((j as usize, w)); }
+                    } }
+                    set += 1;
+                }
+            }
+            let weights = node.get("weights").unwrap_or(&mesh_doc["weights"]);
+            objects[oi].shape_keys.basis = objects[oi].mesh().map(|m| m.verts.clone()).unwrap_or_default();
+            for (k, delta) in deltas.into_iter().enumerate() {
+                let name = mesh_doc["extras"]["targetNames"][k].as_str().map(str::to_owned).unwrap_or_else(|| format!("Target {k}"));
+                objects[oi].shape_keys.keys.push(ShapeKey { name, delta, value: weights[k].as_f64().unwrap_or(0.) as f32 });
+            }
+            let Some(si) = node["skin"].as_u64() else { continue };
+            let skin_doc = doc["skins"].get(si as usize).ok_or("missing skin")?;
+            let raw_joints: Vec<usize> = skin_doc["joints"].as_array().ok_or("missing joints")?.iter().map(|v| v.as_u64().map(|v| v as usize).ok_or("invalid joint")).collect::<Result<_, _>>()?;
+            if raw_joints.is_empty() || raw_joints.len() > u16::MAX as usize { return Err("invalid joint count".into()); }
+            // Include non-joint ancestors, so animation on intermediate nodes is retained.
+            let mut ancestors = BTreeSet::new();
+            for raw_joint in &raw_joints {
+                let mut cur = Some(*raw_index.get(raw_joint).ok_or("joint outside imported hierarchy")?);
+                for _ in 0..65 {
+                    let Some(i) = cur else { break };
+                    ancestors.insert(i);
+                    cur = objects[i].parent.map(|p| p as usize);
+                }
+            }
+            let source: Vec<usize> = ancestors.into_iter().collect();
+            let slots: HashMap<usize, usize> = source.iter().enumerate().map(|(b, &o)| (o, b)).collect();
+            let mut arm = Armature { bones: Vec::new(), ik: Vec::new() };
+            for &i in &source {
+                let world = rest_scene.world_matrix(rest_scene.objects[i].id);
+                let head = world.transform_point3(Vec3::ZERO);
+                let name = arm.unique_bone_name(&objects[i].name);
+                let mut bone = Bone::new(name, head, head + world.transform_vector3(Vec3::Y) * 0.1);
+                bone.parent = objects[i].parent.and_then(|p| slots.get(&(p as usize)).copied());
+                bone.rest_matrix = Some(world);
+                arm.bones.push(bone);
+            }
+            let joint_slots: Vec<usize> = raw_joints.iter().map(|j| slots[&raw_index[j]]).collect();
+            for row in &mut rows { for (j, _) in row {
+                *j = *joint_slots.get(*j).ok_or("skin joint index out of range")?;
+            } }
+            let weights = crate::io::rigged::weights_by_name(&arm, &rows);
+            let raw_bind = match skin_doc["inverseBindMatrices"].as_u64() {
+                Some(a) => {
+                    if doc["accessors"][a as usize]["type"] != "MAT4" { return Err("inverse binds must be MAT4".into()); }
+                    gltf::read_accessor(&doc, &buffers, a as usize)?
+                }
+                None => (0..raw_joints.len()).flat_map(|_| Mat4::IDENTITY.to_cols_array()).collect(),
+            };
+            if raw_bind.len() != raw_joints.len() * 16 { return Err("inverse bind count mismatch".into()); }
+            let mut inverse_bind = vec![Mat4::IDENTITY; source.len()];
+            for (j, &slot) in joint_slots.iter().enumerate() { inverse_bind[slot] = yz * Mat4::from_cols_slice(&raw_bind[j * 16..j * 16 + 16]) * zy; }
+            let ai = objects.len();
+            objects[oi].skin = Some(Skin { armature: ai as ObjId, weights, inverse_bind });
+            objects.push(Object::new(0, format!("{} Rig", objects[oi].name), ObjKind::Armature(arm)));
+            rig_maps.push((ai, source));
+        }
+        let mut clips = Vec::new();
+        for (ci, clip) in doc["animations"].as_array().into_iter().flatten().enumerate() {
+            let mut clip_doc = doc.clone();
+            clip_doc["animations"] = json!([clip]);
+            let (nodes, _) = read_node_document(&clip_doc, &buffers, dir, tm, true)?;
+            let mut sampled_scene = Scene::default();
+            crate::io::add_to_scene(&mut sampled_scene, nodes, Vec3::ZERO);
+            let mut actions: Vec<_> = sampled_scene.objects.iter().enumerate().filter(|(_, o)| !o.action.is_empty()).map(|(i, o)| (i, o.action.clone())).collect();
+            let last = sampled_scene.objects.iter().flat_map(|o| o.action.key_frames()).fold(tm.frame_start, f32::max);
+            for (ai, source) in &rig_maps {
+                let arm = objects[*ai].armature().unwrap();
+                let mut action = crate::anim::Action::default();
+                for frame in (tm.frame_start.floor() as i64..=last.ceil() as i64).take(MAX_FRAMES as usize) {
+                    let sampled = sampled_scene.sample_animation(frame as f32);
+                    for (bi, &oi) in source.iter().enumerate() {
+                        let global = sampled.world_matrix(sampled.objects[oi].id);
+                        let local = arm.bones[bi].parent.map_or(global, |p| sampled.world_matrix(sampled.objects[source[p]].id).inverse() * global);
+                        let rest = arm.bones[bi].parent.map_or(arm.rest_global(bi), |p| arm.rest_global(p).inverse() * arm.rest_global(bi));
+                        let mut pose = Object::new(0, "", ObjKind::Empty);
+                        pose.set_local_matrix(rest.inverse() * local);
+                        for (group, vector) in [("location", pose.location), ("rotation", pose.rotation), ("scale", pose.scale)] {
+                            for k in 0..3 { action.curves.entry(format!("bone.{bi}.{group}.{k}")).or_default().insert(frame as f32, vector[k], Interp::Linear); }
+                        }
+                    }
+                }
+                actions.push((*ai, action));
+            }
+            clips.push(ExchangeClip { name: clip["name"].as_str().map(str::to_owned).unwrap_or_else(|| format!("Animation {ci}")), actions });
+        }
+        Ok(ExchangeScene { objects, node_ids, clips })
     }
 
     fn read_camera(c: &Value) -> Camera {
@@ -1411,6 +1627,126 @@ mod scene_exchange {
         }
     }
 
+    #[cfg(test)]
+    mod deformation_tests {
+        use super::*;
+        use crate::rig::{Armature, Bone, ShapeKey, Skin};
+        use crate::mesh::MeshRef;
+        use std::collections::BTreeMap;
+
+        fn fixture() -> (Scene, ObjId) {
+            let mut scene = Scene { frame_start: 1, frame_end: 11, ..Default::default() };
+            let mut bone = Bone::new("Oriented", Vec3::ZERO, Vec3::Z);
+            bone.rest_matrix = Some(Mat4::from_rotation_z(0.7));
+            let mut rig = Object::new(0, "Rig", ObjKind::Armature(Armature { bones: vec![bone], ik: Vec::new() }));
+            rig.location = Vec3::new(2., 0., 1.);
+            let rig_id = scene.add(rig);
+            let mut mesh = crate::primitives::cube(1.);
+            mesh.smooth = false;
+            let n = mesh.verts.len();
+            let mut object = Object::new(0, "ShapeSkin", ObjKind::Mesh(MeshRef::new(mesh.clone())));
+            object.location = Vec3::new(1., 2., 0.);
+            object.shape_keys.basis = mesh.verts.clone();
+            object.shape_keys.keys.push(ShapeKey { name: "Smile".into(), delta: vec![Vec3::Z * 0.3; n], value: -0.5 });
+            object.skin = Some(Skin { armature: rig_id, weights: BTreeMap::from([("Oriented".into(), vec![1.; n])]), inverse_bind: vec![(scene.world_matrix(rig_id) * scene.get(rig_id).unwrap().armature().unwrap().rest_global(0)).inverse() * object.local_matrix()] });
+            let mesh_id = scene.add(object);
+            for (id, path) in [(rig_id, "bone.0.rotation.1"), (mesh_id, "shape.0"), (mesh_id, "location.0")] {
+                let mut animation = crate::anim::Action::default();
+                animation.curves.entry(path.into()).or_default().insert(0., 0., Interp::Linear);
+                animation.curves.get_mut(path).unwrap().insert(10., 1.5, Interp::Linear);
+                let index = scene.actions.len();
+                scene.actions.push(crate::anim::NamedAction { target: None, clip: None, name: path.into(), animation, length: 10., bone_names: Vec::new(), shape_names: Vec::new() });
+                scene.add_strip(id, index, 1.);
+            }
+            (scene, mesh_id)
+        }
+
+        #[test]
+        fn oriented_skin_morph_seams_and_strip_motion_roundtrip_without_mutation() {
+            let (scene, mesh) = fixture();
+            let original = scene.to_json();
+            let bytes = try_export_scene(&scene, &[mesh], 6., &GlbOptions::for_scene(&scene), &|_| None).unwrap();
+            let (doc, buffers) = gltf::load(&bytes, None).unwrap();
+            assert_eq!(doc["skins"].as_array().unwrap().len(), 1);
+            assert_eq!(doc["meshes"][0]["extras"]["targetNames"][0], "Smile");
+            let primitive = &doc["meshes"][0]["primitives"][0];
+            let pa = primitive["attributes"]["POSITION"].as_u64().unwrap() as usize;
+            let ja = primitive["attributes"]["JOINTS_0"].as_u64().unwrap() as usize;
+            let count = gltf::read_accessor(&doc, &buffers, pa).unwrap().len() / 3;
+            assert_eq!(gltf::read_accessor(&doc, &buffers, ja).unwrap().len(), count * 4);
+            assert!(count > scene.get(mesh).unwrap().mesh().unwrap().verts.len());
+            let imported = read_exchange(&bytes, None, AnimTiming { fps: scene.fps as f32, frame_start: 1. }).unwrap();
+            let mut back = Scene::default();
+            let ids = imported.append(&mut back, Vec3::ZERO);
+            let target = ids.iter().copied().find(|&id| back.get(id).unwrap().name == "ShapeSkin").unwrap();
+            let mut max_error = 0f32;
+            for frame in [11., 1., 6., 3., 8., 6.] {
+                let source = scene.sample_animation(frame);
+                let roundtrip = back.sample_animation(frame);
+                let a = source.evaluated(mesh, frame).unwrap();
+                let b = roundtrip.evaluated(target, frame).unwrap();
+                let aw = source.world_matrix(mesh);
+                let bw = roundtrip.world_matrix(target);
+                for v in &b.verts {
+                    let point = bw.transform_point3(*v);
+                    let error = a.verts.iter().map(|v| aw.transform_point3(*v).distance(point)).fold(f32::INFINITY, f32::min);
+                    max_error = max_error.max(error);
+                }
+            }
+            println!("shape+skin: frames=6 split_vertices={count} joints=1 max_world_error={max_error:e}");
+            assert!(max_error < 2e-4, "world error {max_error}");
+            assert_eq!(scene.to_json(), original);
+        }
+
+        #[test]
+        fn topology_modifiers_require_explicit_unmodified_export() {
+            let (mut scene, mesh) = fixture();
+            scene.get_mut(mesh).unwrap().reduction = 0.5;
+            assert!(try_export_scene(&scene, &[mesh], 1., &GlbOptions::for_scene(&scene), &|_| None).is_err());
+            let mut options = GlbOptions::for_scene(&scene);
+            options.apply_modifiers = false;
+            assert!(try_export_scene(&scene, &[mesh], 1., &options, &|_| None).is_ok());
+        }
+
+        #[test]
+        fn named_clips_and_more_than_four_influences_survive() {
+            let (mut scene, mesh) = fixture();
+            let arm_id = scene.get(mesh).unwrap().skin.as_ref().unwrap().armature;
+            for i in 1..6 {
+                let ObjKind::Armature(arm) = &mut scene.get_mut(arm_id).unwrap().kind else { panic!("armature") };
+                arm.bones.push(Bone::new(format!("B{i}"), Vec3::ZERO, Vec3::Z));
+            }
+            let n = scene.get(mesh).unwrap().mesh().unwrap().verts.len();
+            let object = scene.get_mut(mesh).unwrap();
+            let skin = object.skin.as_mut().unwrap();
+            skin.inverse_bind.clear();
+            for i in 1..6 { skin.weights.insert(format!("B{i}"), vec![0.2; n]); }
+            object.strips.clear();
+            for (name, end) in [("Walk", 1.5), ("Run", -0.75)] {
+                let mut animation = crate::anim::Action::default();
+                animation.curves.entry("shape.0".into()).or_default().insert(1., 0., Interp::Constant);
+                animation.curves.get_mut("shape.0").unwrap().insert(11., end, Interp::Linear);
+                scene.actions.push(crate::anim::NamedAction { target: Some(mesh), clip: Some(name.into()), name: name.into(), animation, length: 11., bone_names: Vec::new(), shape_names: Vec::new() });
+            }
+            let bytes = try_export_scene(&scene, &[mesh], 1., &GlbOptions::for_scene(&scene), &|_| None).unwrap();
+            let (doc, _) = gltf::load(&bytes, None).unwrap();
+            assert!(doc["meshes"][0]["primitives"][0]["attributes"]["JOINTS_1"].is_number());
+            let back = read_exchange(&bytes, None, AnimTiming { fps: scene.fps as f32, frame_start: 1. }).unwrap();
+            assert!(back.clips.iter().any(|c| c.name == "Walk"));
+            assert!(back.clips.iter().any(|c| c.name == "Run"));
+            let weights = &back.objects.iter().find(|o| o.name == "ShapeSkin").unwrap().skin.as_ref().unwrap().weights;
+            assert_eq!(weights.len(), 6);
+            for i in 0..24 { assert!((weights.values().map(|w| w[i]).sum::<f32>() - 1.).abs() < 1e-6); }
+        }
+
+        #[test]
+        fn sparse_morph_and_mat4_bounds_are_checked() {
+            let data: Vec<u8> = [0., 0.25, -0.5, 1.].into_iter().flat_map(f32::to_le_bytes).collect();
+            let doc = json!({"bufferViews": [{"buffer":0,"byteOffset":0,"byteLength":1},{"buffer":0,"byteOffset":4,"byteLength":12}], "accessors": [{"componentType":5126,"type":"VEC3","count":2,"sparse":{"count":1,"indices":{"bufferView":0,"componentType":5121},"values":{"bufferView":1}}},{"componentType":5126,"type":"MAT4","count":1,"bufferView":1}]});
+            assert_eq!(gltf::read_accessor(&doc, std::slice::from_ref(&data), 0).unwrap(), [0.25,-0.5,1.,0.,0.,0.]);
+            assert!(gltf::read_accessor(&doc, &[data], 1).is_err());
+        }
+    }
     #[cfg(test)]
     mod tests {
         use super::*;

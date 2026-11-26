@@ -574,6 +574,7 @@ struct ObjInfo {
 }
 
 struct Model {
+    source: FbxNode,
     name: String,
     parent: Option<usize>,
     geom: Option<usize>,
@@ -625,7 +626,6 @@ struct FbxTexture {
     data: Option<Vec<u8>>,
 }
 
-#[allow(dead_code)] // TODO: FBX takes have no Imported channel yet.
 struct FbxAnim {
     name: String,
     begin: f64,
@@ -633,7 +633,6 @@ struct FbxAnim {
     curves: Vec<AnimCurve>,
 }
 
-#[allow(dead_code)] // TODO: see FbxAnim.
 struct AnimCurve {
     model: usize,
     property: String,
@@ -669,11 +668,18 @@ fn euler_mat(e: [f64; 3], order: i64) -> Mat4 {
 /// The FBX node chain: T·Roff·Rp·Rpre·R·Rpost⁻¹·Rp⁻¹·Soff·Sp·S·Sp⁻¹.
 /// (Scale inheritance and the rare SphericXYZ order are not handled.)
 fn node_local(node: &FbxNode) -> Mat4 {
+    animated_local(node, &[])
+}
+
+fn animated_local(node: &FbxNode, values: &[(&str, usize, f32)]) -> Mat4 {
     let p = node.props70();
     let v = |k: &str, d: [f64; 3]| node.prop_vec3(&p, k, d);
-    let t = v("Lcl Translation", [0.0; 3]);
-    let r = v("Lcl Rotation", [0.0; 3]);
-    let s = v("Lcl Scaling", [1.0; 3]);
+    let mut t = v("Lcl Translation", [0.0; 3]);
+    let mut r = v("Lcl Rotation", [0.0; 3]);
+    let mut s = v("Lcl Scaling", [1.0; 3]);
+    for &(property, axis, value) in values {
+        match property { "Lcl Translation" => t[axis] = value as f64, "Lcl Rotation" => r[axis] = value as f64, "Lcl Scaling" => s[axis] = value as f64, _ => {} }
+    }
     let order = node.prop_i64(&p, "RotationOrder", 0);
     let rp = v("RotationPivot", [0.0; 3]);
     let ro = v("RotationOffset", [0.0; 3]);
@@ -1055,7 +1061,6 @@ struct Scene {
     #[allow(dead_code)] // TODO(#3): textures resolve into materials.
     textures: Vec<FbxTexture>,
     tex_of: HashMap<i64, usize>,
-    #[allow(dead_code)] // TODO: takes have no Imported channel yet.
     anims: Vec<FbxAnim>,
     root: Mat4,
 }
@@ -1115,6 +1120,7 @@ fn build_scene(doc: &FbxNode, dir: Option<&Path>) -> Result<Scene, String> {
         let n = onode(o);
         scene.model_of.insert(o.id, scene.models.len());
         scene.models.push(Model {
+            source: n.clone(),
             name: o.name.clone(),
             parent: None,
             geom: None,
@@ -1419,6 +1425,89 @@ pub fn read_rigged(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<Impor
     Ok(ImportedScene { meshes: parts.into_iter().map(|p| p.imported).collect(), rigs })
 }
 
+/// Additive animation import; existing flat and rigged readers stay available.
+/// Takes use the parser's pivot/pre/post/rotation-order and unit conversion.
+pub fn read_exchange(bytes: &[u8], dir: Option<&Path>, name: &str, tm: super::AnimTiming) -> Result<super::ExchangeScene, String> {
+    use crate::scene::{Object, ObjKind};
+    use crate::mesh::MeshRef;
+    if !tm.fps.is_finite() || tm.fps <= 0. { return Err("invalid animation timing".into()); }
+    let mut scene = build_scene(&parse_doc(bytes)?, dir)?;
+    let parts = scene_to_parts(&scene, name)?;
+    let c = y_to_z_matrix();
+    let ci = c.inverse();
+    let mut objects = Vec::new();
+    for model in &scene.models {
+        let mut object = Object::new(0, &model.name, ObjKind::Empty);
+        object.parent = model.parent.map(|p| p as crate::scene::ObjId);
+        object.set_local_matrix(c * if model.parent.is_none() { scene.root * model.local } else { model.local } * ci);
+        objects.push(object);
+    }
+    let rig = fbx_rig(&scene, &parts, name);
+    let mut mesh_indices = Vec::new();
+    for part in &parts {
+        let mut object = Object::new(0, &part.imported.name, ObjKind::Mesh(MeshRef::new(part.imported.mesh.clone())));
+        object.parent = Some(part.model as crate::scene::ObjId);
+        object.set_local_matrix(c * scene.models[part.model].geom_mat * ci);
+        if let Some(color) = part.imported.color { object.material.base_color = color; }
+        mesh_indices.push(objects.len());
+        objects.push(object);
+    }
+    let arm_index = objects.len();
+    if let Some(rig) = rig {
+        for (mesh, weights) in rig.skins {
+            objects[mesh_indices[mesh]].skin = Some(crate::rig::Skin { armature: arm_index as crate::scene::ObjId, weights, inverse_bind: Vec::new() });
+        }
+        objects.push(Object::new(0, rig.name, ObjKind::Armature(rig.armature)));
+    }
+    let bones: Vec<usize> = scene.models.iter().enumerate().filter(|(_, m)| m.is_bone).map(|(i, _)| i).collect();
+    let base_locals: Vec<Mat4> = scene.models.iter().map(|m| m.local).collect();
+    let mut clips = Vec::new();
+    for take in &scene.anims {
+        let start = (tm.frame_start + take.begin as f32 * tm.fps).floor() as i64;
+        let end = (tm.frame_start + take.end as f32 * tm.fps).ceil() as i64;
+        if end.saturating_sub(start) > 100_000 { return Err("FBX take exceeds animation frame limit".into()); }
+        let mut actions = vec![crate::anim::Action::default(); objects.len()];
+        for frame in start..=end {
+            let time = (frame as f64 - tm.frame_start as f64) / tm.fps as f64;
+            for (mi, model) in scene.models.iter_mut().enumerate() {
+                let mut values = Vec::new();
+                for curve in take.curves.iter().filter(|curve| curve.model == mi) {
+                    let keys = &curve.keys;
+                    if keys.iter().any(|(t, v)| !t.is_finite() || !v.is_finite()) || keys.windows(2).any(|w| w[0].0 > w[1].0) { return Err("invalid FBX animation keys".into()); }
+                    let k = keys.partition_point(|(t, _)| *t <= time).saturating_sub(1);
+                    let (t, a) = keys[k];
+                    let value = match keys.get(k + 1) { Some(&(tb, b)) if time > t && tb > t => a + (b - a) * ((time - t) / (tb - t)).clamp(0., 1.) as f32, _ => a };
+                    values.push((curve.property.as_str(), curve.channel, value));
+                }
+                model.local = animated_local(&model.source, &values);
+                let local = c * if model.parent.is_none() { scene.root * model.local } else { model.local } * ci;
+                insert_transform(&mut actions[mi], "", frame as f32, local);
+            }
+            if let Some(arm) = objects.get(arm_index).and_then(Object::armature) {
+                let worlds = model_worlds(&scene);
+                if arm.bones.len() != bones.len() { return Err("FBX cluster-only bones require explicit model mapping".into()); }
+                for (bi, &mi) in bones.iter().enumerate() {
+                    let world = c * scene.root * worlds[mi] * ci;
+                    let local = arm.bones[bi].parent.map_or(world, |p| (c * scene.root * worlds[bones[p]] * ci).inverse() * world);
+                    let rest = arm.bones[bi].parent.map_or(arm.rest_global(bi), |p| arm.rest_global(p).inverse() * arm.rest_global(bi));
+                    insert_transform(&mut actions[arm_index], &format!("bone.{bi}."), frame as f32, rest.inverse() * local);
+                }
+            }
+        }
+        clips.push(super::ExchangeClip { name: take.name.clone(), actions: actions.into_iter().enumerate().filter(|(_, a)| !a.is_empty()).collect() });
+    }
+    for (model, local) in scene.models.iter_mut().zip(base_locals) { model.local = local; }
+    Ok(super::ExchangeScene { node_ids: (0..scene.models.len()).collect(), objects, clips })
+}
+
+fn insert_transform(action: &mut crate::anim::Action, prefix: &str, frame: f32, matrix: Mat4) {
+    let mut object = crate::scene::Object::new(0, "", crate::scene::ObjKind::Empty);
+    object.set_local_matrix(matrix);
+    for (group, values) in [("location", object.location), ("rotation", object.rotation), ("scale", object.scale)] {
+        for k in 0..3 { action.curves.entry(format!("{prefix}{group}.{k}")).or_default().insert(frame, values[k], crate::anim::Interp::Linear); }
+    }
+}
+
 fn fbx_rig(scene: &Scene, parts: &[Part], name: &str) -> Option<ImportedRig> {
     let worlds = model_worlds(scene);
     let c = y_to_z_matrix();
@@ -1459,7 +1548,11 @@ fn fbx_rig(scene: &Scene, parts: &[Part], name: &str) -> Option<ImportedRig> {
             Joint { name: scene.models[m].name.clone(), parent, head }
         })
         .collect();
-    let armature = armature_from_joints(&joints);
+    let mut armature = armature_from_joints(&joints);
+    for (i, &model) in bones.iter().enumerate() {
+        let w = bind.get(&model).copied().unwrap_or(worlds[model]);
+        armature.bones[i].rest_matrix = Some(c * scene.root * w * c.inverse());
+    }
     let mut skins = Vec::new();
     for (pi, part) in parts.iter().enumerate() {
         let Some(gi) = scene.models[part.model].geom else { continue };
@@ -1652,6 +1745,20 @@ mod tests {
         assert_eq!(scene.anims[0].curves[0].property, "Lcl Translation");
         assert_eq!(scene.anims[0].curves[0].keys, vec![(0.0, 0.0), (1.0, 100.0)]);
         assert_eq!((scene.anims[0].begin, scene.anims[0].end), (0.0, 1.0));
+        let exchange = read_exchange(doc(&objs, conns).as_bytes(), None, "T", super::super::AnimTiming { fps: 24., frame_start: 1. }).unwrap();
+        assert_eq!(exchange.clips[0].name, "Take 001");
+        let mut imported_scene = crate::scene::Scene::default();
+        let ids = exchange.append(&mut imported_scene, Vec3::ZERO);
+        let model = ids.iter().copied().find(|&id| imported_scene.get(id).unwrap().name == "Cube").unwrap();
+        let mut max_error = 0f32;
+        for frame in [25., 1., 13., 7.] {
+            let sample = imported_scene.sample_animation(frame);
+            let actual = sample.world_matrix(model).transform_point3(Vec3::ZERO);
+            let expected = y_to_z_matrix() * scene.root * animated_local(&scene.models[0].source, &[("Lcl Translation", 0, (frame - 1.) / 24. * 100.)]);
+            max_error = max_error.max(actual.distance(expected.transform_point3(Vec3::ZERO)));
+        }
+        println!("FBX named take: frames=4 objects={} max_translation_error={max_error:e}", ids.len());
+        assert!(max_error < 1e-5);
         // The rig reaches the scene: one bone, cluster weights per mesh vertex.
         let rigged = read_rigged(doc(&objs, conns).as_bytes(), None, "T").unwrap();
         assert_eq!(rigged.rigs.len(), 1);

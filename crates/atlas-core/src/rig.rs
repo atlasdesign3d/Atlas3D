@@ -458,6 +458,9 @@ impl Armature {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Skin {
     pub armature: ObjId,
+    /// Imported mesh-local to joint bind-space matrices, in bone index order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inverse_bind: Vec<Mat4>,
     #[serde(default)]
     pub weights: BTreeMap<String, Vec<f32>>,
 }
@@ -561,7 +564,9 @@ fn dist_to_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {
 /// CPU linear-blend skinning: every vertex follows its bones. Returns the
 /// deformed positions in the mesh's local space.
 pub fn skinning(mesh: &Mesh, skin: &Skin, arm: &Armature, mesh_world: Mat4, arm_world: Mat4) -> Vec<Vec3> {
-    let mats = arm.skin_matrices();
+    let mats = if skin.inverse_bind.len() == arm.bones.len() {
+        arm.solved_globals().iter().zip(&skin.inverse_bind).map(|(pose, bind)| *pose * *bind).collect()
+    } else { arm.skin_matrices() };
     let to_arm = arm_world.inverse() * mesh_world;
     let to_mesh = mesh_world.inverse() * arm_world;
     let cols = skin.bone_index(arm);
@@ -569,7 +574,7 @@ pub fn skinning(mesh: &Mesh, skin: &Skin, arm: &Armature, mesh_world: Mat4, arm_
         .iter()
         .enumerate()
         .map(|(v, p)| {
-            let pa = to_arm.transform_point3(*p);
+            let pa = if skin.inverse_bind.len() == arm.bones.len() { *p } else { to_arm.transform_point3(*p) };
             let mut acc = Vec3::ZERO;
             let mut sum = 0.0;
             for (i, w) in &cols {
@@ -769,7 +774,7 @@ mod tests {
         let a = two_bone_arm();
         let mesh = primitives::cube(2.0);
         let w = Skin::automatic(&mesh, &a, Mat4::IDENTITY);
-        let skin = Skin { armature: 1, weights: w };
+        let skin = Skin { armature: 1, inverse_bind: Vec::new(), weights: w };
         let rest = skinning(&mesh, &skin, &a, Mat4::IDENTITY, Mat4::IDENTITY);
         for (r, v) in rest.iter().zip(&mesh.verts) {
             assert!(r.abs_diff_eq(*v, 1e-5));
@@ -902,7 +907,7 @@ mod tests {
 
     #[test]
     fn assign_keeps_rows_normalized() {
-        let mut s = Skin { armature: 1, weights: BTreeMap::new() };
+        let mut s = Skin { armature: 1, inverse_bind: Vec::new(), weights: BTreeMap::new() };
         s.weights.insert("A".into(), vec![1.0, 0.5, 0.0]);
         s.weights.insert("B".into(), vec![0.0, 0.5, 0.0]);
         s.assign("C", &[0, 1, 2, 9], 0.5, 3);

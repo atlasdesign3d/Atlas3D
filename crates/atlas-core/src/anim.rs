@@ -400,6 +400,10 @@ mod tests {
 /// A project action keeps the existing property paths and interpolation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NamedAction {
+    #[serde(default)]
+    pub target: Option<crate::scene::ObjId>,
+    #[serde(default)]
+    pub clip: Option<String>,
     pub name: String,
     pub animation: Action,
     pub length: f32,
