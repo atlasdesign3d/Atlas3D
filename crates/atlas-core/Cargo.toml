@@ -8,5 +8,6 @@ license.workspace = true
 [dependencies]
 glam.workspace = true
 miniz_oxide.workspace = true
+rhai = { version = "1", default-features = false, features = ["no_module", "no_time"] }
 serde.workspace = true
 serde_json.workspace = true
