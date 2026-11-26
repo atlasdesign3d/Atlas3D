@@ -34,6 +34,7 @@ mod ui_projects;
 mod ui_rig;
 mod project_workflows;
 mod ui_uv;
+mod ui_material;
 mod ui_world;
 mod viewport;
 
@@ -123,6 +124,7 @@ mod tests {
             include_str!("ui_uv.rs"),
             include_str!("ui_projects.rs"),
             include_str!("project_workflows.rs"),
+            include_str!("ui_material.rs"),
             include_str!("ui_fx.rs"),
             include_str!("ui_look.rs"),
             include_str!("ui_rig.rs"),
@@ -160,6 +162,7 @@ mod tests {
         keys.extend(atlas_core::mesh_ops::PropFalloff::ALL.iter().map(|f| f.name().to_string()));
         keys.extend(atlas_core::perf::Profile::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::report::TAGS.iter().map(|t| t.to_string()));
+        keys.extend(atlas_core::pattern::PatternKind::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(["Down", "Up", "Emitter"].iter().map(|s| s.to_string()));
         keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));
         keys.sort();

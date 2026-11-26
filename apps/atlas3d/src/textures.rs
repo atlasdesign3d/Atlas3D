@@ -58,6 +58,17 @@ impl TextureCache {
         }
         self.map.insert(key, Some(img));
     }
+    pub fn get_normal(&mut self, slot: &TextureSlot, base_dir: Option<&Path>) -> Option<Arc<TexImage>> {
+        let key = format!("normal|{}|{}", base_dir.map(|p| p.display().to_string()).unwrap_or_default(), slot.key());
+        if let Some(v) = self.map.get(&key) { return v.clone(); }
+        let img = self.get(slot, base_dir).map(|im| {
+            let mut im = (*im).clone();
+            atlas_core::pattern::tune_normal_map(&mut im.rgba, im.width, im.height, false);
+            Arc::new(im)
+        });
+        self.map.insert(key, img.clone());
+        img
+    }
 
     fn load(slot: &TextureSlot, base_dir: Option<&Path>) -> Option<TexImage> {
         if let Some(bytes) = slot.embedded_bytes() {
@@ -123,4 +134,25 @@ impl TextureCache {
 fn decode(img: image::DynamicImage) -> TexImage {
     let r = img.to_rgba8();
     TexImage { width: r.width(), height: r.height(), rgba: r.into_raw(), live: false }
+}
+
+#[cfg(test)]
+mod material_map_tests {
+    use super::*;
+    #[test]
+    fn generated_maps_decode_and_normal_alpha_does_not_hide_relief() {
+        let (_, rgba) = atlas_core::pattern::generate_pattern(atlas_core::pattern::PatternKind::Bricks,4.,[0.,0.,0.,1.],[1.;4],32,32);
+        let mut slot = TextureSlot::default();
+        slot.embed_force(&atlas_core::pattern::encode_png_rgba(32,32,&rgba), "image/png");
+        let mut cache = TextureCache::new();
+        let base = cache.get(&slot,None).unwrap();
+        assert_eq!(base.rgba,rgba);
+        let normal = cache.get_normal(&slot,None).unwrap();
+        assert!(normal.rgba.as_chunks::<4>().0.iter().all(|p| p[2]>=128 && p[3]==255));
+        let pixels = [128,128,255,0].repeat(4);
+        slot.embed_force(&atlas_core::pattern::encode_png_rgba(2,2,&pixels), "image/png");
+        let normal = cache.get_normal(&slot,None).unwrap();
+        assert_eq!(normal.rgba,[128,128,255,255].repeat(4));
+        assert_eq!(cache.get(&slot,None).unwrap().rgba,pixels);
+    }
 }

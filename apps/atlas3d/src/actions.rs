@@ -135,6 +135,7 @@ pub enum Act {
     GroupSelect,
     GroupDeselect,
     UvEditor,
+    MaterialEditor,
     UnwrapSmart,
     UnwrapBox,
     UnwrapPlanar,
@@ -279,7 +280,7 @@ impl Act {
             Spin, Screw, Rip, SeparateSelection, SeparateLoose, SlideVertex, ShrinkFatten, FlattenX, FlattenY, FlattenZ, SmoothVertices,
             MarkSeam, ClearSeam, MarkSharp, ClearSharp, ToggleProportional, GroupNew, GroupAssign, GroupRemove, GroupSelect, GroupDeselect,
             MergeCenter, MergeByDistance, Fill, FlipNormals,
-            RecalcNormals, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
+            RecalcNormals, MaterialEditor, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
             UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
             MaskClear, MaskInvert, TogglePaintTexture, TogglePaintVertex, PaintDraw, PaintErase, PaintBlur,
             PaintClone, PaintFill, PaintNewTexture, PaintExportPng, PaintFillAll, PaintClearColors, AddMenu,
@@ -437,6 +438,7 @@ impl Act {
             GroupRemove => "Remove from Group",
             GroupSelect => "Select Group",
             GroupDeselect => "Deselect Group",
+            MaterialEditor => "Material Editor",
             UvEditor => "UV Editor",
             UnwrapSmart => "Smart UV Unwrap",
             UnwrapBox => "Box UV Unwrap",
@@ -645,7 +647,7 @@ impl Act {
             ToggleProportional => "◎",
             GroupNew | GroupAssign | GroupRemove | GroupSelect | GroupDeselect => "▤",
             FlipNormals | RecalcNormals => "⇅",
-            UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
+            MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
             ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask => "✎",
             MaskClear | MaskInvert => "◍",
             TogglePaintTexture | TogglePaintVertex | PaintDraw | PaintErase | PaintBlur | PaintClone | PaintFill => "🖌",
@@ -780,6 +782,7 @@ impl Act {
             ShrinkFatten => sc(ALT, Key::S),
             ToggleProportional => sc(NONE, Key::O),
             RecalcNormals => sc(SHIFT, Key::N),
+            MaterialEditor => sc(ALT, Key::M),
             UvEditor => sc(NONE, Key::U),
             UnwrapSmart => sc(SHIFT, Key::U),
             ToggleSculpt => sc(NONE, Key::V),
@@ -868,7 +871,7 @@ impl Act {
         // transforms are disabled while a stroke could be in flight.
         if sculpt {
             return match self {
-                UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
+                MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
                     app.active_object().is_some_and(|o| o.mesh().is_some())
                 }
                 ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => true,
@@ -892,7 +895,7 @@ impl Act {
         match self {
             AddModifier(_) | ReducePolygons => !edit && !sculpt && app.active_object().is_some_and(|o| o.mesh().is_some()),
             Boolean(_) => !edit && !sculpt && app.selection.iter().filter(|&&id| app.scene.get(id).is_some_and(|o| o.mesh().is_some())).count() == 2 && app.active_object().is_some_and(|o| o.mesh().is_some()),
-            UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
+            MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
                 app.active_object().is_some_and(|o| o.mesh().is_some())
             }
             TogglePaintTexture | TogglePaintVertex => {
@@ -1160,6 +1163,7 @@ impl Act {
             GroupRemove => app.group_remove(),
             GroupSelect => app.group_select(true),
             GroupDeselect => app.group_select(false),
+            MaterialEditor => { app.material_editor.open = !app.material_editor.open; },
             UvEditor => app.uv_open = !app.uv_open,
             UnwrapSmart => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Smart),
             UnwrapBox => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Box),

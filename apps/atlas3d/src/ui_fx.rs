@@ -184,7 +184,9 @@ pub fn draw_emitter(app: &mut App, id: ObjId, d: EmitterDraw) {
             d.extras.line(c - a * 0.35, c + a * 0.35, col);
         }
     }
-    let views = app.fx_views(id);
+    let opacity = app.scene.get(id).map_or(1.0, |o| o.opacity.clamp(0.0, 1.0));
+    let mut views = app.fx_views(id);
+    for (_, list) in &mut views { for v in list { v.color[3] *= opacity; } }
     if views.is_empty() {
         return;
     }

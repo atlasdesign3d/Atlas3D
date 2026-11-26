@@ -93,6 +93,12 @@ pub struct Material {
     pub emission: f32,
     #[serde(default)]
     pub toon: bool,
+    #[serde(default)]
+    pub pure_emission: bool,
+    #[serde(default = "default_uv")]
+    pub uv_transform: [f32; 4],
+    #[serde(default = "default_mass")]
+    pub bump: f32,
     /// Image textures (multiplied with the values above).
     #[serde(default)]
     pub base_tex: crate::texture::TextureSlot,
@@ -110,6 +116,9 @@ impl Default for Material {
             roughness: 0.5,
             emission: 0.0,
             toon: false,
+            pure_emission: false,
+            uv_transform: default_uv(),
+            bump: 1.0,
             base_tex: Default::default(),
             normal_tex: Default::default(),
             emit_tex: Default::default(),
@@ -153,6 +162,9 @@ pub struct Object {
     /// Group ID: objects with the same non-empty group are selected together.
     #[serde(default)]
     pub group: String,
+    /// Master opacity multiplier (0 = fully transparent, skipped by the final render).
+    #[serde(default = "default_mass")]
+    pub opacity: f32,
     /// Video/image shown on this object (textured plane), if any.
     #[serde(default)]
     pub video: Option<VideoSource>,
@@ -189,6 +201,8 @@ pub struct Object {
     #[serde(skip)]
     pub constraint_state: ConstraintState,
 }
+
+fn default_uv() -> [f32; 4] { [1.0, 1.0, 0.0, 0.0] }
 
 fn yes() -> bool {
     true
@@ -231,6 +245,7 @@ impl Object {
             skin: None,
             shape_keys: ShapeKeyData::default(),
             group: String::new(),
+            opacity: 1.0,
             video: None,
             physics: BodyKind::None,
             mass: 1.0,
@@ -445,6 +460,10 @@ impl Object {
             "scale" => self.scale[i],
             "color" => self.material.base_color[i],
             "emission" => self.material.emission,
+            "opacity" => self.opacity,
+            "uv" if i < 4 => self.material.uv_transform[i],
+            "metallic" => self.material.metallic,
+            "roughness" => self.material.roughness,
             "power" => match &self.kind {
                 ObjKind::Light(l) => l.power,
                 _ => return None,
@@ -553,6 +572,10 @@ impl Object {
             "scale" if i < 3 => self.scale[i] = v,
             "color" if i < 4 => self.material.base_color[i] = v,
             "emission" => self.material.emission = v,
+            "opacity" => self.opacity = v.clamp(0.0, 1.0),
+            "uv" if i < 4 => self.material.uv_transform[i] = v,
+            "metallic" => self.material.metallic = v,
+            "roughness" => self.material.roughness = v,
             "power" => {
                 if let ObjKind::Light(l) = &mut self.kind {
                     l.power = v
@@ -1666,5 +1689,38 @@ mod modeling_tests {
         let back = Scene::from_json(&json).unwrap();
         assert!(back.collections.is_empty());
         assert!(back.objects.iter().all(|o| back.is_obj_visible(o)));
+    }
+}
+
+#[cfg(test)]
+mod material_animation_tests {
+    use super::*;
+    #[test]
+    fn old_objects_keep_opaque_and_identity_uvs() {
+        let o = Object::new(1, "Old", ObjKind::Empty);
+        let mut json = serde_json::to_value(&o).unwrap();
+        json.as_object_mut().unwrap().remove("opacity");
+        for field in ["uv_transform", "bump", "pure_emission"] {
+            json["material"].as_object_mut().unwrap().remove(field);
+        }
+        let old: Object = serde_json::from_value(json).unwrap();
+        assert_eq!(old.opacity, 1.);
+        assert_eq!(old.material.uv_transform, [1., 1., 0., 0.]);
+        assert_eq!(old.material.bump, 1.);
+        assert!(!old.material.pure_emission);
+    }
+    #[test]
+    fn opacity_and_uv_keys_interpolate() {
+        let mut o = Object::new(1, "Animated", ObjKind::Empty);
+        o.opacity = 0.;
+        o.key_props(&["opacity", "uv.2"], 1., crate::anim::Interp::Linear);
+        o.opacity = 1.;
+        o.material.uv_transform[2] = 1.;
+        o.key_props(&["opacity", "uv.2"], 11., crate::anim::Interp::Linear);
+        // Evaluate through the same property paths used by scene playback.
+        for path in ["opacity", "uv.2"] {
+            let curve = o.action.curves.get(path).unwrap();
+            assert!((curve.eval(6.).unwrap() - 0.5).abs() < 1e-5);
+        }
     }
 }

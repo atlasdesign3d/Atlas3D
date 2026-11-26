@@ -610,6 +610,7 @@ Touch button size§Tamaño de los botones táctiles
 
 
 
+
 Add a camera to use depth of field.§Añade una cámara para usar la profundidad de campo.
 Aperture§Apertura
 Bloom§Bloom
@@ -852,7 +853,6 @@ Desert§Desierto
 Island§Isla
 Capsule§Cápsula
 Pyramid§Pirámide
-Sphere§Esfera
 Water§Agua
 Terrain§Terreno
 Geometry§Geometría
@@ -1333,3 +1333,39 @@ New objects go into the active collection · drop here to take things out of col
 Click to select · Shift+click to add · double-click to rename · drag onto another object to parent, onto a collection to move§Clic para seleccionar · Mayús+clic para añadir · doble clic para renombrar · arrastra sobre otro objeto para emparentar, o sobre una colección para mover
 Mesh shared by§Malla compartida por
 objects (linked duplicates)§objetos (duplicados enlazados)
+
+Material Editor§Editor de materiales
+Select a mesh object to edit its material.§Selecciona una malla para editar su material.
+Pure emission§Emisión pura
+Bump strength§Fuerza del relieve
+Texture coordinates§Coordenadas de textura
+Repeat X§Repetir X
+Repeat Y§Repetir Y
+Offset X§Desplazar X
+Offset Y§Desplazar Y
+Flip normal green channel§Invertir canal verde del relieve
+Procedural textures§Texturas procedurales
+Pattern repeats§Repeticiones del patrón
+Two colors§Dos colores
+Use as texture§Usar como textura
+Use as relief§Usar como relieve
+Use as emission§Usar como emisión
+My materials§Mis materiales
+Material name§Nombre del material
+Save material§Guardar material
+Delete material§Eliminar material
+Could not save material textures§No se pudieron guardar las texturas del material
+Material library unavailable§Biblioteca de materiales no disponible
+Sphere§Esfera
+Rotate preview§Girar vista previa
+Gradient§Degradado
+Noise§Ruido
+Clouds§Nubes
+Checks§Cuadros
+Stripes§Rayas
+Dots§Puntos
+Wood§Madera
+Marble§Mármol
+Bricks§Ladrillos
+Tiles§Baldosas
+HEX§HEX

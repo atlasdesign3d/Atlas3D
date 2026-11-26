@@ -86,6 +86,15 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.mt.spin_open = true;
                     app.ui_state.props_tab = crate::app::PropsTab::Data;
                 }
+                "material-editor" => {
+                    app.material_editor.open = true;
+                    app.shading = crate::render::Shading::Material;
+                    app.ui_state.props_tab = crate::app::PropsTab::Material;
+                    if let Some(id) = app.active() {
+                        let (_,rgba) = atlas_core::pattern::generate_pattern(atlas_core::pattern::PatternKind::Checks,4.,[0.08,0.16,0.3,1.],[0.9,0.65,0.2,1.],256,256);
+                        app.scene.get_mut(id).unwrap().material.base_tex.embed_force(&atlas_core::pattern::encode_png_rgba(256,256,&rgba),"image/png");
+                    }
+                }
                 "material" => app.shading = crate::render::Shading::Material,
                 "export" => app.ui_state.export_for = Some("fbx"),
                 "mods" => {
@@ -694,6 +703,16 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         eprintln!("SELFTEST save/load: {} objects, roundtrip_eq={} json_bytes={}", back.objects.len(), back == app.scene, j.len());
         let img = app.tex_cache.get(&app.scene.get(id).unwrap().material.base_tex, None);
         eprintln!("SELFTEST texture resolve: {} (tex setup embeds a checker)", if img.is_some() { "ok" } else { "none" });
+    }
+    if frame == 10 && setup.contains("material-editor") {
+        let id = app.active().unwrap();
+        let eye = app.view.eye(atlas_core::glam::Vec2::ZERO, atlas_core::glam::Vec2::splat(400.));
+        let before = app.build_desc(&eye, true).items.len();
+        let opacity = app.scene.get(id).unwrap().opacity;
+        app.scene.get_mut(id).unwrap().opacity = 0.;
+        assert_eq!(app.build_desc(&eye, true).items.len() + 1, before);
+        app.scene.get_mut(id).unwrap().opacity = opacity;
+        eprintln!("SELFTEST materials: opacity zero excluded from final render; restored {} meshes", before);
     }
     if frame == 30 {
         // Bench runs own their lifecycle (they quit after their frames).

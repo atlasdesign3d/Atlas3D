@@ -41,7 +41,7 @@ is needed.
 | Transform | Move / Rotate / Scale gizmo, Blender-style G/R/S with X/Y/Z axis lock, typed values, Ctrl snapping, Esc/right-click cancel |
 | Edit Mode | Vertex / face select, extrude (along normal), inset, subdivide, merge (center / by distance), fill, flip/recalculate normals, delete, select linked, add shapes into a mesh |
 | Modifiers | Subdivision Surface (Catmull-Clark), Mirror, Array, Solidify, Smooth, Displace, Wave (animated), Twist, Triangulate — reorder, toggle, apply |
-| Materials | Base color, opacity, metallic, roughness, emission, toon; one-click presets; image textures (base color, normal, emission) |
+| Materials | Dedicated editor (Alt+M) with rotating sphere/cube/plane preview, HSV + HEX color; metallic, roughness, pure emission and bump; local material library with portable maps; 10 seamless procedural patterns for color/relief/emission; keyed opacity and UV repeat/offset |
 | UV & sculpt | Per-face UVs, unwrap (smart/box/planar/cylindrical/spherical), UV editor, sculpt mode (draw, smooth, grab, inflate, flatten, mask) |
 | Animation | Keyframes for location / rotation / scale / color / light power / camera FOV / shake, auto keying, 7 interpolations, timeline with draggable keys, Graph Editor (F-curves per property, move keys and Bezier handles, interpolation per key, frame all/selected, mouse and touch zoom/pan), onion skinning (ghosts before/after, step or keyframes, selected only), playback, timeline sounds |
 | Rigging | Armatures and bones (add, extrude, parent), Pose Mode with bone keyframes, automatic skin weights + CPU skinning, IK chains (CCD), animatable shape keys, imported glTF/FBX/.blend skins |

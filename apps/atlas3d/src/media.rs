@@ -629,7 +629,7 @@ impl App {
         src.prefix.hash(&mut h);
         src.ext.hash(&mut h);
         idx.hash(&mut h);
-        Some(TexturedQuad { mesh: rm, model: self.scene.world_matrix(id), bounds: [lo.x, lo.y, hi.x, hi.y], tex_id: h.finish(), pixels })
+        Some(TexturedQuad { mesh: rm, model: self.scene.world_matrix(id), bounds: [lo.x, lo.y, hi.x, hi.y], tex_id: h.finish(), opacity: self.scene.get(id)?.opacity, pixels })
     }
 
     // ---- animation export ----

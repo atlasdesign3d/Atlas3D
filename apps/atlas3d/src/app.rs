@@ -309,6 +309,7 @@ pub struct App {
     /// Graph Editor (animation curves) state.
     pub graph: crate::graph_editor::GraphState,
     pub uv_open: bool,
+    pub material_editor: crate::ui_material::MaterialEditor,
     /// Selected UV corners (face, corner).
     pub uv_sel: HashSet<(u32, u32)>,
     pub uv_drag: Option<crate::ui_uv::UvDrag>,
@@ -442,6 +443,7 @@ impl App {
             drag_key: None,
             graph: Default::default(),
             uv_open: false,
+            material_editor: crate::ui_material::MaterialEditor::default(),
             uv_sel: HashSet::new(),
             uv_drag: None,
             uv_adjust: (1.0, 0.0),

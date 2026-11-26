@@ -77,6 +77,7 @@ impl WaterPreset {
             base_tex: Default::default(),
             normal_tex: Default::default(),
             emit_tex: Default::default(),
+            ..Default::default()
         }
     }
 }
@@ -395,6 +396,7 @@ impl TerrainParams {
             base_tex: Default::default(),
             normal_tex: Default::default(),
             emit_tex: Default::default(),
+            ..Default::default()
         };
         let png = encode_png(T as u32, T as u32, &tex_rgba);
         material.base_tex.embed_force(&png, "image/png");
@@ -558,6 +560,7 @@ pub fn trees_material() -> Material {
         base_tex: Default::default(),
         normal_tex: Default::default(),
         emit_tex: Default::default(),
+        ..Default::default()
     }
 }
 

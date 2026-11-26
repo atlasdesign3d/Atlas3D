@@ -876,7 +876,7 @@ impl App {
 
     /// Everything the GPU needs for one frame.
     pub fn build_desc(&mut self, eye: &Eye, for_render: bool) -> FrameDesc {
-        let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| self.scene.shows(o, for_render)).map(|o| o.id).collect();
+        let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| self.scene.shows(o, for_render) && o.opacity > 0.0).map(|o| o.id).collect();
         let active = self.active();
         let sel: HashSet<ObjId> = self.selection.iter().copied().collect();
         let shading = if for_render { Shading::Material } else { self.shading };
@@ -922,12 +922,14 @@ impl App {
                     if shading == Shading::Solid && !for_render {
                         color[3] = color[3].max(0.999);
                     }
+                    color[3] *= o.opacity.clamp(0.0, 1.0);
+                    if color[3] <= 0.0 { continue; }
                     let (bt, nt, et) = if textured {
                         // A texture being painted is shown straight from its canvas.
                         let live = if for_render { None } else { self.paint.live_image(id, &o.material.base_tex.key()) };
                         (
                             live.or_else(|| self.tex_cache.get(&o.material.base_tex, base_dir.as_deref())),
-                            self.tex_cache.get(&o.material.normal_tex, base_dir.as_deref()),
+                            self.tex_cache.get_normal(&o.material.normal_tex, base_dir.as_deref()),
                             self.tex_cache.get(&o.material.emit_tex, base_dir.as_deref()),
                         )
                     } else {
@@ -941,6 +943,9 @@ impl App {
                         roughness: o.material.roughness,
                         emission: o.material.emission,
                         toon: o.material.toon,
+                        pure_emission: o.material.pure_emission,
+                        uv_transform: o.material.uv_transform,
+                        bump: o.material.bump,
                         base_tex: bt,
                         norm_tex: nt,
                         emit_tex: et,
@@ -957,7 +962,8 @@ impl App {
                 ObjKind::Light(l) => {
                     let pos = w.w_axis.truncate();
                     let z = w.z_axis.truncate().normalize_or(Vec3::Z);
-                    let col = [l.color[0] * l.power, l.color[1] * l.power, l.color[2] * l.power];
+                    let power = l.power * o.opacity.clamp(0.0, 1.0);
+                    let col = [l.color[0] * power, l.color[1] * power, l.color[2] * power];
                     lights.push(match l.kind {
                         LightKind::Sun => GpuLight { pos: [z.x, z.y, z.z, 0.0], color: [col[0], col[1], col[2], 0.0], dir: [0.0; 3] },
                         LightKind::Point => GpuLight { pos: [pos.x, pos.y, pos.z, 1.0], color: [col[0], col[1], col[2], 0.0], dir: [0.0; 3] },
@@ -1039,6 +1045,9 @@ impl App {
                             roughness: mo.material.roughness,
                             emission: mo.material.emission,
                             toon: mo.material.toon,
+                            pure_emission: mo.material.pure_emission,
+                            uv_transform: mo.material.uv_transform,
+                            bump: mo.material.bump,
                             base_tex: bt,
                             norm_tex: nt,
                             emit_tex: et,
