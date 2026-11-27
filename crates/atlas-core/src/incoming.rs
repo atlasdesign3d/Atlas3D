@@ -334,6 +334,36 @@ pub fn move_into(src: &Path, dest_dir: &Path) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
+/// What the Android system file picker reported back.
+#[derive(Debug, PartialEq, Eq)]
+pub enum SafEvent {
+    /// The directory with the copied picks.
+    Picked(PathBuf),
+    /// The chosen document name after saving.
+    Saved(String),
+    Cancelled,
+    Failed(String),
+}
+
+/// Parses the picker helper's status line (`pick:ok:<dir>`,
+/// `save:ok:<name>`, `pick:cancel`, `save:err:<message>`…).
+pub fn parse_saf_status(line: &str) -> Option<SafEvent> {
+    let mut parts = line.trim().splitn(3, ':');
+    let kind = parts.next()?;
+    let state = parts.next()?;
+    let rest = parts.next().unwrap_or("");
+    if kind != "pick" && kind != "save" {
+        return None;
+    }
+    match state {
+        "ok" if kind == "pick" => Some(SafEvent::Picked(PathBuf::from(rest))),
+        "ok" => Some(SafEvent::Saved(rest.to_string())),
+        "cancel" => Some(SafEvent::Cancelled),
+        "err" => Some(SafEvent::Failed(rest.to_string())),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -456,5 +486,15 @@ mod tests {
         assert_eq!(std::fs::read(dest.join("a.glb")).unwrap(), b"keep");
         assert!(!d.join("a.glb").exists());
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn parses_saf_status_lines() {
+        assert_eq!(parse_saf_status("pick:ok:/a/b"), Some(SafEvent::Picked("/a/b".into())));
+        assert_eq!(parse_saf_status("save:ok:car.glb"), Some(SafEvent::Saved("car.glb".into())));
+        assert_eq!(parse_saf_status("pick:cancel"), Some(SafEvent::Cancelled));
+        assert_eq!(parse_saf_status("save:err:java.io.IOException: x:y"), Some(SafEvent::Failed("java.io.IOException: x:y".into())));
+        assert_eq!(parse_saf_status("junk"), None);
+        assert_eq!(parse_saf_status("other:ok:x"), None);
     }
 }
