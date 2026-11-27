@@ -2093,3 +2093,4 @@ Pick with the system picker§Elegir con el selector del sistema
 Save with the system picker§Guardar con el selector del sistema
 System picker is not available§El selector del sistema no está disponible
 Could not read the chosen files§No se pudieron leer los archivos elegidos
+Clearcoat§Barniz

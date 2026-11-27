@@ -315,8 +315,7 @@ pub(crate) fn surface_extensions(s: &crate::surface::Surface) -> Option<Value> {
         e.insert("KHR_materials_clearcoat".into(), json!({"clearcoatFactor": s.clearcoat, "clearcoatRoughnessFactor": s.clearcoat_roughness}));
     }
     if mask & fx::SHEEN != 0 {
-        let c = [1.0 - s.sheen_tint * 0.5; 3];
-        e.insert("KHR_materials_sheen".into(), json!({"sheenColorFactor": c.map(|v| v * s.sheen), "sheenRoughnessFactor": 0.5}));
+        e.insert("KHR_materials_sheen".into(), json!({"sheenColorFactor": [s.sheen, s.sheen, s.sheen], "sheenRoughnessFactor": 0.5}));
     }
     if (s.specular - 0.5).abs() > 1e-4 || s.specular_tint > 1e-4 {
         e.insert("KHR_materials_specular".into(), json!({"specularFactor": s.specular * 2.0}));
@@ -324,7 +323,7 @@ pub(crate) fn surface_extensions(s: &crate::surface::Surface) -> Option<Value> {
     if mask & fx::ANISOTROPY != 0 {
         e.insert("KHR_materials_anisotropy".into(), json!({"anisotropyStrength": s.anisotropy.abs(), "anisotropyRotation": s.aniso_rotation * std::f32::consts::TAU}));
     }
-    (!e.is_empty()).then(|| Value::Object(e))
+    (!e.is_empty()).then_some(Value::Object(e))
 }
 
 /// Inverse of [`surface_extensions`] (missing extensions leave defaults).

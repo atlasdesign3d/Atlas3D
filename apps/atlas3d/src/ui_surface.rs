@@ -56,31 +56,31 @@ pub fn controls(app: &mut App, ui: &mut egui::Ui, m: &mut Material) {
     use atlas_core::surface::fx;
     let s = &mut m.surface;
     layer(ui, tr("Glass").to_string(), fx & fx::TRANSMISSION != 0, |ui| {
-        slider(ui, &mut s.transmission, 0.0..=1.0, &tr("Transmission"), &tr("How see-through the surface is"));
-        slider(ui, &mut s.ior, 1.0..=2.5, &tr("IOR"), &tr("Index of refraction: water 1.33, glass 1.5, diamond 2.4"));
-        color(ui, &mut s.glass_tint, &tr("Glass tint"), &tr("Color of the glass"));
+        slider(ui, &mut s.transmission, 0.0..=1.0, tr("Transmission"), tr("How see-through the surface is"));
+        slider(ui, &mut s.ior, 1.0..=2.5, tr("IOR"), tr("Index of refraction: water 1.33, glass 1.5, diamond 2.4"));
+        color(ui, &mut s.glass_tint, tr("Glass tint"), tr("Color of the glass"));
         ui.label(egui::RichText::new(tr("Roughness above frosts the glass.")).weak().small());
     });
     layer(ui, tr("Subsurface").to_string(), fx & fx::SUBSURFACE != 0, |ui| {
-        slider(ui, &mut s.subsurface, 0.0..=1.0, &tr("Subsurface"), &tr("Light scattering inside skin, wax or jade"));
-        slider(ui, &mut s.subsurface_radius, 0.0..=1.0, &tr("Scatter radius"), &tr("How far light bleeds into the shadow side"));
-        color(ui, &mut s.subsurface_color, &tr("Scatter color"), &tr("Color of the light that bleeds through"));
+        slider(ui, &mut s.subsurface, 0.0..=1.0, tr("Subsurface"), tr("Light scattering inside skin, wax or jade"));
+        slider(ui, &mut s.subsurface_radius, 0.0..=1.0, tr("Scatter radius"), tr("How far light bleeds into the shadow side"));
+        color(ui, &mut s.subsurface_color, tr("Scatter color"), tr("Color of the light that bleeds through"));
     });
     layer(ui, tr("Clear coat").to_string(), fx & fx::CLEARCOAT != 0, |ui| {
-        slider(ui, &mut s.clearcoat, 0.0..=1.0, &tr("Clear coat"), &tr("Glossy varnish layer on top (car paint)"));
-        slider(ui, &mut s.clearcoat_roughness, 0.0..=1.0, &tr("Coat roughness"), &tr("0 = mirror varnish"));
+        slider(ui, &mut s.clearcoat, 0.0..=1.0, tr("Clear coat"), tr("Glossy varnish layer on top (car paint)"));
+        slider(ui, &mut s.clearcoat_roughness, 0.0..=1.0, tr("Coat roughness"), tr("0 = mirror varnish"));
     });
     layer(ui, tr("Sheen").to_string(), fx & fx::SHEEN != 0, |ui| {
-        slider(ui, &mut s.sheen, 0.0..=1.0, &tr("Sheen"), &tr("Fuzzy light on the edges of cloth and velvet"));
-        slider(ui, &mut s.sheen_tint, 0.0..=1.0, &tr("Sheen tint"), &tr("0 = white sheen, 1 = base color"));
+        slider(ui, &mut s.sheen, 0.0..=1.0, tr("Sheen"), tr("Fuzzy light on the edges of cloth and velvet"));
+        slider(ui, &mut s.sheen_tint, 0.0..=1.0, tr("Sheen tint"), tr("0 = white sheen, 1 = base color"));
     });
     layer(ui, tr("Specular").to_string(), (s.specular - 0.5).abs() > 0.01 || s.specular_tint > 0.01, |ui| {
-        slider(ui, &mut s.specular, 0.0..=1.0, &tr("Specular level"), &tr("Strength of highlights on non-metals (0.5 is neutral)"));
-        slider(ui, &mut s.specular_tint, 0.0..=1.0, &tr("Specular tint"), &tr("0 = white highlights, 1 = base color"));
+        slider(ui, &mut s.specular, 0.0..=1.0, tr("Specular level"), tr("Strength of highlights on non-metals (0.5 is neutral)"));
+        slider(ui, &mut s.specular_tint, 0.0..=1.0, tr("Specular tint"), tr("0 = white highlights, 1 = base color"));
     });
     layer(ui, tr("Anisotropy").to_string(), fx & fx::ANISOTROPY != 0, |ui| {
-        slider(ui, &mut s.anisotropy, -1.0..=1.0, &tr("Anisotropy"), &tr("Stretches highlights along the surface (brushed metal)"));
-        slider(ui, &mut s.aniso_rotation, 0.0..=1.0, &tr("Direction"), &tr("Turns the brush direction (one full turn = 1)"));
+        slider(ui, &mut s.anisotropy, -1.0..=1.0, tr("Anisotropy"), tr("Stretches highlights along the surface (brushed metal)"));
+        slider(ui, &mut s.aniso_rotation, 0.0..=1.0, tr("Direction"), tr("Turns the brush direction (one full turn = 1)"));
     });
     if ui.add_enabled(!s.is_default(), egui::Button::new(tr("Reset realistic surface"))).clicked() {
         *s = Default::default();
@@ -132,10 +132,10 @@ pub fn pbr_maps(app: &mut App, ui: &mut egui::Ui, m: &mut Material) {
         });
     }
     if !m.height_tex.empty() {
-        slider(ui, &mut m.surface.height_scale, 0.0..=0.2, &tr("Height strength"), &tr("How strongly the height map shifts the surface"));
+        slider(ui, &mut m.surface.height_scale, 0.0..=0.2, tr("Height strength"), tr("How strongly the height map shifts the surface"));
     }
     if !m.ao_tex.empty() {
-        slider(ui, &mut m.surface.ao_strength, 0.0..=1.0, &tr("Occlusion strength"), &tr("How much the occlusion map darkens ambient light"));
+        slider(ui, &mut m.surface.ao_strength, 0.0..=1.0, tr("Occlusion strength"), tr("How much the occlusion map darkens ambient light"));
     }
 }
 
