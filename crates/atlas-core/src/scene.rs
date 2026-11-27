@@ -144,6 +144,9 @@ pub struct Material {
     pub normal_tex: crate::texture::TextureSlot,
     #[serde(default)]
     pub emit_tex: crate::texture::TextureSlot,
+    /// Material node graph (see `nodes.rs`); baked into the textures above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<crate::nodes::NodeGraph>,
 }
 
 impl Default for Material {
@@ -161,6 +164,7 @@ impl Default for Material {
             base_tex: Default::default(),
             normal_tex: Default::default(),
             emit_tex: Default::default(),
+            nodes: None,
         }
     }
 }

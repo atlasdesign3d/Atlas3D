@@ -21,6 +21,7 @@ pub mod io;
 pub mod look;
 pub mod material_lib;
 pub mod metaball;
+pub mod nodes;
 pub mod joints;
 pub mod mesh;
 pub mod mesh_ops;
