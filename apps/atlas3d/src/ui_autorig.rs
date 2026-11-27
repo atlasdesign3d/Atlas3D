@@ -12,7 +12,8 @@ use atlas_core::autorig::{fit_human, Markers};
 use atlas_core::glam::{Mat4, Vec3};
 use atlas_core::i18n::tr;
 use atlas_core::retarget;
-use atlas_core::scene::{NamedAction, ObjId, ObjKind, Object};
+use atlas_core::anim::NamedAction;
+use atlas_core::scene::{ObjId, ObjKind, Object};
 use eframe::egui::{self, RichText};
 
 /// Settings kept between frames (not saved in the scene).
