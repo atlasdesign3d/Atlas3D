@@ -454,7 +454,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.checkbox(&mut app.auto_key, format!("⏺ {}", tr("Auto Keying")));
             });
             ui.menu_button(tr("Render"), |ui| {
-                menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation, Act::RenderGif, Act::RenderMp4, Act::BakeTextures]);
+                menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation, Act::RenderGif, Act::RenderMp4, Act::RenderQueue, Act::BakeTextures]);
                 ui.separator();
                 ui.menu_button(format!("{}  {}", crate::ui_look::ICON, tr("Looks")), |ui| {
                     let acts: Vec<Act> = atlas_core::look::LookPreset::ALL.iter().map(|p| Act::ApplyLook(*p)).collect();
@@ -1614,6 +1614,9 @@ fn render_props(app: &mut App, ui: &mut egui::Ui) {
             app.start_render_mp4();
         }
     });
+    if ui.button(format!("🗂 {}", tr("Render Queue…"))).on_hover_text(tr("Line up several renders and let them run one after another. The list is saved with the project.")).clicked() {
+        app.rq.open = true;
+    }
     ui.label(RichText::new(tr("Animations are saved as numbered PNG images (frame_0001.png…).")).weak());
     ui.label(RichText::new(tr("GIF loops without sound; MP4 needs ffmpeg installed.")).weak());
     crate::ui_look::look_props(app, ui);
@@ -1916,6 +1919,7 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
             } else {
                 tr("🖱 Click: select · Drag empty space: box select · Middle drag / Alt+drag: orbit · Wheel: zoom · Shift+A: add · F3: search")
             };
+            let mut stop = false;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (v, f, t) = app.scene.stats();
                 ui.label(RichText::new(format!("v{} · {} {} · {} {} · {} {} · {} {}", crate::app::VERSION, app.scene.objects.len(), tr("objects"), v, tr("verts"), f, tr("faces"), t, tr("tris"))).weak().size(12.0));
@@ -1926,17 +1930,25 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
                     ui.spinner();
                     let txt = if job.encoding.is_some() {
                         tr("Joining the video and the sound…").to_string()
+                    } else if let Some(p) = app.rq.pass_text() {
+                        p
                     } else if job.anim {
                         format!("{} {} / {}", tr("Rendering frame"), job.frame, app.scene.frame_end)
                     } else {
                         tr("Rendering…").into()
                     };
                     ui.label(txt);
+                    if job.encoding.is_none() && ui.small_button(format!("■ {}", tr("Stop"))).on_hover_text(tr("Stop the render (a progressive image keeps what is ready)")).clicked() {
+                        stop = true;
+                    }
                 }
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                     ui.add(egui::Label::new(RichText::new(hint).weak().size(12.0)).truncate());
                 });
             });
+            if stop {
+                app.stop_render();
+            }
         });
     });
 }
@@ -1944,6 +1956,7 @@ fn status_bar(app: &mut App, ui: &mut egui::Ui) {
 // ------------------------------------------------------------------ windows
 
 fn windows(app: &mut App, ctx: &egui::Context) {
+    crate::render_queue::window(app, ctx);
     crate::ui_look::windows(app, ctx);
     crate::mesh_tools::windows(app, ctx);
     if app.delete_menu {

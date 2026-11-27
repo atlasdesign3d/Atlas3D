@@ -1602,19 +1602,37 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     // ---------------------------------------------------------- render request
     let mut render_req = None;
-    if let Some(job) = app.render_job.as_mut() {
-        if !job.waiting {
+    if app.render_ready() {
+        if let Some(job) = app.render_job.as_mut() {
             job.waiting = true;
-            let (w, h) = (app.scene.render.width.clamp(16, 8192), app.scene.render.height.clamp(16, 8192));
-            let samples = app.scene.render.samples;
-            let aspect = w as f32 / h as f32;
-            let reye = match app.camera_matrices(aspect, 1.0) {
-                Some((v, p)) => Eye::from_matrices(v, p, false, Vec2::ZERO, Vec2::new(w as f32, h as f32)),
-                None => app.view.eye(Vec2::ZERO, Vec2::new(w as f32, h as f32)),
-            };
-            let d = app.build_desc(&reye, true);
-            render_req = Some((d, w, h, samples));
         }
+        let (w, h) = (app.scene.render.width.clamp(16, 8192), app.scene.render.height.clamp(16, 8192));
+        let samples = app.scene.render.samples;
+        let aspect = w as f32 / h as f32;
+        // Progressive pass: the scene is evaluated inside the shutter time and
+        // the camera is shifted a little; everything is put back right after.
+        let (prog, jit) = app.pass_jitter();
+        let base_frame = app.frame;
+        if jit.time != 0.0 {
+            app.scene.apply_animation(base_frame + jit.time);
+        }
+        let reye = match app.camera_matrices(aspect, 1.0) {
+            Some((v, p)) => {
+                let (v, p) = app.jitter_matrices(v, p, w as f32, h as f32, &prog, &jit);
+                Eye::from_matrices(v, p, false, Vec2::ZERO, Vec2::new(w as f32, h as f32))
+            }
+            None => app.view.eye(Vec2::ZERO, Vec2::new(w as f32, h as f32)),
+        };
+        let mut d = app.build_desc(&reye, true);
+        if app.lens_dof_active() {
+            if let Some(p) = d.post.as_mut() {
+                p.dof = None;
+            }
+        }
+        if jit.time != 0.0 {
+            app.scene.apply_animation(base_frame);
+        }
+        render_req = Some((d, w, h, samples));
     }
 
     // ---------------------------------------------------------- paint

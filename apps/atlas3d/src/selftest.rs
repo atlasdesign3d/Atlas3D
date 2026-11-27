@@ -577,6 +577,45 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     o.material.base_color = [1.0, 0.8, 0.2, 1.0];
                     app.ui_state.props_tab = crate::app::PropsTab::Data;
                 }
+                "lightfx" => {
+                    // A window-shaped spotlight on a floor, flickering; its panel open.
+                    use atlas_core::cinema::{FlickerStyle, Gobo};
+                    use atlas_core::glam::Vec3;
+                    use atlas_core::scene::LightKind;
+                    let floor = atlas_core::scene::Object::new(0, "Floor", atlas_core::scene::ObjKind::Mesh(atlas_core::mesh::MeshRef::new(atlas_core::primitives::plane(12.0))));
+                    app.add_object(floor, "Add");
+                    app.add_light(LightKind::Spot);
+                    let l = app.active().unwrap();
+                    let o = app.scene.get_mut(l).unwrap();
+                    o.location = Vec3::new(0.0, -3.0, 5.0);
+                    o.rotation = Vec3::new(20.0, 0.0, 0.0);
+                    if let atlas_core::scene::ObjKind::Light(li) = &mut o.kind {
+                        li.power = 4000.0;
+                        li.spot_angle = 50.0;
+                    }
+                    o.light_fx.gobo = Gobo::Window;
+                    o.light_fx.flicker.on = true;
+                    o.light_fx.flicker.style = FlickerStyle::Candle;
+                    app.shading = crate::render::Shading::Material;
+                    app.ui_state.props_tab = crate::app::PropsTab::Object;
+                }
+                "queue" => {
+                    use atlas_core::cinema::JobFormat;
+                    app.scene.progressive.passes = 32;
+                    app.queue_add_current(JobFormat::Png);
+                    app.queue_add_current(JobFormat::Gif);
+                    app.scene.render_queue.jobs[1].status = atlas_core::cinema::JobStatus::Done;
+                    app.scene.render_queue.jobs[1].note = "/tmp/Atlas3D renders/scene.gif".into();
+                    app.rq.open = true;
+                    app.ui_state.props_tab = crate::app::PropsTab::Render;
+                }
+                "progressive" => {
+                    app.scene.progressive.passes = 6;
+                    app.scene.render.width = 480;
+                    app.scene.render.height = 270;
+                    app.ui_state.props_tab = crate::app::PropsTab::Render;
+                    app.start_render(false);
+                }
                 "render" => app.start_render(false),
                 "media" => {
                     // A timeline sound plus a video plane, from generated files.

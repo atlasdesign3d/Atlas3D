@@ -26,6 +26,7 @@ mod stability;
 mod textures;
 mod theme;
 mod ui_cinema;
+mod render_queue;
 mod ui_constraints;
 mod ui_nla;
 mod ui_nodes;
@@ -161,6 +162,7 @@ mod tests {
             include_str!("ui_look.rs"),
             include_str!("ui_rig.rs"),
             include_str!("ui_cinema.rs"),
+            include_str!("render_queue.rs"),
             include_str!("ui_world.rs"),
             include_str!("ui_script.rs"),
             include_str!("ui_sim.rs"),
