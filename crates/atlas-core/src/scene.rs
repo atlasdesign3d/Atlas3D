@@ -177,6 +177,9 @@ pub struct Object {
     pub attachments: Vec<crate::attachments::AnchorEvent>,
     #[serde(default)]
     pub expressions: Vec<crate::expressions::Expression>,
+    /// Quick-character data: custom pose sliders and walk-cycle bookkeeping.
+    #[serde(default)]
+    pub quick: crate::quickchar::QuickRig,
     #[serde(default)]
     pub multires: crate::multires::Multires,
     pub id: ObjId,
@@ -296,6 +299,7 @@ impl Object {
             lip_settings: Default::default(),
             attachments: Vec::new(),
             expressions: Vec::new(),
+            quick: Default::default(),
             multires: Default::default(),
             id,
             exchange_node: None,

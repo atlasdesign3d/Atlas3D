@@ -210,6 +210,7 @@ pub enum Act {
     ParentArmature,
     AddIk,
     AddShapeKey,
+    AddHumanRig, GenerateWalk, ClearWalk, SavePoseSlider,
     PaintWeights, WeightAdd, WeightSubtract, WeightSmooth, WeightSet, SaveExpression, ApplyExpression, BakeImportedClip,
     AssignWeight,
     RemoveWeight,
@@ -379,7 +380,7 @@ impl Act {
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddArmature]);
         v.extend([PaintWeights, WeightAdd, WeightSubtract, WeightSmooth, WeightSet, SaveExpression, ApplyExpression, BakeImportedClip]);
-        v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight]);
+        v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight, AddHumanRig, GenerateWalk, ClearWalk, SavePoseSlider]);
         v.extend(CurvePreset::ALL.iter().map(|p| AddCurve(*p)));
         v.extend([AddText, ConvertToMesh, CurveAddPoint, CurveRemovePoint]);
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddLattice, AddMetaball, ConvertMetaball]);
@@ -627,6 +628,10 @@ impl Act {
             ParentArmature => "Parent to Armature (Automatic Weights)",
             AddIk => "Add IK Constraint",
             AddShapeKey => "Add Shape Key",
+            AddHumanRig => "Human Skeleton",
+            GenerateWalk => "Generate Walk",
+            ClearWalk => "Clear Walk Keys",
+            SavePoseSlider => "Save Pose as Slider",
             PaintWeights => "Paint Bone Weights",
             WeightAdd => "Weight Brush: Add",
             WeightSubtract => "Weight Brush: Subtract",
@@ -884,6 +889,10 @@ impl Act {
             ParentBone | ParentArmature => "»",
             AddIk => "🎯",
             AddShapeKey => "◉",
+            AddHumanRig => "🧍",
+            GenerateWalk => "🚶",
+            ClearWalk => "🧹",
+            SavePoseSlider => "🎚",
             AssignWeight => "➕",
             RemoveWeight => "➖",
             AddLattice => "▦",
@@ -1247,6 +1256,7 @@ impl Act {
                 (pose && app.active_bone.is_some()) || (arm_edit && app.edit_sel.len() == 1)
             }
             AddShapeKey => app.active_object().is_some_and(|o| o.mesh().is_some()),
+            GenerateWalk | ClearWalk | SavePoseSlider => app.active_armature_id().is_some(),
             PaintWeights | WeightAdd | WeightSubtract | WeightSmooth | WeightSet => active_mesh && app.active_object().is_some_and(|o| o.skin.is_some()),
             SaveExpression | ApplyExpression => app.active_object().is_some(),
             BakeImportedClip => app.active().is_some_and(|id| app.scene.actions.get(app.rig_ui.clip_index).is_some_and(|a| a.target == Some(id) && a.clip.is_some())),
@@ -1563,6 +1573,10 @@ impl Act {
             ParentArmature => app.parent_selection_to_armature(),
             AddIk => app.add_ik(),
             AddShapeKey => app.add_shape_key(),
+            AddHumanRig => app.add_human_rig(),
+            GenerateWalk => app.generate_walk(),
+            ClearWalk => app.clear_walk(),
+            SavePoseSlider => app.save_pose_slider(),
             PaintWeights => { if app.rig_ui.stroke.take().is_some() { app.label("Paint Bone Weights"); app.commit(); } app.rig_ui.painting = !app.rig_ui.painting; if app.rig_ui.painting && app.mode != Mode::Edit { app.toggle_edit(); } },
             WeightAdd => app.rig_ui.brush = atlas_core::weights::Brush::Add,
             WeightSubtract => app.rig_ui.brush = atlas_core::weights::Brush::Subtract,

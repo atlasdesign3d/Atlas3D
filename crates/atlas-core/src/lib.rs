@@ -59,6 +59,7 @@ pub mod multires;
 pub mod secondary;
 pub mod weights;
 pub mod expressions;
+pub mod quickchar;
 
 pub mod attachments;
 pub mod lipsync;

@@ -1763,3 +1763,71 @@ Tap a key to select it · drag a key to move the selection · one finger pans, p
 Scale Keyframes§Escalar claves
 Duplicate Keyframes§Duplicar claves
 Move Marker§Mover marcador
+Human Skeleton§Esqueleto humano
+Generate Walk§Generar caminata
+Clear Walk Keys§Borrar claves de caminata
+Save Pose as Slider§Guardar pose como slider
+Add Human Skeleton§Añadir esqueleto humano
+Human skeleton added: open the Data tab for hand sliders, poses and the walk generator§Esqueleto humano añadido: en la pestaña Datos tienes sliders de mano, poses y el generador de caminata
+Walk keys written on the timeline, bones§Claves de caminata escritas en la línea de tiempo, huesos
+No legs found: name the bones like UpperLeg.L or add a Human Skeleton§No se encontraron piernas: nombra los huesos como UpperLeg.L o añade un esqueleto humano
+Walk keys removed§Claves de caminata borradas
+There are no walk keys§No hay claves de caminata
+Pose the bones (or set shape keys) first, then save the slider§Coloca primero los huesos (o las formas clave) y luego guarda el slider
+Quick Character§Personaje rápido
+Name the bones like UpperLeg.L / Hand.L / Index1.L, or use Add > Human Skeleton.§Nombra los huesos como UpperLeg.L / Hand.L / Index1.L, o usa Añadir > Esqueleto humano.
+Hand Sliders§Sliders de mano
+No fingers found in this rig.§No se encontraron dedos en este esqueleto.
+Left§Izquierda
+Right§Derecha
+Both§Ambas
+Close§Cerrar
+Spread§Separar
+Fist§Puño
+Relax§Relajar
+Open§Abrir
+Curl all fingers§Doblar todos los dedos
+Fan the fingers apart§Separar los dedos
+Closed fingers with the thumb wrapped§Dedos cerrados con el pulgar envuelto
+Natural half-curled hand§Mano natural, medio cerrada
+Stretched, spread open hand§Mano estirada y abierta
+Per Finger§Por dedo
+Thumb§Pulgar
+Index§Índice
+Middle§Corazón
+Ring§Anular
+Pinky§Meñique
+Reset Hand§Reiniciar mano
+Key Hand§Poner clave a la mano
+Insert keys on every finger at the current frame§Inserta claves en cada dedo en el fotograma actual
+Pose Library§Biblioteca de poses
+Rest Pose§Pose de reposo
+Arms Down§Brazos abajo
+Arms Up§Brazos arriba
+Sitting§Sentado
+No body bones found for this pose§No se encontraron huesos del cuerpo para esta pose
+Your own sliders§Tus propios sliders
+Pose the selected bones (or all), name it and save: you get a 0–1 slider.§Coloca los huesos seleccionados (o todos), ponle nombre y guarda: obtienes un slider de 0 a 1.
+No legs found: name the bones like UpperLeg.L or add a Human Skeleton.§No se encontraron piernas: nombra los huesos como UpperLeg.L o añade un esqueleto humano.
+Walk Generator§Generador de caminata
+Walk§Caminar
+Run§Correr
+Speed (steps/s)§Velocidad (pasos/s)
+Stride (°)§Zancada (°)
+Hip bounce§Rebote de cadera
+Arm swing (°)§Balanceo de brazos (°)
+Move forward§Avanzar
+Also move the hips forward; off = walk in place§También mueve la cadera hacia delante; apagado = caminar en el sitio
+Frame range§Rango de fotogramas
+Quick Expressions§Expresiones rápidas
+Neutral§Neutra
+Happy§Feliz
+Sad§Triste
+Angry§Enfadado
+Surprised§Sorprendido
+Blink§Parpadeo
+Built from shape keys named smile, blink, browDown, jawOpen…§Hechas con formas clave llamadas smile, blink, browDown, jawOpen…
+Hand Pose§Pose de mano
+Pose Slider§Slider de pose
+Remove Pose Slider§Quitar slider de pose
+Save Pose Slider§Guardar slider de pose
