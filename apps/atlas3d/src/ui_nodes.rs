@@ -291,8 +291,8 @@ fn body(app: &mut App, st: &mut NodeEditor, ui: &mut egui::Ui) {
             }
         };
         b(ui, &format!("+ {}", tr("Add")), tr("Add a node (Shift+A)"), "add");
-        b(ui, &format!("{}", tr("Node Frame")), tr("Put the selected nodes in a frame (Ctrl+J)"), "frame");
-        b(ui, &format!("{}", tr("Duplicate")), tr("Duplicate the selected nodes (Shift+D)"), "dup");
+        b(ui, tr("Node Frame"), tr("Put the selected nodes in a frame (Ctrl+J)"), "frame");
+        b(ui, tr("Duplicate"), tr("Duplicate the selected nodes (Shift+D)"), "dup");
         b(ui, &format!("🗑 {}", tr("Delete")), tr("Delete the selected nodes (X)"), "del");
         b(ui, &format!("⛶ {}", tr("Fit")), tr("Show all nodes (Home)"), "fit");
     });
