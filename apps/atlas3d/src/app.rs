@@ -180,6 +180,7 @@ pub struct UiState {
     pub col_pick: Option<ColPick>,
     /// Collection being renamed in the scene panel (old name, text).
     pub rename_col: Option<(String, String)>,
+    pub sel: crate::ui_select::SelUi,
     /// Collection new objects go into (empty = scene root).
     pub active_col: String,
     /// Collections folded in the scene panel (UI only, not saved).
@@ -402,6 +403,7 @@ impl App {
             ui_state: UiState {
                 col_pick: None,
                 rename_col: None,
+                sel: Default::default(),
                 active_col: String::new(),
                 col_collapsed: HashSet::new(),
                 outliner_filter: String::new(),

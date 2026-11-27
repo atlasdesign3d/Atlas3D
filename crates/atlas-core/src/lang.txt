@@ -1898,3 +1898,30 @@ Hand Pose§Pose de mano
 Pose Slider§Slider de pose
 Remove Pose Slider§Quitar slider de pose
 Save Pose Slider§Guardar slider de pose
+Advanced Selection§Selección avanzada
+Select Same Type§Seleccionar mismo tipo
+Select Same Colour§Seleccionar mismo color
+Select by Name§Seleccionar por nombre
+Isolate / Show All§Aislar / Ver todo
+Save Selection Set§Guardar conjunto de selección
+Drop to Surface§Poner sobre la superficie
+Smooth Sculpt Mask§Suavizar máscara de esculpido
+Nothing to select§Nada que seleccionar
+selected§seleccionados
+same type§mismo tipo
+same colour§mismo color
+objects visible again§objetos vuelven a verse
+Select what you want to see alone§Selecciona lo que quieres ver solo
+Isolated: only the selection is visible (press again to show all)§Aislado: solo se ve la selección (otra vez para ver todo)
+Set§Conjunto
+Selection set saved§Conjunto de selección guardado
+Placed on the surface§Puesto sobre la superficie
+Nothing below§No hay nada debajo
+By name§Por nombre
+Part of the name§Parte del nombre
+Select§Seleccionar
+Selection sets§Conjuntos de selección
+Set name§Nombre del conjunto
+Delete set§Borrar conjunto
+Delete Selection Set§Borrar conjunto de selección
+Isolate§Aislar

@@ -59,6 +59,7 @@ pub mod multires;
 
 pub mod secondary;
 pub mod weights;
+pub mod selection;
 pub mod expressions;
 pub mod quickchar;
 

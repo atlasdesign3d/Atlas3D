@@ -833,6 +833,12 @@ pub struct Scene {
     /// Playback speed (1 = the scene frame rate).
     #[serde(default = "crate::timeline::default_speed")]
     pub play_speed: f32,
+    /// Saved selection sets ("Save Selection Set").
+    #[serde(default)]
+    pub sel_sets: Vec<crate::selection::SelSet>,
+    /// Objects hidden by "Isolate" (so it can bring back exactly those).
+    #[serde(default)]
+    pub isolated_hidden: Vec<ObjId>,
 }
 
 /// The evaluated frame. Not saved and never counts as a change, so moving
@@ -890,6 +896,8 @@ impl Default for Scene {
             markers: Vec::new(),
             preview_range: None,
             play_speed: 1.0,
+            sel_sets: Vec::new(),
+            isolated_hidden: Vec::new(),
         }
     }
 }

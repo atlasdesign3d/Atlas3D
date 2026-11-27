@@ -111,6 +111,21 @@ impl Mesh {
         }
     }
 
+    /// Smooth the mask: each vertex becomes the average of itself and its
+    /// edge neighbours, `passes` times (softens hard mask borders).
+    pub fn mask_smooth(&mut self, passes: u32) {
+        self.ensure_mask();
+        let nb = crate::mesh_tools::neighbors(self);
+        for _ in 0..passes.max(1) {
+            let old = self.sculpt_mask.clone();
+            for (i, m) in self.sculpt_mask.iter_mut().enumerate() {
+                let Some(n) = nb.get(&(i as u32)).filter(|n| !n.is_empty()) else { continue };
+                let sum: f32 = old[i] + n.iter().map(|&j| old[j as usize]).sum::<f32>();
+                *m = (sum / (n.len() + 1) as f32).clamp(0.0, 1.0);
+            }
+        }
+    }
+
     pub fn mask_any(&self) -> bool {
         self.sculpt_mask.iter().any(|&m| m > 0.01)
     }
@@ -284,6 +299,22 @@ mod tests {
 
     fn dab(center: Vec3) -> Dab {
         Dab { center, normal: Vec3::Z, radius: 2.0, strength: 0.5, delta: Vec3::ZERO, invert: false }
+    }
+
+    #[test]
+    fn mask_smooth_softens_border_and_keeps_range() {
+        let mut m = primitives::grid(4, 2.0);
+        m.ensure_mask();
+        m.sculpt_mask[0] = 1.0;
+        let total: f32 = m.sculpt_mask.iter().sum();
+        m.mask_smooth(1);
+        assert!(m.sculpt_mask[0] < 1.0 && m.sculpt_mask[0] > 0.0);
+        assert!(m.sculpt_mask.iter().filter(|&&v| v > 0.0).count() > 1, "spreads to neighbours");
+        assert!(m.sculpt_mask.iter().all(|&v| (0.0..=1.0).contains(&v)));
+        assert!(total > 0.0);
+        let mut empty = primitives::grid(4, 2.0);
+        empty.mask_smooth(2); // no mask yet: stays all zero, never panics
+        assert!(!empty.mask_any());
     }
 
     #[test]
