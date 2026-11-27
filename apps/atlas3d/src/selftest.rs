@@ -350,7 +350,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.scene.cursor = atlas_core::glam::Vec3::ZERO;
                     app.frame_all();
                 }
-                "shape" => {
+                "shape" | "expressions" => {
                     let id = app.active().unwrap();
                     app.add_shape_key();
                     if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
@@ -365,6 +365,15 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                         if let Some(k) = o.shape_keys.keys.first_mut() {
                             k.value = 0.5;
                         }
+                    }
+                    if setup.contains("expressions") {
+                        app.rig_ui.expression_name = "Smile".into();
+                        app.scene.capture_expression(id, "Smile");
+                        if let Some(o) = app.scene.get_mut(id) { o.shape_keys.keys[0].value = 0.; }
+                        app.scene.capture_expression(id, "Rest");
+                        let expression = app.scene.get(id).unwrap().expressions[0].clone();
+                        let missing = app.scene.apply_expression(id, &expression);
+                        eprintln!("SELFTEST expressions: saved Smile and Rest, reapplied Smile; unmatched={}", missing.len());
                     }
                     app.ui_state.props_tab = crate::app::PropsTab::Data;
                     app.frame_selected();
@@ -384,6 +393,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.rig_ui.weight_bone = top;
                     app.toggle_edit();
                     app.edit_sel = [0, 1].into_iter().collect();
+                    app.rig_ui.painting = true;
                     app.rig_ui.weight_value = 0.5;
                     app.assign_weight(true);
                     app.ui_state.props_tab = crate::app::PropsTab::Data;

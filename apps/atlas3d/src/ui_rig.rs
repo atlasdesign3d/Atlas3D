@@ -1030,6 +1030,7 @@ pub fn weight_input(app: &mut App, ctx: &egui::Context, resp: &egui::Response, e
     });
     if blocked(ro,rd,t) { return; }
     let visible: Vec<_> = mesh.verts.iter().map(|p| {
+        if p.distance(inv.transform_point3(ro+rd*t)) >= app.rig_ui.radius { return false; }
         let wp = world.transform_point3(*p);
         let distance = wp.distance(ro);
         distance > 1e-6 && !blocked(ro,(wp-ro)/distance,distance)

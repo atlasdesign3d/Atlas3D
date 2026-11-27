@@ -1163,7 +1163,10 @@ impl Scene {
         let selected = self.actions.get(index)?.clone();
         let clip = selected.clip.as_ref()?;
         if selected.target != Some(id) || !selected.length.is_finite() || selected.length > 100000. { return None; }
-        let actions: Vec<_> = self.actions.iter().filter(|a| a.clip.as_ref() == Some(clip)).cloned().collect();
+        let actions: Vec<_> = self.actions.iter().filter(|a| a.clip.as_ref() == Some(clip) && a.target.is_some_and(|target|
+            target == id || self.is_ancestor(id, target) || self.is_ancestor(target, id)
+                || self.get(target).and_then(|o| o.skin.as_ref()).is_some_and(|s| s.armature == id)
+        )).cloned().collect();
         let mut sampling = self.clone();
         let mut ids = std::collections::BTreeSet::new();
         let mut last = 0.;
