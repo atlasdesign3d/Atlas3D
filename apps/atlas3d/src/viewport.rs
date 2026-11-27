@@ -1140,6 +1140,7 @@ impl App {
         }
         if !for_render {
             batches.extend(self.rig_batches());
+            batches.extend(self.auto_rig_batches());
             // 3D cursor.
             let c = self.scene.cursor;
             let k = eye.units_per_px(c) * 12.0;
@@ -1823,12 +1824,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 } else if app.mode == Mode::Paint {
                     &[PaintDraw, PaintErase, PaintBlur, PaintClone, PaintFill, PaintNewTexture, PaintExportPng, PaintFillAll, PaintClearColors, UvEditor, TogglePaintTexture, TogglePaintVertex]
                 } else if app.mode == Mode::Sculpt {
-                    &[SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask, MaskClear, MaskInvert, UvEditor, ToggleSculpt]
+                    &[SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask, MaskClear, MaskInvert, MaskSmooth, UvEditor, ToggleSculpt]
                 } else {
                     &[
                         Grab, Rotate, Scale, Duplicate, DuplicateLinked, Delete, Rename, MoveToCollection, Group, Ungroup,
                         InsertKey, ShadeSmooth, ShadeFlat, ApplyTransform, OriginToGeometry,
-                        Parent, ClearParent, ToggleEdit, ToggleSculpt, TogglePaintTexture, TogglePaintVertex, UvEditor, AddMenu
+                        Parent, ClearParent, SelectionTools, ToggleEdit, ToggleSculpt, TogglePaintTexture, TogglePaintVertex, UvEditor, AddMenu
                     ]
                 };
                 egui::ScrollArea::vertical().max_height((rect.height() - 24.0).max(100.0)).show(ui, |ui| {

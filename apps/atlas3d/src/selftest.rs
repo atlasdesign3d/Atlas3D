@@ -265,6 +265,31 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.props_tab = crate::app::PropsTab::Object;
                     eprintln!("SELFTEST attachments: grip 1, release 12, regrip 20; visible at 8");
                 }
+                "autorig" | "retarget" => {
+                    // A stand-in character (a wide slab), markers guessed from its size.
+                    app.add_primitive(atlas_core::primitives::Primitive::Cube);
+                    let id = app.active().unwrap();
+                    let o = app.scene.get_mut(id).unwrap();
+                    o.scale = atlas_core::glam::Vec3::new(0.9, 0.15, 0.875);
+                    o.location = atlas_core::glam::Vec3::new(0.0, 0.0, 0.875);
+                    app.auto_rig_start();
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    if part == "retarget" {
+                        app.auto_rig_generate();
+                        let rig = app.active().unwrap();
+                        app.add_human_rig();
+                        let src = app.active().unwrap();
+                        let mut p = atlas_core::quickchar::WalkParams::walk(1, 24, 24);
+                        p.end = 24;
+                        atlas_core::quickchar::generate_walk(app.scene.get_mut(src).unwrap(), &p);
+                        app.rig_ui.auto.source = Some(src);
+                        app.select_only(rig);
+                        app.retarget_animation();
+                        assert!(app.scene.get(rig).unwrap().action.curves.keys().any(|k| k.starts_with("bone.")));
+                        app.select_only(rig);
+                        eprintln!("SELFTEST autorig: rig generated, walk retargeted onto it");
+                    }
+                }
                 "edit" => {
                     app.toggle_edit();
                     app.set_edit_sel_mode(crate::app::EditSelMode::Face);
@@ -1198,6 +1223,14 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
             app.node_editor.open = true;
             app.node_editor.fit = true;
         }
+    }
+    if frame == 10 && setup.contains("selection") {
+        let ids: Vec<_> = app.scene.objects.iter().map(|o| o.id).collect();
+        app.selection = ids.iter().take(2).copied().collect();
+        app.save_selection_set();
+        app.select_same_kind();
+        app.ui_state.sel.open = true;
+        eprintln!("SELFTEST selection: {} selected, {} sets", app.selection.len(), app.scene.sel_sets.len());
     }
     if frame == 10 && setup.contains("material-editor") {
         let id = app.active().unwrap();

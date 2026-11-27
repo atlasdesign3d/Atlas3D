@@ -1039,6 +1039,17 @@ fn downloads_dialog(app: &mut App, ctx: &egui::Context) {
                 ui.label(RichText::new(status).color(ACCENT));
             }
 
+            // Desktop: catch what the web browser downloads.
+            if !crate::platform::is_mobile() {
+                ui.add_space(8.0);
+                if ui
+                    .checkbox(&mut app.prefs.catch_downloads, tr("Bring in models the browser downloads (Downloads folder)"))
+                    .changed()
+                {
+                    app.download_watcher.reset();
+                }
+            }
+
             ui.add_space(12.0);
             ui.separator();
             ui.add_space(6.0);

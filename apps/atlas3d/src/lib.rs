@@ -6,6 +6,8 @@
 mod actions;
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(target_os = "android")]
+mod android_saf;
 mod app;
 mod camera;
 mod file_dialog;
@@ -38,6 +40,8 @@ mod ui_look;
 mod ui_outliner;
 mod ui_projects;
 mod ui_quickchar;
+mod ui_autorig;
+mod ui_select;
 mod ui_rig;
 mod project_workflows;
 mod ui_script;
@@ -177,6 +181,8 @@ mod tests {
             include_str!("ui_nla.rs"),
             include_str!("ui_nodes.rs"),
             include_str!("ui_quickchar.rs"),
+            include_str!("ui_autorig.rs"),
+            include_str!("ui_select.rs"),
             include_str!("ui_attachments.rs"),
             include_str!("mesh_tools.rs"),
             include_str!("ux.rs"),

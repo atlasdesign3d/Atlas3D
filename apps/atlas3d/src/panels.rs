@@ -296,7 +296,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
             ui.menu_button(tr("Edit"), |ui| {
                 menu_acts(ui, app, &[Act::Undo, Act::Redo, Act::UndoHistory]);
                 ui.separator();
-                menu_acts(ui, app, &[Act::SelectAll, Act::SelectNone, Act::SelectInvert]);
+                menu_acts(ui, app, &[Act::SelectAll, Act::SelectNone, Act::SelectInvert, Act::SelectionTools]);
                 if app.mode == Mode::Object {
                     menu_acts(ui, app, &[Act::SelectParent, Act::SelectChildren, Act::SelectDescendants]);
                 }
@@ -319,7 +319,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.menu_button(tr("Sculpt"), |ui| {
                     menu_acts(ui, app, &[Act::SculptDraw, Act::SculptSmooth, Act::SculptGrab, Act::SculptInflate, Act::SculptFlatten, Act::SculptMask, Act::SculptClayStrips, Act::SculptPinch, Act::SculptCrease, Act::SculptSnakeHook, Act::SculptLayer, Act::SculptScrape, Act::SculptStamp, Act::SculptRemesh, Act::SculptDynamic, Act::MultiresAdd, Act::MultiresLower, Act::MultiresHigher, Act::SculptRadius, Act::SculptStrength]);
                     ui.separator();
-                    menu_acts(ui, app, &[Act::MaskClear, Act::MaskInvert]);
+                    menu_acts(ui, app, &[Act::MaskClear, Act::MaskInvert, Act::MaskSmooth]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::MaterialEditor, Act::NodeEditor, Act::UvEditor, Act::ToggleSculpt]);
                 });
@@ -2011,6 +2011,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     crate::ui_world::geometry_window(app, ctx);
     crate::ui_material::window(app, ctx);
     crate::ui_nodes::window(app, ctx);
+    crate::ui_select::window(app, ctx);
     crate::stability::windows(app, ctx);
 
 

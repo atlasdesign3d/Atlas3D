@@ -17,6 +17,7 @@ pub mod bake;
 pub mod fluid;
 pub mod forces;
 pub mod history;
+pub mod incoming;
 pub mod text3d;
 pub mod i18n;
 pub mod io;
@@ -60,8 +61,11 @@ pub mod multires;
 
 pub mod secondary;
 pub mod weights;
+pub mod selection;
 pub mod expressions;
 pub mod quickchar;
+pub mod autorig;
+pub mod retarget;
 
 pub mod attachments;
 pub mod lipsync;

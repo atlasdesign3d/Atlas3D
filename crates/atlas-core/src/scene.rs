@@ -843,6 +843,12 @@ pub struct Scene {
     /// Jobs waiting to be rendered one after another.
     #[serde(default)]
     pub render_queue: crate::cinema::RenderQueue,
+    /// Saved selection sets ("Save Selection Set").
+    #[serde(default)]
+    pub sel_sets: Vec<crate::selection::SelSet>,
+    /// Objects hidden by "Isolate" (so it can bring back exactly those).
+    #[serde(default)]
+    pub isolated_hidden: Vec<ObjId>,
 }
 
 /// The evaluated frame. Not saved and never counts as a change, so moving
@@ -902,6 +908,8 @@ impl Default for Scene {
             play_speed: 1.0,
             progressive: Default::default(),
             render_queue: Default::default(),
+            sel_sets: Vec::new(),
+            isolated_hidden: Vec::new(),
         }
     }
 }
