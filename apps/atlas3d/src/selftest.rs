@@ -388,6 +388,17 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.props_tab=crate::app::PropsTab::Data;
                     app.set_frame(18.0);app.frame_all();
                 }
+                "human" => {
+                    app.add_human_rig();
+                    app.rig_ui.quick.hands[0].fist = 0.8;
+                    let id = app.active().unwrap();
+                    app.rig_ui.quick.hand_side = 0;
+                    app.generate_walk();
+                    app.scene.get_mut(id).unwrap().quick.sliders.push(atlas_core::quickchar::PoseSlider { name: "Bow".into(), bones: Default::default(), shapes: Default::default(), value: 0.0 });
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    app.set_frame(10.0);
+                    app.frame_all();
+                }
                 "rig" => {
                     app.scene.cursor = atlas_core::glam::Vec3::new(3.5, 0.0, 0.0);
                     app.add_armature();
@@ -460,7 +471,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.props_tab = crate::app::PropsTab::Data;
                     app.scene.cursor = atlas_core::glam::Vec3::ZERO;
                 }
-                "onion" | "graph" => {
+                "onion" | "graph" | "dope" => {
                     // The cube moves and turns between frames 1 and 40.
                     let id = app.scene.objects.iter().find(|o| o.mesh().is_some()).map(|o| o.id);
                     if let Some(id) = id {
@@ -479,6 +490,22 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     if part == "onion" {
                         app.prefs.onion.enabled = true;
                         app.prefs.onion.step = 5;
+                    } else if part == "dope" {
+                        app.prefs.show_timeline = true;
+                        app.dope.open = true;
+                        app.dope.paths = true;
+                        app.dope.all = true;
+                        app.set_frame(20.0);
+                        app.scene.add_marker(1);
+                        let m = app.scene.add_marker(40);
+                        app.scene.markers[m].name = "Close-up".into();
+                        crate::dopesheet::bind_camera(app);
+                        app.commit();
+                        if let Some(id) = id {
+                            for (path, idx) in [("location.0", 1), ("location.1", 1), ("rotation.2", 0)] {
+                                app.graph.selected.insert(crate::graph_editor::KeyRef { obj: id, path: path.into(), idx });
+                            }
+                        }
                     } else {
                         app.graph.open = true;
                         app.prefs.show_timeline = true;
@@ -1097,6 +1124,26 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         eprintln!("SELFTEST save/load: {} objects, roundtrip_eq={} json_bytes={}", back.objects.len(), back == app.scene, j.len());
         let img = app.tex_cache.get(&app.scene.get(id).unwrap().material.base_tex, None);
         eprintln!("SELFTEST texture resolve: {} (tex setup embeds a checker)", if img.is_some() { "ok" } else { "none" });
+    }
+    if frame == 10 && setup.contains("nodes") {
+        use atlas_core::nodes::{NodeGraph, NodeKind};
+        if let Some(id) = app.active() {
+            let mut g = NodeGraph::default_material();
+            let p = g.principled().unwrap().id;
+            let n = g.add_node(NodeKind::Noise, [-420.0, 20.0]).unwrap();
+            let r = g.add_node(NodeKind::ColorRamp, [-210.0, 20.0]).unwrap();
+            let c = g.add_node(NodeKind::TexCoord, [-620.0, 60.0]).unwrap();
+            g.node_mut(r).unwrap().ramp = vec![(0.2, [0.05, 0.1, 0.3, 1.0]), (0.6, [0.9, 0.5, 0.1, 1.0]), (1.0, [1.0, 0.95, 0.8, 1.0])];
+            g.connect(c, 0, n, 0).unwrap();
+            g.connect(n, 0, r, 0).unwrap();
+            g.connect(r, 0, p, 0).unwrap();
+            g.add_frame(&[n, r], "Lava");
+            let o = app.scene.get_mut(id).unwrap();
+            crate::ui_nodes::apply_material(&g, &mut o.material);
+            o.material.nodes = Some(g);
+            app.node_editor.open = true;
+            app.node_editor.fit = true;
+        }
     }
     if frame == 10 && setup.contains("material-editor") {
         let id = app.active().unwrap();

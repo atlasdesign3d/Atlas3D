@@ -3,6 +3,7 @@
 
 pub mod addon;
 pub mod anim;
+pub mod timeline;
 pub mod curve;
 pub mod deform;
 pub mod audio;
@@ -22,6 +23,7 @@ pub mod io;
 pub mod look;
 pub mod material_lib;
 pub mod metaball;
+pub mod nodes;
 pub mod joints;
 pub mod mesh;
 pub mod mesh_ops;
@@ -59,6 +61,7 @@ pub mod multires;
 pub mod secondary;
 pub mod weights;
 pub mod expressions;
+pub mod quickchar;
 
 pub mod attachments;
 pub mod lipsync;

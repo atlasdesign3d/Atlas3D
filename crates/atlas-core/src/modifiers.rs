@@ -122,6 +122,8 @@ pub enum ModKind {
     Wireframe { thickness: f32, depth: f32 },
     Skin { radius: f32 },
     Bevel { width: f32 },
+    /// Geometry node graph (non-destructive).
+    Nodes { graph: Box<crate::nodes::NodeGraph> },
 }
 
 impl ModKind {
@@ -148,7 +150,7 @@ impl ModKind {
         }
     }
 
-    pub const TEMPLATES: [ModTemplate; 23] = [
+    pub const TEMPLATES: [ModTemplate; 24] = [
         ("Subdivision Surface", || ModKind::Subdivision { levels: 1 }),
         ("Mirror", || ModKind::Mirror { axis: [true, false, false], merge: true }),
         ("Array", || ModKind::Array { count: 3, offset: Vec3::new(2.2, 0.0, 0.0) }),
@@ -172,6 +174,7 @@ impl ModKind {
         ("Wireframe", || ModKind::Wireframe { thickness: 0.05, depth: 0.0 }),
         ("Skin", || ModKind::Skin { radius: 0.1 }),
         ("Bevel", || ModKind::Bevel { width: 0.1 }),
+        ("Geometry Nodes", || ModKind::Nodes { graph: Box::new(crate::nodes::NodeGraph::default_geometry()) }),
     ];
 
     pub fn name(&self) -> &'static str {
@@ -199,6 +202,7 @@ impl ModKind {
             ModKind::Wireframe { .. } => "Wireframe",
             ModKind::Skin { .. } => "Skin",
             ModKind::Bevel { .. } => "Bevel",
+            ModKind::Nodes { .. } => "Geometry Nodes",
         }
     }
 
@@ -341,6 +345,7 @@ pub fn apply_with(
         ModKind::Wireframe { thickness, depth } => deform::wireframe(m, thickness, depth),
         ModKind::Skin { radius } => deform::skin(m, radius),
         ModKind::Bevel { width } => deform::bevel(m, width),
+        ModKind::Nodes { ref graph } => graph.eval_geometry(m),
         ModKind::Triangulate => {
             let faces: Vec<Vec<u32>> = m.triangles().map(|t| t.to_vec()).collect();
             let uvs = if m.uvs.is_empty() {

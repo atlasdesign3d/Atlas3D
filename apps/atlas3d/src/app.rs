@@ -333,10 +333,12 @@ pub struct App {
     pub drag_key: Option<(f32, f32)>,
     /// Graph Editor (animation curves) state.
     pub graph: crate::graph_editor::GraphState,
+    pub dope: crate::dopesheet::DopeState,
     pub uv_open: bool,
     pub uv_stretch: bool,
     pub uv_margin: f32,
     pub material_editor: crate::ui_material::MaterialEditor,
+    pub node_editor: crate::ui_nodes::NodeEditor,
     pub bake: crate::ui_bake::BakeState,
     /// Selected UV corners (face, corner).
     pub uv_sel: HashSet<(u32, u32)>,
@@ -475,10 +477,12 @@ impl App {
             edit_cache: None,
             drag_key: None,
             graph: Default::default(),
+            dope: Default::default(),
             uv_open: false,
             uv_stretch: false,
             uv_margin: 0.02,
             material_editor: crate::ui_material::MaterialEditor::default(),
+            node_editor: Default::default(),
             bake: Default::default(),
             uv_sel: HashSet::new(),
             uv_drag: None,
@@ -2625,14 +2629,15 @@ impl eframe::App for App {
         if self.playing {
             let now = self.time;
             let last = self.play_clock.unwrap_or(now);
-            let fps = self.scene.fps.max(1) as f64;
+            let (range_start, range_end) = self.scene.playback_range();
+            let fps = self.scene.fps.max(1) as f64 * self.scene.play_speed.clamp(0.05, 8.0) as f64;
             let steps = ((now - last) * fps).floor();
             if steps >= 1.0 {
                 let mut f = self.frame + steps as f32;
                 // While recording the voice the take keeps going past the end
                 // (the sound lengthens the animation when it is saved).
-                if f > self.scene.frame_end as f32 && !self.recorder.is_recording() {
-                    f = self.scene.frame_start as f32;
+                if (f > range_end as f32 && !self.recorder.is_recording()) || f < range_start as f32 {
+                    f = range_start as f32;
                 }
                 self.set_frame(f);
                 self.play_clock = Some(last + steps / fps);
@@ -2641,7 +2646,7 @@ impl eframe::App for App {
             }
             // Saving battery: wake up for the next animation frame only,
             // not for every display refresh.
-            match atlas_core::perf::next_frame_wait(now, self.play_clock.unwrap_or(now), self.scene.fps).filter(|_| self.prefs.save_battery) {
+            match atlas_core::perf::next_frame_wait(now, self.play_clock.unwrap_or(now), fps.round().max(1.0) as u32).filter(|_| self.prefs.save_battery) {
                 Some(wait) => ctx.request_repaint_after(std::time::Duration::from_secs_f64(wait)),
                 None => ctx.request_repaint(),
             }
