@@ -151,12 +151,17 @@ pub fn demo_scene(app: &mut App, effects: bool) {
     };
     app.scene = atlas_core::scene::Scene::startup();
     app.scene.objects.retain(|o| matches!(o.kind, ObjKind::Camera(_)));
+    if let Some(c) = app.scene.objects.iter_mut().find(|o| matches!(o.kind, ObjKind::Camera(_))) {
+        c.location = Vec3::new(0.0, -12.5, 6.0);
+        c.rotation = Vec3::new(63.0, 0.0, 0.0);
+    }
     let (_, rgba) = atlas_core::pattern::generate_pattern(atlas_core::pattern::PatternKind::Checks, 10.0, [0.16, 0.17, 0.2, 1.0], [0.72, 0.72, 0.7, 1.0], 256, 256);
     let mut floor = Object::new(0, "Floor", ObjKind::Mesh(MeshRef::new(Primitive::Plane.build())));
     floor.scale = Vec3::splat(9.0);
     floor.material.roughness = 0.6;
     floor.material.base_tex.embed_force(&atlas_core::pattern::encode_png_rgba(256, 256, &rgba), "image/png");
     app.scene.add(floor);
+    let mut last = 0;
     let looks = [Preset::Glass, Preset::Water, Preset::Skin, Preset::Wax, Preset::Jade, Preset::BrushedMetal, Preset::CarPaint, Preset::Velvet];
     for (i, p) in looks.into_iter().enumerate() {
         let mut o = Object::new(0, p.name(), ObjKind::Mesh(MeshRef::new(Primitive::UvSphere.build())));
@@ -169,8 +174,9 @@ pub fn demo_scene(app: &mut App, effects: bool) {
         if !effects {
             o.material.surface = Default::default();
         }
-        app.scene.add(o);
+        last = app.scene.add(o);
     }
+    app.select_only(last);
     let sun = Object::new(0, "Sun", ObjKind::Light(atlas_core::scene::Light { kind: atlas_core::scene::LightKind::Sun, color: [1.0; 3], power: 3.0, spot_angle: 45.0 }));
     let mut sun = sun;
     sun.rotation = Vec3::new(50.0, 0.0, 30.0);
