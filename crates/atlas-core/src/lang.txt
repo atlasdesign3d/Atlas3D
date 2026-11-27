@@ -1723,6 +1723,8 @@ Generate Lip Sync Copy§Generar copia con sincronización labial
 Attack§Ataque
 Release§Relajación
 Preset§Preajuste
+Bring in models the browser downloads (Downloads folder)§Traer los modelos que descargue el navegador (carpeta Descargas)
+Browser download added to Downloads§Descarga del navegador añadida a Descargas
 Node Editor§Editor de nodos
 Material Nodes§Nodos de material
 Geometry Nodes§Nodos de geometría
@@ -1925,3 +1927,7 @@ Set name§Nombre del conjunto
 Delete set§Borrar conjunto
 Delete Selection Set§Borrar conjunto de selección
 Isolate§Aislar
+Pick with the system picker§Elegir con el selector del sistema
+Save with the system picker§Guardar con el selector del sistema
+System picker is not available§El selector del sistema no está disponible
+Could not read the chosen files§No se pudieron leer los archivos elegidos

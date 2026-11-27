@@ -3,7 +3,7 @@ use crate::{
     app::{App, Confirm},
     tr,
 };
-use atlas_core::{projects, scene::Scene};
+use atlas_core::{incoming, projects, scene::Scene};
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -310,51 +310,99 @@ impl App {
         }
         if self.time - self.last_incoming_check >= 2.0 {
             self.last_incoming_check = self.time;
-            let incoming = crate::platform::incoming_dir();
-            if let Ok(entries) = std::fs::read_dir(&incoming) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if !path.is_file() {
-                        continue;
-                    }
-                    let ext = path
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    if ext == "atlas" {
-                        let root = crate::platform::projects_dir();
-                        let name = projects::unique_project_name(
-                            &root,
-                            path.file_stem().and_then(|s| s.to_str()).unwrap_or("Model"),
-                        );
-                        match projects::create_project(&root, &name).and_then(|dir| {
-                            std::fs::copy(&path, dir.join("scene.atlas")).map_err(|e| e.to_string())
-                        }) {
-                            Ok(_) => self.open_project(&name),
-                            Err(e) => {
-                                self.toast(e);
-                                continue;
-                            }
-                        }
-                    } else if ext == "zip" {
-                        self.import_backup(&path);
-                    } else if atlas_core::io::IMPORT_EXTS.contains(&ext.as_str()) {
-                        let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Model");
-                        if let Err(e) = self.prepare_library_project(name) {
-                            self.toast(e);
-                            continue;
-                        }
-                        self.import_path(&path);
-                    } else {
-                        continue;
-                    }
-                    // Keep the received source beside its dependencies after handling it once.
-                    let _ = std::fs::rename(&path, path.with_extension(format!("{ext}.received")));
-                    self.ui_state.welcome = false;
-                    break;
+            self.handle_incoming();
+            self.catch_browser_downloads();
+        }
+    }
+
+    /// Files shared to the app, one arrival (batch folder) at a time.
+    fn handle_incoming(&mut self) {
+        let root = crate::platform::incoming_dir();
+        // Loose files from older versions become one arrival of their own.
+        let loose: Vec<PathBuf> = std::fs::read_dir(&root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|e| e != "received" && e != "part"))
+            .collect();
+        if !loose.is_empty() {
+            let dir = root.join(format!("b_{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())));
+            if std::fs::create_dir_all(&dir).is_ok() {
+                for p in loose {
+                    let _ = std::fs::rename(&p, dir.join(p.file_name().unwrap_or_default()));
                 }
             }
+        }
+        let Some(batch) = incoming::list_batches(&root).into_iter().next() else { return };
+        // Out of the queue first: an arrival is handled once, even if it fails.
+        let Some(taken) = incoming::take_batch(&batch) else { return };
+        let groups = incoming::group_batch(&incoming::files_in(&taken));
+        if groups.is_empty() {
+            let _ = std::fs::remove_dir_all(&taken);
+            return;
+        }
+        let mut opened = 0;
+        for group in groups {
+            if self.open_incoming_group(&group) {
+                opened += 1;
+            }
+        }
+        if opened > 0 {
+            self.ui_state.welcome = false;
+            self.ui_state.home_open = false;
+        }
+        // Sources stay in the taken folder: the scene's textures point at them.
+    }
+
+    /// Opens one model (or scene/backup) with its auxiliary files beside it.
+    fn open_incoming_group(&mut self, group: &incoming::Group) -> bool {
+        let path = &group.main;
+        let ext = path.extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+        if ext == "atlas" {
+            let root = crate::platform::projects_dir();
+            let name = projects::unique_project_name(&root, path.file_stem().and_then(|s| s.to_str()).unwrap_or("Model"));
+            match projects::create_project(&root, &name).and_then(|dir| std::fs::copy(path, dir.join("scene.atlas")).map_err(|e| e.to_string())) {
+                Ok(_) => self.open_project(&name),
+                Err(e) => {
+                    self.toast(e);
+                    return false;
+                }
+            }
+        } else if ext == "zip" {
+            self.import_backup(path);
+        } else {
+            // Textures, .mtl and .bin sent with the model: put them where it expects them.
+            let fixed = incoming::repair_aux(path);
+            if fixed > 0 {
+                log::info!("restored {fixed} auxiliary file(s) for {}", path.display());
+            }
+            let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Model");
+            if let Err(e) = self.prepare_library_project(name) {
+                self.toast(e);
+                return false;
+            }
+            self.import_path(path);
+        }
+        true
+    }
+
+    /// Desktop: models the web browser just finished downloading are moved
+    /// to the Downloads list of the app (opt-in, see the Downloads window).
+    fn catch_browser_downloads(&mut self) {
+        if crate::platform::is_mobile() || !self.prefs.catch_downloads {
+            return;
+        }
+        let Some(dir) = crate::platform::browser_downloads_dir() else { return };
+        let mut caught = 0;
+        for path in self.download_watcher.scan(&dir) {
+            match incoming::move_into(&path, &crate::platform::downloads_dir()) {
+                Ok(_) => caught += 1,
+                Err(e) => log::warn!("cannot take download {}: {e}", path.display()),
+            }
+        }
+        if caught > 0 {
+            self.toast(format!("{} ({caught})", tr("Browser download added to Downloads")));
         }
     }
 }
