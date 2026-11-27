@@ -710,6 +710,13 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.recorder.demo(12);
                     app.playing = true;
                 }
+                "mobile" | "mobileport" => {
+                    app.prefs.ui_style = crate::ui_mobile::UiStyle::Mobile;
+                    let size = if part == "mobile" { egui::vec2(1000.0, 520.0) } else { egui::vec2(460.0, 900.0) };
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                }
+                "mobileprops" => app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Properties),
+                "mobiletl" => app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Timeline),
                 "desktop" => app.prefs.touch = false,
                 "touch" => {
                     app.prefs.touch = true;

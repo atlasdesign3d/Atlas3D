@@ -1868,7 +1868,9 @@ fn leave_camera_view(app: &mut App) {
 fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactive: bool) {
     let scale = if app.prefs.touch { 1.35 } else { 1.0 };
     let r = 42.0 * scale;
-    let center = Pos2::new(rect.max.x - r - 14.0, rect.min.y + r + 14.0);
+    // The mobile floating bar sits at the top right: the gizmo goes under it.
+    let inset = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("mobile_top_inset"))).unwrap_or(0.0);
+    let center = Pos2::new(rect.max.x - r - 14.0, rect.min.y + r + 14.0 + inset);
     let ball = Rect::from_center_size(center, egui::vec2(r * 2.0, r * 2.0));
     let resp = ui.interact(ball, ui.scope_id().with("navball"), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
