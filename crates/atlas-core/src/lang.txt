@@ -1643,3 +1643,5 @@ Remove panorama§Quitar panorama
 Load panorama…§Cargar panorama…
 Cast shadows§Proyectar sombras
 Receive shadows§Recibir sombras
+Sky rotation§Rotación del cielo
+Missing light§Luz no encontrada

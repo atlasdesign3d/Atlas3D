@@ -4,7 +4,7 @@
 //! ```text
 //!  scene ─► HDR target (RGBA16F, or encoded RGBA8 on GPUs without float
 //!  │        render targets) + depth/stencil, MSAA resolved
-//!  ├─► HDR stack, in order (full resolution, ping-pong):   Fog
+//!  ├─► HDR stack: half-resolution SSAO, light shafts, Fog
 //!  │      (#15 adds SSAO, reflections, volumetrics here; #16 toon/outline)
 //!  ├─► Depth of field  (post resolution, side image + blend mask)
 //!  ├─► Bloom           (post resolution / 2, down + up chain)
@@ -137,7 +137,8 @@ void main() {
     vec3 n=normalize(cross(dx,dy));
     if(dot(n,-p)<0.0) n=-n;
     float blocked=0.0;
-    float scale = min(0.2, abs(u_proj[1][1])*u_radius/max(abs(p.z),0.01)*0.5);
+    float divisor = u_proj[3][3] > 0.5 ? 1.0 : max(abs(p.z),0.01);
+    vec2 scale = min(vec2(0.2),vec2(abs(u_proj[0][0]),abs(u_proj[1][1]))*u_radius/divisor*0.5);
     for(int i=0;i<16;i++) {
         if(i>=u_n) break;
         float a=float(i)*2.399963;
@@ -1124,6 +1125,9 @@ mod tests {
             px_scale: 1.0,
         };
         assert_eq!(stack(&p), vec![Stage::Fog, Stage::Dof, Stage::Bloom]);
+        p.look.ao=true; p.look.shafts=true;
+        assert_eq!(stack(&p),vec![Stage::Ao,Stage::Shafts,Stage::Fog,Stage::Dof,Stage::Bloom]);
+        p.look.ao=false; p.look.shafts=false;
         p.dof = None;
         p.look.fog = false;
         assert_eq!(stack(&p), vec![Stage::Bloom]);

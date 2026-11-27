@@ -246,12 +246,25 @@ struct ShadowTarget {
 
 const SHADOW_VS: &str = r#"
 layout(location=0) in vec3 a_pos;
+layout(location=3) in vec2 a_uv;
+layout(location=4) in vec4 a_col;
 uniform mat4 u_mvp;
-void main() { gl_Position = u_mvp * vec4(a_pos, 1.0); }
+uniform vec4 u_uv;
+out vec2 v_uv;
+out float v_alpha;
+void main() { v_uv=a_uv*u_uv.xy+u_uv.zw; v_alpha=a_col.a; gl_Position = u_mvp * vec4(a_pos, 1.0); }
 "#;
 const SHADOW_FS: &str = r#"
 precision highp float;
-void main() {}
+in vec2 v_uv;
+in float v_alpha;
+uniform sampler2D u_base;
+uniform int u_has_base;
+void main() {
+    float a=v_alpha;
+    if(u_has_base==1) a*=texture(u_base,v_uv).a;
+    if(a<0.5) discard;
+}
 "#;
 
 /// Off-screen target the view is drawn into when its resolution is lowered.
@@ -340,6 +353,7 @@ uniform int u_environment;
 uniform vec3 u_horizon;
 uniform vec3 u_zenith;
 uniform float u_env_strength;
+uniform float u_sky_rotation;
 uniform sampler2D u_panorama;
 uniform int u_has_panorama;
 uniform vec3 u_sun_dir;
@@ -361,7 +375,7 @@ vec3 environment(vec3 r) {
     r = normalize(r);
     vec3 c = mix(u_horizon, u_zenith, smoothstep(0.0,1.0,max(r.z,0.0)));
     if (u_has_panorama == 1) {
-        vec2 uv = vec2(fract(atan(r.y,r.x)/6.2831853+0.5),asin(clamp(r.z,-1.0,1.0))/3.14159265+0.5);
+        vec2 uv = vec2(fract(atan(r.y,r.x)/6.2831853+0.5+u_sky_rotation/360.0),asin(clamp(r.z,-1.0,1.0))/3.14159265+0.5);
         c = texture(u_panorama,uv).rgb;
     } else {
         float angle = radians(u_sun_size);
@@ -509,6 +523,7 @@ uniform vec3 u_horizon;
 uniform vec3 u_zenith;
 uniform float u_env_strength;
 uniform int u_hdr;
+uniform float u_sky_rotation;
 uniform sampler2D u_panorama;
 uniform int u_has_panorama;
 uniform vec3 u_sun_dir;
@@ -518,7 +533,7 @@ vec3 environment(vec3 r) {
     r = normalize(r);
     vec3 c = mix(u_horizon, u_zenith, smoothstep(0.0,1.0,max(r.z,0.0)));
     if (u_has_panorama == 1) {
-        vec2 uv = vec2(fract(atan(r.y,r.x)/6.2831853+0.5),asin(clamp(r.z,-1.0,1.0))/3.14159265+0.5);
+        vec2 uv = vec2(fract(atan(r.y,r.x)/6.2831853+0.5+u_sky_rotation/360.0),asin(clamp(r.z,-1.0,1.0))/3.14159265+0.5);
         c = texture(u_panorama,uv).rgb;
     } else {
         float angle = radians(u_sun_size);
@@ -526,18 +541,10 @@ vec3 environment(vec3 r) {
     }
     return c * u_env_strength;
 }
-uniform sampler2D u_tex;
-uniform int u_has_tex;
-uniform sampler2D u_norm;
-uniform int u_has_norm;
-uniform sampler2D u_emit_tex;
-uniform int u_has_emit;
-uniform int u_hdr;      // 0 display colors, 1 linear HDR, 2 HDR squeezed into 8 bits
-out vec4 o_color;
-
 void main() {
     vec4 q=u_inv_vp*vec4(v_uv*2.0-1.0,1.0,1.0);
-    vec3 c=environment(q.xyz/q.w-u_campos);
+    vec4 near_q=u_inv_vp*vec4(v_uv*2.0-1.0,-1.0,1.0);
+    vec3 c=environment(q.xyz/q.w-near_q.xyz/near_q.w);
     if(u_hdr==2) c=pow(c/(1.0+c),vec3(1.0/2.2));
     else if(u_hdr==0) c=pow(clamp((c*(2.51*c+0.03))/(c*(2.43*c+0.59)+0.14),0.0,1.0),vec3(1.0/2.2));
     o_color=vec4(c,1.0);
@@ -882,6 +889,7 @@ impl Renderer {
         gl.uniform_3_f32_slice(u("u_horizon").as_ref(),&d.lighting.horizon);
         gl.uniform_3_f32_slice(u("u_zenith").as_ref(),&d.lighting.zenith);
         gl.uniform_3_f32_slice(u("u_sun_color").as_ref(),&d.lighting.sun_color);
+        gl.uniform_1_f32(u("u_sky_rotation").as_ref(),d.lighting.sky_rotation);
         gl.uniform_1_f32(u("u_sun_size").as_ref(),d.lighting.sun_size.clamp(0.1,20.0));
         gl.uniform_1_f32(u("u_env_strength").as_ref(),d.lighting.environment_strength.clamp(0.0,10.0));
         let dir = d.shadow_light.and_then(|i| d.lights.get(i)).filter(|l| l.pos[3]<0.5)
@@ -982,10 +990,15 @@ impl Renderer {
         gl.clear(glow::DEPTH_BUFFER_BIT);
         gl.use_program(Some(self.shadow_prog));
         let loc = gl.get_uniform_location(self.shadow_prog,"u_mvp");
+        gl.vertex_attrib_4_f32(4,1.0,1.0,1.0,1.0);
         for it in &d.items {
-            // Alpha textures need a dedicated cutout depth shader; skip them
-            // rather than casting an incorrect solid shadow.
-            if !it.cast_shadow || it.color[3] < 0.999 || it.base_tex.is_some() { continue; }
+            if !it.cast_shadow || it.color[3] < 0.999 { continue; }
+            gl.active_texture(glow::TEXTURE0);
+            let tex=it.base_tex.as_ref().and_then(|img|self.get_tex(gl,img,true));
+            gl.bind_texture(glow::TEXTURE_2D,tex);
+            gl.uniform_1_i32(gl.get_uniform_location(self.shadow_prog,"u_base").as_ref(),0);
+            gl.uniform_1_i32(gl.get_uniform_location(self.shadow_prog,"u_has_base").as_ref(),tex.is_some() as i32);
+            gl.uniform_4_f32_slice(gl.get_uniform_location(self.shadow_prog,"u_uv").as_ref(),&it.uv_transform);
             if let Some((vao,count,_,_)) = self.gpu(gl,&it.mesh) {
                 gl.uniform_matrix_4_f32_slice(loc.as_ref(),false,&(matrix*it.model).to_cols_array());
                 gl.bind_vertex_array(Some(vao));

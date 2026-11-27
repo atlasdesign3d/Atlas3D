@@ -154,6 +154,7 @@ pub struct Look {
     pub ao_strength: f32,
     pub shafts: bool,
     pub shaft_strength: f32,
+    pub sky_rotation: f32,
     pub panorama: crate::texture::TextureSlot,
     pub sun_color: [f32; 3],
     pub sun_size: f32,
@@ -219,6 +220,7 @@ impl Default for Look {
             ao_strength: 1.0,
             shafts: false,
             shaft_strength: 0.3,
+            sky_rotation: 0.0,
             panorama: Default::default(),
             sun_color: [3.0, 2.7, 2.2],
             sun_size: 2.0,
@@ -296,7 +298,7 @@ impl Look {
 
     /// Any effect besides the tonemap/grade on? (Cheap path otherwise.)
     pub fn has_effects(&self) -> bool {
-        self.bloom || self.vignette || self.fog || self.lens_dirt || self.rain || self.grain || self.chroma
+        self.ao || self.shafts || self.bloom || self.vignette || self.fog || self.lens_dirt || self.rain || self.grain || self.chroma
     }
 }
 
@@ -576,6 +578,19 @@ mod tests {
         let back: Look=serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
         assert_eq!(custom,back);
         assert!(Quality::ALL.into_iter().all(|q| q.shadow_size()<=2048 && q.ao_samples()<=16));
+    }
+
+    #[test]
+    fn old_object_defaults_to_casting_and_receiving_shadows() {
+        let obj=crate::scene::Object::new(1,"legacy",crate::scene::ObjKind::Mesh(crate::mesh::MeshRef::new(crate::primitives::cube(2.0))));
+        let mut json=serde_json::to_value(obj).unwrap();
+        json.as_object_mut().unwrap().remove("cast_shadow");
+        json.as_object_mut().unwrap().remove("receive_shadow");
+        let mut old: crate::scene::Object=serde_json::from_value(json).unwrap();
+        assert!(old.cast_shadow && old.receive_shadow);
+        old.cast_shadow=false; old.receive_shadow=false;
+        let back: crate::scene::Object=serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        assert!(!back.cast_shadow && !back.receive_shadow);
     }
 
     #[test]

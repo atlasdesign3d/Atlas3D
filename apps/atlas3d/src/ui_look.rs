@@ -276,7 +276,7 @@ pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
             for q in Quality::ALL { ui.selectable_value(&mut l.lighting_quality,q,tr(q.name())); }
         });
         ui.checkbox(&mut l.shadows,tr("Soft shadows"));
-        let current=l.shadow_light.and_then(|id| app.scene.get(id)).map(|o|o.name.as_str()).unwrap_or(tr("Automatic"));
+        let current=match l.shadow_light { None=>tr("Automatic"), Some(id)=>app.scene.get(id).map(|o|o.name.as_str()).unwrap_or(tr("Missing light")) };
         egui::ComboBox::from_id_salt("shadow_light").selected_text(current).show_ui(ui,|ui| {
             ui.selectable_value(&mut l.shadow_light,None,tr("Automatic"));
             for o in &app.scene.objects {
@@ -296,6 +296,7 @@ pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {ui.label(tr("Horizon"));ui.color_edit_button_rgb(&mut l.horizon);});
         ui.horizontal(|ui| {ui.label(tr("Zenith"));ui.color_edit_button_rgb(&mut l.zenith);});
         ui.horizontal(|ui| {ui.label(tr("Sun color"));ui.color_edit_button_rgb(&mut l.sun_color);});
+        slider(ui,"Sky rotation",&mut l.sky_rotation,0.0..=360.0);
         slider(ui,"Sun size",&mut l.sun_size,0.1..=20.0);
         slider(ui,"Environment strength",&mut l.environment_strength,0.0..=3.0);
     });
