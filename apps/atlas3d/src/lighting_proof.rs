@@ -107,6 +107,7 @@ unsafe fn proof(es: bool) {
         roughness: 0.22,
         emission: 0.0,
         toon: false,
+        toon_style: Default::default(),
         pure_emission: false,
         uv_transform: [1.0, 1.0, 0.0, 0.0],
         bump: 1.0,
@@ -221,6 +222,21 @@ unsafe fn proof(es: bool) {
         eprintln!("LIGHTING mode={i} changed_pixels={changed}");
         assert!(changed > 500, "effect {i} did not alter scene");
     }
+    let artistic_base = frame.clone();
+    frame.lighting = Look::default();
+    frame.post = None;
+    let plain = renderer.render_image(&gl, &frame,640,360,1).unwrap();
+    for style in 1..=3 {
+        for it in &mut frame.items { it.toon_style = atlas_core::scene::ToonStyle::preset(style); }
+        let pixels = renderer.render_image(&gl,&frame,640,360,1).unwrap();
+        let changed = pixels.as_chunks::<4>().0.iter().zip(plain.as_chunks::<4>().0).filter(|(a,b)| a != b).count();
+        eprintln!("TOON es={es} style={style} changed_pixels={changed} GL_error={}",gl.get_error());
+        assert!(changed > 100);
+        image::save_buffer(format!("{folder}/{}-toon-{style}.png",if es {"gles"} else {"desktop"}),&pixels,640,360,image::ColorType::Rgba8).unwrap();
+        assert_eq!(pixels,renderer.render_image(&gl,&frame,640,360,1).unwrap());
+        assert_eq!(gl.get_error(),glow::NO_ERROR);
+    }
+    frame = artistic_base;
     frame.lighting = Look {
         shadows: true,
         ..Default::default()

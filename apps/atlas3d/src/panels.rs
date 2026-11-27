@@ -1285,6 +1285,7 @@ fn material_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         ui.checkbox(&mut m.toon, "");
         ui.end_row();
     });
+    crate::ui_material::toon_controls(ui, &mut m);
     crate::ui_uv::material_textures_ui(app, ui, &mut m);
     if m != o.material {
         let sel = app.selection.clone();

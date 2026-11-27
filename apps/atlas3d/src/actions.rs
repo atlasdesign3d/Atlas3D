@@ -142,6 +142,9 @@ pub enum Act {
     GroupDeselect,
     UvEditor,
     MaterialEditor,
+    CartoonPreset,
+    AnimePreset,
+    PosterPreset,
     UnwrapSmart,
     UnwrapBox,
     UnwrapPlanar,
@@ -331,7 +334,7 @@ impl Act {
             Spin, Screw, Rip, SeparateSelection, SeparateLoose, SlideVertex, ShrinkFatten, FlattenX, FlattenY, FlattenZ, SmoothVertices,
             MarkSeam, ClearSeam, MarkSharp, ClearSharp, ToggleProportional, GroupNew, GroupAssign, GroupRemove, GroupSelect, GroupDeselect,
             MergeCenter, MergeByDistance, Fill, FlipNormals,
-            RecalcNormals, MaterialEditor, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
+            RecalcNormals, MaterialEditor, CartoonPreset, AnimePreset, PosterPreset, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
             UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
             MaskClear, MaskInvert, TogglePaintTexture, TogglePaintVertex, PaintDraw, PaintErase, PaintBlur,
             PaintClone, PaintFill, PaintNewTexture, PaintExportPng, PaintFillAll, PaintClearColors,
@@ -518,6 +521,9 @@ impl Act {
             GroupSelect => "Select Group",
             GroupDeselect => "Deselect Group",
             MaterialEditor => "Material Editor",
+            CartoonPreset => "Cartoon preset",
+            AnimePreset => "Anime preset",
+            PosterPreset => "Poster preset",
             UvEditor => "UV Editor",
             UnwrapSmart => "Smart UV Unwrap",
             UnwrapBox => "Box UV Unwrap",
@@ -1357,6 +1363,15 @@ impl Act {
             GroupRemove => app.group_remove(),
             GroupSelect => app.group_select(true),
             GroupDeselect => app.group_select(false),
+            CartoonPreset | AnimePreset | PosterPreset => {
+                let style = match self { CartoonPreset => 1, AnimePreset => 2, _ => 3 };
+                for id in app.selection.clone() {
+                    if let Some(o) = app.scene.get_mut(id) {
+                        o.material.toon_style = atlas_core::scene::ToonStyle::preset(style);
+                    }
+                }
+                app.label("Material");
+            },
             MaterialEditor => { app.material_editor.open = !app.material_editor.open; },
             UvEditor => app.uv_open = !app.uv_open,
             UnwrapSmart => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Smart),

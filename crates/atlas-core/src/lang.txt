@@ -1645,3 +1645,20 @@ Cast shadows§Proyectar sombras
 Receive shadows§Recibir sombras
 Sky rotation§Rotación del cielo
 Missing light§Luz no encontrada
+Artistic shading§Sombreado artístico
+Legacy§Clásico
+Cartoon§Cartoon
+Anime§Anime
+Poster§Póster
+Cartoon bands§Bandas cartoon
+Shadow threshold§Umbral de sombra
+Shadow softness§Suavidad de sombra
+Shadow color§Color de sombra
+Rim light§Luz de borde
+Shaped highlight§Brillo en forma
+Outline pixels§Contorno en píxeles
+Outline color§Color de contorno
+Silhouette only§Solo silueta
+Cartoon preset§Preset cartoon
+Anime preset§Preset anime
+Poster preset§Preset póster
