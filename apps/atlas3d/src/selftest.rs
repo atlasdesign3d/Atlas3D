@@ -1224,13 +1224,12 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
             app.node_editor.fit = true;
         }
     }
-<<<<<<< HEAD
     if frame == 10 && setup.contains("realcam") {
         app.apply_look(atlas_core::look::LookPreset::RealCamera);
         app.ui_state.props_tab = crate::app::PropsTab::Render;
         app.prefs.show_sidebar = true;
         app.prefs.show_timeline = false;
-=======
+    }
     if frame == 10 && setup.contains("selection") {
         let ids: Vec<_> = app.scene.objects.iter().map(|o| o.id).collect();
         app.selection = ids.iter().take(2).copied().collect();
@@ -1238,7 +1237,6 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         app.select_same_kind();
         app.ui_state.sel.open = true;
         eprintln!("SELFTEST selection: {} selected, {} sets", app.selection.len(), app.scene.sel_sets.len());
->>>>>>> origin/main
     }
     if frame == 10 && setup.contains("material-editor") {
         let id = app.active().unwrap();
