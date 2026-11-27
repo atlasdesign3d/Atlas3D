@@ -1,0 +1,40 @@
+   Compiling atlas-core v0.3.1 (/home/skyyuno/Downloads/atlas3d-rust/crates/atlas-core)
+   Compiling atlas3d v0.3.1 (/home/skyyuno/Downloads/atlas3d-rust/apps/atlas3d)
+    Finished `test` profile [optimized + debuginfo] target(s) in 51.49s
+     Running unittests src/lib.rs (target/debug/deps/atlas3d-310a2d8f2929ed86)
+
+running 1 test
+LIGHTING GPU NVIDIA GeForce RTX 3060/PCIe/SSE2 (3.3.0 NVIDIA 620.70.06)
+LIGHTING false before elapsed_with_readback_ms=23.85
+LIGHTING false shadow elapsed_with_readback_ms=4.57
+LIGHTING false environment elapsed_with_readback_ms=3.77
+LIGHTING false ao elapsed_with_readback_ms=3.86
+LIGHTING false shafts elapsed_with_readback_ms=3.75
+LIGHTING false after elapsed_with_readback_ms=4.06
+LIGHTING mode=1 changed_pixels=24962
+LIGHTING mode=2 changed_pixels=230400
+LIGHTING mode=3 changed_pixels=20051
+LIGHTING mode=4 changed_pixels=227840
+LIGHTING mode=5 changed_pixels=230400
+LIGHTING GPU NVIDIA GeForce RTX 3060/PCIe/SSE2 (OpenGL ES 3.2 NVIDIA 620.70.06)
+LIGHTING true before elapsed_with_readback_ms=15.58
+LIGHTING true shadow elapsed_with_readback_ms=3.74
+LIGHTING true environment elapsed_with_readback_ms=3.48
+LIGHTING true ao elapsed_with_readback_ms=3.53
+LIGHTING true shafts elapsed_with_readback_ms=3.57
+LIGHTING true after elapsed_with_readback_ms=4.01
+LIGHTING mode=1 changed_pixels=24962
+LIGHTING mode=2 changed_pixels=230400
+LIGHTING mode=3 changed_pixels=20051
+LIGHTING mode=4 changed_pixels=227840
+LIGHTING mode=5 changed_pixels=230400
+test lighting_proof::realtime_lighting_gpu_proof ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 0.32s
+
+     Running unittests src/main.rs (target/debug/deps/atlas3d-6359bc12c8ebed23)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
