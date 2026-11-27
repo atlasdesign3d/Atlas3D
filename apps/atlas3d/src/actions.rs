@@ -31,6 +31,7 @@ pub enum Act {
     Downloads,
     ExportBackup,
     ImportBackup,
+    ImportUnity,
     New,
     Open,
     Save,
@@ -320,7 +321,7 @@ impl Act {
     pub fn all() -> Vec<Act> {
         use Act::*;
         let mut v = vec![
-            Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, ExportBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
+            ImportUnity, Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, ExportBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
             SelectAll, SelectNone, SelectInvert, SelectLinked, SelectParent, SelectChildren, SelectDescendants, Duplicate, DuplicateLinked, MakeSingleUser, AddInstance, Delete, DeleteMenu, Rename, MoveToCollection, NewCollection, Hide, UnhideAll, Join,
             ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent, ClearConstraints,
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
@@ -405,6 +406,7 @@ impl Act {
             Downloads => "Direct Downloads",
             ExportBackup => "Export Project Backup…",
             ImportBackup => "Import Project Backup…",
+            ImportUnity => "Import Unity Project…",
             New => "New Project",
             Open => "Open…",
             Save => "Save",
@@ -1219,6 +1221,7 @@ impl Act {
             SaveToLibrary => { if let Some(o) = app.active_object() { app.ui_state.save_to_library_dialog = Some((o.id, o.name.clone())); } },
             ExportBackup => crate::file_dialog::request_backup(app, true),
             ImportBackup => crate::file_dialog::request_backup(app, false),
+            ImportUnity => crate::file_dialog::request_unity(app),
             New => app.ui_state.new_project_dialog = Some(atlas_core::projects::unique_project_name(&crate::platform::projects_dir(), crate::tr("Project"))),
             Open => app.open_dialog(),
             Save => app.save(false),
