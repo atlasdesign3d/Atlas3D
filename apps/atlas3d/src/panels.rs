@@ -1614,7 +1614,7 @@ fn render_props(app: &mut App, ui: &mut egui::Ui) {
             app.start_render_mp4();
         }
     });
-    if ui.button(format!("🗂 {}", tr("Render Queue…"))).on_hover_text(tr("Line up several renders and let them run one after another. The list is saved with the project.")).clicked() {
+    if ui.button(tr("Render Queue…")).on_hover_text(tr("Line up several renders and let them run one after another. The list is saved with the project.")).clicked() {
         app.rq.open = true;
     }
     ui.label(RichText::new(tr("Animations are saved as numbered PNG images (frame_0001.png…).")).weak());

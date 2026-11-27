@@ -34,6 +34,9 @@ pub struct State {
     stop_passes: bool,
     /// Error of the last render (set by `poll_render`).
     pub error: Option<String>,
+    /// Frame number of the last pass request (egui can drop the paint of a
+    /// frame it redoes, and then the pass would never come back).
+    requested: u64,
     /// Name typed in the "add" row.
     new_name: String,
     new_format: JobFormat,
@@ -47,6 +50,10 @@ struct ProgState {
 }
 
 impl State {
+    pub fn mark_requested(&mut self, frame: u64) {
+        self.requested = frame;
+    }
+
     pub fn pass_text(&self) -> Option<String> {
         self.prog.as_ref().map(|p| format!("{} {} / {}", tr("Pass"), p.accum.count + 1, p.total))
     }
@@ -61,7 +68,13 @@ pub fn lens_radius(f_stop: f32, fov_deg: f32) -> f32 {
 impl App {
     /// A render is running and wants its next pass drawn.
     pub fn render_ready(&self) -> bool {
-        self.render_job.as_ref().is_some_and(|j| !j.waiting) && !self.rq.paused
+        let Some(job) = self.render_job.as_ref() else { return false };
+        if self.rq.paused {
+            return false;
+        }
+        // A request whose frame was redone by egui never gets drawn: ask again.
+        let lost = job.waiting && job.encoding.is_none() && self.frames_seen() > self.rq.requested + 4 && self.render_slot.lock().is_ok_and(|s| s.is_none());
+        !job.waiting || lost
     }
 
     /// Progressive settings and the jitter of the pass about to be drawn.
@@ -360,7 +373,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
-    egui::Window::new(format!("🗂 {}", tr("Render Queue"))).open(&mut open).default_size([460.0, 420.0]).show(ctx, |ui| {
+    egui::Window::new(tr("Render Queue").to_string()).open(&mut open).default_size([460.0, 420.0]).show(ctx, |ui| {
         ui.label(RichText::new(tr("Line up several renders and let them run one after another. The list is saved with the project.")).weak());
         ui.add_space(4.0);
 
@@ -374,7 +387,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 }
             } else {
                 let paused = app.rq.paused;
-                if ui.button(if paused { format!("▶ {}", tr("Resume")) } else { format!("⏸ {}", tr("Pause")) }).clicked() {
+                if ui.button(if paused { format!("▶ {}", tr("Resume")) } else { tr("Pause").to_string() }).clicked() {
                     app.queue_pause(!paused);
                 }
                 if ui.button(format!("■ {}", tr("Stop and cancel"))).clicked() {
@@ -509,7 +522,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 }
             }
         });
-        if ui.button(RichText::new(format!("＋ {}", tr("Add to queue")))).clicked() {
+        if ui.button(RichText::new(format!("+ {}", tr("Add to queue")))).clicked() {
             let f = app.rq.new_format;
             app.queue_add_current(f);
         }

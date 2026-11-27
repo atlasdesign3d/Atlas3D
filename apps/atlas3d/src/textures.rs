@@ -164,4 +164,14 @@ mod material_map_tests {
         assert_eq!(normal.rgba,[128,128,255,255].repeat(4));
         assert_eq!(cache.get(&slot,None).unwrap().rgba,pixels);
     }
+
+    #[test]
+    fn hdr_panoramas_load_as_sky_images() {
+        let mut bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n".to_vec();
+        bytes.extend_from_slice(&[128, 128, 128, 130, 40, 20, 10, 128]);
+        let img = decode_bytes(&bytes).expect("hdr decodes");
+        assert_eq!((img.width, img.height, img.rgba.len()), (2, 1, 8));
+        assert!(img.rgba[0] > img.rgba[4], "the brighter pixel stays brighter");
+        assert!(decode_bytes(b"not an image").is_none());
+    }
 }

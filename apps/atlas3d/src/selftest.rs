@@ -597,7 +597,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     o.light_fx.flicker.on = true;
                     o.light_fx.flicker.style = FlickerStyle::Candle;
                     app.shading = crate::render::Shading::Material;
-                    app.ui_state.props_tab = crate::app::PropsTab::Object;
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
                 }
                 "queue" => {
                     use atlas_core::cinema::JobFormat;
@@ -610,7 +610,23 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.props_tab = crate::app::PropsTab::Render;
                 }
                 "progressive" => {
-                    app.scene.progressive.passes = 6;
+                    use atlas_core::glam::Vec3;
+                    // Real lens blur: a near and a far cube around the focused one.
+                    let cam = app.scene.active_camera.unwrap();
+                    if let Some(atlas_core::scene::ObjKind::Camera(c)) = app.scene.get_mut(cam).map(|o| &mut o.kind) {
+                        c.dof.enabled = true;
+                        c.dof.f_stop = 0.8;
+                        c.dof.focus_distance = 8.0;
+                    }
+                    app.scene.look.enabled = true;
+                    for y in [-4.0f32, 6.0] {
+                        let cube = atlas_core::scene::Object::new(0, "Cube", atlas_core::scene::ObjKind::Mesh(atlas_core::mesh::MeshRef::new(atlas_core::primitives::cube(1.5))));
+                        let id = app.add_object(cube, "Add");
+                        let _ = id;
+                        let a = app.active().unwrap();
+                        app.scene.get_mut(a).unwrap().location = Vec3::new(1.0, y, 0.5);
+                    }
+                    app.scene.progressive.passes = 24;
                     app.scene.render.width = 480;
                     app.scene.render.height = 270;
                     app.ui_state.props_tab = crate::app::PropsTab::Render;

@@ -1606,6 +1606,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if let Some(job) = app.render_job.as_mut() {
             job.waiting = true;
         }
+        app.rq.mark_requested(app.frames_seen());
         let (w, h) = (app.scene.render.width.clamp(16, 8192), app.scene.render.height.clamp(16, 8192));
         let samples = app.scene.render.samples;
         let aspect = w as f32 / h as f32;
@@ -1663,7 +1664,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         let r = r.as_mut().unwrap();
-        if let Ok(mut g) = gpu_name.try_lock() {
+                if let Ok(mut g) = gpu_name.try_lock() {
             if g.is_empty() {
                 *g = r.gpu_name.clone();
             }

@@ -932,7 +932,7 @@ impl Act {
             BakeTextures => "🔥",
             RenderGif => "🎞",
             RenderMp4 => "🎥",
-            RenderQueue => "🗂",
+            RenderQueue => "📷",
             ApplyLook(_) | ToggleLook | LoadPanorama | SaveLook | LookSettings => crate::ui_look::ICON,
             FocusOnSelected => "◎",
             Shortcuts | About | Welcome => "❓",
