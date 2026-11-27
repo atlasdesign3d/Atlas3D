@@ -54,3 +54,9 @@ pub use glam;
 
 pub mod remesh;
 pub mod multires;
+
+pub mod weights;
+pub mod expressions;
+
+pub mod attachments;
+pub mod lipsync;
