@@ -75,13 +75,14 @@ pub struct RigUi {
     pub expression_name: String,
     pub expression_index: usize,
     pub clip_index: usize,
+    pub quick: crate::ui_quickchar::QuickUi,
 }
 
 impl Default for RigUi {
     fn default() -> Self {
         Self { weight_bone: None, weight_value: 1.0, painting: false,
             brush: Default::default(), radius: 0.5, strength: 0.5, normalize: true, mirror: false,
-            stroke: None, expression_name: "Expression".into(), expression_index: 0, clip_index: 0 }
+            stroke: None, expression_name: "Expression".into(), expression_index: 0, clip_index: 0, quick: Default::default() }
     }
 }
 
@@ -630,6 +631,7 @@ pub fn armature_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         act_button(ui, app, Act::ToggleEdit, false);
     });
 
+    crate::ui_quickchar::armature_quick_panel(app, ui, id);
     act_button(ui, app, Act::EnableSprings, false);
     act_button(ui, app, Act::BakeSecondary, false);
     if let Some(i) = app.active_bone {
@@ -903,6 +905,7 @@ pub fn mesh_rig_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     }
 
     expression_tools(app, ui, id);
+    crate::ui_quickchar::face_quick_panel(app, ui, id);
     ui.separator();
     ui.label(RichText::new(format!("◉ {}", tr("Shape Keys"))).strong());
     let data = app.scene.get(id).map(|o| o.shape_keys.clone()).unwrap_or_default();

@@ -207,6 +207,7 @@ impl Humanoid {
         // Pass 1: roles without fingers, so fingers can look for a hand ancestor.
         let mut roles: Vec<Role> = arm.bones.iter().map(|b| classify(&b.name, false)).collect();
         let hand_roles: Vec<bool> = roles.iter().map(|r| *r == Role::Hand).collect();
+        #[allow(clippy::needless_range_loop)]
         for i in 0..n {
             let mut cur = arm.bones[i].parent;
             let mut under = false;

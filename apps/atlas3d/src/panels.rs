@@ -246,7 +246,7 @@ fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
         ui.label(RichText::new(tr("Light")).weak());
         menu_acts(ui, app, &[Act::AddLight(LightKind::Point), Act::AddLight(LightKind::Sun), Act::AddLight(LightKind::Spot)]);
         ui.separator();
-        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty, Act::AddArmature, Act::AddLattice, Act::AddMetaball, Act::AddVideoPlane, Act::AddInstance]);
+        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty, Act::AddArmature, Act::AddHumanRig, Act::AddLattice, Act::AddMetaball, Act::AddVideoPlane, Act::AddInstance]);
         ui.separator();
         ui.menu_button(format!("◎  {}", tr("Effect")), |ui| {
             for p in FxPreset::MENU {
