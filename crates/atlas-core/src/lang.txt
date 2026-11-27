@@ -1623,6 +1623,8 @@ Fewest particles: best for phones§Menos partículas: lo mejor para móviles
 Balanced§Equilibrada
 Most particles: slow to bake§Más partículas: tarda en hornear
 
+Import Unity Project…§Importar proyecto Unity…
+Unity copy created§Copia Unity creada
 Save Action§Guardar acción
 Add Action§Añadir acción
 Bake Actions§Hornear acciones

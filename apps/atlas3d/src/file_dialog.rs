@@ -99,6 +99,7 @@ pub enum MediaFile {
 pub enum BrowserKind {
     Backup { export: bool },
     OpenScene,
+    Unity,
     Texture { object: atlas_core::scene::ObjId, tag: &'static str },
     SaveScene { suggested: String },
     Import,
@@ -116,6 +117,7 @@ impl BrowserKind {
         use crate::tr;
         match self {
             BrowserKind::Backup { export } => if *export { tr("Export Project Backup…") } else { tr("Import Project Backup…") }.into(),
+            BrowserKind::Unity => tr("Import Unity Project…").into(),
             BrowserKind::OpenScene => tr("Open scene").into(),
             BrowserKind::Media { file, .. } => match file {
                 MediaFile::Sound => tr("Audio"),
@@ -153,6 +155,7 @@ impl BrowserKind {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         match self {
             BrowserKind::Backup { .. } => ext.eq_ignore_ascii_case("zip"),
+            BrowserKind::Unity => path.file_name().is_some_and(|s| s == "scene.json"),
             BrowserKind::OpenScene => ext.eq_ignore_ascii_case("atlas"),
             BrowserKind::Texture { .. } => ["png", "jpg", "jpeg"].iter().any(|e| ext.eq_ignore_ascii_case(e)),
             BrowserKind::ImportPcf => ext.eq_ignore_ascii_case("pcf"),
@@ -186,6 +189,7 @@ impl BrowserKind {
         }
         match self {
             BrowserKind::Backup { export } => if *export { app.export_backup(&path); } else { app.import_backup(&path); },
+            BrowserKind::Unity => { if let Some(dir) = path.parent() { app.import_unity(dir); } },
             BrowserKind::OpenScene => app.load_path(path),
             BrowserKind::Texture { object, tag } => {
                 if let Some(object) = app.scene.get_mut(*object) {
@@ -508,4 +512,16 @@ pub fn request_backup(app: &mut App, export: bool) {
 #[cfg(target_os = "android")]
 pub fn request_backup(app: &mut App, export: bool) {
     app.file_browser = Some(FileBrowser::new(BrowserKind::Backup { export }));
+}
+
+/// Pick SceneStore's scene.json; siblings are resolved inside its directory.
+pub fn request_unity(app: &mut App) {
+    #[cfg(not(target_os = "android"))]
+    if let Some(path) = rfd::FileDialog::new().set_title(crate::tr("Import Unity Project…")).add_filter("Unity scene.json", &["json"]).pick_file() {
+        if path.file_name().is_some_and(|n| n == "scene.json") {
+            if let Some(dir) = path.parent() { app.import_unity(dir); }
+        }
+    }
+    #[cfg(target_os = "android")]
+    { app.file_browser = Some(FileBrowser::new(BrowserKind::Unity)); }
 }

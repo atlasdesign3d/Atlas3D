@@ -312,6 +312,7 @@ fn home_secondary_actions(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context,
         Act::Open,
         Act::ExportBackup,
         Act::ImportBackup,
+        Act::ImportUnity,
         Act::Preferences,
         Act::About,
     ] {
