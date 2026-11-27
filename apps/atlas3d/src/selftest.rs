@@ -237,6 +237,34 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.downloads_open = part == "downloads";
                     eprintln!("SELFTEST projects: restore/undo/redo, library reuse, ZIP export/import passed");
                 }
+                "nla" => {
+                    let id = app.active().unwrap();
+                    let object = app.scene.get_mut(id).unwrap();
+                    object.location.x = 0.;
+                    object.key_props(&["location.0"], 1., atlas_core::anim::Interp::Linear);
+                    object.location.x = 4.;
+                    object.key_props(&["location.0"], 25., atlas_core::anim::Interp::Linear);
+                    app.scene.save_action(id);
+                    app.scene.add_strip(id, 0, 1.);
+                    app.scene.get_mut(id).unwrap().strips[0].repeat = 3;
+                    app.scene.get_mut(id).unwrap().strips[0].blend_in = 6.;
+                    app.set_frame(13.);
+                    let eye = app.view.eye(atlas_core::glam::Vec2::ZERO, atlas_core::glam::Vec2::splat(400.));
+                    assert!(!app.build_desc(&eye, true).items.is_empty());
+                    app.ui_state.props_tab = crate::app::PropsTab::Object;
+                    eprintln!("SELFTEST NLA: action saved, strip repeated, scrubbed to frame 13");
+                }
+                "attachments" => {
+                    let id = app.active().unwrap();
+                    let target = app.scene.add(atlas_core::scene::Object::new(0,"Hand",atlas_core::scene::ObjKind::Empty));
+                    app.scene.get_mut(id).unwrap().anchor_target = Some(target);
+                    app.scene.anchor_event(id,Some(target),None,1.).unwrap();
+                    app.scene.anchor_event(id,None,None,12.).unwrap();
+                    app.scene.anchor_event(id,Some(target),None,20.).unwrap();
+                    app.set_frame(8.);
+                    app.ui_state.props_tab = crate::app::PropsTab::Object;
+                    eprintln!("SELFTEST attachments: grip 1, release 12, regrip 20; visible at 8");
+                }
                 "edit" => {
                     app.toggle_edit();
                     app.set_edit_sel_mode(crate::app::EditSelMode::Face);
@@ -348,7 +376,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.scene.cursor = atlas_core::glam::Vec3::ZERO;
                     app.frame_all();
                 }
-                "shape" => {
+                "shape" | "expressions" => {
                     let id = app.active().unwrap();
                     app.add_shape_key();
                     if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
@@ -363,6 +391,15 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                         if let Some(k) = o.shape_keys.keys.first_mut() {
                             k.value = 0.5;
                         }
+                    }
+                    if setup.contains("expressions") {
+                        app.rig_ui.expression_name = "Smile".into();
+                        app.scene.capture_expression(id, "Smile");
+                        if let Some(o) = app.scene.get_mut(id) { o.shape_keys.keys[0].value = 0.; }
+                        app.scene.capture_expression(id, "Rest");
+                        let expression = app.scene.get(id).unwrap().expressions[0].clone();
+                        let missing = app.scene.apply_expression(id, &expression);
+                        eprintln!("SELFTEST expressions: saved Smile and Rest, reapplied Smile; unmatched={}", missing.len());
                     }
                     app.ui_state.props_tab = crate::app::PropsTab::Data;
                     app.frame_selected();
@@ -382,8 +419,14 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.rig_ui.weight_bone = top;
                     app.toggle_edit();
                     app.edit_sel = [0, 1].into_iter().collect();
+                    app.rig_ui.painting = true;
                     app.rig_ui.weight_value = 0.5;
                     app.assign_weight(true);
+                    let mesh = app.scene.get(cube).unwrap().mesh().unwrap().clone();
+                    let bone = app.rig_ui.weight_bone.clone().unwrap();
+                    let dab = atlas_core::weights::Dab { center: mesh.verts[0], radius: 1.2, strength: 1., value: 1., brush: atlas_core::weights::Brush::Add, normalize: true, mirror: false };
+                    app.scene.get_mut(cube).unwrap().skin.as_mut().unwrap().paint_dab(&mesh, &bone, &dab, &vec![true; mesh.verts.len()], &[]);
+                    eprintln!("SELFTEST weights: applied Add dab; painted vertex weight={}", app.scene.get(cube).unwrap().skin.as_ref().unwrap().weight(&bone, 0));
                     app.ui_state.props_tab = crate::app::PropsTab::Data;
                     app.scene.cursor = atlas_core::glam::Vec3::ZERO;
                 }
