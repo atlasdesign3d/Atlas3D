@@ -408,6 +408,7 @@ fn preview(app: &mut App, ui: &mut egui::Ui, m: &Material) {
             pos: [-0.3, -0.5, 1., 0.],
             color: [2., 2., 2., 0.],
             dir: [0.; 3],
+            ..Default::default()
         }],
         panorama: None,
         lighting: Default::default(),

@@ -6,6 +6,7 @@ use crate::camera::Eye;
 use crate::render::{Batch, DrawItem, FrameDesc, GpuLight, PaintOpts, RenderMesh, Renderer, Shading};
 use crate::tr;
 use atlas_core::glam::{Mat4, Quat, Vec2, Vec3};
+use atlas_core::cinema::Gobo;
 use atlas_core::scene::{LightKind, ObjId, ObjKind, Scene};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke};
 use std::collections::HashSet;
@@ -982,19 +983,27 @@ impl App {
                 ObjKind::Light(l) => {
                     let pos = w.w_axis.truncate();
                     let z = w.z_axis.truncate().normalize_or(Vec3::Z);
-                    let power = l.power * o.opacity.clamp(0.0, 1.0);
+                    let power = l.power * o.opacity.clamp(0.0, 1.0) * o.light_fx.flicker.factor(self.frame, self.scene.fps as f32);
                     let col = [l.color[0] * power, l.color[1] * power, l.color[2] * power];
                     if l.kind != LightKind::Point && lights.len() < 8 &&
                         (self.scene.look.shadow_light == Some(id) || (self.scene.look.shadow_light.is_none() && shadow_light.is_none())) {
                         shadow_light = Some(lights.len());
                     }
                     lights.push(match l.kind {
-                        LightKind::Sun => GpuLight { pos: [z.x, z.y, z.z, 0.0], color: [col[0], col[1], col[2], 0.0], dir: [0.0; 3] },
-                        LightKind::Point => GpuLight { pos: [pos.x, pos.y, pos.z, 1.0], color: [col[0], col[1], col[2], 0.0], dir: [0.0; 3] },
+                        LightKind::Sun => GpuLight { pos: [z.x, z.y, z.z, 0.0], color: [col[0], col[1], col[2], 0.0], dir: [0.0; 3], ..Default::default() },
+                        LightKind::Point => GpuLight { pos: [pos.x, pos.y, pos.z, 1.0], color: [col[0], col[1], col[2], 0.0], dir: [0.0; 3], ..Default::default() },
                         LightKind::Spot => GpuLight {
                             pos: [pos.x, pos.y, pos.z, 2.0],
                             color: [col[0], col[1], col[2], (l.spot_angle.to_radians() * 0.5).cos()],
                             dir: [-z.x, -z.y, -z.z],
+                            gobo: if o.light_fx.gobo == Gobo::None { [0.0; 3] } else {
+                                [o.light_fx.gobo.code() as f32, o.light_fx.gobo_scale.clamp(0.2, 8.0), (l.spot_angle.to_radians() * 0.5).tan().max(0.01)]
+                            },
+                            gobo_u: {
+                                let x = w.x_axis.truncate().normalize_or(Vec3::X);
+                                (Quat::from_axis_angle(z, o.light_fx.gobo_rotation.to_radians()) * x).to_array()
+                            },
+                            ..Default::default()
                         },
                     });
                     if !for_render {
@@ -1146,7 +1155,7 @@ impl App {
         if lights.is_empty() && world.default_light {
             let d = Vec3::new(0.35, -0.45, 0.82).normalize();
             if self.scene.look.shadow_light.is_none() { shadow_light = Some(0); }
-            lights.push(GpuLight { pos: [d.x, d.y, d.z, 0.0], color: [3.0, 3.0, 3.0, 0.0], dir: [0.0; 3] });
+            lights.push(GpuLight { pos: [d.x, d.y, d.z, 0.0], color: [3.0, 3.0, 3.0, 0.0], dir: [0.0; 3], ..Default::default() });
         }
         let gamma = |c: f32| c.max(0.0).powf(1.0 / 2.2);
         let background = if shading == Shading::Material || for_render {

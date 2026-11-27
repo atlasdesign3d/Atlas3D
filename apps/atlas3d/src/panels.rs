@@ -1383,6 +1383,7 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 }
                 app.label("Light");
             }
+            crate::ui_cinema::light_fx_props(app, ui, id);
             if app.shading != Shading::Material {
                 ui.label(RichText::new(tr("Lights are visible in Material Preview (🌕) and renders.")).weak());
             }
@@ -1596,6 +1597,7 @@ fn render_props(app: &mut App, ui: &mut egui::Ui) {
         app.scene.render = r;
         app.label("Render Settings");
     }
+    crate::ui_cinema::progressive_props(app, ui);
     ui.add_space(8.0);
     let busy = app.render_job.is_some();
     if ui.add_enabled(!busy, egui::Button::new(RichText::new(format!("📷 {}", tr("Render Image"))).size(16.0))).on_hover_text("F12").clicked() {
