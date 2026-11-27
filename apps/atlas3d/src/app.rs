@@ -159,6 +159,7 @@ impl Default for Prefs {
 }
 
 pub enum Confirm {
+    UvTemplate(PathBuf),
     New,
     Open,
     OpenPath(PathBuf),
@@ -329,6 +330,8 @@ pub struct App {
     /// Graph Editor (animation curves) state.
     pub graph: crate::graph_editor::GraphState,
     pub uv_open: bool,
+    pub uv_stretch: bool,
+    pub uv_margin: f32,
     pub material_editor: crate::ui_material::MaterialEditor,
     pub bake: crate::ui_bake::BakeState,
     /// Selected UV corners (face, corner).
@@ -468,6 +471,8 @@ impl App {
             drag_key: None,
             graph: Default::default(),
             uv_open: false,
+            uv_stretch: false,
+            uv_margin: 0.02,
             material_editor: crate::ui_material::MaterialEditor::default(),
             bake: Default::default(),
             uv_sel: HashSet::new(),
@@ -631,8 +636,17 @@ impl App {
                 self.scene.world_matrix(target.id).to_cols_array().map(f32::to_bits).hash(&mut h);
             }
         }
-        if o.has_vertex_cache() || o.sim.fluid.is_some() || o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) || rigged {
+        if o.sim.cloth.is_some() || o.has_vertex_cache() || o.sim.fluid.is_some() || o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) || rigged {
             self.frame.to_bits().hash(&mut h);
+        }
+        if o.sim.cloth.is_some() || o.skin.is_some() {
+            format!("{:?}",o.sim.cloth).hash(&mut h);
+            for collider in &self.scene.objects {
+                if collider.sim.secondary_collider.is_some() {
+                    format!("{:?}",collider.sim.secondary_collider).hash(&mut h);
+                    self.scene.world_matrix(collider.id).to_cols_array().map(f32::to_bits).hash(&mut h);
+                }
+            }
         }
         if rigged {
             // Poses and shape values animate: hash the rig state numerically
@@ -653,6 +667,7 @@ impl App {
                             }
                         }
                         b.parent.hash(&mut h);
+                        format!("{:?}",b.spring).hash(&mut h);
                     }
                     for c in &a.ik {
                         c.tip.hash(&mut h);
@@ -868,30 +883,26 @@ impl App {
             }
             return;
         }
-        // glTF/GLB: hierarchy, cameras, lights and animation.
-        if p.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("glb") || e.eq_ignore_ascii_case("gltf")) {
-        let tm = atlas_core::io::AnimTiming::of(&self.scene);
-        match atlas_core::io::import_nodes_path(p, tm) {
-            Ok(list) => {
-                self.set_object_mode();
-                let cursor = self.scene.cursor;
-                let ids = atlas_core::io::add_to_scene(&mut self.scene, list, cursor);
-                let n = ids.len();
-                // Imported animation shows its pose at the current frame.
-                for &id in &ids {
-                    if let Some(o) = self.scene.get_mut(id) {
-                        if !o.action.curves.is_empty() {
-                            o.apply_animation(self.frame);
-                        }
-                    }
+        // Scene exchange keeps named takes, hierarchy, skins and morphs.
+        let extension = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if matches!(extension.as_str(), "glb" | "gltf" | "fbx") {
+            let tm = atlas_core::io::AnimTiming::of(&self.scene);
+            let result = std::fs::read(p).map_err(|e| e.to_string()).and_then(|bytes| {
+                if extension == "fbx" {
+                    atlas_core::io::fbx::read_exchange(&bytes, p.parent(), p.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported"), tm)
+                } else { atlas_core::io::gltf::read_exchange(&bytes, p.parent(), tm) }
+            });
+            match result {
+                Ok(exchange) => {
+                    self.set_object_mode();
+                    let cursor = self.scene.cursor;
+                    self.selection = exchange.append(&mut self.scene, cursor);
+                    self.label("Import");
+                    self.frame_selected();
+                    self.toast(format!("{} {} {}", tr("Imported"), self.selection.len(), tr("objects")));
                 }
-                self.selection = ids;
-                self.label("Import");
-                self.frame_selected();
-                self.toast(format!("{} {n} {}", tr("Imported"), tr("objects")));
+                Err(error) => self.toast(format!("{}: {error}", tr("Could not import"))),
             }
-            Err(e) => self.toast(format!("{}: {e}", tr("Could not import"))),
-        }
             return;
         }
         // Other formats: meshes plus skeletons (FBX, MDL).
@@ -950,7 +961,7 @@ impl App {
         }
         let base_dir = self.file.as_ref().and_then(|f| f.parent().map(|q| q.to_path_buf()));
         let lookup = |slot: &atlas_core::texture::TextureSlot| crate::textures::TextureCache::raw_bytes(slot, base_dir.as_deref());
-        let glb = atlas_core::io::gltf::export_scene(&self.scene, &ids, self.frame, &opts, &lookup);
+        let glb = atlas_core::io::gltf::try_export_scene(&self.scene, &ids, self.frame, &opts, &lookup)?;
         std::fs::write(p, glb).map_err(|e| e.to_string())?;
         Ok(ids.len())
     }

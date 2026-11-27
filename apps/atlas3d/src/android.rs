@@ -51,9 +51,11 @@ fn android_main(app: android_activity::AndroidApp) {
         log::error!("Cannot receive shared files: {e}");
         // A revoked URI grant must not leave a Java exception pending when
         // eframe starts using the same native thread.
-        if let Ok(vm) = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) } {
-            if let Ok(env) = vm.attach_current_thread() { let _ = env.exception_clear(); }
-        }
+        let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+        let _ = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+            env.exception_clear();
+            Ok(())
+        });
     }
     let mut options = crate::native_options();
     // eframe has no default storage dir on Android, so point its file
@@ -69,65 +71,68 @@ fn android_main(app: android_activity::AndroidApp) {
 /// Copy URI grants into app storage before the sender can revoke them.
 fn receive_intent(app: &android_activity::AndroidApp, root: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
     use jni::objects::{JObject, JString, JValue};
+    use jni::{jni_sig, jni_str, Env};
     use std::io::Write;
     // The VM and Activity are owned by android-activity for the whole run.
-    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
-    let mut env = vm.attach_current_thread()?;
-    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
-    let intent = env.call_method(&activity, "getIntent", "()Landroid/content/Intent;", &[])?.l()?;
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    let activity_ptr = app.activity_as_ptr() as jni::sys::jobject;
+    vm.attach_current_thread(|env: &mut Env<'_>| -> Result<(), Box<dyn std::error::Error>> {
+    let activity = unsafe { JObject::from_raw(env, activity_ptr) };
+    let intent = env.call_method(&activity, jni_str!("getIntent"), jni_sig!("()Landroid/content/Intent;"), &[])?.l()?;
     if intent.is_null() { return Ok(()); }
-    let action = env.call_method(&intent, "getAction", "()Ljava/lang/String;", &[])?.l()?;
+    let action = env.call_method(&intent, jni_str!("getAction"), jni_sig!("()Ljava/lang/String;"), &[])?.l()?;
     if action.is_null() { return Ok(()); }
-    let action: String = env.get_string(&JString::from(action))?.into();
+    let action: String = env.cast_local::<JString>(action)?.try_to_string(env)?;
     let mut uris = Vec::new();
     if action == "android.intent.action.VIEW" {
-        uris.push(env.call_method(&intent, "getData", "()Landroid/net/Uri;", &[])?.l()?);
+        uris.push(env.call_method(&intent, jni_str!("getData"), jni_sig!("()Landroid/net/Uri;"), &[])?.l()?);
     } else if action == "android.intent.action.SEND" {
         let key = JObject::from(env.new_string("android.intent.extra.STREAM")?);
-        uris.push(env.call_method(&intent, "getParcelableExtra", "(Ljava/lang/String;)Landroid/os/Parcelable;", &[JValue::Object(&key)])?.l()?);
+        uris.push(env.call_method(&intent, jni_str!("getParcelableExtra"), jni_sig!("(Ljava/lang/String;)Landroid/os/Parcelable;"), &[JValue::Object(&key)])?.l()?);
     } else if action == "android.intent.action.SEND_MULTIPLE" {
         let key = JObject::from(env.new_string("android.intent.extra.STREAM")?);
-        let list = env.call_method(&intent, "getParcelableArrayListExtra", "(Ljava/lang/String;)Ljava/util/ArrayList;", &[JValue::Object(&key)])?.l()?;
+        let list = env.call_method(&intent, jni_str!("getParcelableArrayListExtra"), jni_sig!("(Ljava/lang/String;)Ljava/util/ArrayList;"), &[JValue::Object(&key)])?.l()?;
         if !list.is_null() {
-            let count = env.call_method(&list, "size", "()I", &[])?.i()?.min(64);
-            for i in 0..count { uris.push(env.call_method(&list, "get", "(I)Ljava/lang/Object;", &[JValue::Int(i)])?.l()?); }
+            let count = env.call_method(&list, jni_str!("size"), jni_sig!("()I"), &[])?.i()?.min(64);
+            for i in 0..count { uris.push(env.call_method(&list, jni_str!("get"), jni_sig!("(I)Ljava/lang/Object;"), &[JValue::Int(i)])?.l()?); }
         }
     } else { return Ok(()); }
-    let resolver = env.call_method(&activity, "getContentResolver", "()Landroid/content/ContentResolver;", &[])?.l()?;
+    let resolver = env.call_method(&activity, jni_str!("getContentResolver"), jni_sig!("()Landroid/content/ContentResolver;"), &[])?.l()?;
     std::fs::create_dir_all(root)?;
     for uri in uris {
         if uri.is_null() { continue; }
-        let cursor = env.call_method(&resolver, "query", "(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;", &[JValue::Object(&uri), JValue::Object(&JObject::null()), JValue::Object(&JObject::null()), JValue::Object(&JObject::null()), JValue::Object(&JObject::null())])?.l()?;
+        let cursor = env.call_method(&resolver, jni_str!("query"), jni_sig!("(Landroid/net/Uri;[Ljava/lang/String;Ljava/lang/String;[Ljava/lang/String;Ljava/lang/String;)Landroid/database/Cursor;"), &[JValue::Object(&uri), JValue::Object(&JObject::null()), JValue::Object(&JObject::null()), JValue::Object(&JObject::null()), JValue::Object(&JObject::null())])?.l()?;
         let mut name = String::new();
         if !cursor.is_null() {
-            if env.call_method(&cursor, "moveToFirst", "()Z", &[])?.z()? {
+            if env.call_method(&cursor, jni_str!("moveToFirst"), jni_sig!("()Z"), &[])?.z()? {
                 let column = JObject::from(env.new_string("_display_name")?);
-                let index = env.call_method(&cursor, "getColumnIndex", "(Ljava/lang/String;)I", &[JValue::Object(&column)])?.i()?;
+                let index = env.call_method(&cursor, jni_str!("getColumnIndex"), jni_sig!("(Ljava/lang/String;)I"), &[JValue::Object(&column)])?.i()?;
                 if index >= 0 {
-                    let value = env.call_method(&cursor, "getString", "(I)Ljava/lang/String;", &[JValue::Int(index)])?.l()?;
-                    if !value.is_null() { name = env.get_string(&JString::from(value))?.into(); }
+                    let value = env.call_method(&cursor, jni_str!("getString"), jni_sig!("(I)Ljava/lang/String;"), &[JValue::Int(index)])?.l()?;
+                    if !value.is_null() { name = env.cast_local::<JString>(value)?.try_to_string(env)?; }
                 }
             }
-            env.call_method(&cursor, "close", "()V", &[])?;
+            env.call_method(&cursor, jni_str!("close"), jni_sig!("()V"), &[])?;
         }
         let name = std::path::Path::new(&name).file_name().and_then(|s| s.to_str()).filter(|s| *s != "." && *s != "..").unwrap_or("received.glb");
-        let stream = env.call_method(&resolver, "openInputStream", "(Landroid/net/Uri;)Ljava/io/InputStream;", &[JValue::Object(&uri)])?.l()?;
+        let stream = env.call_method(&resolver, jni_str!("openInputStream"), jni_sig!("(Landroid/net/Uri;)Ljava/io/InputStream;"), &[JValue::Object(&uri)])?.l()?;
         if stream.is_null() { continue; }
         let tmp = root.join(format!("{name}.part"));
         let mut file = std::fs::File::create(&tmp)?;
         let buffer = env.new_byte_array(64 * 1024)?;
         let mut total = 0usize;
         loop {
-            let n = env.call_method(&stream, "read", "([B)I", &[JValue::Object(buffer.as_ref())])?.i()?;
+            let n = env.call_method(&stream, jni_str!("read"), jni_sig!("([B)I"), &[JValue::Object(buffer.as_ref())])?.i()?;
             if n < 0 { break; }
             total += n as usize;
             if total > 128 * 1024 * 1024 { return Err("received file exceeds 128 MB".into()); }
             let bytes = env.convert_byte_array(&buffer)?;
             file.write_all(&bytes[..n as usize])?;
         }
-        env.call_method(&stream, "close", "()V", &[])?;
+        env.call_method(&stream, jni_str!("close"), jni_sig!("()V"), &[])?;
         file.sync_all()?;
         std::fs::rename(tmp, root.join(name))?;
     }
     Ok(())
+    })
 }

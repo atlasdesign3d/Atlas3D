@@ -35,7 +35,7 @@ pub fn constraint_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     let mut c = Constraint::default_for(type_id);
                     if c.kind.has_target() {
                         for &sel_id in &app.selection {
-                            if sel_id != id {
+                            if !atlas_core::constraints::would_loop(&app.scene, id, sel_id) {
                                 c.kind.set_target(Some(sel_id));
                                 if type_id == "child_of" {
                                     if let Some(target_obj) = app.scene.get(sel_id) {
@@ -104,7 +104,7 @@ pub fn constraint_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                                 chosen_target = None;
                             }
                             for other in &app.scene.objects {
-                                if other.id != id {
+                                if !atlas_core::constraints::would_loop(&app.scene, id, other.id) {
                                     let is_sel = cur_target == Some(other.id);
                                     if ui.selectable_label(is_sel, format!("{} {}", other.icon(), other.name)).clicked() {
                                         chosen_target = Some(other.id);
@@ -295,7 +295,7 @@ pub fn constraint_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         if ui.button(format!("➕ {}", tr("Add Driver"))).clicked() {
             let mut d = Driver::default();
             for &sel_id in &app.selection {
-                if sel_id != id {
+                if !atlas_core::constraints::would_loop(&app.scene, id, sel_id) {
                     d.source = Some(sel_id);
                     break;
                 }
@@ -360,7 +360,7 @@ pub fn constraint_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                             d.source = None;
                         }
                         for other in &app.scene.objects {
-                            if other.id != id {
+                            if !atlas_core::constraints::would_loop(&app.scene, id, other.id) {
                                 let is_sel = d.source == Some(other.id);
                                 if ui.selectable_label(is_sel, format!("{} {}", other.icon(), other.name)).clicked() {
                                     d.source = Some(other.id);

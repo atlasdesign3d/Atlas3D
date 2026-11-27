@@ -1241,6 +1241,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         owns_touch
     });
     if pinch_owns_touch {
+        crate::ui_rig::cancel_weight_stroke(app);
         app.sculpt_stroke = None;
         crate::paint_tool::cancel_stroke(app);
         app.box_sel = None;
@@ -1328,6 +1329,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if !pinch_owns_touch {
             crate::ux::tool_input(app, &ctx, &resp, &eye);
         }
+    } else if app.rig_ui.painting && app.mode == Mode::Edit {
+        if !pinch_owns_touch { crate::ui_rig::weight_input(app, &ctx, &resp, &eye, size); }
     } else if app.mode == Mode::Sculpt {
         if !pinch_owns_touch {
             crate::sculpt_tool::viewport_input(app, ui, &ctx, rect, &resp, &eye, size);

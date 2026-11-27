@@ -73,11 +73,16 @@ fn two() -> u32 {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bone {
+    #[serde(default)]
+    pub spring: Option<crate::secondary::Spring>,
     pub name: String,
     #[serde(default)]
     pub parent: Option<usize>,
     pub head: Vec3,
     pub tail: Vec3,
+    /// Full imported rest transform in armature space; editable bones use head/tail.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rest_matrix: Option<Mat4>,
     /// Pose offset in the parent bone's space (animated).
     #[serde(default)]
     pub loc: Vec3,
@@ -91,7 +96,7 @@ pub struct Bone {
 
 impl Bone {
     pub fn new(name: impl Into<String>, head: Vec3, tail: Vec3) -> Self {
-        Self { name: name.into(), parent: None, head, tail, loc: Vec3::ZERO, rot: Vec3::ZERO, scale: Vec3::ONE }
+        Self { spring: None, name: name.into(), parent: None, head, tail, rest_matrix: None, loc: Vec3::ZERO, rot: Vec3::ZERO, scale: Vec3::ONE }
     }
 
     pub fn len(&self) -> f32 {
@@ -287,13 +292,20 @@ impl Armature {
 
     /// Rest matrix (armature space). Rest bones only translate.
     pub fn rest_global(&self, idx: usize) -> Mat4 {
-        Mat4::from_translation(self.bones[idx].head)
+        self.bones[idx].rest_matrix.unwrap_or_else(|| Mat4::from_translation(self.bones[idx].head))
+    }
+
+    fn rest_local(&self, idx: usize) -> Mat4 {
+        match self.bones[idx].parent {
+            Some(p) => self.rest_global(p).inverse() * self.rest_global(idx),
+            None => self.rest_global(idx),
+        }
     }
 
     /// Pose matrix relative to the parent (rotation about the head).
     pub fn pose_local(&self, idx: usize) -> Mat4 {
         let b = &self.bones[idx];
-        Mat4::from_translation(self.rest_offset(idx) + b.loc) * Mat4::from_quat(b.quat()) * Mat4::from_scale(b.scale)
+        self.rest_local(idx) * Mat4::from_scale_rotation_translation(b.scale, b.quat(), b.loc)
     }
 
     fn globals_from_locals(&self, locals: &[Mat4]) -> Vec<Mat4> {
@@ -336,7 +348,7 @@ impl Armature {
             .bones
             .iter()
             .enumerate()
-            .map(|(i, b)| Mat4::from_translation(self.rest_offset(i) + b.loc) * Mat4::from_quat(rots[i]) * Mat4::from_scale(b.scale))
+            .map(|(i, b)| self.rest_local(i) * Mat4::from_scale_rotation_translation(b.scale, rots[i], b.loc))
             .collect();
         self.globals_from_locals(&locals)
     }
@@ -357,7 +369,7 @@ impl Armature {
             .enumerate()
             .map(|(i, b)| {
                 let g = globals[i];
-                (g.transform_point3(Vec3::ZERO), g.transform_point3(b.tail - b.head))
+                (g.transform_point3(Vec3::ZERO), g.transform_point3(self.rest_global(i).inverse().transform_point3(b.tail)))
             })
             .collect()
     }
@@ -369,7 +381,7 @@ impl Armature {
         self.bones
             .iter()
             .enumerate()
-            .map(|(i, b)| solved[i] * Mat4::from_translation(-b.head))
+            .map(|(i, _)| solved[i] * self.rest_global(i).inverse())
             .collect()
     }
 
@@ -448,6 +460,9 @@ impl Armature {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Skin {
     pub armature: ObjId,
+    /// Imported mesh-local to joint bind-space matrices, in bone index order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inverse_bind: Vec<Mat4>,
     #[serde(default)]
     pub weights: BTreeMap<String, Vec<f32>>,
 }
@@ -551,7 +566,9 @@ fn dist_to_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {
 /// CPU linear-blend skinning: every vertex follows its bones. Returns the
 /// deformed positions in the mesh's local space.
 pub fn skinning(mesh: &Mesh, skin: &Skin, arm: &Armature, mesh_world: Mat4, arm_world: Mat4) -> Vec<Vec3> {
-    let mats = arm.skin_matrices();
+    let mats = if skin.inverse_bind.len() == arm.bones.len() {
+        arm.solved_globals().iter().zip(&skin.inverse_bind).map(|(pose, bind)| *pose * *bind).collect()
+    } else { arm.skin_matrices() };
     let to_arm = arm_world.inverse() * mesh_world;
     let to_mesh = mesh_world.inverse() * arm_world;
     let cols = skin.bone_index(arm);
@@ -559,7 +576,7 @@ pub fn skinning(mesh: &Mesh, skin: &Skin, arm: &Armature, mesh_world: Mat4, arm_
         .iter()
         .enumerate()
         .map(|(v, p)| {
-            let pa = to_arm.transform_point3(*p);
+            let pa = if skin.inverse_bind.len() == arm.bones.len() { *p } else { to_arm.transform_point3(*p) };
             let mut acc = Vec3::ZERO;
             let mut sum = 0.0;
             for (i, w) in &cols {
@@ -759,7 +776,7 @@ mod tests {
         let a = two_bone_arm();
         let mesh = primitives::cube(2.0);
         let w = Skin::automatic(&mesh, &a, Mat4::IDENTITY);
-        let skin = Skin { armature: 1, weights: w };
+        let skin = Skin { armature: 1, inverse_bind: Vec::new(), weights: w };
         let rest = skinning(&mesh, &skin, &a, Mat4::IDENTITY, Mat4::IDENTITY);
         for (r, v) in rest.iter().zip(&mesh.verts) {
             assert!(r.abs_diff_eq(*v, 1e-5));
@@ -892,7 +909,7 @@ mod tests {
 
     #[test]
     fn assign_keeps_rows_normalized() {
-        let mut s = Skin { armature: 1, weights: BTreeMap::new() };
+        let mut s = Skin { armature: 1, inverse_bind: Vec::new(), weights: BTreeMap::new() };
         s.weights.insert("A".into(), vec![1.0, 0.5, 0.0]);
         s.weights.insert("B".into(), vec![0.0, 0.5, 0.0]);
         s.assign("C", &[0, 1, 2, 9], 0.5, 3);

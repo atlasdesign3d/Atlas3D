@@ -68,6 +68,67 @@ impl From<Imported> for ImportNode {
     }
 }
 
+/// A named take with actions addressed by object index, independent of names.
+pub struct ExchangeClip {
+    pub name: String,
+    pub actions: Vec<(usize, Action)>,
+}
+
+/// Additive exchange result. Static import APIs remain available separately.
+pub struct ExchangeScene {
+    pub objects: Vec<Object>,
+    pub node_ids: Vec<usize>,
+    pub clips: Vec<ExchangeClip>,
+}
+
+impl ExchangeScene {
+    /// Append a copy, remapping parents and skin references; originals stay intact.
+    pub fn append(self, scene: &mut Scene, offset: Vec3) -> Vec<ObjId> {
+        let mut ids = Vec::with_capacity(self.objects.len());
+        let mut links = Vec::new();
+        for mut object in self.objects {
+            links.push((object.parent, object.skin.as_ref().map(|s| s.armature)));
+            if object.parent.is_none() { object.location += offset; }
+            object.parent = None;
+            ids.push(scene.add(object));
+        }
+        for (i, (parent, arm)) in links.into_iter().enumerate() {
+            let object = scene.get_mut(ids[i]).unwrap();
+            object.parent = parent.and_then(|p| ids.get(p as usize).copied());
+            if let (Some(skin), Some(arm)) = (&mut object.skin, arm) { skin.armature = ids[arm as usize]; }
+        }
+        for (clip_index, clip) in self.clips.into_iter().enumerate() {
+            for (i, mut animation) in clip.actions {
+                let object = scene.get(ids[i]).unwrap();
+                if object.parent.is_none() {
+                    for (axis, path) in crate::scene::KEY_LOC.iter().enumerate() {
+                        if let Some(curve) = animation.curves.get_mut(*path) { for key in &mut curve.keys { key.value += offset[axis]; } }
+                    }
+                }
+                let last = animation.key_frames().last().copied().unwrap_or(1.);
+                let bone_names = object.armature().map(|a| a.bones.iter().map(|b| b.name.clone()).collect()).unwrap_or_default();
+                let shape_names = object.shape_keys.keys.iter().map(|k| k.name.clone()).collect();
+                let name = format!("{} / {}", clip.name, object.name);
+                scene.frame_end = scene.frame_end.max(last.ceil() as i32);
+                scene.actions.push(crate::anim::NamedAction { target: Some(ids[i]), clip: Some(clip.name.clone()), name, animation: animation.clone(), length: last.max(1.), bone_names, shape_names });
+                if clip_index == 0 { scene.get_mut(ids[i]).unwrap().action = animation; }
+            }
+        }
+        ids
+    }
+}
+
+pub(crate) fn insert_transform(action: &mut crate::anim::Action, prefix: &str, frame: f32, matrix: Mat4) {
+    let mut object = crate::scene::Object::new(0, "", crate::scene::ObjKind::Empty);
+    for k in 0..3 {
+        object.rotation[k] = action.curves.get(&format!("{prefix}rotation.{k}")).and_then(|c| c.keys.last()).map_or(0., |key| key.value);
+    }
+    object.set_local_matrix(matrix);
+    for (group, values) in [("location", object.location), ("rotation", object.rotation), ("scale", object.scale)] {
+        for k in 0..3 { action.curves.entry(format!("{prefix}{group}.{k}")).or_default().insert(frame, values[k], crate::anim::Interp::Linear); }
+    }
+}
+
 /// How file time maps to scene frames: `frame = frame_start + seconds × fps`.
 #[derive(Clone, Copy, Debug)]
 pub struct AnimTiming {
@@ -213,3 +274,5 @@ pub fn import_path(path: &std::path::Path) -> Result<Vec<Imported>, String> {
     }
     Ok(out)
 }
+
+pub mod unity;

@@ -100,6 +100,7 @@ pub enum BrowserKind {
     Backup { export: bool },
     OpenScene,
     Panorama,
+    Unity,
     Texture { object: atlas_core::scene::ObjId, tag: &'static str },
     SaveScene { suggested: String },
     Import,
@@ -109,6 +110,7 @@ pub enum BrowserKind {
     FramesDir,
     SavePng { suggested: String },
     SaveBake { suggested: String },
+    UvTemplate { suggested: String },
 }
 
 #[cfg(target_os = "android")]
@@ -117,6 +119,7 @@ impl BrowserKind {
         use crate::tr;
         match self {
             BrowserKind::Backup { export } => if *export { tr("Export Project Backup…") } else { tr("Import Project Backup…") }.into(),
+            BrowserKind::Unity => tr("Import Unity Project…").into(),
             BrowserKind::OpenScene => tr("Open scene").into(),
             BrowserKind::Media { file, .. } => match file {
                 MediaFile::Sound => tr("Audio"),
@@ -130,7 +133,7 @@ impl BrowserKind {
             BrowserKind::ImportPcf => tr("SFM particles").into(),
             BrowserKind::Export { .. } => tr("Export model").into(),
             BrowserKind::FramesDir => tr("Choose a folder for the frames").into(),
-            BrowserKind::SavePng { .. } | BrowserKind::SaveBake { .. } => tr("Save Image…").into(),
+            BrowserKind::UvTemplate { .. } | BrowserKind::SavePng { .. } | BrowserKind::SaveBake { .. } => tr("Save Image…").into(),
         }
     }
 
@@ -139,7 +142,7 @@ impl BrowserKind {
         match self {
             BrowserKind::Backup { export: true } => Some("ATLAS3D.zip"),
             BrowserKind::Media { suggested, .. } => suggested.as_deref(),
-            BrowserKind::SaveScene { suggested } | BrowserKind::Export { suggested, .. } | BrowserKind::SavePng { suggested } | BrowserKind::SaveBake { suggested } => Some(suggested),
+            BrowserKind::UvTemplate { suggested } | BrowserKind::SaveScene { suggested } | BrowserKind::Export { suggested, .. } | BrowserKind::SavePng { suggested } | BrowserKind::SaveBake { suggested } => Some(suggested),
             _ => None,
         }
     }
@@ -154,6 +157,7 @@ impl BrowserKind {
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
         match self {
             BrowserKind::Backup { .. } => ext.eq_ignore_ascii_case("zip"),
+            BrowserKind::Unity => path.file_name().is_some_and(|s| s == "scene.json"),
             BrowserKind::OpenScene => ext.eq_ignore_ascii_case("atlas"),
             BrowserKind::Panorama | BrowserKind::Texture { .. } => ["png", "jpg", "jpeg"].iter().any(|e| ext.eq_ignore_ascii_case(e)),
             BrowserKind::ImportPcf => ext.eq_ignore_ascii_case("pcf"),
@@ -177,7 +181,7 @@ impl BrowserKind {
             BrowserKind::Backup { export: true } => Some("zip"),
             BrowserKind::SaveScene { .. } => Some("atlas"),
             BrowserKind::Export { ext, .. } => Some(ext.as_str()),
-            BrowserKind::SavePng { .. } | BrowserKind::SaveBake { .. } => Some("png"),
+            BrowserKind::UvTemplate { .. } | BrowserKind::SavePng { .. } | BrowserKind::SaveBake { .. } => Some("png"),
             _ => None,
         };
         if let Some(ext) = want {
@@ -187,6 +191,7 @@ impl BrowserKind {
         }
         match self {
             BrowserKind::Backup { export } => if *export { app.export_backup(&path); } else { app.import_backup(&path); },
+            BrowserKind::Unity => { if let Some(dir) = path.parent() { app.import_unity(dir); } },
             BrowserKind::OpenScene => app.load_path(path),
             BrowserKind::Panorama => {
                 if crate::textures::TextureCache::load_slot(&mut app.scene.look.panorama,&path).is_some() { app.label("Look"); }
@@ -216,6 +221,7 @@ impl BrowserKind {
             BrowserKind::FramesDir => app.begin_render(true, Some(path)),
             BrowserKind::SavePng { .. } => app.save_render_to(path),
             BrowserKind::SaveBake { .. } => crate::ui_bake::save_to(app, path),
+            BrowserKind::UvTemplate { .. } => crate::ui_uv::request_template_save(app, path),
         }
     }
 }
@@ -520,4 +526,28 @@ pub fn request_panorama(app: &mut App) {
     if crate::textures::TextureCache::pick_file(&mut app.scene.look.panorama).is_some() { app.label("Look"); }
     #[cfg(target_os = "android")]
     { app.file_browser = Some(FileBrowser::new(BrowserKind::Panorama)); }
+}
+
+/// The native dialog and Android browser both confirm overwrites.
+#[cfg(not(target_os = "android"))]
+pub fn request_uv_template(app: &mut App) {
+    if let Some(path) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("uv-template.png").save_file() {
+        crate::ui_uv::request_template_save(app, if path.extension().is_none() { path.with_extension("png") } else { path });
+    }
+}
+#[cfg(target_os = "android")]
+pub fn request_uv_template(app: &mut App) {
+    app.file_browser = Some(FileBrowser::new(BrowserKind::UvTemplate { suggested: "uv-template.png".into() }));
+}
+
+/// Pick SceneStore's scene.json; siblings are resolved inside its directory.
+pub fn request_unity(app: &mut App) {
+    #[cfg(not(target_os = "android"))]
+    if let Some(path) = rfd::FileDialog::new().set_title(crate::tr("Import Unity Project…")).add_filter("Unity scene.json", &["json"]).pick_file() {
+        if path.file_name().is_some_and(|n| n == "scene.json") {
+            if let Some(dir) = path.parent() { app.import_unity(dir); }
+        }
+    }
+    #[cfg(target_os = "android")]
+    { app.file_browser = Some(FileBrowser::new(BrowserKind::Unity)); }
 }

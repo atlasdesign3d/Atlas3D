@@ -236,6 +236,17 @@ impl App {
         }
     }
 
+    pub fn import_unity(&mut self, path: &Path) {
+        match atlas_core::io::unity::import_project(path, &crate::platform::projects_dir()) {
+            Ok((dir, report)) => {
+                self.ui_state.home_open = true;
+                let warnings = report.iter().skip(1).take(2).cloned().collect::<Vec<_>>().join("\n");
+                self.toast(format!("{}: {} — {}: unity-import-report.txt\n{warnings}", tr("Unity copy created"), dir.display(), report.len()));
+            }
+            Err(e) => self.toast(e),
+        }
+    }
+
     pub fn import_backup(&mut self, path: &Path) {
         let result = std::fs::read(path)
             .map_err(|e| e.to_string())
