@@ -270,6 +270,7 @@ pub enum Act {
     RenderMp4,
     ApplyLook(LookPreset),
     ToggleLook,
+    LoadPanorama,
     SaveLook,
     LookSettings,
     FocusOnSelected,
@@ -369,7 +370,7 @@ impl Act {
         ]);
         v.extend(Ws::ALL.iter().map(|w| Workspace(*w)));
         v.extend(LookPreset::ALL.iter().map(|p| ApplyLook(*p)));
-        v.extend([ToggleLook, SaveLook, LookSettings, FocusOnSelected]);
+        v.extend([LoadPanorama, ToggleLook, SaveLook, LookSettings, FocusOnSelected]);
         v.extend(Interp::ALL.iter().map(|i| GraphInterp(*i)));
         v
     }
@@ -677,6 +678,7 @@ impl Act {
                 LookPreset::Misty => "Look: Misty",
             },
             ToggleLook => "Look Effects On/Off",
+            LoadPanorama => "Load panorama…",
             SaveLook => "Save Look…",
             LookSettings => "Look Settings",
             FocusOnSelected => "Camera Focus on Selected",
@@ -835,7 +837,7 @@ impl Act {
             BakeTextures => "🔥",
             RenderGif => "🎞",
             RenderMp4 => "🎥",
-            ApplyLook(_) | ToggleLook | SaveLook | LookSettings => crate::ui_look::ICON,
+            ApplyLook(_) | ToggleLook | LoadPanorama | SaveLook | LookSettings => crate::ui_look::ICON,
             FocusOnSelected => "◎",
             Shortcuts | About | Welcome => "❓",
             ToggleLanguage => "🌐",
@@ -1523,6 +1525,7 @@ impl Act {
             RenderMp4 => app.start_render_mp4(),
             ApplyLook(p) => app.apply_look(p),
             ToggleLook => app.toggle_look(),
+            LoadPanorama => crate::file_dialog::request_panorama(app),
             SaveLook => crate::ui_look::ask_save(app, ctx),
             LookSettings => crate::ui_look::open_settings(app),
             FocusOnSelected => app.focus_on_selected(),

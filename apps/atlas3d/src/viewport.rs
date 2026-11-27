@@ -897,6 +897,7 @@ impl App {
         }
         let mut batches = Vec::new();
         let mut lights = Vec::new();
+        let mut shadow_light = None;
         let mut quads = Vec::new();
         let mut extras = Batch::lines();
         let mut particles = Vec::new();
@@ -955,6 +956,8 @@ impl App {
                         mesh: rm.clone(),
                         model: w,
                         color,
+                        cast_shadow: o.cast_shadow,
+                        receive_shadow: o.receive_shadow,
                         metallic: o.material.metallic,
                         roughness: o.material.roughness,
                         emission: o.material.emission,
@@ -980,6 +983,10 @@ impl App {
                     let z = w.z_axis.truncate().normalize_or(Vec3::Z);
                     let power = l.power * o.opacity.clamp(0.0, 1.0);
                     let col = [l.color[0] * power, l.color[1] * power, l.color[2] * power];
+                    if l.kind != LightKind::Point && lights.len() < 8 &&
+                        (self.scene.look.shadow_light == Some(id) || (self.scene.look.shadow_light.is_none() && shadow_light.is_none())) {
+                        shadow_light = Some(lights.len());
+                    }
                     lights.push(match l.kind {
                         LightKind::Sun => GpuLight { pos: [z.x, z.y, z.z, 0.0], color: [col[0], col[1], col[2], 0.0], dir: [0.0; 3] },
                         LightKind::Point => GpuLight { pos: [pos.x, pos.y, pos.z, 1.0], color: [col[0], col[1], col[2], 0.0], dir: [0.0; 3] },
@@ -1061,6 +1068,8 @@ impl App {
                             mesh: rm,
                             model: mw,
                             color,
+                            cast_shadow: mo.cast_shadow,
+                            receive_shadow: mo.receive_shadow,
                             metallic: mo.material.metallic,
                             roughness: mo.material.roughness,
                             emission: mo.material.emission,
@@ -1134,6 +1143,7 @@ impl App {
         }
         if lights.is_empty() && world.default_light {
             let d = Vec3::new(0.35, -0.45, 0.82).normalize();
+            if self.scene.look.shadow_light.is_none() { shadow_light = Some(0); }
             lights.push(GpuLight { pos: [d.x, d.y, d.z, 0.0], color: [3.0, 3.0, 3.0, 0.0], dir: [0.0; 3] });
         }
         let gamma = |c: f32| c.max(0.0).powf(1.0 / 2.2);
@@ -1155,6 +1165,9 @@ impl App {
             batches,
             particles,
             lights,
+            panorama: self.tex_cache.get(&self.scene.look.panorama, base_dir.as_deref()),
+            lighting: self.scene.look.clone(),
+            shadow_light,
             ambient: [
                 world.color[0] + world.ambient * 0.15,
                 world.color[1] + world.ambient * 0.15,

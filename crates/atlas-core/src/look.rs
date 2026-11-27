@@ -92,6 +92,14 @@ impl Quality {
         }
     }
 
+    pub fn shadow_size(self) -> i32 {
+        match self { Self::Low => 512, Self::Medium => 1024, Self::High => 2048 }
+    }
+
+    pub fn ao_samples(self) -> i32 {
+        match self { Self::Low => 4, Self::Medium => 8, Self::High => 16 }
+    }
+
     /// Multisample anti-aliasing samples for the scene image.
     pub fn msaa(self) -> i32 {
         match self {
@@ -134,6 +142,25 @@ pub struct Look {
     pub saturation: f32,
     /// -1 cold (blue) … +1 warm (orange).
     pub warmth: f32,
+
+    /// Opt-in raster shadows. The light identity survives reordering the scene.
+    pub lighting_quality: Quality,
+    pub shadows: bool,
+    pub shadow_light: Option<crate::scene::ObjId>,
+    pub shadow_distance: f32,
+    pub shadow_bias: f32,
+    pub ao: bool,
+    pub ao_radius: f32,
+    pub ao_strength: f32,
+    pub shafts: bool,
+    pub shaft_strength: f32,
+    pub panorama: crate::texture::TextureSlot,
+    pub sun_color: [f32; 3],
+    pub sun_size: f32,
+    pub environment: bool,
+    pub horizon: [f32; 3],
+    pub zenith: [f32; 3],
+    pub environment_strength: f32,
 
     pub bloom: bool,
     pub bloom_intensity: f32,
@@ -182,6 +209,23 @@ impl Default for Look {
             contrast: 1.0,
             saturation: 1.0,
             warmth: 0.0,
+            lighting_quality: Quality::Medium,
+            shadows: false,
+            shadow_light: None,
+            shadow_distance: 30.0,
+            shadow_bias: 0.002,
+            ao: false,
+            ao_radius: 0.5,
+            ao_strength: 1.0,
+            shafts: false,
+            shaft_strength: 0.3,
+            panorama: Default::default(),
+            sun_color: [3.0, 2.7, 2.2],
+            sun_size: 2.0,
+            environment: false,
+            horizon: [0.45, 0.55, 0.7],
+            zenith: [0.08, 0.2, 0.5],
+            environment_strength: 0.5,
             bloom: false,
             bloom_intensity: 0.4,
             bloom_threshold: 1.0,
@@ -519,6 +563,20 @@ pub fn lens_dirt(size: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_look_disables_lighting_and_medium_is_bounded() {
+        let old: Look=serde_json::from_str("{}").unwrap();
+        assert!(!old.shadows && !old.ao && !old.shafts && !old.environment);
+        assert_eq!(old.lighting_quality,Quality::Medium);
+        assert_eq!(old.lighting_quality.shadow_size(),1024);
+        assert_eq!(old.lighting_quality.ao_samples(),8);
+        let custom=Look {shadows:true,shadow_light:Some(42),shadow_bias:0.003,shadow_distance:25.0,
+            environment:true,horizon:[0.2,0.4,0.6],zenith:[0.1,0.2,0.3],ao:true,shafts:true,..old};
+        let back: Look=serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
+        assert_eq!(custom,back);
+        assert!(Quality::ALL.into_iter().all(|q| q.shadow_size()<=2048 && q.ao_samples()<=16));
+    }
 
     #[test]
     fn tonemaps_invert() {

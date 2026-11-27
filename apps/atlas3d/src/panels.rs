@@ -854,6 +854,8 @@ fn object_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     ui.label(RichText::new(tr(o.kind_name())).weak());
     ui.add_space(6.0);
     let mut obj = o.clone();
+    ui.checkbox(&mut obj.cast_shadow,tr("Cast shadows"));
+    ui.checkbox(&mut obj.receive_shadow,tr("Receive shadows"));
     let mut key: Option<&[&str]> = None;
     egui::Grid::new("xf").num_columns(2).spacing([4.0, 6.0]).show(ui, |ui| {
         ui.vertical(|ui| {
