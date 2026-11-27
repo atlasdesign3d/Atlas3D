@@ -1634,3 +1634,52 @@ Pin top edge§Anclar borde superior
 Disable Cloth§Desactivar tela
 Capsule length (zero is sphere)§Longitud de cápsula (cero es esfera)
 Pin left edge§Anclar borde izquierdo
+
+Seam LSCM Unwrap§Desplegar LSCM por costuras
+Relax UVs§Relajar UV
+Pack UV Islands§Empaquetar islas UV
+Inspect UV Stretch§Inspeccionar estiramiento UV
+Export UV Template…§Exportar plantilla UV…
+Island margin§Margen entre islas
+Stretch: blue shrunk · green average · red enlarged§Estiramiento: azul encogido · verde promedio · rojo ampliado
+UV fallback islands (closed, degenerate or solver limit); relax keeps failed islands§Islas UV con alternativa (cerradas, degeneradas o límite del cálculo); relajar conserva las islas fallidas
+
+Replace existing UV template?§¿Reemplazar la plantilla UV existente?
+Replace§Reemplazar
+Import Unity Project…§Importar proyecto Unity…
+Unity copy created§Copia Unity creada
+Save Action§Guardar acción
+Add Action§Añadir acción
+Bake Actions§Hornear acciones
+Actions (NLA)§Acciones (NLA)
+Additive layer§Capa aditiva
+Fade In§Fundido de entrada
+Fade Out§Fundido de salida
+Repeats§Repeticiones
+Move to Current Frame§Mover al fotograma actual
+Mute§Silenciar
+Delete Action§Borrar acción
+Paint Bone Weights§Pintar pesos de huesos
+Weight Brush: Add§Pincel de pesos: sumar
+Weight Brush: Subtract§Pincel de pesos: restar
+Weight Brush: Smooth§Pincel de pesos: suavizar
+Weight Brush: Set§Pincel de pesos: fijar
+Save Facial Expression§Guardar expresión facial
+Apply Facial Expression§Aplicar expresión facial
+Bake Imported Clip to New Copy§Pasar clip importado a claves en una copia
+Normalize weights§Normalizar pesos
+Facial Expressions§Expresiones faciales
+Unmatched channels§Canales sin coincidencia
+Copy Expressions from Model§Copiar expresiones de un modelo
+Expressions travel with the model in My Models.§Las expresiones viajan con el modelo en Mis modelos.
+Attachments and Lip Sync§Uniones y sincronización labial
+Grip Offset§Desplazamiento del agarre
+Mouth Target§Destino de la boca
+Jaw Angle§Ángulo de mandíbula
+Attach Here§Agarrar aquí
+Release Here§Soltar aquí
+Bake Attachments to New Copy§Hornear uniones en copia nueva
+Generate Lip Sync Copy§Generar copia con sincronización labial
+Attack§Ataque
+Release§Relajación
+Preset§Preajuste

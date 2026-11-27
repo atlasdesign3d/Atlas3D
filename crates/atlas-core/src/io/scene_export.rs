@@ -201,15 +201,7 @@ pub fn build(
     };
 
     // World matrices of the exported objects at a frame.
-    let at_frame = |f: f32| -> Scene {
-        let mut s = scene.clone();
-        for o in s.objects.iter_mut() {
-            if !o.action.is_empty() {
-                o.apply_animation(f);
-            }
-        }
-        s
-    };
+    let at_frame = |f: f32| scene.sample_animation(f);
     let local_in = |s: &Scene, id: ObjId, parent: Option<usize>| -> Mat4 {
         let w = s.world_matrix(id);
         match parent {
@@ -222,6 +214,7 @@ pub fn build(
     let mut materials: Vec<ExMaterial> = Vec::new();
     let mut nodes: Vec<ExNode> = Vec::new();
     let mut anim_plan: Vec<(usize, ObjId, Option<usize>, i64, i64)> = Vec::new();
+    let evaluated_motion = scene.objects.iter().any(|o| !o.attachments.is_empty() || !o.strips.is_empty() || !o.constraints.is_empty() || !o.drivers.is_empty() || o.follow.is_some());
     for (ni, &id) in ids.iter().enumerate() {
         let o = scene.get(id).unwrap();
         let (parent, skipped) = parent_info(id);
@@ -249,7 +242,11 @@ pub fn build(
         nodes.push(ExNode { name: o.name.clone(), parent, kind, local, anim: Vec::new() });
         if opts.animation {
             let chain: Vec<&crate::scene::Object> = std::iter::once(o).chain(skipped.iter().filter_map(|&p| scene.get(p))).collect();
-            if chain.iter().any(|c| has_transform_curves(c)) {
+            if evaluated_motion {
+                let lo = scene.frame_start as i64;
+                let hi = scene.frame_end as i64;
+                if lo < hi { anim_plan.push((ni, id, parent, lo, hi)); }
+            } else if chain.iter().any(|c| has_transform_curves(c)) {
                 let (mut lo, mut hi) = (i64::MAX, i64::MIN);
                 for c in chain.iter().filter(|c| has_transform_curves(c)) {
                     for (k, cu) in &c.action.curves {
@@ -284,6 +281,12 @@ pub fn build(
                 nodes[ni].anim.push(ExKey { frame: f as f32, local: local_in(&s, id, parent) });
             }
             f += step;
+        }
+    }
+    for node in &mut nodes {
+        if let Some(first) = node.anim.first() {
+            node.local = first.local;
+            if node.anim.iter().all(|key| key.local.abs_diff_eq(first.local, 1e-6)) { node.anim.clear(); }
         }
     }
     ExScene {
@@ -374,6 +377,47 @@ mod tests {
         assert!(ex.nodes[1].anim.is_empty());
         let off = ExportOptions { animation: false, ..opts };
         assert!(build(&s, &[], &off, 1.0, &no_tex).nodes[0].anim.is_empty());
+    }
+
+    #[test]
+    fn strip_only_omitted_parent_and_driver_are_sampled_without_mutation() {
+        let (mut scene, parent, child) = two_cubes();
+        scene.frame_start = 1; scene.frame_end = 11;
+        let mut animation = crate::anim::Action::default();
+        animation.curves.entry("location.0".into()).or_default().insert(0., 0., Interp::Linear);
+        animation.curves.get_mut("location.0").unwrap().insert(10., 4., Interp::Linear);
+        scene.actions.push(crate::anim::NamedAction { target: None, clip: None, name: "Move".into(), animation, length: 10., bone_names: Vec::new(), shape_names: Vec::new() });
+        scene.add_strip(parent, 0, 1.);
+        scene.get_mut(child).unwrap().drivers.push(crate::constraints::Driver { prop: "location.2".into(), source: Some(parent), source_prop: "location.0".into(), expr: "x * 2".into(), ..Default::default() });
+        let json = scene.to_json();
+        let options = ExportOptions { selection_only: true, up: UpAxis::Z, ..Default::default() };
+        let export = build(&scene, &[child], &options, 6., &no_tex);
+        assert_eq!(export.nodes.len(), 1);
+        assert_eq!(export.nodes[0].anim.len(), 11);
+        let mut max_error = 0f32;
+        for key in &export.nodes[0].anim {
+            let expected = scene.sample_animation(key.frame).world_matrix(child);
+            for (a, b) in key.local.to_cols_array().iter().zip(expected.to_cols_array()) { max_error = max_error.max((a-b).abs()); }
+        }
+        println!("shared FBX/USD sampling: samples=11 max_matrix_error={max_error:e}");
+        assert!(max_error < 1e-6);
+        assert_eq!(scene.to_json(), json);
+    }
+
+    #[test]
+    fn temporal_release_export_parity() {
+        let (mut scene,parent,child) = two_cubes();
+        scene.frame_start=1; scene.frame_end=11;
+        let parent_object = scene.get_mut(parent).unwrap();
+        parent_object.action.curves.entry("location.0".into()).or_default().insert(1.,0.,Interp::Linear);
+        parent_object.action.curves.get_mut("location.0").unwrap().insert(11.,10.,Interp::Linear);
+        scene.anchor_event(child,Some(parent),None,1.).unwrap();
+        scene.anchor_event(child,None,None,6.).unwrap();
+        let json=scene.to_json();
+        let options=ExportOptions { selection_only:true,up:UpAxis::Z,..Default::default() };
+        let export=build(&scene,&[child],&options,1.,&no_tex);
+        for key in &export.nodes[0].anim { assert!(key.local.abs_diff_eq(scene.sample_animation(key.frame).world_matrix(child),1e-5)); }
+        assert_eq!(scene.to_json(),json);
     }
 
     #[test]
