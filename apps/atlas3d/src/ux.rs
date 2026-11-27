@@ -201,7 +201,7 @@ pub fn shortcuts_blocked(app: &mut App, ctx: &egui::Context) -> bool {
         }
         ux.suppress = None;
     }
-    ux.pie.is_some() || ux.capture.is_some() || ux.tab_hold.is_some()
+    ux.pie.is_some() || ux.capture.is_some() || ux.tab_hold.is_some() || app.node_editor.hover
 }
 
 /// Tap on Tab = toggle Edit Mode; hold = Mode pie.

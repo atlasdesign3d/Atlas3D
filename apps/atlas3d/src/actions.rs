@@ -143,6 +143,7 @@ pub enum Act {
     GroupDeselect,
     UvEditor,
     MaterialEditor,
+    NodeEditor,
     CartoonPreset,
     AnimePreset,
     PosterPreset,
@@ -368,7 +369,7 @@ impl Act {
             Spin, Screw, Rip, SeparateSelection, SeparateLoose, SlideVertex, ShrinkFatten, FlattenX, FlattenY, FlattenZ, SmoothVertices,
             MarkSeam, ClearSeam, MarkSharp, ClearSharp, ToggleProportional, GroupNew, GroupAssign, GroupRemove, GroupSelect, GroupDeselect,
             MergeCenter, MergeByDistance, Fill, FlipNormals,
-            RecalcNormals, MaterialEditor, CartoonPreset, AnimePreset, PosterPreset, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
+            RecalcNormals, MaterialEditor, NodeEditor, CartoonPreset, AnimePreset, PosterPreset, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
             UnwrapSeams, UvRelax, UvPack, UvStretch, UvTemplate, UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
             MaskClear, MaskInvert, TogglePaintTexture, TogglePaintVertex, PaintDraw, PaintErase, PaintBlur,
             PaintClone, PaintFill, PaintNewTexture, PaintExportPng, PaintFillAll, PaintClearColors,
@@ -558,6 +559,7 @@ impl Act {
             GroupSelect => "Select Group",
             GroupDeselect => "Deselect Group",
             MaterialEditor => "Material Editor",
+            NodeEditor => "Node Editor",
             CartoonPreset => "Cartoon preset",
             AnimePreset => "Anime preset",
             PosterPreset => "Poster preset",
@@ -865,7 +867,7 @@ impl Act {
             ToggleProportional => "◎",
             GroupNew | GroupAssign | GroupRemove | GroupSelect | GroupDeselect => "▤",
             FlipNormals | RecalcNormals => "⇅",
-            UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
+            UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
             ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask => "✎",
             SculptClayStrips | SculptPinch | SculptCrease | SculptSnakeHook | SculptLayer | SculptScrape | SculptStamp | SculptRemesh | SculptDynamic | MultiresAdd | MultiresLower | MultiresHigher | SculptRadius | SculptStrength => "✎",
             MaskClear | MaskInvert => "◍",
@@ -1048,6 +1050,7 @@ impl Act {
             ToggleProportional => sc(NONE, Key::O),
             RecalcNormals => sc(SHIFT, Key::N),
             MaterialEditor => sc(ALT, Key::M),
+            NodeEditor => sc(ALT, Key::N),
             UvEditor => sc(NONE, Key::U),
             UnwrapSmart => sc(SHIFT, Key::U),
             SculptRemesh => sc(CTRL, Key::R),
@@ -1159,7 +1162,7 @@ impl Act {
         // transforms are disabled while a stroke could be in flight.
         if sculpt {
             return match self {
-                UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
+                UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
                     app.active_object().is_some_and(|o| o.mesh().is_some())
                 }
                 ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => true,
@@ -1183,7 +1186,7 @@ impl Act {
         match self {
             AddModifier(_) | ReducePolygons => !edit && !sculpt && app.active_object().is_some_and(|o| o.mesh().is_some()),
             Boolean(_) => !edit && !sculpt && app.selection.iter().filter(|&&id| app.scene.get(id).is_some_and(|o| o.mesh().is_some())).count() == 2 && app.active_object().is_some_and(|o| o.mesh().is_some()),
-            UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
+            UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
                 app.active_object().is_some_and(|o| o.mesh().is_some())
             }
             TogglePaintTexture | TogglePaintVertex => {
@@ -1482,6 +1485,7 @@ impl Act {
                 app.label("Material");
             },
             MaterialEditor => { app.material_editor.open = !app.material_editor.open; },
+            NodeEditor => { app.node_editor.open = !app.node_editor.open; app.node_editor.fit = true; },
             UvEditor => app.uv_open = !app.uv_open,
             UnwrapSmart => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Smart),
             UnwrapBox => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Box),

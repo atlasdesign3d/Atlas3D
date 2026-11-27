@@ -321,7 +321,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     ui.separator();
                     menu_acts(ui, app, &[Act::MaskClear, Act::MaskInvert]);
                     ui.separator();
-                    menu_acts(ui, app, &[Act::MaterialEditor, Act::UvEditor, Act::ToggleSculpt]);
+                    menu_acts(ui, app, &[Act::MaterialEditor, Act::NodeEditor, Act::UvEditor, Act::ToggleSculpt]);
                 });
             } else if app.mode == Mode::Object {
                 ui.menu_button(tr("Object"), |ui| {
@@ -338,7 +338,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     ui.separator();
                     menu_acts(ui, app, &[Act::ShadeSmooth, Act::ShadeFlat]);
                     ui.separator();
-                    menu_acts(ui, app, &[Act::MaterialEditor, Act::ToggleSculpt, Act::TogglePaintTexture, Act::TogglePaintVertex, Act::UvEditor]);
+                    menu_acts(ui, app, &[Act::MaterialEditor, Act::NodeEditor, Act::ToggleSculpt, Act::TogglePaintTexture, Act::TogglePaintVertex, Act::UvEditor]);
                     ui.separator();
                     menu_acts(ui, app, &[Act::Parent, Act::ParentArmature, Act::ClearParent, Act::ClearConstraints, Act::SetActiveCamera]);
                     ui.menu_button(format!("🎬  {}", tr("Camera Motion")), |ui| {
@@ -1059,6 +1059,7 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     }
     let mut remove = None;
     let mut swap = None;
+    let mut open_nodes = false;
     let mut apply = None;
     let n = mods.len();
     for (i, m) in mods.iter_mut().enumerate() {
@@ -1196,12 +1197,17 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 ModKind::Bevel { width } => {
                     ui.add(egui::Slider::new(width, 0.0..=1.0).text(tr("Width")));
                 }
+                ModKind::Nodes { graph } => {
+                    ui.label(RichText::new(format!("{} {} · {} {}", graph.nodes.len(), tr("nodes"), graph.links.len(), tr("links"))).weak());
+                    if ui.button(format!("🕸 {}", tr("Edit Nodes"))).clicked() { open_nodes = true; }
+                }
             }
         });
     }
     if let Some(i) = remove {
         mods.remove(i);
     }
+    if open_nodes { crate::ui_nodes::open_geometry(app); }
     if let Some((a, b)) = swap {
         mods.swap(a, b);
     }
@@ -1228,7 +1234,10 @@ fn material_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         ui.label(RichText::new(tr("Materials work on mesh, curve and text objects.")).weak());
         return;
     }
-    if ui.button(tr("Material Editor")).clicked() { crate::actions::Act::MaterialEditor.run(app, ui.ctx()); }
+    ui.horizontal_wrapped(|ui| {
+        if ui.button(tr("Material Editor")).clicked() { crate::actions::Act::MaterialEditor.run(app, ui.ctx()); }
+        if ui.button(format!("🕸 {}", tr("Node Editor"))).clicked() { crate::actions::Act::NodeEditor.run(app, ui.ctx()); }
+    });
     let mut m = o.material.clone();
     let frame = app.frame.round();
     if app.shading != Shading::Material {
@@ -1986,6 +1995,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     crate::ui_uv::uv_window(app, ctx);
     crate::ui_world::geometry_window(app, ctx);
     crate::ui_material::window(app, ctx);
+    crate::ui_nodes::window(app, ctx);
     crate::stability::windows(app, ctx);
 
 

@@ -1723,6 +1723,73 @@ Generate Lip Sync Copy§Generar copia con sincronización labial
 Attack§Ataque
 Release§Relajación
 Preset§Preajuste
+Node Editor§Editor de nodos
+Material Nodes§Nodos de material
+Geometry Nodes§Nodos de geometría
+Fit§Ajustar vista
+Add a node (Shift+A)§Añadir un nodo (Mayús+A)
+Put the selected nodes in a frame (Ctrl+J)§Poner los nodos seleccionados en un marco (Ctrl+J)
+Duplicate the selected nodes (Shift+D)§Duplicar los nodos seleccionados (Mayús+D)
+Delete the selected nodes (X)§Eliminar los nodos seleccionados (X)
+Show all nodes (Home)§Mostrar todos los nodos (Inicio)
+Select a mesh object to edit its nodes.§Selecciona un objeto de malla para editar sus nodos.
+This material has no nodes yet. Build it from nodes: noise, patterns, color ramps, mix.§Este material aún no tiene nodos. Constrúyelo con nodos: ruido, patrones, rampas de color, mezcla.
+Use Nodes§Usar nodos
+Geometry nodes build or change the mesh without destroying it: primitives, transform, scatter points, instances.§Los nodos de geometría crean o cambian la malla sin destruirla: primitivas, transformar, esparcir puntos, instancias.
+Add Geometry Nodes§Añadir nodos de geometría
+Edit Nodes§Editar nodos
+nodes§nodos
+links§conexiones
+Connect an output to an input§Conecta una salida con una entrada
+Shift+A or + Add: add a node. Drag from a socket to connect.§Mayús+A o + Añadir: añade un nodo. Arrastra desde un conector para unir.
+Search…§Buscar…
+Delete Frame§Eliminar marco
+Select a node to edit its values.§Selecciona un nodo para editar sus valores.
+Color stops§Paradas de color
+Add Stop§Añadir parada
+Shift+A add · drag sockets to connect · X delete · Shift+D duplicate · Ctrl+J frame · A select all · wheel or pinch to zoom§Mayús+A añadir · arrastra conectores para unir · X eliminar · Mayús+D duplicar · Ctrl+J marco · A todo · rueda o pellizco para zoom
+Cannot link a node to itself§No se puede unir un nodo consigo mismo
+This node has no input sockets§Este nodo no tiene entradas
+These sockets have different types§Estos conectores son de tipos distintos
+This link would make a loop§Esta conexión crearía un bucle
+No such socket§No existe ese conector
+Texture Coordinate§Coordenadas de textura
+Noise Texture§Textura de ruido
+Pattern Texture§Textura de patrón
+Mix Color§Mezclar color
+Color Ramp§Rampa de color
+Value§Valor
+RGB§RGB
+Principled BSDF§BSDF Principled
+Material Output§Salida de material
+Group Input§Entrada del grupo
+Group Output§Salida del grupo
+Primitive§Primitiva
+Transform Geometry§Transformar geometría
+Distribute Points on Faces§Distribuir puntos en caras
+Instance on Points§Instanciar en puntos
+Join Geometry§Unir geometría
+Input§Entrada
+Shader§Sombreador
+Checker§Damero
+Mix§Mezclar
+Multiply§Multiplicar
+Subtract§Restar
+Vector§Vector
+Color 1§Color 1
+Color 2§Color 2
+A§A
+B§B
+Emission Strength§Intensidad de emisión
+Surface§Superficie
+Translation§Traslación
+Instance§Instancia
+Geometry A§Geometría A
+Geometry B§Geometría B
+Geometry C§Geometría C
+UV§UV
+BSDF§BSDF
+Node Frame§Marco
 Add Marker§Añadir marcador
 Bind Camera to Marker§Asignar cámara al marcador
 Click or drag to change frame · drag a ◆ to move it · right-click a ◆ to delete it · M adds a marker§Clic o arrastra para cambiar de fotograma · arrastra un ◆ para moverlo · clic derecho en un ◆ para borrarlo · M añade un marcador
