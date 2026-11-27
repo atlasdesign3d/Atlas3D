@@ -216,7 +216,7 @@ fn edit_selected(app: &mut App, label: &str, mut f: impl FnMut(&mut FCurve, usiz
     app.label(label);
 }
 
-fn refresh(app: &mut App, ids: impl Iterator<Item = ObjId>) {
+pub(crate) fn refresh(app: &mut App, ids: impl Iterator<Item = ObjId>) {
     let frame = app.frame;
     let ids: HashSet<ObjId> = ids.collect();
     for id in ids {
