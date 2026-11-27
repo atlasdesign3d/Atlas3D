@@ -9,6 +9,7 @@ mod android;
 mod app;
 mod camera;
 mod file_dialog;
+mod dopesheet;
 mod graph_editor;
 mod media;
 mod mesh_tools;
@@ -232,6 +233,7 @@ mod tests {
                         (Act::LoopCut, Act::SculptRemesh),
                         (Act::Fill, Act::SculptRadius),
                         (Act::ClearParent, Act::RunScript),
+                        (Act::Bevel, Act::BindCameraToMarker),
                     ];
                     assert!(
                         pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),

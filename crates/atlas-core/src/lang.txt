@@ -1723,6 +1723,46 @@ Generate Lip Sync Copy§Generar copia con sincronización labial
 Attack§Ataque
 Release§Relajación
 Preset§Preajuste
+Add Marker§Añadir marcador
+Bind Camera to Marker§Asignar cámara al marcador
+Click or drag to change frame · drag a ◆ to move it · right-click a ◆ to delete it · M adds a marker§Clic o arrastra para cambiar de fotograma · arrastra un ◆ para moverlo · clic derecho en un ◆ para borrarlo · M añade un marcador
+Delete Marker§Borrar marcador
+Dope Sheet§Hoja de claves
+Dope Sheet: every key of every object, to select, move, scale and copy (Shift+F12)§Hoja de claves: todas las claves de todos los objetos, para seleccionar, mover, escalar y copiar (Shift+F12)
+Duplicate Keys§Duplicar claves
+Frame All Keys in Dope Sheet§Encuadrar todas las claves en la hoja de claves
+Motion Paths§Trayectorias de movimiento
+Move Keys§Mover claves
+Next Marker§Marcador siguiente
+Play and loop only a part of the animation (set its first and last frame here)§Reproduce en bucle solo una parte de la animación (indica aquí su primer y último fotograma)
+Playback speed (1 = the scene frame rate)§Velocidad de reproducción (1 = la velocidad de la escena)
+Preview Range§Rango de vista previa
+Previous Marker§Marcador anterior
+Rename Marker§Renombrar marcador
+Scale Keys§Escalar claves
+Select All Keys in Dope Sheet§Seleccionar todas las claves de la hoja de claves
+Show the path the selected objects follow in the viewport§Muestra en la vista el camino que sigue el objeto seleccionado
+Unbind Camera from Marker§Quitar la cámara del marcador
+All objects§Todos los objetos
+Click a key to select (Shift adds) · drag keys to move them · drag empty space to box select · G move · S scale · Shift+D duplicate · X delete · A select all · wheel zooms · middle or right drag pans§Clic en una clave para seleccionarla (Mayús añade) · arrastra claves para moverlas · arrastra en vacío para seleccionar con caja · G mover · S escalar · Shift+D duplicar · X borrar · A seleccionar todo · la rueda hace zoom · arrastre central o derecho desplaza
+Copy the selected keys and move the copies (Shift+D)§Copia las claves seleccionadas y mueve las copias (Shift+D)
+Delete the selected keys (X)§Borra las claves seleccionadas (X)
+Fit every key in view (Home)§Encuadra todas las claves en la vista (Inicio)
+Markers§Marcadores
+Markers: named flags on the timeline. A marker can switch the active camera (Ctrl+B). M adds one.§Marcadores: banderas con nombre en la línea de tiempo. Un marcador puede cambiar la cámara activa (Ctrl+B). M añade uno.
+Move the mouse · click to confirm · Esc to cancel§Mueve el ratón · clic para confirmar · Esc para cancelar
+Move the selected keys in time: move the mouse, click to confirm, Esc to cancel (G)§Mueve las claves seleccionadas en el tiempo: mueve el ratón, clic para confirmar, Esc para cancelar (G)
+Nothing is animated yet (insert keyframes with I)§Aún no hay nada animado (inserta claves con I)
+OK§Aceptar
+Select a camera first (or add one)§Selecciona antes una cámara (o añade una)
+Select an animated object to see its keys (or tick “All objects”)§Selecciona un objeto animado para ver sus claves (o marca «Todos los objetos»)
+Select some keys first§Selecciona antes algunas claves
+Show every animated object, not only the selected ones§Muestra todos los objetos animados, no solo los seleccionados
+Stretch the selected keys around the current frame (S)§Estira las claves seleccionadas alrededor del fotograma actual (S)
+Tap a key to select it · drag a key to move the selection · one finger pans, pinch zooms§Toca una clave para seleccionarla · arrastra una clave para mover la selección · un dedo desplaza, pellizcar hace zoom
+Scale Keyframes§Escalar claves
+Duplicate Keyframes§Duplicar claves
+Move Marker§Mover marcador
 Human Skeleton§Esqueleto humano
 Generate Walk§Generar caminata
 Clear Walk Keys§Borrar claves de caminata

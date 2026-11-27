@@ -258,6 +258,21 @@ pub enum Act {
     GraphSelectAll,
     GraphDeleteKeys,
     GraphAutoHandles,
+    DopeSheet,
+    DopeFrameAll,
+    DopeSelectAll,
+    DopeGrab,
+    DopeScale,
+    DopeDuplicate,
+    AddMarker,
+    DeleteMarker,
+    RenameMarker,
+    BindCameraToMarker,
+    UnbindCameraFromMarker,
+    PrevMarker,
+    NextMarker,
+    TogglePreviewRange,
+    ToggleMotionPaths,
     GraphInterp(Interp),
     BakePhysics,
     CameraShake(ShakeStyle),
@@ -386,6 +401,7 @@ impl Act {
             BakeTextures,
             RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage, ObjectMode,
             ToggleOnion, GraphEditor, GraphFrameAll, GraphFrameSelected, GraphSelectAll, GraphDeleteKeys, GraphAutoHandles,
+            DopeSheet, DopeFrameAll, DopeSelectAll, DopeGrab, DopeScale, DopeDuplicate, AddMarker, DeleteMarker, RenameMarker, BindCameraToMarker, UnbindCameraFromMarker, PrevMarker, NextMarker, TogglePreviewRange, ToggleMotionPaths,
             ReportBug, ToggleStats, FreeMemory,
             PieMain, PieMode, PieShading, PieView, Favorites, UndoHistory,
             ToggleFaceOrientation, ToggleWireOnTop, CycleMatcap, ToolRuler, ToolAnnotate, ClearAnnotations,
@@ -679,6 +695,21 @@ impl Act {
             GraphSelectAll => "Select All Keys",
             GraphDeleteKeys => "Delete Selected Keys",
             GraphAutoHandles => "Auto Handles",
+            DopeSheet => "Dope Sheet",
+            DopeFrameAll => "Frame All Keys in Dope Sheet",
+            DopeSelectAll => "Select All Keys in Dope Sheet",
+            DopeGrab => "Move Keys",
+            DopeScale => "Scale Keys",
+            DopeDuplicate => "Duplicate Keys",
+            AddMarker => "Add Marker",
+            DeleteMarker => "Delete Marker",
+            RenameMarker => "Rename Marker",
+            BindCameraToMarker => "Bind Camera to Marker",
+            UnbindCameraFromMarker => "Unbind Camera from Marker",
+            PrevMarker => "Previous Marker",
+            NextMarker => "Next Marker",
+            TogglePreviewRange => "Preview Range",
+            ToggleMotionPaths => "Motion Paths",
             GraphInterp(i) => match i {
                 Interp::Constant => "Key Interpolation: Constant",
                 Interp::Linear => "Key Interpolation: Linear",
@@ -916,6 +947,16 @@ impl Act {
             GraphSelectAll => "⬚",
             GraphDeleteKeys => "🗑",
             GraphAutoHandles => "〰",
+            DopeSheet => "▤",
+            DopeFrameAll => "⛶",
+            DopeSelectAll => "⬚",
+            DopeGrab => "↔",
+            DopeScale => "⤢",
+            DopeDuplicate => "⧉",
+            AddMarker | DeleteMarker | RenameMarker | PrevMarker | NextMarker => "🔖",
+            BindCameraToMarker | UnbindCameraFromMarker => "🎥",
+            TogglePreviewRange => "⟲",
+            ToggleMotionPaths => "↝",
             ObjectMode => "⬢",
             PieMain | PieMode | PieShading | PieView => "◔",
             Favorites => "★",
@@ -1045,6 +1086,8 @@ impl Act {
             NextKey => sc(NONE, Key::ArrowUp),
             ToggleOnion => sc(SHIFT, Key::O),
             GraphEditor => sc(SHIFT, Key::F6),
+            DopeSheet => sc(SHIFT, Key::F12),
+            BindCameraToMarker => sc(CTRL, Key::B),
             RenderImage => sc(NONE, Key::F12),
             RenderAnimation => sc(CTRL, Key::F12),
             BakeTextures => sc(CTRL_SHIFT, Key::B),
@@ -1242,6 +1285,9 @@ impl Act {
                 !edit && app.scene.active_camera.is_some_and(|c| app.active().is_some_and(|a| a != c))
             }
             GraphFrameAll | GraphSelectAll => crate::graph_editor::has_curves(app),
+            DopeGrab | DopeScale | DopeDuplicate | DopeSelectAll | DopeFrameAll => app.scene.objects.iter().any(|o| !o.action.is_empty()),
+            DeleteMarker | RenameMarker | UnbindCameraFromMarker => !app.scene.markers.is_empty(),
+            PrevMarker | NextMarker => !app.scene.markers.is_empty(),
             GraphFrameSelected | GraphDeleteKeys | GraphAutoHandles | GraphInterp(_) => !app.graph.selected.is_empty(),
             BakePhysics => {
                 !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.has_surface())
@@ -1267,7 +1313,8 @@ impl Act {
             Inset | VertexMode | EdgeMode | FaceMode | MergeCenter | Fill | RecalcNormals | Rip | SeparateSelection | SlideVertex
             | ShrinkFatten | ToggleProportional => edit && !arm_edit,
             // V is Rip in Edit Mode and Sculpt in Object Mode; Alt+S likewise.
-            ToggleSculpt | ClearScale => !edit,
+            ToggleSculpt | ClearScale | BindCameraToMarker => !edit,
+            Bevel => edit,
             SculptRadius | SculptStrength => app.mode == Mode::Sculpt,
             // Alt+P runs the script while the script window is open, otherwise it clears the parent.
             RunScript => app.script.open,
@@ -1585,7 +1632,27 @@ impl Act {
             AttachHere | ReleaseHere | BakeAttachments | GenerateLipSync => crate::ui_attachments::run(app, self),
             ClearAnimation => app.clear_animation(),
             ToggleOnion => app.prefs.onion.enabled = !app.prefs.onion.enabled,
-            GraphEditor => app.graph.open = !app.graph.open,
+            GraphEditor => {
+                app.graph.open = !app.graph.open;
+                app.dope.open = false;
+            }
+            DopeSheet => {
+                if app.dope.open && !app.graph.open { app.dope.open = false } else { crate::dopesheet::open(app) }
+            }
+            DopeFrameAll => { crate::dopesheet::open(app); crate::dopesheet::frame_all(app) }
+            DopeSelectAll => crate::dopesheet::select_all(app),
+            DopeGrab => crate::dopesheet::begin(app, crate::dopesheet::Op::Grab),
+            DopeScale => crate::dopesheet::begin(app, crate::dopesheet::Op::Scale),
+            DopeDuplicate => crate::dopesheet::begin(app, crate::dopesheet::Op::Duplicate),
+            AddMarker => crate::dopesheet::add_marker(app),
+            DeleteMarker => crate::dopesheet::delete_marker(app),
+            RenameMarker => { if app.dope.marker.is_none() { crate::dopesheet::add_marker(app); } app.dope.rename = true }
+            BindCameraToMarker => crate::dopesheet::bind_camera(app),
+            UnbindCameraFromMarker => crate::dopesheet::unbind_camera(app),
+            PrevMarker => crate::dopesheet::jump_marker(app, false),
+            NextMarker => crate::dopesheet::jump_marker(app, true),
+            TogglePreviewRange => crate::dopesheet::toggle_preview_range(app),
+            ToggleMotionPaths => app.dope.paths = !app.dope.paths,
             GraphFrameAll => crate::graph_editor::frame_all(app),
             GraphFrameSelected => crate::graph_editor::frame_selected(app),
             GraphSelectAll => crate::graph_editor::select_all(app),
@@ -1603,8 +1670,8 @@ impl Act {
             FollowSelected => app.camera_rig_to_active(true),
             ClearLookFollow => app.clear_look_follow(),
             PlayPause => app.playing = !app.playing,
-            JumpStart => app.set_frame(app.scene.frame_start as f32),
-            JumpEnd => app.set_frame(app.scene.frame_end as f32),
+            JumpStart => app.set_frame(app.scene.playback_range().0 as f32),
+            JumpEnd => app.set_frame(app.scene.playback_range().1 as f32),
             PrevFrame => app.set_frame(app.frame.round() - 1.0),
             NextFrame => app.set_frame(app.frame.round() + 1.0),
             PrevKey => app.jump_key(false),
@@ -1700,6 +1767,9 @@ pub fn handle_shortcuts(app: &mut App, ctx: &eframe::egui::Context) {
     crate::ux::tab_hold_step(app, ctx);
     if ctx.input(|i| i.key_pressed(Key::Q)) { eprintln!("DBG q: kb={} x={} pal={} blocked={}", ctx.egui_wants_keyboard_input(), app.xform.is_some(), app.ui_state.palette.is_some(), crate::ux::shortcuts_blocked(app, ctx)); }
     if ctx.egui_wants_keyboard_input() || app.xform.is_some() || app.ui_state.palette.is_some() || crate::ux::shortcuts_blocked(app, ctx) {
+        return;
+    }
+    if crate::dopesheet::keys(app, ctx) {
         return;
     }
     let mut acts: Vec<Act> = Act::all().into_iter().filter(|a| a.shortcut().is_some()).collect();
