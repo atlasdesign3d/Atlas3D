@@ -240,7 +240,7 @@ impl App {
         match atlas_core::io::unity::import_project(path, &crate::platform::projects_dir()) {
             Ok((dir, report)) => {
                 self.ui_state.home_open = true;
-                self.toast(format!("{}: {} — {}", tr("Unity copy created"), dir.display(), report.join("; ")));
+                self.toast(format!("{}: {} — {}: unity-import-report.txt", tr("Unity copy created"), dir.display(), report.len()));
             }
             Err(e) => self.toast(e),
         }
