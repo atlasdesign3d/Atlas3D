@@ -594,7 +594,7 @@ impl App {
         let (mesh, skin, bone) = (o.mesh()?, o.skin.as_ref()?, self.rig_ui.weight_bone.as_ref()?);
         // Smaller than the edit-mode vertex dots, so the selection colour
         // still shows as a ring around each weight dot.
-        let size = if self.prefs.touch { 5.0 } else { 3.5 };
+        let size = if self.rig_ui.painting { 10.0 } else if self.prefs.touch { 5.0 } else { 3.5 };
         let mut dots = Batch { points: true, point_size: size, depth_test: true, model: self.scene.world_matrix(id), ..Default::default() };
         for (v, p) in mesh.verts.iter().enumerate() {
             dots.point(*p, weight_color(skin.weight(bone, v)));
@@ -1009,6 +1009,7 @@ pub fn weight_input(app: &mut App, ctx: &egui::Context, resp: &egui::Response, e
         return;
     }
     let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else { return };
+    if !resp.rect.contains(pos) { return; }
     if app.rig_ui.stroke.is_none() && !(resp.hovered() && ctx.input(|i| i.pointer.primary_pressed() && !i.modifiers.alt)) { return; }
     let Some(id) = app.active() else { return };
     let Some(bone) = app.rig_ui.weight_bone.clone() else { return };
@@ -1032,8 +1033,10 @@ pub fn weight_input(app: &mut App, ctx: &egui::Context, resp: &egui::Response, e
     let visible: Vec<_> = mesh.verts.iter().map(|p| {
         if p.distance(inv.transform_point3(ro+rd*t)) >= app.rig_ui.radius { return false; }
         let wp = world.transform_point3(*p);
-        let distance = wp.distance(ro);
-        distance > 1e-6 && !blocked(ro,(wp-ro)/distance,distance)
+        let Some(screen) = eye.project(wp) else { return false };
+        let (origin, direction) = eye.ray(screen);
+        let distance = (wp-origin).dot(direction);
+        distance > 1e-6 && !blocked(origin,direction,distance)
     }).collect();
     let dab = atlas_core::weights::Dab { center: inv.transform_point3(ro+rd*t), radius: app.rig_ui.radius, strength: app.rig_ui.strength, value: app.rig_ui.weight_value, brush: app.rig_ui.brush, normalize: app.rig_ui.normalize, mirror: app.rig_ui.mirror };
     if app.rig_ui.stroke.is_none() { app.rig_ui.stroke = Some((id,skin)); }

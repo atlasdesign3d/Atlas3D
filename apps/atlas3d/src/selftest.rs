@@ -396,6 +396,11 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.rig_ui.painting = true;
                     app.rig_ui.weight_value = 0.5;
                     app.assign_weight(true);
+                    let mesh = app.scene.get(cube).unwrap().mesh().unwrap().clone();
+                    let bone = app.rig_ui.weight_bone.clone().unwrap();
+                    let dab = atlas_core::weights::Dab { center: mesh.verts[0], radius: 1.2, strength: 1., value: 1., brush: atlas_core::weights::Brush::Add, normalize: true, mirror: false };
+                    app.scene.get_mut(cube).unwrap().skin.as_mut().unwrap().paint_dab(&mesh, &bone, &dab, &vec![true; mesh.verts.len()], &[]);
+                    eprintln!("SELFTEST weights: applied Add dab; painted vertex weight={}", app.scene.get(cube).unwrap().skin.as_ref().unwrap().weight(&bone, 0));
                     app.ui_state.props_tab = crate::app::PropsTab::Data;
                     app.scene.cursor = atlas_core::glam::Vec3::ZERO;
                 }

@@ -1469,7 +1469,7 @@ impl Act {
             WeightSmooth => app.rig_ui.brush = atlas_core::weights::Brush::Smooth,
             WeightSet => app.rig_ui.brush = atlas_core::weights::Brush::Set,
             SaveExpression => { if let Some(id) = app.active() { let name = app.rig_ui.expression_name.clone(); if app.scene.capture_expression(id, &name) { app.label("Save Facial Expression"); app.commit(); } } },
-            ApplyExpression => { if let Some(id) = app.active() { if let Some(e) = app.scene.get(id).and_then(|o| o.expressions.get(app.rig_ui.expression_index)).cloned() { let missing = app.scene.apply_expression(id, &e); app.toast(format!("{}: {}", tr("Unmatched channels"), missing.join(", "))); app.label("Apply Facial Expression"); app.commit(); } } },
+            ApplyExpression => { if let Some(id) = app.active() { if let Some(e) = app.scene.get(id).and_then(|o| o.expressions.get(app.rig_ui.expression_index)).cloned() { let missing = app.scene.apply_expression(id, &e); if !missing.is_empty() { app.toast(format!("{}: {}", tr("Unmatched channels"), missing.join(", "))); } app.label("Apply Facial Expression"); app.commit(); } } },
             BakeImportedClip => { if let Some(id) = app.active() { if let Some(new) = app.scene.bake_imported_clip(id, app.rig_ui.clip_index) { app.select_only(new); app.label("Bake Imported Clip to New Copy"); app.commit(); } } },
             AssignWeight => app.assign_weight(true),
             RemoveWeight => app.assign_weight(false),
