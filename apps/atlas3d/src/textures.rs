@@ -72,16 +72,16 @@ impl TextureCache {
 
     fn load(slot: &TextureSlot, base_dir: Option<&Path>) -> Option<TexImage> {
         if let Some(bytes) = slot.embedded_bytes() {
-            if let Ok(img) = image::load_from_memory(&bytes) {
-                return Some(decode(img));
+            if let Some(img) = decode_bytes(&bytes) {
+                return Some(img);
             }
         }
         if !slot.path.is_empty() {
             let p = Path::new(&slot.path);
             let cands: [Option<PathBuf>; 2] = [Some(p.to_path_buf()), base_dir.map(|d| d.join(p))];
             for c in cands.into_iter().flatten() {
-                if let Ok(img) = image::open(&c) {
-                    return Some(decode(img));
+                if let Some(img) = std::fs::read(&c).ok().and_then(|b| decode_bytes(&b)) {
+                    return Some(img);
                 }
             }
         }
@@ -116,19 +116,28 @@ impl TextureCache {
     /// Returns the decoded pixels for immediate display.
     #[cfg(not(target_os = "android"))]
     pub fn pick_file(slot: &mut TextureSlot) -> Option<TexImage> {
-        let p = rfd::FileDialog::new().add_filter(crate::tr("Images"), &["png", "jpg", "jpeg"]).pick_file()?;
+        let p = rfd::FileDialog::new().add_filter(crate::tr("Images"), &["png", "jpg", "jpeg", "hdr"]).pick_file()?;
         Self::load_slot(slot, &p)
     }
 
     pub fn load_slot(slot: &mut TextureSlot, p: &Path) -> Option<TexImage> {
         let bytes = std::fs::read(p).ok()?;
-        let img = image::load_from_memory(&bytes).ok().map(decode)?;
+        let img = decode_bytes(&bytes)?;
         let name = p.to_string_lossy().to_string();
         let mime = atlas_core::texture::mime_for_path(&name).to_string();
         *slot = TextureSlot::from_path(name);
         slot.embed(&bytes, &mime);
         Some(img)
     }
+}
+
+/// PNG / JPEG, or a Radiance `.hdr` panorama squeezed to 8 bits.
+fn decode_bytes(bytes: &[u8]) -> Option<TexImage> {
+    if atlas_core::io::hdr::is_hdr(bytes) {
+        let h = atlas_core::io::hdr::decode(bytes).ok()?;
+        return Some(TexImage { width: h.width, height: h.height, rgba: h.to_sky_rgba8(), live: false });
+    }
+    image::load_from_memory(bytes).ok().map(decode)
 }
 
 fn decode(img: image::DynamicImage) -> TexImage {
@@ -154,5 +163,15 @@ mod material_map_tests {
         let normal = cache.get_normal(&slot,None).unwrap();
         assert_eq!(normal.rgba,[128,128,255,255].repeat(4));
         assert_eq!(cache.get(&slot,None).unwrap().rgba,pixels);
+    }
+
+    #[test]
+    fn hdr_panoramas_load_as_sky_images() {
+        let mut bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n".to_vec();
+        bytes.extend_from_slice(&[128, 128, 128, 130, 40, 20, 10, 128]);
+        let img = decode_bytes(&bytes).expect("hdr decodes");
+        assert_eq!((img.width, img.height, img.rgba.len()), (2, 1, 8));
+        assert!(img.rgba[0] > img.rgba[4], "the brighter pixel stays brighter");
+        assert!(decode_bytes(b"not an image").is_none());
     }
 }

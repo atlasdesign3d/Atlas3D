@@ -153,6 +153,7 @@ unsafe fn proof(es: bool) {
             pos: [-0.5, 0.85, 0.15, 0.0],
             color: [2.0, 1.8, 1.6, 0.0],
             dir: [0.0; 3],
+            ..Default::default()
         }],
         ambient: [0.06; 3],
         background: [0.1, 0.12, 0.15, 1.0],

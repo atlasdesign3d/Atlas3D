@@ -102,6 +102,8 @@ pub struct Prefs {
     /// Particles are drawn in the view (renders always draw them).
     pub view_effects: bool,
     pub show_stats: bool,
+    /// Desktop: bring in models the web browser downloads (off by default).
+    pub catch_downloads: bool,
     /// Commands on the Q popup, by `Act::id`.
     pub favorites: Vec<String>,
     /// Shortcuts the user changed.
@@ -148,6 +150,7 @@ impl Default for Prefs {
             save_battery: true,
             view_effects: true,
             show_stats: false,
+            catch_downloads: false,
             favorites: Vec::new(),
             keymap: Default::default(),
             workspace: Default::default(),
@@ -180,6 +183,7 @@ pub struct UiState {
     pub col_pick: Option<ColPick>,
     /// Collection being renamed in the scene panel (old name, text).
     pub rename_col: Option<(String, String)>,
+    pub sel: crate::ui_select::SelUi,
     /// Collection new objects go into (empty = scene root).
     pub active_col: String,
     /// Collections folded in the scene panel (UI only, not saved).
@@ -311,6 +315,8 @@ pub struct App {
     pub tex_cache: crate::textures::TextureCache,
     pub renderer: Arc<Mutex<Option<Renderer>>>,
     pub render_job: Option<RenderJob>,
+    /// Progressive passes and the render queue (see `render_queue.rs`).
+    pub rq: crate::render_queue::State,
     pub render_slot: RenderSlot,
     pub render_image: Option<(u32, u32, Vec<u8>)>,
     pub render_tex: Option<egui::TextureHandle>,
@@ -320,6 +326,7 @@ pub struct App {
     pub project_thumbnails: HashMap<String, egui::TextureHandle>,
     pub last_version_at: f64,
     pub last_incoming_check: f64,
+    pub download_watcher: atlas_core::incoming::DownloadWatcher,
     pub download_thread: Option<std::sync::mpsc::Receiver<Result<(String, PathBuf), String>>>,
     pub play_clock: Option<f64>,
     pub time: f64,
@@ -402,6 +409,7 @@ impl App {
             ui_state: UiState {
                 col_pick: None,
                 rename_col: None,
+                sel: Default::default(),
                 active_col: String::new(),
                 col_collapsed: HashSet::new(),
                 outliner_filter: String::new(),
@@ -455,6 +463,7 @@ impl App {
             tex_cache: crate::textures::TextureCache::new(),
             renderer: Arc::new(Mutex::new(None)),
             render_job: None,
+            rq: Default::default(),
             render_slot: Arc::new(Mutex::new(None)),
             render_image: None,
             render_tex: None,
@@ -464,6 +473,7 @@ impl App {
             project_thumbnails: HashMap::new(),
             last_version_at: 0.0,
             last_incoming_check: 0.0,
+            download_watcher: Default::default(),
             download_thread: None,
             play_clock: None,
             time: 0.0,
@@ -700,6 +710,11 @@ impl App {
         let render = Arc::new(RenderMesh::build(&mesh));
         self.eval.insert(id, EvalEntry { key, mesh: mesh.clone(), render: render.clone() });
         Some((mesh, render))
+    }
+
+    /// Temporary scene changes (a queue job's settings) are not edits: no undo step.
+    pub(crate) fn accept_scene_state(&mut self) {
+        self.last_snapshot = self.scene.clone();
     }
 
     pub fn set_frame(&mut self, f: f32) {
@@ -2515,10 +2530,21 @@ impl App {
             }
         }
         let Some(result) = self.render_slot.lock().unwrap().take() else { return };
+        if self.render_job.is_none() {
+            return;
+        }
+        let result = match result {
+            Ok((w, h, px)) => match self.accumulate_pass(ctx, w, h, px) {
+                Some(px) => Ok((w, h, px)),
+                None => return,
+            },
+            Err(e) => Err(e),
+        };
         let Some(job) = self.render_job.as_mut() else { return };
         job.waiting = false;
         match result {
             Err(e) => {
+                self.rq.error = Some(e.clone());
                 self.render_job = None;
                 self.toast(format!("{}: {e}", tr("Render failed")));
             }
@@ -2658,6 +2684,7 @@ impl eframe::App for App {
         }
 
         self.poll_render(&ctx);
+        self.poll_queue();
         crate::ui_bake::poll(self, &ctx);
         if self.render_job.is_some() {
             ctx.request_repaint();

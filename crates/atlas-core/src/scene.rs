@@ -268,6 +268,9 @@ pub struct Object {
     /// Procedural shake added when the scene is evaluated (never stored in keys).
     #[serde(default)]
     pub shake: crate::camera_fx::Shake,
+    /// Light extras: gobo pattern and flicker.
+    #[serde(default)]
+    pub light_fx: crate::cinema::LightFx,
     /// Always turn toward this object.
     #[serde(default)]
     pub look_at: Option<ObjId>,
@@ -354,6 +357,7 @@ impl Object {
             bounciness: 0.4,
             friction: 0.5,
             shake: Default::default(),
+            light_fx: Default::default(),
             look_at: None,
             follow: None,
             geo: None,
@@ -852,6 +856,18 @@ pub struct Scene {
     /// Playback speed (1 = the scene frame rate).
     #[serde(default = "crate::timeline::default_speed")]
     pub play_speed: f32,
+    /// Progressive final render: passes with lens, shutter and pixel jitter.
+    #[serde(default)]
+    pub progressive: crate::cinema::Progressive,
+    /// Jobs waiting to be rendered one after another.
+    #[serde(default)]
+    pub render_queue: crate::cinema::RenderQueue,
+    /// Saved selection sets ("Save Selection Set").
+    #[serde(default)]
+    pub sel_sets: Vec<crate::selection::SelSet>,
+    /// Objects hidden by "Isolate" (so it can bring back exactly those).
+    #[serde(default)]
+    pub isolated_hidden: Vec<ObjId>,
 }
 
 /// The evaluated frame. Not saved and never counts as a change, so moving
@@ -909,6 +925,10 @@ impl Default for Scene {
             markers: Vec::new(),
             preview_range: None,
             play_speed: 1.0,
+            progressive: Default::default(),
+            render_queue: Default::default(),
+            sel_sets: Vec::new(),
+            isolated_hidden: Vec::new(),
         }
     }
 }
@@ -1801,6 +1821,7 @@ impl Scene {
             return Err(format!("file version {} is newer than this app ({FILE_VERSION})", sc.version));
         }
         sc.version = FILE_VERSION;
+        sc.render_queue.reset_stale();
         sc.next_id = sc.next_id.max(sc.objects.iter().map(|o| o.id + 1).max().unwrap_or(1));
         for o in &mut sc.objects {
             if let Some(m) = o.mesh_mut() {
@@ -1819,6 +1840,25 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cinema_extras_survive_save_and_old_files_still_open() {
+        let mut s = Scene::startup();
+        s.progressive.passes = 12;
+        s.render_queue.add(crate::cinema::QueueJob { name: "A".into(), width: 320, height: 180, samples: 1, passes: 4, frame_start: 1, frame_end: 5, format: crate::cinema::JobFormat::Gif, status: crate::cinema::JobStatus::Running, note: String::new() });
+        s.objects[0].light_fx.flicker.on = true;
+        let back = Scene::from_json(&s.to_json()).unwrap();
+        assert_eq!(back.progressive.passes, 12);
+        assert_eq!(back.render_queue.jobs[0].status, crate::cinema::JobStatus::Waiting);
+        assert!(back.objects[0].light_fx.flicker.on);
+        let mut v: serde_json::Value = serde_json::from_str(&Scene::startup().to_json()).unwrap();
+        v.as_object_mut().unwrap().remove("progressive");
+        v.as_object_mut().unwrap().remove("render_queue");
+        for o in v["objects"].as_array_mut().unwrap() { o.as_object_mut().unwrap().remove("light_fx"); }
+        let old = Scene::from_json(&v.to_string()).unwrap();
+        assert_eq!(old.progressive.passes, 1);
+        assert!(old.render_queue.jobs.is_empty());
+    }
 
     #[test]
     fn group_roundtrip_and_old_object_default() {

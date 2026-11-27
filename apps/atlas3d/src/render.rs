@@ -165,7 +165,7 @@ pub struct ParticleDraw {
     pub additive: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub struct GpuLight {
     /// xyz = position (point/spot) or direction toward the light (sun); w = kind (0 sun, 1 point, 2 spot)
     pub pos: [f32; 4],
@@ -173,6 +173,10 @@ pub struct GpuLight {
     pub color: [f32; 4],
     /// spot direction
     pub dir: [f32; 3],
+    /// Gobo: x = pattern (0 none, see `Gobo::code`), y = scale, z = tan(half angle).
+    pub gobo: [f32; 3],
+    /// Gobo: the pattern's horizontal axis in world space.
+    pub gobo_u: [f32; 3],
 }
 
 #[derive(Clone)]
@@ -383,6 +387,8 @@ uniform int u_nlights;
 uniform vec4 u_lpos[8];
 uniform vec4 u_lcol[8];
 uniform vec3 u_ldir[8];
+uniform vec3 u_lgobo[8];
+uniform vec3 u_lgobo_u[8];
 uniform vec3 u_ambient;
 uniform highp sampler2D u_shadow;
 uniform mat4 u_shadow_vp;
@@ -410,6 +416,19 @@ float visibility(vec3 n, vec3 l) {
     for (int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
         sum += p.z-bias <= texture(u_shadow,p.xy+vec2(x,y)*px).r ? 1.0 : 0.0;
     return sum / 9.0;
+}
+// Same shapes as `Gobo::mask` in atlas-core/src/cinema.rs.
+float gobo_mask(int g, vec2 p) {
+    if (g == 1) return (abs(p.x) <= 0.8 && abs(p.y) <= 0.8 && abs(p.x) >= 0.07 && abs(p.y) >= 0.07) ? 1.0 : 0.0;
+    if (g == 2) return fract(p.y*3.0+0.5) <= 0.55 ? 1.0 : 0.0;
+    if (g == 3) {
+        float a = sin(p.x*3.1+1.7)*sin(p.y*3.1-0.9);
+        float b = sin(p.x*7.3+p.y*2.1)*0.35;
+        float c = cos(p.y*6.1-p.x*3.7+0.5)*0.25;
+        return clamp((a+b+c+0.15)*4.0,0.0,1.0);
+    }
+    if (g == 4) return clamp(1.0-(length(p)-0.6)/0.25,0.0,1.0);
+    return 1.0;
 }
 vec3 environment(vec3 r) {
     r = normalize(r);
@@ -644,6 +663,15 @@ void main() {
                 if (u_lpos[i].w > 1.5) {
                     float c = dot(-L, normalize(u_ldir[i]));
                     att *= smoothstep(u_lcol[i].w, mix(u_lcol[i].w, 1.0, 0.15), c);
+                    if (u_lgobo[i].x > 0.5) {
+                        vec3 f = normalize(u_ldir[i]);
+                        float t = max(dot(-dl, f), 1e-3);
+                        vec3 side = -dl - f * t;
+                        vec3 gu = normalize(u_lgobo_u[i]);
+                        vec3 gv = cross(f, gu);
+                        vec2 gp = vec2(dot(side, gu), dot(side, gv)) / t / max(u_lgobo[i].z, 1e-3) * u_lgobo[i].y;
+                        att *= gobo_mask(int(u_lgobo[i].x + 0.5), gp);
+                    }
                 }
             }
             if (i == u_shadow_light && u_receive_shadow == 1) att *= visibility(n,L);
@@ -1707,6 +1735,8 @@ impl Renderer {
             gl.uniform_4_f32_slice(u(&format!("u_lpos[{i}]")).as_ref(), &l.pos);
             gl.uniform_4_f32_slice(u(&format!("u_lcol[{i}]")).as_ref(), &l.color);
             gl.uniform_3_f32_slice(u(&format!("u_ldir[{i}]")).as_ref(), &l.dir);
+            gl.uniform_3_f32_slice(u(&format!("u_lgobo[{i}]")).as_ref(), &l.gobo);
+            gl.uniform_3_f32_slice(u(&format!("u_lgobo_u[{i}]")).as_ref(), &l.gobo_u);
         }
         let mode = match d.shading {
             Shading::Material => 1,

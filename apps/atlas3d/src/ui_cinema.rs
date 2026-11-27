@@ -205,3 +205,99 @@ pub fn cinema_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         }
     });
 }
+
+// ------------------------------------------------------------------ lights: gobo + flicker
+
+/// "Light effects" section of a light: gobo pattern (spots) and flicker.
+pub fn light_fx_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
+    use atlas_core::cinema::{FlickerStyle, Gobo};
+    use atlas_core::scene::LightKind;
+    let Some(o) = app.scene.get(id) else { return };
+    let ObjKind::Light(l) = &o.kind else { return };
+    let spot = l.kind == LightKind::Spot;
+    let old = o.light_fx;
+    let mut fx = old;
+    let title = format!("🎭 {}", tr("Light effects"));
+    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(("lightfx", id)).default_open(!old.is_default()).show(ui, |ui| {
+        ui.label(RichText::new(tr("Gobo")).strong()).on_hover_text(tr("A cut-out in front of the spotlight: the light throws its shape"));
+        if spot {
+            ui.horizontal_wrapped(|ui| {
+                for g in Gobo::ALL {
+                    if ui.selectable_label(fx.gobo == g, tr(g.name())).on_hover_text(tr(g.tip())).clicked() {
+                        fx.gobo = g;
+                    }
+                }
+            });
+            if fx.gobo != Gobo::None {
+                egui::Grid::new(("gobo", id)).num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
+                    ui.label(tr("Turn"));
+                    ui.add(egui::Slider::new(&mut fx.gobo_rotation, -180.0..=180.0).suffix("°"));
+                    ui.end_row();
+                    ui.label(tr("Pattern size"));
+                    ui.add(egui::Slider::new(&mut fx.gobo_scale, 0.3..=4.0).logarithmic(true)).on_hover_text(tr("Bigger = more, smaller repeats"));
+                    ui.end_row();
+                });
+            }
+        } else {
+            ui.label(RichText::new(tr("Gobos work on Spot lights: change the type above.")).weak());
+        }
+        ui.add_space(4.0);
+        ui.checkbox(&mut fx.flicker.on, tr("Flicker")).on_hover_text(tr("The light strength wobbles over time (when playing and rendering)"));
+        if fx.flicker.on {
+            ui.horizontal_wrapped(|ui| {
+                for s in FlickerStyle::ALL {
+                    if ui.selectable_label(fx.flicker.style == s, tr(s.name())).on_hover_text(tr(s.tip())).clicked() {
+                        fx.flicker.style = s;
+                    }
+                }
+            });
+            egui::Grid::new(("flicker", id)).num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
+                ui.label(tr("Amount"));
+                ui.add(egui::Slider::new(&mut fx.flicker.amount, 0.0..=1.0));
+                ui.end_row();
+                ui.label(tr("Speed"));
+                ui.add(egui::Slider::new(&mut fx.flicker.speed, 0.5..=20.0));
+                ui.end_row();
+                ui.label(tr("Variation"));
+                ui.add(egui::DragValue::new(&mut fx.flicker.seed).range(0..=9999)).on_hover_text(tr("Another number gives another, repeatable motion"));
+                ui.end_row();
+            });
+        }
+    });
+    if fx != old {
+        if let Some(t) = app.scene.get_mut(id) {
+            t.light_fx = fx;
+        }
+        app.label("Light Effects");
+    }
+}
+
+// ------------------------------------------------------------------ progressive render
+
+/// "Progressive render" block of the Render tab.
+pub fn progressive_props(app: &mut App, ui: &mut egui::Ui) {
+    let old = app.scene.progressive;
+    let mut p = old;
+    ui.add_space(6.0);
+    ui.label(RichText::new(tr("Progressive render")).strong()).on_hover_text(tr("Several passes averaged into one image: smoother edges, real depth of field and motion blur"));
+    ui.horizontal_wrapped(|ui| {
+        for (name, n) in [("Off", 1), ("Quick", 8), ("Good", 32), ("Best", 128)] {
+            if ui.selectable_label(p.passes == n, tr(name)).clicked() {
+                p.passes = n;
+            }
+        }
+    });
+    ui.add(egui::Slider::new(&mut p.passes, 1..=atlas_core::cinema::Progressive::MAX_PASSES).logarithmic(true).text(tr("Passes")));
+    if p.is_on() {
+        ui.checkbox(&mut p.lens, tr("Depth of field from the lens")).on_hover_text(tr("Uses the camera's Depth of Field settings"));
+        ui.checkbox(&mut p.motion, tr("Motion blur"));
+        if p.motion {
+            ui.add(egui::Slider::new(&mut p.shutter, 0.05..=2.0).text(tr("Shutter (frames)")));
+        }
+        ui.label(RichText::new(tr("You see the image build up pass by pass: press Stop to keep what is ready.")).weak());
+    }
+    if p != old {
+        app.scene.progressive = p;
+        app.label("Render Settings");
+    }
+}
