@@ -159,7 +159,7 @@ impl BrowserKind {
             BrowserKind::Backup { .. } => ext.eq_ignore_ascii_case("zip"),
             BrowserKind::Unity => path.file_name().is_some_and(|s| s == "scene.json"),
             BrowserKind::OpenScene => ext.eq_ignore_ascii_case("atlas"),
-            BrowserKind::Panorama | BrowserKind::Texture { .. } => ["png", "jpg", "jpeg"].iter().any(|e| ext.eq_ignore_ascii_case(e)),
+            BrowserKind::Panorama | BrowserKind::Texture { .. } => ["png", "jpg", "jpeg", "hdr"].iter().any(|e| ext.eq_ignore_ascii_case(e)),
             BrowserKind::ImportPcf => ext.eq_ignore_ascii_case("pcf"),
             BrowserKind::Media { file, .. } => {
                 let extensions: &[&str] = match file {
@@ -230,7 +230,95 @@ impl BrowserKind {
 #[cfg(target_os = "android")]
 pub enum BrowserDone {
     Picked(BrowserKind, std::path::PathBuf),
+    /// Use the Android system picker (SAF) for this kind instead.
+    System(BrowserKind),
     Cancelled,
+}
+
+/// What the system picker was opened for (one at a time).
+#[cfg(target_os = "android")]
+enum SafPending {
+    Open(BrowserKind),
+    Save,
+}
+
+#[cfg(target_os = "android")]
+static SAF_PENDING: std::sync::Mutex<Option<SafPending>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "android")]
+impl BrowserKind {
+    /// Save modes whose file is written synchronously, so it can be
+    /// handed to the system "save as" picker right after.
+    fn system_save(&self) -> bool {
+        matches!(self, BrowserKind::Export { .. } | BrowserKind::SavePng { .. } | BrowserKind::SaveBake { .. } | BrowserKind::UvTemplate { .. } | BrowserKind::Backup { export: true })
+    }
+
+    /// Open modes that can use the system picker.
+    fn system_open(&self) -> bool {
+        self.suggested().is_none() && !self.wants_dir() && !matches!(self, BrowserKind::Unity)
+    }
+}
+
+/// Starts the system picker for `kind`; reports problems as a toast.
+#[cfg(target_os = "android")]
+fn start_system_picker(app: &mut App, kind: BrowserKind) {
+    use crate::tr;
+    if kind.system_open() {
+        match crate::android_saf::pick(matches!(kind, BrowserKind::Import), &[]) {
+            Ok(()) => *SAF_PENDING.lock().unwrap() = Some(SafPending::Open(kind)),
+            Err(e) => app.toast(format!("{}: {e}", tr("System picker is not available"))),
+        }
+    } else if let Some(name) = kind.suggested().map(str::to_string) {
+        let Some(dir) = crate::android::internal_data_dir().map(|d| d.join("saf").join("out")) else { return };
+        let _ = std::fs::remove_dir_all(&dir);
+        if std::fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let tmp = dir.join(&name);
+        kind.apply(app, tmp.clone());
+        if !tmp.exists() {
+            return; // `apply` already told the user why
+        }
+        let mime = match tmp.extension().and_then(|e| e.to_str()).unwrap_or("") {
+            "png" => "image/png",
+            "zip" => "application/zip",
+            "glb" => "model/gltf-binary",
+            _ => "application/octet-stream",
+        };
+        match crate::android_saf::save(&name, mime, &tmp) {
+            Ok(()) => *SAF_PENDING.lock().unwrap() = Some(SafPending::Save),
+            Err(e) => app.toast(format!("{}: {e}", tr("System picker is not available"))),
+        }
+    }
+}
+
+/// Runs the result of the system picker once it arrives.
+#[cfg(target_os = "android")]
+fn poll_system_picker(app: &mut App) {
+    use crate::tr;
+    use atlas_core::incoming::SafEvent;
+    if SAF_PENDING.lock().unwrap().is_none() {
+        return;
+    }
+    let Some(event) = crate::android_saf::poll() else { return };
+    let pending = SAF_PENDING.lock().unwrap().take();
+    match (event, pending) {
+        (SafEvent::Picked(dir), Some(SafPending::Open(kind))) => {
+            if matches!(kind, BrowserKind::Import) {
+                // Same pipeline as shared files: model + textures together.
+                let batch = crate::platform::incoming_dir().join(format!("b_{}", dir.file_name().and_then(|n| n.to_str()).unwrap_or("p")));
+                let _ = std::fs::create_dir_all(crate::platform::incoming_dir());
+                if std::fs::rename(&dir, &batch).is_err() {
+                    app.toast(tr("Could not read the chosen files"));
+                }
+            } else if let Some(file) = atlas_core::incoming::files_in(&dir).into_iter().next() {
+                kind.apply(app, file);
+            }
+        }
+        (SafEvent::Saved(name), _) => app.toast(format!("{} {name}", tr("Saved"))),
+        (SafEvent::Failed(e), _) => app.toast(format!("{}: {e}", tr("System picker is not available"))),
+        _ => {}
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -424,6 +512,20 @@ impl FileBrowser {
                     done = Some(BrowserDone::Cancelled);
                 }
             });
+            // The system picker reaches Drive, Downloads, SD cards…; the
+            // in-app browser above stays as the alternative.
+            let system_label = if self.kind.system_save() {
+                Some(tr("Save with the system picker"))
+            } else if self.kind.system_open() {
+                Some(tr("Pick with the system picker"))
+            } else {
+                None
+            };
+            if let Some(label) = system_label {
+                if ui.add_sized([ui.available_width(), 40.0], egui::Button::new(label)).clicked() {
+                    done = Some(BrowserDone::System(self.kind.clone()));
+                }
+            }
         });
         if !open && done.is_none() {
             done = Some(BrowserDone::Cancelled);
@@ -476,9 +578,14 @@ pub fn request_save_bake(app: &mut App) {
 /// Draws the pending browser (if any) and runs the picked action.
 #[cfg(target_os = "android")]
 pub fn poll_browser(app: &mut App, ctx: &eframe::egui::Context) {
+    poll_system_picker(app);
     let done = app.file_browser.as_mut().and_then(|fb| fb.show(ctx));
     match done {
         None => {}
+        Some(BrowserDone::System(kind)) => {
+            app.file_browser = None;
+            start_system_picker(app, kind);
+        }
         Some(BrowserDone::Cancelled) => app.file_browser = None,
         Some(BrowserDone::Picked(kind, path)) => {
             app.file_browser = None;

@@ -237,7 +237,7 @@ pub fn toolbar(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.label(if app.sculpt.dynamic { tr("Dynamic topology enabled") } else { tr("Dynamic topology disabled") });
     ui.separator();
-    for a in [Act::MaskClear, Act::MaskInvert] {
+    for a in [Act::MaskClear, Act::MaskInvert, Act::MaskSmooth] {
         let en = a.enabled(app);
         let text = if labels { format!("{}  {}", a.icon(), tr(a.label())) } else { a.icon().to_string() };
         if ui.add_enabled(en, egui::Button::new(text).min_size(big)).on_hover_text(tr(a.label())).clicked() {
