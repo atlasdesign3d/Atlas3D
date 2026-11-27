@@ -1170,6 +1170,14 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
             app.node_editor.fit = true;
         }
     }
+    if frame == 10 && setup.contains("selection") {
+        let ids: Vec<_> = app.scene.objects.iter().map(|o| o.id).collect();
+        app.selection = ids.iter().take(2).copied().collect();
+        app.save_selection_set();
+        app.select_same_kind();
+        app.ui_state.sel.open = true;
+        eprintln!("SELFTEST selection: {} selected, {} sets", app.selection.len(), app.scene.sel_sets.len());
+    }
     if frame == 10 && setup.contains("material-editor") {
         let id = app.active().unwrap();
         let eye = app.view.eye(atlas_core::glam::Vec2::ZERO, atlas_core::glam::Vec2::splat(400.));

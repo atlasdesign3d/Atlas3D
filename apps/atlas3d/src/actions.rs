@@ -53,6 +53,14 @@ pub enum Act {
     SelectAll,
     SelectNone,
     SelectInvert,
+    SelectionTools,
+    SelectSameKind,
+    SelectSameColor,
+    SelectByName,
+    IsolateToggle,
+    SaveSelectionSet,
+    DropToSurface,
+    MaskSmooth,
     SelectLinked,
     SelectParent,
     SelectChildren,
@@ -361,7 +369,7 @@ impl Act {
         use Act::*;
         let mut v = vec![
             ImportUnity, Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, ExportBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
-            SelectAll, SelectNone, SelectInvert, SelectLinked, SelectParent, SelectChildren, SelectDescendants, Duplicate, DuplicateLinked, MakeSingleUser, AddInstance, Delete, DeleteMenu, Rename, MoveToCollection, NewCollection, Hide, UnhideAll, Join,
+            SelectAll, SelectNone, SelectInvert, SelectionTools, SelectSameKind, SelectSameColor, SelectByName, IsolateToggle, SaveSelectionSet, DropToSurface, MaskSmooth, SelectLinked, SelectParent, SelectChildren, SelectDescendants, Duplicate, DuplicateLinked, MakeSingleUser, AddInstance, Delete, DeleteMenu, Rename, MoveToCollection, NewCollection, Hide, UnhideAll, Join,
             ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent, ClearConstraints,
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
             CursorToOrigin, Grab, Rotate, Scale, ToolSelect, ToolMove, ToolRotate, ToolScale, ToggleEdit,
@@ -469,6 +477,14 @@ impl Act {
             SelectAll => "Select All",
             SelectNone => "Select None",
             SelectInvert => "Invert Selection",
+            SelectionTools => "Advanced Selection",
+            SelectSameKind => "Select Same Type",
+            SelectSameColor => "Select Same Colour",
+            SelectByName => "Select by Name",
+            IsolateToggle => "Isolate / Show All",
+            SaveSelectionSet => "Save Selection Set",
+            DropToSurface => "Drop to Surface",
+            MaskSmooth => "Smooth Sculpt Mask",
             SelectLinked => "Select Linked",
             SelectParent => "Select Parent",
             SelectChildren => "Select Children",
@@ -874,7 +890,11 @@ impl Act {
             UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
             ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask => "✎",
             SculptClayStrips | SculptPinch | SculptCrease | SculptSnakeHook | SculptLayer | SculptScrape | SculptStamp | SculptRemesh | SculptDynamic | MultiresAdd | MultiresLower | MultiresHigher | SculptRadius | SculptStrength => "✎",
-            MaskClear | MaskInvert => "◍",
+            MaskClear | MaskInvert | MaskSmooth => "◍",
+            SelectionTools | SelectSameKind | SelectSameColor | SelectByName => "⛶",
+            IsolateToggle => "◎",
+            SaveSelectionSet => "💾",
+            DropToSurface => "⤓",
             TogglePaintTexture | TogglePaintVertex | PaintDraw | PaintErase | PaintBlur | PaintClone | PaintFill => "🖌",
             PaintNewTexture => "➕",
             PaintFillAll => "▣",
@@ -1171,7 +1191,7 @@ impl Act {
                 UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
                     app.active_object().is_some_and(|o| o.mesh().is_some())
                 }
-                ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => true,
+                ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert | MaskSmooth => true,
                 TogglePaintTexture | TogglePaintVertex | PaintDraw | PaintErase | PaintBlur | PaintClone | PaintFill | PaintNewTexture => true,
                 PaintExportPng => crate::paint_tool::has_texture(app),
                 PaintFillAll | PaintClearColors => app.active_object().is_some_and(|o| o.mesh().is_some()),
@@ -1185,6 +1205,7 @@ impl Act {
                 | MarkSeam | ClearSeam | MarkSharp | ClearSharp | ToggleProportional | GroupNew | GroupAssign | GroupRemove | GroupSelect | GroupDeselect
                 | SelectParent | SelectChildren | SelectDescendants | MakeSingleUser | AddInstance | Rename | MoveToCollection | NewCollection
                 | TogglePose | AddBone | ExtrudeBone | ParentBone
+                | SelectSameKind | SelectSameColor | SelectByName | IsolateToggle | SaveSelectionSet | DropToSurface
                 | ParentArmature | AddIk | AddShapeKey | AssignWeight | RemoveWeight => false,
                 _ => true,
             };
@@ -1192,7 +1213,7 @@ impl Act {
         match self {
             AddModifier(_) | ReducePolygons => !edit && !sculpt && app.active_object().is_some_and(|o| o.mesh().is_some()),
             Boolean(_) => !edit && !sculpt && app.selection.iter().filter(|&&id| app.scene.get(id).is_some_and(|o| o.mesh().is_some())).count() == 2 && app.active_object().is_some_and(|o| o.mesh().is_some()),
-            UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
+            UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert | MaskSmooth => {
                 app.active_object().is_some_and(|o| o.mesh().is_some())
             }
             TogglePaintTexture | TogglePaintVertex => {
@@ -1202,6 +1223,10 @@ impl Act {
                 app.active_object().is_some_and(|o| o.mesh().is_some())
             }
             PaintExportPng => crate::paint_tool::has_texture(app),
+            SelectInvert | SelectionTools => true,
+            SelectSameKind | SelectSameColor | SaveSelectionSet | DropToSurface => !edit && !pose && has_sel,
+            SelectByName => !edit && !pose,
+            IsolateToggle => !edit && !pose && (has_sel || !app.scene.isolated_hidden.is_empty()),
             Undo => app.history.can_undo(),
             Redo => app.history.can_redo(),
             Duplicate | Hide | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat | ApplyModifiers | ClearParent | ClearConstraints | ClearAnimation => {
@@ -1374,6 +1399,21 @@ impl Act {
             SelectAll => app.select_all(),
             SelectNone => app.select_none(),
             SelectInvert => app.select_invert(),
+            SelectionTools => app.ui_state.sel.open = !app.ui_state.sel.open,
+            SelectSameKind => app.select_same_kind(),
+            SelectSameColor => app.select_same_color(),
+            SelectByName => { app.ui_state.sel.open = true; app.ui_state.sel.focus_name = true; }
+            IsolateToggle => app.toggle_isolate(),
+            SaveSelectionSet => app.save_selection_set(),
+            DropToSurface => app.drop_selection_to_surface(),
+            MaskSmooth => {
+                if let Some(id) = app.active() {
+                    if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                        m.mask_smooth(1);
+                    }
+                    app.label("Smooth Sculpt Mask");
+                }
+            }
             SelectLinked => app.select_linked(),
             SelectParent => app.select_parent(),
             SelectChildren => app.select_children(false),

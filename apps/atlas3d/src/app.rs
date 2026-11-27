@@ -102,6 +102,8 @@ pub struct Prefs {
     /// Particles are drawn in the view (renders always draw them).
     pub view_effects: bool,
     pub show_stats: bool,
+    /// Desktop: bring in models the web browser downloads (off by default).
+    pub catch_downloads: bool,
     /// Commands on the Q popup, by `Act::id`.
     pub favorites: Vec<String>,
     /// Shortcuts the user changed.
@@ -148,6 +150,7 @@ impl Default for Prefs {
             save_battery: true,
             view_effects: true,
             show_stats: false,
+            catch_downloads: false,
             favorites: Vec::new(),
             keymap: Default::default(),
             workspace: Default::default(),
@@ -180,6 +183,7 @@ pub struct UiState {
     pub col_pick: Option<ColPick>,
     /// Collection being renamed in the scene panel (old name, text).
     pub rename_col: Option<(String, String)>,
+    pub sel: crate::ui_select::SelUi,
     /// Collection new objects go into (empty = scene root).
     pub active_col: String,
     /// Collections folded in the scene panel (UI only, not saved).
@@ -320,6 +324,7 @@ pub struct App {
     pub project_thumbnails: HashMap<String, egui::TextureHandle>,
     pub last_version_at: f64,
     pub last_incoming_check: f64,
+    pub download_watcher: atlas_core::incoming::DownloadWatcher,
     pub download_thread: Option<std::sync::mpsc::Receiver<Result<(String, PathBuf), String>>>,
     pub play_clock: Option<f64>,
     pub time: f64,
@@ -402,6 +407,7 @@ impl App {
             ui_state: UiState {
                 col_pick: None,
                 rename_col: None,
+                sel: Default::default(),
                 active_col: String::new(),
                 col_collapsed: HashSet::new(),
                 outliner_filter: String::new(),
@@ -464,6 +470,7 @@ impl App {
             project_thumbnails: HashMap::new(),
             last_version_at: 0.0,
             last_incoming_check: 0.0,
+            download_watcher: Default::default(),
             download_thread: None,
             play_clock: None,
             time: 0.0,
