@@ -15,6 +15,7 @@ pub mod bake;
 pub mod fluid;
 pub mod forces;
 pub mod history;
+pub mod incoming;
 pub mod text3d;
 pub mod i18n;
 pub mod io;
