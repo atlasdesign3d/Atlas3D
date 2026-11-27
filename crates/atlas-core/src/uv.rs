@@ -11,6 +11,8 @@ use glam::{Vec2, Vec3};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
 
+mod advanced;
+
 impl Mesh {
     /// True when every face has exactly one UV per corner.
     pub fn has_uvs(&self) -> bool {

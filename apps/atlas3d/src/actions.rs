@@ -31,6 +31,7 @@ pub enum Act {
     Downloads,
     ExportBackup,
     ImportBackup,
+    ImportUnity,
     New,
     Open,
     Save,
@@ -148,6 +149,11 @@ pub enum Act {
     UnwrapCylindrical,
     UnwrapSpherical,
     UvClear,
+    UnwrapSeams,
+    UvRelax,
+    UvPack,
+    UvStretch,
+    UvTemplate,
     ToggleSculpt,
     SculptDraw,
     SculptSmooth,
@@ -201,6 +207,7 @@ pub enum Act {
     ParentArmature,
     AddIk,
     AddShapeKey,
+    PaintWeights, WeightAdd, WeightSubtract, WeightSmooth, WeightSet, SaveExpression, ApplyExpression, BakeImportedClip,
     AssignWeight,
     RemoveWeight,
     AddLattice,
@@ -232,6 +239,13 @@ pub enum Act {
     ToggleTimeline,
     InsertKey,
     DeleteKey,
+    SaveAction,
+    AddAction,
+    BakeActions,
+    AttachHere,
+    ReleaseHere,
+    BakeAttachments,
+    GenerateLipSync,
     ClearAnimation,
     ToggleOnion,
     GraphEditor,
@@ -247,6 +261,10 @@ pub enum Act {
     LookAtSelected,
     FollowSelected,
     ClearLookFollow,
+    EnableCloth,
+    EnableSprings,
+    AddSecondaryCollider,
+    BakeSecondary,
     ClearSimCache,
     FluidToMesh,
     FluidToPoints,
@@ -321,7 +339,7 @@ impl Act {
     pub fn all() -> Vec<Act> {
         use Act::*;
         let mut v = vec![
-            Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, ExportBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
+            ImportUnity, Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, ExportBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
             SelectAll, SelectNone, SelectInvert, SelectLinked, SelectParent, SelectChildren, SelectDescendants, Duplicate, DuplicateLinked, MakeSingleUser, AddInstance, Delete, DeleteMenu, Rename, MoveToCollection, NewCollection, Hide, UnhideAll, Join,
             ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent, ClearConstraints,
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
@@ -332,7 +350,7 @@ impl Act {
             MarkSeam, ClearSeam, MarkSharp, ClearSharp, ToggleProportional, GroupNew, GroupAssign, GroupRemove, GroupSelect, GroupDeselect,
             MergeCenter, MergeByDistance, Fill, FlipNormals,
             RecalcNormals, MaterialEditor, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
-            UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
+            UnwrapSeams, UvRelax, UvPack, UvStretch, UvTemplate, UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
             MaskClear, MaskInvert, TogglePaintTexture, TogglePaintVertex, PaintDraw, PaintErase, PaintBlur,
             PaintClone, PaintFill, PaintNewTexture, PaintExportPng, PaintFillAll, PaintClearColors,
             SculptClayStrips, SculptPinch, SculptCrease, SculptSnakeHook, SculptLayer, SculptScrape, SculptStamp, SculptRemesh, SculptDynamic, MultiresAdd, MultiresLower, MultiresHigher, SculptRadius, SculptStrength, AddMenu,
@@ -342,6 +360,7 @@ impl Act {
         v.push(ReducePolygons);
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddArmature]);
+        v.extend([PaintWeights, WeightAdd, WeightSubtract, WeightSmooth, WeightSet, SaveExpression, ApplyExpression, BakeImportedClip]);
         v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight]);
         v.extend(CurvePreset::ALL.iter().map(|p| AddCurve(*p)));
         v.extend([AddText, ConvertToMesh, CurveAddPoint, CurveRemovePoint]);
@@ -354,11 +373,11 @@ impl Act {
         v.push(Geometry);
         v.extend(JointKind::ALL.iter().map(|k| AddJoint(*k)));
         v.extend(FieldKind::ALL.iter().map(|k| AddForceField(*k)));
-        v.extend([ClearSimCache, FluidToMesh, FluidToPoints]);
+        v.extend([EnableCloth, EnableSprings, AddSecondaryCollider, BakeSecondary, ClearSimCache, FluidToMesh, FluidToPoints]);
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
             ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
-            ToggleSidebar, ToggleTimeline, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
+            ToggleSidebar, ToggleTimeline, SaveAction, AddAction, BakeActions, AttachHere, ReleaseHere, BakeAttachments, GenerateLipSync, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, RecordVoice, StopRecording, Sounds, AddVideoPlane, RenderImage,
             BakeTextures,
             RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage, ObjectMode,
@@ -406,6 +425,7 @@ impl Act {
             Downloads => "Direct Downloads",
             ExportBackup => "Export Project Backup…",
             ImportBackup => "Import Project Backup…",
+            ImportUnity => "Import Unity Project…",
             New => "New Project",
             Open => "Open…",
             Save => "Save",
@@ -525,6 +545,11 @@ impl Act {
             UnwrapCylindrical => "Cylindrical UV Unwrap",
             UnwrapSpherical => "Spherical UV Unwrap",
             UvClear => "Clear UVs",
+            UnwrapSeams => "Seam LSCM Unwrap",
+            UvRelax => "Relax UVs",
+            UvPack => "Pack UV Islands",
+            UvStretch => "Inspect UV Stretch",
+            UvTemplate => "Export UV Template…",
             ToggleSculpt => "Toggle Sculpt Mode",
             SculptDraw => "Sculpt Brush: Draw",
             SculptSmooth => "Sculpt Brush: Smooth",
@@ -580,6 +605,14 @@ impl Act {
             ParentArmature => "Parent to Armature (Automatic Weights)",
             AddIk => "Add IK Constraint",
             AddShapeKey => "Add Shape Key",
+            PaintWeights => "Paint Bone Weights",
+            WeightAdd => "Weight Brush: Add",
+            WeightSubtract => "Weight Brush: Subtract",
+            WeightSmooth => "Weight Brush: Smooth",
+            WeightSet => "Weight Brush: Set",
+            SaveExpression => "Save Facial Expression",
+            ApplyExpression => "Apply Facial Expression",
+            BakeImportedClip => "Bake Imported Clip to New Copy",
             AssignWeight => "Assign Weight to Bone",
             RemoveWeight => "Remove Weight from Bone",
             AddLattice => "Lattice",
@@ -620,6 +653,13 @@ impl Act {
             ToggleTimeline => "Show Timeline",
             InsertKey => "Insert Keyframe",
             DeleteKey => "Delete Keyframe",
+            SaveAction => "Save Action",
+            AddAction => "Add Action",
+            BakeActions => "Bake Actions",
+            AttachHere => "Attach Here",
+            ReleaseHere => "Release Here",
+            BakeAttachments => "Bake Attachments to New Copy",
+            GenerateLipSync => "Generate Lip Sync Copy",
             ClearAnimation => "Clear Animation",
             ToggleOnion => "Onion Skin",
             GraphEditor => "Graph Editor",
@@ -646,6 +686,10 @@ impl Act {
             LookAtSelected => "Camera Looks at Selected",
             FollowSelected => "Camera Follows Selected",
             ClearLookFollow => "Clear Look At / Follow",
+            EnableCloth => "Enable Cloth",
+            EnableSprings => "Enable Spring Chain",
+            AddSecondaryCollider => "Add Cloth Collider",
+            BakeSecondary => "Bake Secondary to Copies",
             ClearSimCache => "Clear Baked Simulation",
             FluidToMesh => "Fluid to Mesh",
             FluidToPoints => "Fluid to Points",
@@ -779,7 +823,7 @@ impl Act {
             ToggleProportional => "◎",
             GroupNew | GroupAssign | GroupRemove | GroupSelect | GroupDeselect => "▤",
             FlipNormals | RecalcNormals => "⇅",
-            MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
+            UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
             ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask => "✎",
             SculptClayStrips | SculptPinch | SculptCrease | SculptSnakeHook | SculptLayer | SculptScrape | SculptStamp | SculptRemesh | SculptDynamic | MultiresAdd | MultiresLower | MultiresHigher | SculptRadius | SculptStrength => "✎",
             MaskClear | MaskInvert => "◍",
@@ -818,6 +862,7 @@ impl Act {
             ClearLookFollow => "×",
             AddJoint(_) => "🔗",
             AddForceField(_) => "🌀",
+            EnableCloth | EnableSprings | AddSecondaryCollider | BakeSecondary => "≈",
             ClearSimCache => "✖",
             FluidToMesh | FluidToPoints => "💧",
             FrameSelected | FrameAll => "⛶",
@@ -1056,7 +1101,7 @@ impl Act {
         // transforms are disabled while a stroke could be in flight.
         if sculpt {
             return match self {
-                MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
+                UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
                     app.active_object().is_some_and(|o| o.mesh().is_some())
                 }
                 ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => true,
@@ -1080,7 +1125,7 @@ impl Act {
         match self {
             AddModifier(_) | ReducePolygons => !edit && !sculpt && app.active_object().is_some_and(|o| o.mesh().is_some()),
             Boolean(_) => !edit && !sculpt && app.selection.iter().filter(|&&id| app.scene.get(id).is_some_and(|o| o.mesh().is_some())).count() == 2 && app.active_object().is_some_and(|o| o.mesh().is_some()),
-            MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
+            UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
                 app.active_object().is_some_and(|o| o.mesh().is_some())
             }
             TogglePaintTexture | TogglePaintVertex => {
@@ -1153,6 +1198,9 @@ impl Act {
                 (pose && app.active_bone.is_some()) || (arm_edit && app.edit_sel.len() == 1)
             }
             AddShapeKey => app.active_object().is_some_and(|o| o.mesh().is_some()),
+            PaintWeights | WeightAdd | WeightSubtract | WeightSmooth | WeightSet => active_mesh && app.active_object().is_some_and(|o| o.skin.is_some()),
+            SaveExpression | ApplyExpression => app.active_object().is_some(),
+            BakeImportedClip => app.active().is_some_and(|id| app.scene.actions.get(app.rig_ui.clip_index).is_some_and(|a| a.target == Some(id) && a.clip.is_some())),
             AssignWeight | RemoveWeight => {
                 mesh_edit && edit_sel && app.rig_ui.weight_bone.is_some() && app.active_object().is_some_and(|o| o.skin.is_some())
             }
@@ -1182,6 +1230,9 @@ impl Act {
             BakePhysics => {
                 !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.has_surface())
             }
+            EnableCloth => !edit && app.active().and_then(|id| app.scene.get(id)).is_some_and(|o|o.mesh().is_some() && o.skin.is_none() && o.sim.soft.is_none() && o.sim.fluid.is_none()),
+            EnableSprings => !edit && app.active().and_then(|id| app.scene.get(id)).is_some_and(|o|o.armature().is_some()),
+            AddSecondaryCollider | BakeSecondary => !edit,
             ClearSimCache => !edit && app.scene.objects.iter().any(|o| o.sim.cache.is_some()),
             FluidToMesh | FluidToPoints => !edit && app.active_object().is_some_and(|o| o.fluid_points(app.frame).is_some()),
             _ => true,
@@ -1221,6 +1272,7 @@ impl Act {
             SaveToLibrary => { if let Some(o) = app.active_object() { app.ui_state.save_to_library_dialog = Some((o.id, o.name.clone())); } },
             ExportBackup => crate::file_dialog::request_backup(app, true),
             ImportBackup => crate::file_dialog::request_backup(app, false),
+            ImportUnity => crate::file_dialog::request_unity(app),
             New => app.ui_state.new_project_dialog = Some(atlas_core::projects::unique_project_name(&crate::platform::projects_dir(), crate::tr("Project"))),
             Open => app.open_dialog(),
             Save => app.save(false),
@@ -1364,6 +1416,9 @@ impl Act {
             UnwrapPlanar => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Planar),
             UnwrapCylindrical => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Cylindrical),
             UnwrapSpherical => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Spherical),
+            UnwrapSeams | UvRelax | UvPack => crate::ui_uv::advanced(app, self),
+            UvStretch => { app.uv_stretch = !app.uv_stretch; app.uv_open = true; },
+            UvTemplate => crate::file_dialog::request_uv_template(app),
             UvClear => {
                 if let Some(id) = app.active() {
                     if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
@@ -1446,6 +1501,14 @@ impl Act {
             ParentArmature => app.parent_selection_to_armature(),
             AddIk => app.add_ik(),
             AddShapeKey => app.add_shape_key(),
+            PaintWeights => { if app.rig_ui.stroke.take().is_some() { app.label("Paint Bone Weights"); app.commit(); } app.rig_ui.painting = !app.rig_ui.painting; if app.rig_ui.painting && app.mode != Mode::Edit { app.toggle_edit(); } },
+            WeightAdd => app.rig_ui.brush = atlas_core::weights::Brush::Add,
+            WeightSubtract => app.rig_ui.brush = atlas_core::weights::Brush::Subtract,
+            WeightSmooth => app.rig_ui.brush = atlas_core::weights::Brush::Smooth,
+            WeightSet => app.rig_ui.brush = atlas_core::weights::Brush::Set,
+            SaveExpression => { if let Some(id) = app.active() { let name = app.rig_ui.expression_name.clone(); if app.scene.capture_expression(id, &name) { app.label("Save Facial Expression"); app.commit(); } } },
+            ApplyExpression => { if let Some(id) = app.active() { if let Some(e) = app.scene.get(id).and_then(|o| o.expressions.get(app.rig_ui.expression_index)).cloned() { let missing = app.scene.apply_expression(id, &e); if !missing.is_empty() { app.toast(format!("{}: {}", tr("Unmatched channels"), missing.join(", "))); } app.label("Apply Facial Expression"); app.commit(); } } },
+            BakeImportedClip => { if let Some(id) = app.active() { if let Some(new) = app.scene.bake_imported_clip(id, app.rig_ui.clip_index) { app.select_only(new); app.label("Bake Imported Clip to New Copy"); app.commit(); } } },
             AssignWeight => app.assign_weight(true),
             RemoveWeight => app.assign_weight(false),
             AddLattice => app.add_lattice(),
@@ -1487,6 +1550,10 @@ impl Act {
             ToggleTimeline => app.prefs.show_timeline = !app.prefs.show_timeline,
             InsertKey => app.insert_key(),
             DeleteKey => app.delete_key(),
+            SaveAction => { if let Some(id) = app.active() { app.scene.save_action(id); app.commit(); } },
+            AddAction => { if let Some(id) = app.active() { app.scene.add_strip(id, 0, app.frame); app.scene.apply_animation(app.frame); app.commit(); } },
+            BakeActions => { if let Some(id) = app.active() { app.scene.bake_strips(id); app.scene.apply_animation(app.frame); app.commit(); } },
+            AttachHere | ReleaseHere | BakeAttachments | GenerateLipSync => crate::ui_attachments::run(app, self),
             ClearAnimation => app.clear_animation(),
             ToggleOnion => app.prefs.onion.enabled = !app.prefs.onion.enabled,
             GraphEditor => app.graph.open = !app.graph.open,
@@ -1497,6 +1564,7 @@ impl Act {
             GraphAutoHandles => crate::graph_editor::auto_handles(app),
             GraphInterp(i) => crate::graph_editor::set_interp(app, i),
             BakePhysics => app.bake_physics(),
+            EnableCloth | EnableSprings | AddSecondaryCollider | BakeSecondary => app.secondary_command(self),
             ClearSimCache => app.clear_sim_cache(),
             FluidToMesh => app.fluid_to_mesh(false),
             FluidToPoints => app.fluid_to_mesh(true),

@@ -29,6 +29,8 @@ pub struct Obstacle {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ObjSim {
+    pub cloth: Option<crate::secondary::Cloth>,
+    pub secondary_collider: Option<crate::secondary::Capsule>,
     /// On an Empty: connects two rigid bodies.
     pub joint: Option<Joint>,
     /// On an Empty: pushes everything around it.
