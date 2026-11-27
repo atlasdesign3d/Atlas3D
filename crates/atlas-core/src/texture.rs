@@ -88,7 +88,7 @@ impl TextureSlot {
 /// MIME type guess from a file name (PNG unless it ends in .jpg/.jpeg).
 pub fn mime_for_path(name: &str) -> &'static str {
     let l = name.to_lowercase();
-    if l.ends_with(".jpg") || l.ends_with(".jpeg") { "image/jpeg" } else { "image/png" }
+    if l.ends_with(".jpg") || l.ends_with(".jpeg") { "image/jpeg" } else if l.ends_with(".hdr") { "image/vnd.radiance" } else { "image/png" }
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";

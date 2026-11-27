@@ -98,6 +98,10 @@ fn receive_intent(app: &android_activity::AndroidApp, root: &std::path::Path) ->
         }
     } else { return Ok(()); }
     let resolver = env.call_method(&activity, jni_str!("getContentResolver"), jni_sig!("()Landroid/content/ContentResolver;"), &[])?.l()?;
+    // One folder per arrival (`b_<time>`): the app imports it once, with
+    // all the files of that share together (model + textures).
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let root = &root.join(format!("b_{stamp:x}.part"));
     std::fs::create_dir_all(root)?;
     for uri in uris {
         if uri.is_null() { continue; }
@@ -132,6 +136,13 @@ fn receive_intent(app: &android_activity::AndroidApp, root: &std::path::Path) ->
         env.call_method(&stream, jni_str!("close"), jni_sig!("()V"), &[])?;
         file.sync_all()?;
         std::fs::rename(tmp, root.join(name))?;
+    }
+    // Only now is the batch visible to the app (a half-copied one is not).
+    let ready = root.with_extension("");
+    if std::fs::read_dir(root).map_or(true, |mut d| d.next().is_none()) {
+        let _ = std::fs::remove_dir(root);
+    } else {
+        std::fs::rename(root, ready)?;
     }
     Ok(())
     })

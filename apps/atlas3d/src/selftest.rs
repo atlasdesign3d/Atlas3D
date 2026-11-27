@@ -265,6 +265,31 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.props_tab = crate::app::PropsTab::Object;
                     eprintln!("SELFTEST attachments: grip 1, release 12, regrip 20; visible at 8");
                 }
+                "autorig" | "retarget" => {
+                    // A stand-in character (a wide slab), markers guessed from its size.
+                    app.add_primitive(atlas_core::primitives::Primitive::Cube);
+                    let id = app.active().unwrap();
+                    let o = app.scene.get_mut(id).unwrap();
+                    o.scale = atlas_core::glam::Vec3::new(0.9, 0.15, 0.875);
+                    o.location = atlas_core::glam::Vec3::new(0.0, 0.0, 0.875);
+                    app.auto_rig_start();
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    if part == "retarget" {
+                        app.auto_rig_generate();
+                        let rig = app.active().unwrap();
+                        app.add_human_rig();
+                        let src = app.active().unwrap();
+                        let mut p = atlas_core::quickchar::WalkParams::walk(1, 24, 24);
+                        p.end = 24;
+                        atlas_core::quickchar::generate_walk(app.scene.get_mut(src).unwrap(), &p);
+                        app.rig_ui.auto.source = Some(src);
+                        app.select_only(rig);
+                        app.retarget_animation();
+                        assert!(app.scene.get(rig).unwrap().action.curves.keys().any(|k| k.starts_with("bone.")));
+                        app.select_only(rig);
+                        eprintln!("SELFTEST autorig: rig generated, walk retargeted onto it");
+                    }
+                }
                 "edit" => {
                     app.toggle_edit();
                     app.set_edit_sel_mode(crate::app::EditSelMode::Face);
@@ -576,6 +601,60 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     }
                     o.material.base_color = [1.0, 0.8, 0.2, 1.0];
                     app.ui_state.props_tab = crate::app::PropsTab::Data;
+                }
+                "lightfx" => {
+                    // A window-shaped spotlight on a floor, flickering; its panel open.
+                    use atlas_core::cinema::{FlickerStyle, Gobo};
+                    use atlas_core::glam::Vec3;
+                    use atlas_core::scene::LightKind;
+                    let floor = atlas_core::scene::Object::new(0, "Floor", atlas_core::scene::ObjKind::Mesh(atlas_core::mesh::MeshRef::new(atlas_core::primitives::plane(12.0))));
+                    app.add_object(floor, "Add");
+                    app.add_light(LightKind::Spot);
+                    let l = app.active().unwrap();
+                    let o = app.scene.get_mut(l).unwrap();
+                    o.location = Vec3::new(0.0, -3.0, 5.0);
+                    o.rotation = Vec3::new(20.0, 0.0, 0.0);
+                    if let atlas_core::scene::ObjKind::Light(li) = &mut o.kind {
+                        li.power = 4000.0;
+                        li.spot_angle = 50.0;
+                    }
+                    o.light_fx.gobo = Gobo::Window;
+                    o.light_fx.flicker.on = true;
+                    o.light_fx.flicker.style = FlickerStyle::Candle;
+                    app.shading = crate::render::Shading::Material;
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                }
+                "queue" => {
+                    use atlas_core::cinema::JobFormat;
+                    app.scene.progressive.passes = 32;
+                    app.queue_add_current(JobFormat::Png);
+                    app.queue_add_current(JobFormat::Gif);
+                    app.scene.render_queue.jobs[1].status = atlas_core::cinema::JobStatus::Done;
+                    app.scene.render_queue.jobs[1].note = "/tmp/Atlas3D renders/scene.gif".into();
+                    app.rq.open = true;
+                    app.ui_state.props_tab = crate::app::PropsTab::Render;
+                }
+                "progressive" => {
+                    use atlas_core::glam::Vec3;
+                    // Real lens blur: a near and a far cube around the focused one.
+                    let cam = app.scene.active_camera.unwrap();
+                    if let Some(atlas_core::scene::ObjKind::Camera(c)) = app.scene.get_mut(cam).map(|o| &mut o.kind) {
+                        c.dof.enabled = true;
+                        c.dof.f_stop = 0.8;
+                        c.dof.focus_distance = 8.0;
+                    }
+                    app.scene.look.enabled = true;
+                    for y in [-4.0f32, 6.0] {
+                        let cube = atlas_core::scene::Object::new(0, "Cube", atlas_core::scene::ObjKind::Mesh(atlas_core::mesh::MeshRef::new(atlas_core::primitives::cube(1.5))));
+                        app.add_object(cube, "Add");
+                        let a = app.active().unwrap();
+                        app.scene.get_mut(a).unwrap().location = Vec3::new(1.0, y, 0.5);
+                    }
+                    app.scene.progressive.passes = 24;
+                    app.scene.render.width = 480;
+                    app.scene.render.height = 270;
+                    app.ui_state.props_tab = crate::app::PropsTab::Render;
+                    app.start_render(false);
                 }
                 "render" => app.start_render(false),
                 "media" => {
@@ -1145,11 +1224,21 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
             app.node_editor.fit = true;
         }
     }
+<<<<<<< HEAD
     if frame == 10 && setup.contains("realcam") {
         app.apply_look(atlas_core::look::LookPreset::RealCamera);
         app.ui_state.props_tab = crate::app::PropsTab::Render;
         app.prefs.show_sidebar = true;
         app.prefs.show_timeline = false;
+=======
+    if frame == 10 && setup.contains("selection") {
+        let ids: Vec<_> = app.scene.objects.iter().map(|o| o.id).collect();
+        app.selection = ids.iter().take(2).copied().collect();
+        app.save_selection_set();
+        app.select_same_kind();
+        app.ui_state.sel.open = true;
+        eprintln!("SELFTEST selection: {} selected, {} sets", app.selection.len(), app.scene.sel_sets.len());
+>>>>>>> origin/main
     }
     if frame == 10 && setup.contains("material-editor") {
         let id = app.active().unwrap();

@@ -94,3 +94,25 @@ pub fn incoming_dir() -> PathBuf {
         d
     }
 }
+
+/// The folder the web browser saves downloads to (desktop only).
+pub fn browser_downloads_dir() -> Option<PathBuf> {
+    if is_mobile() {
+        return None;
+    }
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from)?;
+    // Linux: honour `XDG_DOWNLOAD_DIR` from user-dirs.dirs.
+    let config = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"));
+    if let Ok(text) = std::fs::read_to_string(config.join("user-dirs.dirs")) {
+        for line in text.lines() {
+            if let Some(v) = line.trim().strip_prefix("XDG_DOWNLOAD_DIR=") {
+                let v = v.trim().trim_matches('"').replace("$HOME", &home.to_string_lossy());
+                if !v.is_empty() {
+                    return Some(PathBuf::from(v));
+                }
+            }
+        }
+    }
+    let dir = home.join("Downloads");
+    dir.is_dir().then_some(dir)
+}

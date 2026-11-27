@@ -53,6 +53,14 @@ pub enum Act {
     SelectAll,
     SelectNone,
     SelectInvert,
+    SelectionTools,
+    SelectSameKind,
+    SelectSameColor,
+    SelectByName,
+    IsolateToggle,
+    SaveSelectionSet,
+    DropToSurface,
+    MaskSmooth,
     SelectLinked,
     SelectParent,
     SelectChildren,
@@ -215,6 +223,7 @@ pub enum Act {
     PaintWeights, WeightAdd, WeightSubtract, WeightSmooth, WeightSet, SaveExpression, ApplyExpression, BakeImportedClip,
     AssignWeight,
     RemoveWeight,
+    AutoRigStart, AutoRigGenerate, RetargetAnimation,
     AddLattice,
     AddMetaball,
     ConvertMetaball,
@@ -306,6 +315,7 @@ pub enum Act {
     RenderAnimation,
     RenderGif,
     RenderMp4,
+    RenderQueue,
     ApplyLook(LookPreset),
     ToggleLook,
     LoadPanorama,
@@ -360,7 +370,7 @@ impl Act {
         use Act::*;
         let mut v = vec![
             ImportUnity, Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, ExportBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
-            SelectAll, SelectNone, SelectInvert, SelectLinked, SelectParent, SelectChildren, SelectDescendants, Duplicate, DuplicateLinked, MakeSingleUser, AddInstance, Delete, DeleteMenu, Rename, MoveToCollection, NewCollection, Hide, UnhideAll, Join,
+            SelectAll, SelectNone, SelectInvert, SelectionTools, SelectSameKind, SelectSameColor, SelectByName, IsolateToggle, SaveSelectionSet, DropToSurface, MaskSmooth, SelectLinked, SelectParent, SelectChildren, SelectDescendants, Duplicate, DuplicateLinked, MakeSingleUser, AddInstance, Delete, DeleteMenu, Rename, MoveToCollection, NewCollection, Hide, UnhideAll, Join,
             ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent, ClearConstraints,
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
             CursorToOrigin, Grab, Rotate, Scale, ToolSelect, ToolMove, ToolRotate, ToolScale, ToggleEdit,
@@ -381,7 +391,7 @@ impl Act {
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddArmature]);
         v.extend([PaintWeights, WeightAdd, WeightSubtract, WeightSmooth, WeightSet, SaveExpression, ApplyExpression, BakeImportedClip]);
-        v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight, AddHumanRig, GenerateWalk, ClearWalk, SavePoseSlider]);
+        v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight, AddHumanRig, GenerateWalk, ClearWalk, SavePoseSlider, AutoRigStart, AutoRigGenerate, RetargetAnimation]);
         v.extend(CurvePreset::ALL.iter().map(|p| AddCurve(*p)));
         v.extend([AddText, ConvertToMesh, CurveAddPoint, CurveRemovePoint]);
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddLattice, AddMetaball, ConvertMetaball]);
@@ -400,7 +410,7 @@ impl Act {
             ToggleSidebar, ToggleTimeline, SaveAction, AddAction, BakeActions, AttachHere, ReleaseHere, BakeAttachments, GenerateLipSync, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, RecordVoice, StopRecording, Sounds, AddVideoPlane, RenderImage,
             BakeTextures,
-            RenderAnimation, RenderGif, RenderMp4, Shortcuts, About, Welcome, ToggleLanguage, ObjectMode,
+            RenderAnimation, RenderGif, RenderMp4, RenderQueue, Shortcuts, About, Welcome, ToggleLanguage, ObjectMode,
             ToggleOnion, GraphEditor, GraphFrameAll, GraphFrameSelected, GraphSelectAll, GraphDeleteKeys, GraphAutoHandles,
             DopeSheet, DopeFrameAll, DopeSelectAll, DopeGrab, DopeScale, DopeDuplicate, AddMarker, DeleteMarker, RenameMarker, BindCameraToMarker, UnbindCameraFromMarker, PrevMarker, NextMarker, TogglePreviewRange, ToggleMotionPaths,
             ReportBug, ToggleStats, FreeMemory,
@@ -468,6 +478,14 @@ impl Act {
             SelectAll => "Select All",
             SelectNone => "Select None",
             SelectInvert => "Invert Selection",
+            SelectionTools => "Advanced Selection",
+            SelectSameKind => "Select Same Type",
+            SelectSameColor => "Select Same Colour",
+            SelectByName => "Select by Name",
+            IsolateToggle => "Isolate / Show All",
+            SaveSelectionSet => "Save Selection Set",
+            DropToSurface => "Drop to Surface",
+            MaskSmooth => "Smooth Sculpt Mask",
             SelectLinked => "Select Linked",
             SelectParent => "Select Parent",
             SelectChildren => "Select Children",
@@ -642,6 +660,9 @@ impl Act {
             SaveExpression => "Save Facial Expression",
             ApplyExpression => "Apply Facial Expression",
             BakeImportedClip => "Bake Imported Clip to New Copy",
+            AutoRigStart => "Auto-Rig Character",
+            AutoRigGenerate => "Generate Rig",
+            RetargetAnimation => "Retarget Animation",
             AssignWeight => "Assign Weight to Bone",
             RemoveWeight => "Remove Weight from Bone",
             AddLattice => "Lattice",
@@ -755,6 +776,7 @@ impl Act {
             RenderAnimation => "Render Animation…",
             RenderGif => "Render Animation as GIF…",
             RenderMp4 => "Render Animation as MP4…",
+            RenderQueue => "Render Queue…",
             ApplyLook(p) => match p {
                 LookPreset::Natural => "Look: Natural",
                 LookPreset::Cinematic => "Look: Cinematic",
@@ -871,7 +893,11 @@ impl Act {
             UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
             ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask => "✎",
             SculptClayStrips | SculptPinch | SculptCrease | SculptSnakeHook | SculptLayer | SculptScrape | SculptStamp | SculptRemesh | SculptDynamic | MultiresAdd | MultiresLower | MultiresHigher | SculptRadius | SculptStrength => "✎",
-            MaskClear | MaskInvert => "◍",
+            MaskClear | MaskInvert | MaskSmooth => "◍",
+            SelectionTools | SelectSameKind | SelectSameColor | SelectByName => "⛶",
+            IsolateToggle => "◎",
+            SaveSelectionSet => "💾",
+            DropToSurface => "⤓",
             TogglePaintTexture | TogglePaintVertex | PaintDraw | PaintErase | PaintBlur | PaintClone | PaintFill => "🖌",
             PaintNewTexture => "➕",
             PaintFillAll => "▣",
@@ -896,6 +922,8 @@ impl Act {
             GenerateWalk => "🚶",
             ClearWalk => "🧹",
             SavePoseSlider => "🎚",
+            AutoRigStart | AutoRigGenerate => "🧍",
+            RetargetAnimation => "🔁",
             AssignWeight => "➕",
             RemoveWeight => "➖",
             AddLattice => "▦",
@@ -931,6 +959,7 @@ impl Act {
             BakeTextures => "🔥",
             RenderGif => "🎞",
             RenderMp4 => "🎥",
+            RenderQueue => "📷",
             ApplyLook(_) | ToggleLook | LoadPanorama | SaveLook | LookSettings => crate::ui_look::ICON,
             FocusOnSelected => "◎",
             Shortcuts | About | Welcome => "❓",
@@ -1166,7 +1195,7 @@ impl Act {
                 UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
                     app.active_object().is_some_and(|o| o.mesh().is_some())
                 }
-                ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => true,
+                ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert | MaskSmooth => true,
                 TogglePaintTexture | TogglePaintVertex | PaintDraw | PaintErase | PaintBlur | PaintClone | PaintFill | PaintNewTexture => true,
                 PaintExportPng => crate::paint_tool::has_texture(app),
                 PaintFillAll | PaintClearColors => app.active_object().is_some_and(|o| o.mesh().is_some()),
@@ -1180,6 +1209,7 @@ impl Act {
                 | MarkSeam | ClearSeam | MarkSharp | ClearSharp | ToggleProportional | GroupNew | GroupAssign | GroupRemove | GroupSelect | GroupDeselect
                 | SelectParent | SelectChildren | SelectDescendants | MakeSingleUser | AddInstance | Rename | MoveToCollection | NewCollection
                 | TogglePose | AddBone | ExtrudeBone | ParentBone
+                | SelectSameKind | SelectSameColor | SelectByName | IsolateToggle | SaveSelectionSet | DropToSurface
                 | ParentArmature | AddIk | AddShapeKey | AssignWeight | RemoveWeight => false,
                 _ => true,
             };
@@ -1187,7 +1217,7 @@ impl Act {
         match self {
             AddModifier(_) | ReducePolygons => !edit && !sculpt && app.active_object().is_some_and(|o| o.mesh().is_some()),
             Boolean(_) => !edit && !sculpt && app.selection.iter().filter(|&&id| app.scene.get(id).is_some_and(|o| o.mesh().is_some())).count() == 2 && app.active_object().is_some_and(|o| o.mesh().is_some()),
-            UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
+            UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert | MaskSmooth => {
                 app.active_object().is_some_and(|o| o.mesh().is_some())
             }
             TogglePaintTexture | TogglePaintVertex => {
@@ -1197,6 +1227,10 @@ impl Act {
                 app.active_object().is_some_and(|o| o.mesh().is_some())
             }
             PaintExportPng => crate::paint_tool::has_texture(app),
+            SelectInvert | SelectionTools => true,
+            SelectSameKind | SelectSameColor | SaveSelectionSet | DropToSurface => !edit && !pose && has_sel,
+            SelectByName => !edit && !pose,
+            IsolateToggle => !edit && !pose && (has_sel || !app.scene.isolated_hidden.is_empty()),
             Undo => app.history.can_undo(),
             Redo => app.history.can_redo(),
             Duplicate | Hide | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat | ApplyModifiers | ClearParent | ClearConstraints | ClearAnimation => {
@@ -1261,6 +1295,9 @@ impl Act {
             }
             AddShapeKey => app.active_object().is_some_and(|o| o.mesh().is_some()),
             GenerateWalk | ClearWalk | SavePoseSlider => app.active_armature_id().is_some(),
+            AutoRigStart => app.active_object().is_some_and(|o| o.mesh().is_some()),
+            AutoRigGenerate => app.rig_ui.auto.markers.is_some(),
+            RetargetAnimation => app.active_armature_id().is_some() && app.rig_ui.auto.source.is_some(),
             PaintWeights | WeightAdd | WeightSubtract | WeightSmooth | WeightSet => active_mesh && app.active_object().is_some_and(|o| o.skin.is_some()),
             SaveExpression | ApplyExpression => app.active_object().is_some(),
             BakeImportedClip => app.active().is_some_and(|id| app.scene.actions.get(app.rig_ui.clip_index).is_some_and(|a| a.target == Some(id) && a.clip.is_some())),
@@ -1366,6 +1403,21 @@ impl Act {
             SelectAll => app.select_all(),
             SelectNone => app.select_none(),
             SelectInvert => app.select_invert(),
+            SelectionTools => app.ui_state.sel.open = !app.ui_state.sel.open,
+            SelectSameKind => app.select_same_kind(),
+            SelectSameColor => app.select_same_color(),
+            SelectByName => { app.ui_state.sel.open = true; app.ui_state.sel.focus_name = true; }
+            IsolateToggle => app.toggle_isolate(),
+            SaveSelectionSet => app.save_selection_set(),
+            DropToSurface => app.drop_selection_to_surface(),
+            MaskSmooth => {
+                if let Some(id) = app.active() {
+                    if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                        m.mask_smooth(1);
+                    }
+                    app.label("Smooth Sculpt Mask");
+                }
+            }
             SelectLinked => app.select_linked(),
             SelectParent => app.select_parent(),
             SelectChildren => app.select_children(false),
@@ -1579,6 +1631,9 @@ impl Act {
             AddIk => app.add_ik(),
             AddShapeKey => app.add_shape_key(),
             AddHumanRig => app.add_human_rig(),
+            AutoRigStart => app.auto_rig_start(),
+            AutoRigGenerate => app.auto_rig_generate(),
+            RetargetAnimation => app.retarget_animation(),
             GenerateWalk => app.generate_walk(),
             ClearWalk => app.clear_walk(),
             SavePoseSlider => app.save_pose_slider(),
@@ -1692,6 +1747,7 @@ impl Act {
             RenderAnimation => app.start_render(true),
             RenderGif => app.start_render_gif(),
             RenderMp4 => app.start_render_mp4(),
+            RenderQueue => app.rq.open = true,
             ApplyLook(p) => app.apply_look(p),
             ToggleLook => app.toggle_look(),
             LoadPanorama => crate::file_dialog::request_panorama(app),

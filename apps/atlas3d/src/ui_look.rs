@@ -413,6 +413,9 @@ pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
             app.scene.look.panorama.clear(); app.label("Look");
         }
     });
+    if app.scene.look.panorama.empty() {
+        ui.label(RichText::new(tr("Your own sky: a 360° image (PNG, JPG or .hdr). It also lights the scene; use Sky rotation and Environment strength.")).weak());
+    }
     let cam = app.scene.active_camera.and_then(|c| app.scene.get(c)).and_then(|o| match &o.kind {
         ObjKind::Camera(c) => Some(c.dof.enabled),
         _ => None,
