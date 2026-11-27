@@ -76,13 +76,14 @@ pub struct RigUi {
     pub expression_index: usize,
     pub clip_index: usize,
     pub quick: crate::ui_quickchar::QuickUi,
+    pub auto: crate::ui_autorig::AutoRigUi,
 }
 
 impl Default for RigUi {
     fn default() -> Self {
         Self { weight_bone: None, weight_value: 1.0, painting: false,
             brush: Default::default(), radius: 0.5, strength: 0.5, normalize: true, mirror: false,
-            stroke: None, expression_name: "Expression".into(), expression_index: 0, clip_index: 0, quick: Default::default() }
+            stroke: None, expression_name: "Expression".into(), expression_index: 0, clip_index: 0, quick: Default::default(), auto: Default::default() }
     }
 }
 
@@ -632,6 +633,7 @@ pub fn armature_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     });
 
     crate::ui_quickchar::armature_quick_panel(app, ui, id);
+    crate::ui_autorig::retarget_panel(app, ui, id);
     act_button(ui, app, Act::EnableSprings, false);
     act_button(ui, app, Act::BakeSecondary, false);
     if let Some(i) = app.active_bone {
@@ -868,6 +870,7 @@ pub fn armature_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
 pub fn mesh_rig_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     ui.separator();
     ui.label(RichText::new(format!("☠ {}", tr("Skinning"))).strong());
+    crate::ui_autorig::auto_rig_panel(app, ui, id);
     let skin = app.scene.get(id).and_then(|o| o.skin.clone());
     match skin {
         Some(s) => {

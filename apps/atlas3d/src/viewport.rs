@@ -1132,6 +1132,7 @@ impl App {
         }
         if !for_render {
             batches.extend(self.rig_batches());
+            batches.extend(self.auto_rig_batches());
             // 3D cursor.
             let c = self.scene.cursor;
             let k = eye.units_per_px(c) * 12.0;
