@@ -467,6 +467,7 @@ pub fn secondary_props(app:&mut App,ui:&mut egui::Ui,id:ObjId) {
         ui.label(tr("Pinned vertex indices (comma separated)"));
         if ui.text_edit_singleline(&mut pins).changed(){c.pins=pins.split(',').filter_map(|v|v.trim().parse().ok()).collect();}
         if ui.button(tr("Pin top edge")).clicked(){if let Some(m)=o.mesh(){let top=m.verts.iter().map(|p|p.z).fold(f32::NEG_INFINITY,f32::max);c.pins=m.verts.iter().enumerate().filter(|(_,p)|(p.z-top).abs()<0.001).map(|(i,_)|i).collect();}}
+        if ui.button(tr("Pin left edge")).clicked(){if let Some(m)=o.mesh(){let left=m.verts.iter().map(|p|p.x).fold(f32::INFINITY,f32::min);c.pins=m.verts.iter().enumerate().filter(|(_,p)|(p.x-left).abs()<0.001).map(|(i,_)|i).collect();}}
         if ui.button(tr("Disable Cloth")).clicked(){sim.cloth=None;}
     }
     if let Some(c)=&mut sim.secondary_collider {

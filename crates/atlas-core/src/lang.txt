@@ -1633,3 +1633,4 @@ Pinned vertex indices (comma separated)§Índices de vértices anclados (separad
 Pin top edge§Anclar borde superior
 Disable Cloth§Desactivar tela
 Capsule length (zero is sphere)§Longitud de cápsula (cero es esfera)
+Pin left edge§Anclar borde izquierdo
