@@ -58,6 +58,55 @@ pub fn unwrap(app: &mut App, kind: UnwrapKind) {
     app.uv_adjust = (1.0, 0.0);
 }
 
+pub fn advanced(app: &mut App, action: Act) {
+    let Some(id) = active_mesh(app) else { return };
+    let faces = if app.mode == Mode::Edit {
+        app.scene.get(id).and_then(|o| o.mesh()).map(|m| m.selected_faces(&app.edit_sel)).filter(|s| !s.is_empty())
+    } else { None };
+    let margin = app.uv_margin;
+    let mut fallback = 0;
+    if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+        match action {
+            Act::UnwrapSeams => fallback = m.unwrap_seams(faces.as_deref(), margin),
+            Act::UvRelax => fallback = m.relax_uv(faces.as_deref()),
+            Act::UvPack => m.pack_uv(faces.as_deref(), margin),
+            _ => return,
+        }
+    }
+    app.label(action.label());
+    app.uv_open = true;
+    app.uv_sel.clear();
+    if fallback > 0 { app.toast(format!("{}: {fallback}", tr("UV fallback islands (closed, degenerate or solver limit); relax keeps failed islands"))); }
+}
+
+pub fn request_template_save(app: &mut App, path: std::path::PathBuf) {
+    if path.exists() { app.ui_state.confirm = Some(crate::app::Confirm::UvTemplate(path)); }
+    else { save_template(app, path); }
+}
+
+pub fn save_template(app: &mut App, path: std::path::PathBuf) {
+    let Some(id) = active_mesh(app) else { return };
+    let Some(mesh) = app.scene.get(id).and_then(|o| o.mesh()) else { return };
+    let mut image = image::RgbaImage::new(1024, 1024);
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        for k in 0..face.len() {
+            let a = mesh.uv_corner(fi, k); let b = mesh.uv_corner(fi, (k + 1) % face.len());
+            if !a.is_finite() || !b.is_finite() { continue; }
+            // Bound work for tiled/out-of-square coordinates without wrapping long edges.
+            let a = a.clamp(Vec2::ZERO, Vec2::ONE); let b = b.clamp(Vec2::ZERO, Vec2::ONE);
+            let steps = ((b - a).abs().max_element() * 1023.0).ceil() as usize;
+            for i in 0..=steps {
+                let p = a.lerp(b, i as f32 / steps.max(1) as f32);
+                image.put_pixel((p.x * 1023.0).round() as u32, ((1.0-p.y)*1023.0).round() as u32, image::Rgba([0,0,0,255]));
+            }
+        }
+    }
+    match image.save(&path) {
+        Ok(()) => app.toast(format!("{} {}", tr("Saved"), path.display())),
+        Err(e) => app.toast(format!("{}: {e}", tr("Could not save"))),
+    }
+}
+
 // ------------------------------------------------------------------ window
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -104,6 +153,14 @@ fn uv_body(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     });
+    ui.horizontal_wrapped(|ui| {
+        for a in [Act::UnwrapSeams, Act::UvRelax, Act::UvPack, Act::UvStretch, Act::UvTemplate] {
+            if ui.button(tr(a.label())).clicked() { a.run(app, ui.ctx()); }
+        }
+        ui.label(tr("Island margin"));
+        ui.add(egui::Slider::new(&mut app.uv_margin, 0.0..=0.1));
+    });
+    if app.uv_stretch { ui.label(tr("Stretch: blue shrunk · green average · red enlarged")); }
     let paint_uv = crate::paint_tool::painting_texture(app);
     if paint_uv {
         crate::paint_tool::uv_bar(app, ui);
@@ -162,6 +219,7 @@ fn uv_body(app: &mut App, ui: &mut egui::Ui) {
     }
 
     // Islands: face loops + corners.
+    let stretch = mesh.uv_stretch();
     let sel = &app.uv_sel;
     for (fi, f) in mesh.faces.iter().enumerate() {
         let pts: Vec<Pos2> = (0..f.len()).map(|k| to_screen(mesh.uv_corner(fi, k))).collect();
@@ -169,6 +227,11 @@ fn uv_body(app: &mut App, ui: &mut egui::Ui) {
             continue;
         }
         let face_sel = (0..f.len()).all(|k| sel.contains(&(fi as u32, k as u32)));
+        if app.uv_stretch {
+            let ratio = stretch[fi];
+            let color = if ratio < 0.8 { Color32::from_rgba_unmultiplied(40,90,255,100) } else if ratio > 1.2 { Color32::from_rgba_unmultiplied(255,60,40,100) } else { Color32::from_rgba_unmultiplied(40,210,90,100) };
+            for k in 1..pts.len()-1 { painter.add(egui::Shape::convex_polygon(vec![pts[0],pts[k],pts[k+1]],color,Stroke::NONE)); }
+        }
         if face_sel {
             painter.add(egui::Shape::convex_polygon(pts.clone(), Color32::from_rgba_premultiplied(255, 150, 50, 60), Stroke::NONE));
         }

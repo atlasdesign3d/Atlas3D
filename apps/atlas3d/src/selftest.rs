@@ -779,13 +779,14 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                         app.ui_state.props_tab = crate::app::PropsTab::Data;
                     }
                 }
-                "uv" => {
+                "uv" | "uv-advanced" => {
                     app.uv_open = true;
                     // Spread the islands so the screenshot shows more than one.
                     let id = app.active().unwrap();
                     if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
-                        m.unwrap_smart(None);
+                        if part == "uv-advanced" { m.unwrap_seams(None, 0.02); } else { m.unwrap_smart(None); }
                     }
+                    app.uv_stretch = part == "uv-advanced";
                     app.uv_sel = [(0, 0), (0, 1), (0, 2), (0, 3)].into_iter().collect();
                 }
                 "sculpt" => app.toggle_sculpt(),

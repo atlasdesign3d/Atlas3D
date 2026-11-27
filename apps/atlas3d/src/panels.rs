@@ -2037,6 +2037,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     crate::record::banner(app, ctx);
 
     if let Some(c) = &app.ui_state.confirm {
+        let overwrite = matches!(c, Confirm::UvTemplate(_));
         let what = match c {
             Confirm::Quit => tr("Quit"),
             Confirm::New => tr("New Scene"),
@@ -2045,14 +2046,14 @@ fn windows(app: &mut App, ctx: &egui::Context) {
         let mut choice = None;
         egui::Modal::new(egui::Id::unique("confirm")).show(ctx, |ui| {
             ui.set_width(340.0);
-            ui.heading(tr("Unsaved changes"));
-            ui.label(tr("Do you want to save your changes first?"));
+            ui.heading(if overwrite { tr("Replace existing UV template?") } else { tr("Unsaved changes") });
+            if !overwrite { ui.label(tr("Do you want to save your changes first?")); }
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button(RichText::new(format!("💾 {}", tr("Save"))).strong()).clicked() {
+                if !overwrite && ui.button(RichText::new(format!("💾 {}", tr("Save"))).strong()).clicked() {
                     choice = Some(1);
                 }
-                if ui.button(format!("{} {what}", tr("Don't save,"))).clicked() {
+                if ui.button(if overwrite { tr("Replace").to_string() } else { format!("{} {what}", tr("Don't save,")) }).clicked() {
                     choice = Some(2);
                 }
                 if ui.button(tr("Cancel")).clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -2069,8 +2070,9 @@ fn windows(app: &mut App, ctx: &egui::Context) {
                 }
             }
             if ch >= 1 {
-                app.saved_marker();
+                if !overwrite { app.saved_marker(); }
                 match c {
+                    Confirm::UvTemplate(p) => crate::ui_uv::save_template(app, p),
                     Confirm::New => app.new_scene(),
                     Confirm::Open => app.open_dialog(),
                     Confirm::OpenPath(p) => app.load_path(p),

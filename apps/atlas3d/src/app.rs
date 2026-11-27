@@ -159,6 +159,7 @@ impl Default for Prefs {
 }
 
 pub enum Confirm {
+    UvTemplate(PathBuf),
     New,
     Open,
     OpenPath(PathBuf),
@@ -329,6 +330,8 @@ pub struct App {
     /// Graph Editor (animation curves) state.
     pub graph: crate::graph_editor::GraphState,
     pub uv_open: bool,
+    pub uv_stretch: bool,
+    pub uv_margin: f32,
     pub material_editor: crate::ui_material::MaterialEditor,
     pub bake: crate::ui_bake::BakeState,
     /// Selected UV corners (face, corner).
@@ -468,6 +471,8 @@ impl App {
             drag_key: None,
             graph: Default::default(),
             uv_open: false,
+            uv_stretch: false,
+            uv_margin: 0.02,
             material_editor: crate::ui_material::MaterialEditor::default(),
             bake: Default::default(),
             uv_sel: HashSet::new(),
