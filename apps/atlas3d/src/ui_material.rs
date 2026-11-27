@@ -96,13 +96,13 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         .max_height(ui.available_height().max(180.))
                         .show(ui, |ui| {
                             ui.set_width((width - 260.).max(300.));
-                            controls(app, ui, id, &mut m);
+                            ui.vertical(|ui| controls(app, ui, id, &mut m));
                         });
                 });
             } else {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     preview(app, ui, &m);
-                    controls(app, ui, id, &mut m);
+                    ui.vertical(|ui| controls(app, ui, id, &mut m));
                 });
             }
             if app.scene.get(id).unwrap().material != m {
@@ -113,6 +113,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     app.material_editor.open = open;
 }
 fn controls(app: &mut App, ui: &mut egui::Ui, id: ObjId, m: &mut Material) {
+    toon_controls(ui, m);
     ui.heading(tr("Base Color"));
     let mut hsv = egui::ecolor::Hsva::from(egui::Rgba::from_rgba_unmultiplied(
         m.base_color[0],
@@ -389,6 +390,7 @@ fn preview(app: &mut App, ui: &mut egui::Ui, m: &Material) {
             roughness: m.roughness,
             emission: m.emission,
             toon: m.toon,
+            toon_style: m.toon_style.clone(),
             pure_emission: m.pure_emission,
             uv_transform: m.uv_transform,
             bump: m.bump,
@@ -437,5 +439,27 @@ fn preview(app: &mut App, ui: &mut egui::Ui, m: &Material) {
                 );
             }
         })),
+    });
+}
+
+pub fn toon_controls(ui: &mut egui::Ui, m: &mut Material) {
+    egui::CollapsingHeader::new(tr("Artistic shading")).default_open(true).show(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (style,name) in [(0,"Legacy"),(1,"Cartoon"),(2,"Anime"),(3,"Poster")] {
+                if ui.selectable_label(m.toon_style.style == style,tr(name)).clicked() {
+                    m.toon_style = atlas_core::scene::ToonStyle::preset(style);
+                }
+            }
+        });
+        let t = &mut m.toon_style;
+        ui.add(egui::Slider::new(&mut t.bands,2..=8).text(tr("Cartoon bands")));
+        ui.add(egui::Slider::new(&mut t.threshold,0.0..=1.0).text(tr("Shadow threshold")));
+        ui.add(egui::Slider::new(&mut t.softness,0.0..=0.5).text(tr("Shadow softness")));
+        ui.horizontal(|ui| { ui.label(tr("Shadow color")); ui.color_edit_button_rgb(&mut t.shadow); });
+        ui.add(egui::Slider::new(&mut t.rim,0.0..=2.0).text(tr("Rim light")));
+        ui.add(egui::Slider::new(&mut t.specular,0.0..=1.0).text(tr("Shaped highlight")));
+        ui.add(egui::Slider::new(&mut t.outline,0.0..=8.0).text(tr("Outline pixels")));
+        ui.horizontal(|ui| { ui.label(tr("Outline color")); ui.color_edit_button_rgb(&mut t.outline_color); });
+        ui.checkbox(&mut t.silhouette,tr("Silhouette only"));
     });
 }

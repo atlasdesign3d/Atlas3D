@@ -73,6 +73,7 @@ pub struct DrawItem {
     pub roughness: f32,
     pub emission: f32,
     pub toon: bool,
+    pub toon_style: atlas_core::scene::ToonStyle,
     pub pure_emission: bool,
     pub uv_transform: [f32; 4],
     pub bump: f32,
@@ -312,7 +313,8 @@ void main() {
     vec4 clip = u_proj * u_view * w;
     if (u_outline > 0.0) {
         vec3 sn = mat3(u_view) * normalize(mat3(u_nmat) * a_snrm);
-        vec2 d = (u_proj * vec4(sn, 0.0)).xy;
+        vec4 dn = u_proj * vec4(sn, 0.0);
+        vec2 d = (dn.xy * clip.w - clip.xy * dn.w) * u_vp;
         float l = length(d);
         if (l > 1e-6) clip.xy += d / l * u_outline * 2.0 / u_vp * clip.w;
     }
@@ -335,6 +337,11 @@ uniform vec4 u_uv;
 uniform float u_bump;
 uniform int u_mode;     // 0 solid, 1 material, 2 flat color
 uniform int u_toon;
+uniform int u_style;
+uniform int u_art_outline;
+uniform vec4 u_bands;
+uniform vec3 u_shade;
+uniform vec2 u_anime;
 uniform int u_matcap;   // 0 off, 1..4 lit-sphere looks (Solid only)
 uniform int u_face;     // 1 = face orientation colors
 uniform mat4 u_view;
@@ -397,7 +404,10 @@ vec3 aces(vec3 x) {
 }
 
 void main() {
-    if (u_mode == 2) { o_color = u_color; return; }
+    if (u_mode == 2) {
+        if (u_art_outline == 1 && u_has_tex == 1 && texture(u_tex, v_uv*u_uv.xy+u_uv.zw).a < 0.5) discard;
+        o_color = u_color; return;
+    }
     vec3 n = normalize(v_nrm);
     if (!gl_FrontFacing) n = -n;
     vec3 V = normalize(u_campos - v_wpos);
@@ -483,11 +493,25 @@ void main() {
             }
             if (i == u_shadow_light && u_receive_shadow == 1) att *= visibility(n,L);
             float ndl = max(dot(n, L), 0.0);
-            if (u_toon == 1) ndl = floor(ndl * 3.0 + 0.5) / 3.0;
+            if (u_toon == 1 && u_style == 0) ndl = floor(ndl * 3.0 + 0.5) / 3.0;
+            float shade = 1.0;
+            if (u_style > 0) {
+                float soft = u_style == 2 ? 0.0001 : max(u_bands.z, 0.0001);
+                shade = smoothstep(u_bands.y-soft, u_bands.y+soft, ndl);
+                float bands = max(u_bands.x, 2.0);
+                ndl = mix(0.25, 1.0, floor(ndl*(bands-1.0)+0.5)/(bands-1.0));
+            }
             vec3 H = normalize(L + V);
             float spec = (shin + 8.0) / 25.13 * pow(max(dot(n, H), 0.0), shin);
             vec3 F = f0 + (1.0 - f0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
-            col += u_lcol[i].rgb * att * ndl * (diff + F * spec * 0.25);
+            if (u_style == 2) spec = step(1.0-u_anime.y*0.3, max(dot(n,H),0.0));
+            vec3 tint = u_style > 0 ? mix(u_shade,vec3(1.0),shade) : vec3(1.0);
+            col += u_lcol[i].rgb * att * ndl * (diff*tint + F * spec * 0.25);
+        }
+        if (u_style == 2) col += base * u_anime.x * step(0.65, 1.0-max(dot(n,V),0.0));
+        if (u_style == 3) {
+            float bands = max(u_bands.x, 2.0);
+            col = floor(base*bands+0.5)/bands * clamp(floor(length(col)*bands+0.5)/bands,0.25,1.0);
         }
         col += base * u_emit * emit_map;
         if (u_hdr == 1) { o_color = vec4(max(col, vec3(0.0)), alpha); return; }
@@ -1498,6 +1522,11 @@ impl Renderer {
             gl.uniform_1_i32(u_pure.as_ref(), it.pure_emission as i32);
             gl.uniform_1_i32(u("u_receive_shadow").as_ref(), it.receive_shadow as i32);
             gl.uniform_1_i32(u_toon.as_ref(), it.toon as i32);
+            let t = &it.toon_style;
+            gl.uniform_1_i32(u("u_style").as_ref(), t.style.min(3) as i32);
+            gl.uniform_4_f32(u("u_bands").as_ref(), t.bands.clamp(2,8) as f32, t.threshold.clamp(0.0,1.0), t.softness.clamp(0.0,0.5), 0.0);
+            gl.uniform_3_f32_slice(u("u_shade").as_ref(), &t.shadow);
+            gl.uniform_2_f32(u("u_anime").as_ref(), t.rim.clamp(0.0,2.0), t.specular.clamp(0.0,1.0));
         };
         let gpu: Vec<_> = d.items.iter().map(|it| self.gpu(gl, &it.mesh)).collect();
 
@@ -1525,6 +1554,62 @@ impl Renderer {
             }
             gl.depth_mask(true);
             gl.stencil_mask(0x00);
+
+            // Artistic hulls belong to scene/export, independently of selection overlays.
+            if scene && d.items.iter().any(|it| it.toon_style.outline > 0.0 && it.color[3] >= 0.999) {
+                gl.uniform_1_i32(u_mode.as_ref(), 2);
+                gl.enable(glow::CULL_FACE);
+                gl.cull_face(glow::FRONT);
+                gl.uniform_1_i32(u("u_art_outline").as_ref(),1);
+                gl.depth_mask(false);
+                for (it,g) in d.items.iter().zip(&gpu) {
+                    let Some((vao,count,_,_)) = *g else { continue };
+                    let t = &it.toon_style;
+                    if t.outline <= 0.0 || it.color[3] < 0.999 { continue; }
+                    set_item(it, 1.0);
+                    self.bind_item_tex(gl, &tex_locs, it);
+                    gl.front_face(if it.model.determinant() < 0.0 { glow::CW } else { glow::CCW });
+                    gl.bind_vertex_array(Some(vao));
+                    gl.uniform_1_f32(u_outline.as_ref(),0.0);
+                    if t.silhouette {
+                        // Mask this object's visible unexpanded surface, not other objects.
+                        gl.stencil_mask(0xff);
+                        gl.clear(glow::STENCIL_BUFFER_BIT);
+                        gl.stencil_func(glow::ALWAYS, 2, 0xff);
+                        gl.color_mask(false,false,false,false);
+                        gl.disable(glow::CULL_FACE);
+                        gl.draw_arrays(glow::TRIANGLES,0,count);
+                        gl.enable(glow::CULL_FACE);
+                        gl.color_mask(true,true,true,true);
+                        gl.stencil_mask(0);
+                        gl.stencil_func(glow::NOTEQUAL,2,0xff);
+                    } else { gl.stencil_func(glow::ALWAYS,0,0xff); }
+                    let c = t.outline_color;
+                    gl.uniform_4_f32(u_color.as_ref(),c[0],c[1],c[2],1.0);
+                    gl.uniform_1_f32(u_outline.as_ref(),t.outline.clamp(0.0,8.0));
+                    gl.draw_arrays(glow::TRIANGLES,0,count);
+                    gl.uniform_1_f32(u_outline.as_ref(),0.0);
+                }
+                gl.disable(glow::CULL_FACE);
+                gl.front_face(glow::CCW);
+                gl.uniform_1_i32(u("u_art_outline").as_ref(),0);
+                gl.stencil_mask(0xff);
+                gl.clear(glow::STENCIL_BUFFER_BIT);
+                gl.color_mask(false,false,false,false);
+                for (it,g) in d.items.iter().zip(&gpu) {
+                    if it.selected == 0 { continue; }
+                    let Some((vao,count,_,_)) = *g else { continue };
+                    set_item(it,1.0);
+                    gl.stencil_func(glow::ALWAYS,1,0xff);
+                    gl.bind_vertex_array(Some(vao));
+                    gl.draw_arrays(glow::TRIANGLES,0,count);
+                }
+                gl.color_mask(true,true,true,true);
+                gl.stencil_mask(0);
+                gl.cull_face(glow::BACK);
+                gl.stencil_func(glow::ALWAYS,0,0xff);
+                gl.depth_mask(true);
+            }
 
             // Edit-mode face tint.
             if overlays && !d.tint.is_empty() {

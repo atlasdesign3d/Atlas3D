@@ -91,6 +91,36 @@ pub enum ObjKind {
     Meta(Metaball),
 }
 
+/// Optional artistic shading. Zero style preserves the legacy toon checkbox.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToonStyle {
+    pub style: u8,
+    pub bands: u8,
+    pub threshold: f32,
+    pub softness: f32,
+    pub shadow: [f32; 3],
+    pub rim: f32,
+    pub specular: f32,
+    pub outline: f32,
+    pub outline_color: [f32; 3],
+    pub silhouette: bool,
+}
+impl Default for ToonStyle {
+    fn default() -> Self {
+        Self { style: 0, bands: 3, threshold: 0.5, softness: 0.05,
+            shadow: [0.35, 0.3, 0.5], rim: 0.3, specular: 0.6,
+            outline: 0.0, outline_color: [0.02, 0.02, 0.03], silhouette: true }
+    }
+}
+impl ToonStyle {
+    /// Changes only artistic settings; existing texture slots stay intact.
+    pub fn preset(style: u8) -> Self {
+        Self { style, outline: if style == 0 || style == 3 { 0.0 } else { 2.0 },
+            softness: if style == 2 { 0.0 } else { 0.05 }, ..Self::default() }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Material {
     pub base_color: [f32; 4],
@@ -99,6 +129,8 @@ pub struct Material {
     pub emission: f32,
     #[serde(default)]
     pub toon: bool,
+    #[serde(default)]
+    pub toon_style: ToonStyle,
     #[serde(default)]
     pub pure_emission: bool,
     #[serde(default = "default_uv")]
@@ -122,6 +154,7 @@ impl Default for Material {
             roughness: 0.5,
             emission: 0.0,
             toon: false,
+            toon_style: Default::default(),
             pure_emission: false,
             uv_transform: default_uv(),
             bump: 1.0,
@@ -2157,6 +2190,27 @@ mod deform_tests {
         assert!(s.metaball_mesh(b).faces.len() < 100); // marker
         let other = s.add(Object::new(0, "Other", ObjKind::Meta(Metaball::default())));
         assert_eq!(s.meta_family(other), vec![other]);
+    }
+}
+
+#[cfg(test)]
+mod toon_compatibility_tests {
+    use super::*;
+    #[test]
+    fn old_toon_and_textures_survive_artistic_presets() {
+        let mut value = serde_json::to_value(Material { toon: true, ..Default::default() }).unwrap();
+        value.as_object_mut().unwrap().remove("toon_style");
+        let mut material: Material = serde_json::from_value(value).unwrap();
+        assert!(material.toon);
+        assert_eq!(material.toon_style, ToonStyle::default());
+        material.base_tex = crate::texture::TextureSlot::from_path("paint.png");
+        for style in 1..=3 {
+            material.toon_style = ToonStyle::preset(style);
+            let restored: Material = serde_json::from_str(&serde_json::to_string(&material).unwrap()).unwrap();
+            assert_eq!(restored,material);
+            assert!(restored.toon);
+            assert_eq!(restored.base_tex, material.base_tex);
+        }
     }
 }
 

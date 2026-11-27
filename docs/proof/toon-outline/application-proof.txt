@@ -1,0 +1,6 @@
+    Blocking waiting for file lock on build directory
+   Compiling atlas3d v0.3.2 (/home/skyyuno/Downloads/atlas3d-rust/apps/atlas3d)
+    Finished `dev` profile [optimized + debuginfo] target(s) in 2m 32s
+     Running `target/debug/atlas3d`
+SELFTEST toon preset undo/redo/save roundtrip passed
+SELFTEST materials: opacity zero excluded from final render; restored 1 meshes

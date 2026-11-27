@@ -1,0 +1,67 @@
+Already configuring "src/main.rs"
+Using package `atlas3d` in `/home/skyyuno/Downloads/atlas3d-rust/apps/atlas3d/Cargo.toml`
+   Compiling atlas-core v0.3.2 (/home/skyyuno/Downloads/atlas3d-rust/crates/atlas-core)
+   Compiling atlas3d v0.3.2 (/home/skyyuno/Downloads/atlas3d-rust/apps/atlas3d)
+error[E0308]: mismatched types
+  --> apps/atlas3d/src/android.rs:54:16
+   |
+54 |         if let Ok(vm) = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) } {
+   |                ^^^^^^   -------------------------------------------------------- this expression has type `JavaVM`
+   |                |
+   |                expected `JavaVM`, found `Result<_, _>`
+   |
+   = note: expected struct `JavaVM`
+                found enum `Result<_, _>`
+
+error[E0277]: the `?` operator can only be applied to values that implement `Try`
+  --> apps/atlas3d/src/android.rs:74:23
+   |
+74 |     let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
+   |                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the `?` operator cannot be applied to type `JavaVM`
+   |
+   = help: the nightly-only, unstable trait `Try` is not implemented for `JavaVM`
+
+warning: method call on a diverging inference variable
+  --> apps/atlas3d/src/android.rs:75:22
+   |
+75 |     let mut env = vm.attach_current_thread()?;
+   |                      ^^^^^^^^^^^^^^^^^^^^^
+   |
+   = help: consider providing a type annotation
+   = warning: this was previously accepted by the compiler but is being phased out; it will become a hard error in a future release!
+   = note: for more information, see issue #156047 <https://github.com/rust-lang/rust/issues/156047>
+   = note: `#[warn(method_call_on_diverging_infer_var)]` (part of `#[warn(future_incompatible)]`) on by default
+
+error[E0599]: no method named `attach_current_thread` found for type `_` in the current scope
+  --> apps/atlas3d/src/android.rs:75:22
+   |
+75 |     let mut env = vm.attach_current_thread()?;
+   |                      ^^^^^^^^^^^^^^^^^^^^^
+   |
+help: there is a method `is_current_read` with a similar name, but with different arguments
+  --> /home/skyyuno/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/glutin-0.32.3/src/surface.rs:71:5
+   |
+71 |     fn is_current_read(&self, context: &Self::Context) -> bool;
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+error[E0061]: this function takes 2 arguments but 1 argument was supplied
+   --> apps/atlas3d/src/android.rs:76:29
+    |
+ 76 |     let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    |                             ^^^^^^^^^^^^^^^^^ ---------------------------- argument #1 of type `&jni::Env<'_>` is missing
+    |
+note: associated function defined here
+   --> /home/skyyuno/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/jni-0.22.4/src/objects/jobject.rs:138:19
+    |
+138 |     pub unsafe fn from_raw<'local>(_env: &Env<'local>, raw: jobject) -> JObject<'local> {
+    |                   ^^^^^^^^
+help: provide the argument
+    |
+ 76 |     let activity = unsafe { JObject::from_raw(/* &Env<'_> */, app.activity_as_ptr().cast()) };
+    |                                               +++++++++++++++
+
+Some errors have detailed explanations: E0061, E0277, E0308, E0599.
+For more information about an error, try `rustc --explain E0061`.
+warning: `atlas3d` (lib) generated 1 warning
+error: could not compile `atlas3d` (lib) due to 4 previous errors; 2 warnings emitted
+Error: Command `AR_aarch64-linux-android=/home/skyyuno/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar CARGO_ENCODED_RUSTFLAGS=-Clink-arg=--target=aarch64-linux-android26\u{1f}-L\u{1f}/home/skyyuno/Downloads/atlas3d-rust/target/cargo-apk-temp-extra-link-libraries CARGO_TARGET_AARCH64_LINUX_ANDROID_AR=/home/skyyuno/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-ar CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=/home/skyyuno/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang CC_aarch64-linux-android=/home/skyyuno/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang CFLAGS_aarch64-linux-android=--target=aarch64-linux-android26 CXXFLAGS_aarch64-linux-android=--target=aarch64-linux-android26 CXX_aarch64-linux-android=/home/skyyuno/Android/Sdk/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++ cargo build --target aarch64-linux-android --package atlas3d --lib` had a non-zero exit code.
