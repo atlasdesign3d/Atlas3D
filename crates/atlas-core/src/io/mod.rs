@@ -2,6 +2,7 @@
 //! them); the scene is Z-up like Blender, so we convert on the way in/out.
 
 pub mod gif;
+pub mod hdr;
 pub mod blend;
 pub mod blockbench;
 pub mod fbx;

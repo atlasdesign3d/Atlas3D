@@ -159,7 +159,7 @@ impl BrowserKind {
             BrowserKind::Backup { .. } => ext.eq_ignore_ascii_case("zip"),
             BrowserKind::Unity => path.file_name().is_some_and(|s| s == "scene.json"),
             BrowserKind::OpenScene => ext.eq_ignore_ascii_case("atlas"),
-            BrowserKind::Panorama | BrowserKind::Texture { .. } => ["png", "jpg", "jpeg"].iter().any(|e| ext.eq_ignore_ascii_case(e)),
+            BrowserKind::Panorama | BrowserKind::Texture { .. } => ["png", "jpg", "jpeg", "hdr"].iter().any(|e| ext.eq_ignore_ascii_case(e)),
             BrowserKind::ImportPcf => ext.eq_ignore_ascii_case("pcf"),
             BrowserKind::Media { file, .. } => {
                 let extensions: &[&str] = match file {

@@ -315,6 +315,8 @@ pub struct App {
     pub tex_cache: crate::textures::TextureCache,
     pub renderer: Arc<Mutex<Option<Renderer>>>,
     pub render_job: Option<RenderJob>,
+    /// Progressive passes and the render queue (see `render_queue.rs`).
+    pub rq: crate::render_queue::State,
     pub render_slot: RenderSlot,
     pub render_image: Option<(u32, u32, Vec<u8>)>,
     pub render_tex: Option<egui::TextureHandle>,
@@ -461,6 +463,7 @@ impl App {
             tex_cache: crate::textures::TextureCache::new(),
             renderer: Arc::new(Mutex::new(None)),
             render_job: None,
+            rq: Default::default(),
             render_slot: Arc::new(Mutex::new(None)),
             render_image: None,
             render_tex: None,
@@ -707,6 +710,11 @@ impl App {
         let render = Arc::new(RenderMesh::build(&mesh));
         self.eval.insert(id, EvalEntry { key, mesh: mesh.clone(), render: render.clone() });
         Some((mesh, render))
+    }
+
+    /// Temporary scene changes (a queue job's settings) are not edits: no undo step.
+    pub(crate) fn accept_scene_state(&mut self) {
+        self.last_snapshot = self.scene.clone();
     }
 
     pub fn set_frame(&mut self, f: f32) {
@@ -2514,10 +2522,21 @@ impl App {
             }
         }
         let Some(result) = self.render_slot.lock().unwrap().take() else { return };
+        if self.render_job.is_none() {
+            return;
+        }
+        let result = match result {
+            Ok((w, h, px)) => match self.accumulate_pass(ctx, w, h, px) {
+                Some(px) => Ok((w, h, px)),
+                None => return,
+            },
+            Err(e) => Err(e),
+        };
         let Some(job) = self.render_job.as_mut() else { return };
         job.waiting = false;
         match result {
             Err(e) => {
+                self.rq.error = Some(e.clone());
                 self.render_job = None;
                 self.toast(format!("{}: {e}", tr("Render failed")));
             }
@@ -2657,6 +2676,7 @@ impl eframe::App for App {
         }
 
         self.poll_render(&ctx);
+        self.poll_queue();
         crate::ui_bake::poll(self, &ctx);
         if self.render_job.is_some() {
             ctx.request_repaint();

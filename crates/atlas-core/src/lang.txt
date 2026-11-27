@@ -1900,6 +1900,81 @@ Hand Pose§Pose de mano
 Pose Slider§Slider de pose
 Remove Pose Slider§Quitar slider de pose
 Save Pose Slider§Guardar slider de pose
+Light effects§Efectos de luz
+Gobo§Gobo (plantilla)
+A cut-out in front of the spotlight: the light throws its shape§Un recorte delante del foco: la luz proyecta su forma
+Window§Ventana
+Blinds§Persiana
+Leaves§Hojas
+Disc§Disco
+The spotlight is a plain cone§El foco es un cono liso
+Light through a window with four panes§Luz a través de una ventana de cuatro cristales
+Stripes of light, like venetian blinds§Franjas de luz, como una persiana
+Dappled light through leaves§Luz moteada entre hojas
+A soft round spot§Un círculo suave de luz
+Turn§Girar
+Pattern size§Tamaño del patrón
+Bigger = more, smaller repeats§Mayor = más repeticiones, más pequeñas
+Gobos work on Spot lights: change the type above.§Los gobos funcionan con focos (Spot): cambia el tipo arriba.
+Flicker§Parpadeo
+The light strength wobbles over time (when playing and rendering)§La fuerza de la luz oscila con el tiempo (al reproducir y renderizar)
+Candle§Vela
+Broken neon§Neón estropeado
+Strobe§Estroboscópica
+Soft, slow wobble§Oscilación suave y lenta
+Fast, uneven flames§Llamas rápidas e irregulares
+Buzzes and cuts out now and then§Zumba y se apaga de vez en cuando
+Regular on / off flashes§Destellos regulares de encendido y apagado
+Progressive render§Render progresivo
+Several passes averaged into one image: smoother edges, real depth of field and motion blur§Varias pasadas promediadas en una imagen: bordes más suaves, profundidad de campo real y desenfoque de movimiento
+Quick§Rápido
+Good§Bueno
+Best§Mejor
+Passes§Pasadas
+Depth of field from the lens§Profundidad de campo desde la lente
+Uses the camera's Depth of Field settings§Usa los ajustes de profundidad de campo de la cámara
+Motion blur§Desenfoque de movimiento
+Shutter (frames)§Obturador (fotogramas)
+You see the image build up pass by pass: press Stop to keep what is ready.§Verás la imagen formarse pasada a pasada: pulsa Parar para quedarte con lo que esté listo.
+Pass§Pasada
+Render stopped§Render detenido
+The queue has nothing waiting§La cola no tiene nada pendiente
+Could not start the render§No se pudo empezar el render
+Render queue finished§Cola de render terminada
+Render Queue§Cola de render
+Render Queue…§Cola de render…
+Line up several renders and let them run one after another. The list is saved with the project.§Pon varios renders en fila y deja que se hagan uno tras otro. La lista se guarda con el proyecto.
+Start queue§Iniciar cola
+Resume§Reanudar
+Pause§Pausar
+Stop and cancel§Parar y cancelar
+Clear finished§Quitar terminados
+Paused§En pausa
+No jobs yet. Set up a render and press “Add to queue”.§Aún no hay trabajos. Ajusta un render y pulsa «Añadir a la cola».
+Waiting§En espera
+Rendering§Renderizando
+Done§Hecho
+Cancelled§Cancelado
+Failed§Fallido
+Remove from the queue§Quitar de la cola
+Edit this job§Editar este trabajo
+passes§pasadas
+1 pass§1 pasada
+Format§Formato
+Frames§Fotogramas
+Add the current render settings§Añadir los ajustes de render actuales
+Add to queue§Añadir a la cola
+Save in§Guardar en
+Choose folder…§Elegir carpeta…
+Choose a folder for the results§Elige una carpeta para los resultados
+PNG image§Imagen PNG
+PNG images§Imágenes PNG
+GIF§GIF
+MP4§MP4
+Stop§Parar
+Stop the render (a progressive image keeps what is ready)§Detener el render (una imagen progresiva conserva lo ya hecho)
+Your own sky: a 360° image (PNG, JPG or .hdr). It also lights the scene; use Sky rotation and Environment strength.§Tu propio cielo: una imagen 360° (PNG, JPG o .hdr). También ilumina la escena; usa Rotación del cielo y Intensidad del entorno.
+Light Effects§Efectos de luz
 Auto-Rig§Auto-rig
 Auto-Rig Character§Auto-rig de personaje
 Generate Rig§Generar rig

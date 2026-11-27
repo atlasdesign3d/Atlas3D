@@ -8,6 +8,7 @@ pub mod curve;
 pub mod deform;
 pub mod audio;
 pub mod camera_fx;
+pub mod cinema;
 pub mod constraints;
 pub mod csg;
 pub mod decimate;

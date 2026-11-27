@@ -6,6 +6,7 @@ use crate::camera::Eye;
 use crate::render::{Batch, DrawItem, FrameDesc, GpuLight, PaintOpts, RenderMesh, Renderer, Shading};
 use crate::tr;
 use atlas_core::glam::{Mat4, Quat, Vec2, Vec3};
+use atlas_core::cinema::Gobo;
 use atlas_core::scene::{LightKind, ObjId, ObjKind, Scene};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke};
 use std::collections::HashSet;
@@ -982,19 +983,26 @@ impl App {
                 ObjKind::Light(l) => {
                     let pos = w.w_axis.truncate();
                     let z = w.z_axis.truncate().normalize_or(Vec3::Z);
-                    let power = l.power * o.opacity.clamp(0.0, 1.0);
+                    let power = l.power * o.opacity.clamp(0.0, 1.0) * o.light_fx.flicker.factor(self.frame, self.scene.fps as f32);
                     let col = [l.color[0] * power, l.color[1] * power, l.color[2] * power];
                     if l.kind != LightKind::Point && lights.len() < 8 &&
                         (self.scene.look.shadow_light == Some(id) || (self.scene.look.shadow_light.is_none() && shadow_light.is_none())) {
                         shadow_light = Some(lights.len());
                     }
                     lights.push(match l.kind {
-                        LightKind::Sun => GpuLight { pos: [z.x, z.y, z.z, 0.0], color: [col[0], col[1], col[2], 0.0], dir: [0.0; 3] },
-                        LightKind::Point => GpuLight { pos: [pos.x, pos.y, pos.z, 1.0], color: [col[0], col[1], col[2], 0.0], dir: [0.0; 3] },
+                        LightKind::Sun => GpuLight { pos: [z.x, z.y, z.z, 0.0], color: [col[0], col[1], col[2], 0.0], dir: [0.0; 3], ..Default::default() },
+                        LightKind::Point => GpuLight { pos: [pos.x, pos.y, pos.z, 1.0], color: [col[0], col[1], col[2], 0.0], dir: [0.0; 3], ..Default::default() },
                         LightKind::Spot => GpuLight {
                             pos: [pos.x, pos.y, pos.z, 2.0],
                             color: [col[0], col[1], col[2], (l.spot_angle.to_radians() * 0.5).cos()],
                             dir: [-z.x, -z.y, -z.z],
+                            gobo: if o.light_fx.gobo == Gobo::None { [0.0; 3] } else {
+                                [o.light_fx.gobo.code() as f32, o.light_fx.gobo_scale.clamp(0.2, 8.0), (l.spot_angle.to_radians() * 0.5).tan().max(0.01)]
+                            },
+                            gobo_u: {
+                                let x = w.x_axis.truncate().normalize_or(Vec3::X);
+                                (Quat::from_axis_angle(z, o.light_fx.gobo_rotation.to_radians()) * x).to_array()
+                            },
                         },
                     });
                     if !for_render {
@@ -1147,7 +1155,7 @@ impl App {
         if lights.is_empty() && world.default_light {
             let d = Vec3::new(0.35, -0.45, 0.82).normalize();
             if self.scene.look.shadow_light.is_none() { shadow_light = Some(0); }
-            lights.push(GpuLight { pos: [d.x, d.y, d.z, 0.0], color: [3.0, 3.0, 3.0, 0.0], dir: [0.0; 3] });
+            lights.push(GpuLight { pos: [d.x, d.y, d.z, 0.0], color: [3.0, 3.0, 3.0, 0.0], dir: [0.0; 3], ..Default::default() });
         }
         let gamma = |c: f32| c.max(0.0).powf(1.0 / 2.2);
         let background = if shading == Shading::Material || for_render {
@@ -1594,19 +1602,38 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     // ---------------------------------------------------------- render request
     let mut render_req = None;
-    if let Some(job) = app.render_job.as_mut() {
-        if !job.waiting {
+    if app.render_ready() {
+        if let Some(job) = app.render_job.as_mut() {
             job.waiting = true;
-            let (w, h) = (app.scene.render.width.clamp(16, 8192), app.scene.render.height.clamp(16, 8192));
-            let samples = app.scene.render.samples;
-            let aspect = w as f32 / h as f32;
-            let reye = match app.camera_matrices(aspect, 1.0) {
-                Some((v, p)) => Eye::from_matrices(v, p, false, Vec2::ZERO, Vec2::new(w as f32, h as f32)),
-                None => app.view.eye(Vec2::ZERO, Vec2::new(w as f32, h as f32)),
-            };
-            let d = app.build_desc(&reye, true);
-            render_req = Some((d, w, h, samples));
         }
+        app.rq.mark_requested(app.frames_seen());
+        let (w, h) = (app.scene.render.width.clamp(16, 8192), app.scene.render.height.clamp(16, 8192));
+        let samples = app.scene.render.samples;
+        let aspect = w as f32 / h as f32;
+        // Progressive pass: the scene is evaluated inside the shutter time and
+        // the camera is shifted a little; everything is put back right after.
+        let (prog, jit) = app.pass_jitter();
+        let base_frame = app.frame;
+        if jit.time != 0.0 {
+            app.scene.apply_animation(base_frame + jit.time);
+        }
+        let reye = match app.camera_matrices(aspect, 1.0) {
+            Some((v, p)) => {
+                let (v, p) = app.jitter_matrices(v, p, w as f32, h as f32, &prog, &jit);
+                Eye::from_matrices(v, p, false, Vec2::ZERO, Vec2::new(w as f32, h as f32))
+            }
+            None => app.view.eye(Vec2::ZERO, Vec2::new(w as f32, h as f32)),
+        };
+        let mut d = app.build_desc(&reye, true);
+        if app.lens_dof_active() {
+            if let Some(p) = d.post.as_mut() {
+                p.dof = None;
+            }
+        }
+        if jit.time != 0.0 {
+            app.scene.apply_animation(base_frame);
+        }
+        render_req = Some((d, w, h, samples));
     }
 
     // ---------------------------------------------------------- paint
@@ -1637,7 +1664,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         let r = r.as_mut().unwrap();
-        if let Ok(mut g) = gpu_name.try_lock() {
+                if let Ok(mut g) = gpu_name.try_lock() {
             if g.is_empty() {
                 *g = r.gpu_name.clone();
             }
