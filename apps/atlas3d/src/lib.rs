@@ -28,6 +28,7 @@ mod theme;
 mod ui_cinema;
 mod ui_constraints;
 mod ui_nla;
+mod ui_lens;
 mod ui_nodes;
 mod ui_attachments;
 mod ui_curve;
@@ -173,6 +174,7 @@ mod tests {
             include_str!("onion.rs"),
             include_str!("ui_constraints.rs"),
             include_str!("ui_nla.rs"),
+            include_str!("ui_lens.rs"),
             include_str!("ui_nodes.rs"),
             include_str!("ui_quickchar.rs"),
             include_str!("ui_attachments.rs"),
@@ -197,6 +199,7 @@ mod tests {
         keys.extend(atlas_core::particles::ParticleTex::ALL.iter().map(|t| t.name().to_string()));
         keys.extend(atlas_core::look::LookPreset::ALL.iter().flat_map(|p| [p.name().to_string(), p.tip().to_string()]));
         keys.extend(atlas_core::look::Tonemap::ALL.iter().map(|t| t.name().to_string()));
+        keys.extend(atlas_core::lens::ToneLook::ALL.iter().map(|t| t.name().to_string()));
         keys.extend(atlas_core::look::Quality::ALL.iter().map(|q| q.name().to_string()));
         keys.extend(atlas_core::world::WaterPreset::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::world::TerrainPreset::ALL.iter().map(|p| p.name().to_string()));
@@ -250,3 +253,6 @@ mod tests {
 
 #[cfg(all(test, target_os = "linux", feature = "gpu-proof"))]
 mod lighting_proof;
+
+#[cfg(all(test, target_os = "linux", feature = "gpu-proof"))]
+mod lens_proof;

@@ -188,6 +188,7 @@ unsafe fn proof(es: bool) {
             time: 0.0,
             dof: None,
             px_scale: 1.0,
+            motion: None,
         });
         gl.finish();
         let start = std::time::Instant::now();

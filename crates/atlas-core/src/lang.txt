@@ -1898,3 +1898,35 @@ Hand Pose§Pose de mano
 Pose Slider§Slider de pose
 Remove Pose Slider§Quitar slider de pose
 Save Pose Slider§Guardar slider de pose
+Contrast look§Aspecto de contraste
+Temperature§Temperatura
+White balance: 6500 K is neutral, higher is warmer§Balance de blancos: 6500 K es neutro, más alto es más cálido
+Real camera§Cámara real
+Motion blur§Desenfoque de movimiento
+Streaks from camera and object movement (while playing, in camera view and in renders)§Estelas del movimiento de la cámara y de los objetos (al reproducir, en vista de cámara y en los renders)
+Shutter angle§Ángulo del obturador
+Realistic bokeh§Bokeh realista
+Blur shaped like the lens aperture (needs Depth of field on the camera)§Desenfoque con la forma del diafragma (necesita Profundidad de campo en la cámara)
+Blades§Palas
+0 = round§0 = redondo
+Cat-eye§Ojo de gato
+Lens fringes§Bordes de color
+Bright discs§Discos brillantes
+Lens glare§Destellos de lente
+Stars, ghosts and haze over very bright lights§Estrellas, fantasmas y bruma sobre las luces muy brillantes
+Star spikes§Estrellas
+Spike length§Largo de las puntas
+Ghosts§Fantasmas
+Haze§Bruma
+Cavity and edges§Cavidades y bordes
+Darken creases and brighten edges for more detail§Oscurece los pliegues y aclara los bordes para más detalle
+Cavities§Cavidades
+Edges§Bordes
+Heavy effects are off in Low quality (this device).§Los efectos pesados están apagados en calidad Baja (este dispositivo).
+Punchy§Vivo
+High contrast§Contraste alto
+Low contrast§Contraste bajo
+AgX§AgX
+Real Camera§Cámara real
+Like a real camera: AgX colors, motion blur, bokeh, lens flares and edge detail§Como una cámara real: colores AgX, desenfoque de movimiento, bokeh, destellos y detalle en los bordes
+Look: Real Camera§Look: Cámara real
