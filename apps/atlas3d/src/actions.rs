@@ -247,6 +247,10 @@ pub enum Act {
     LookAtSelected,
     FollowSelected,
     ClearLookFollow,
+    EnableCloth,
+    EnableSprings,
+    AddSecondaryCollider,
+    BakeSecondary,
     ClearSimCache,
     FluidToMesh,
     FluidToPoints,
@@ -353,7 +357,7 @@ impl Act {
         v.push(Geometry);
         v.extend(JointKind::ALL.iter().map(|k| AddJoint(*k)));
         v.extend(FieldKind::ALL.iter().map(|k| AddForceField(*k)));
-        v.extend([ClearSimCache, FluidToMesh, FluidToPoints]);
+        v.extend([EnableCloth, EnableSprings, AddSecondaryCollider, BakeSecondary, ClearSimCache, FluidToMesh, FluidToPoints]);
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
             ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
@@ -645,6 +649,10 @@ impl Act {
             LookAtSelected => "Camera Looks at Selected",
             FollowSelected => "Camera Follows Selected",
             ClearLookFollow => "Clear Look At / Follow",
+            EnableCloth => "Enable Cloth",
+            EnableSprings => "Enable Spring Chain",
+            AddSecondaryCollider => "Add Cloth Collider",
+            BakeSecondary => "Bake Secondary to Copies",
             ClearSimCache => "Clear Baked Simulation",
             FluidToMesh => "Fluid to Mesh",
             FluidToPoints => "Fluid to Points",
@@ -816,6 +824,7 @@ impl Act {
             ClearLookFollow => "×",
             AddJoint(_) => "🔗",
             AddForceField(_) => "🌀",
+            EnableCloth | EnableSprings | AddSecondaryCollider | BakeSecondary => "≈",
             ClearSimCache => "✖",
             FluidToMesh | FluidToPoints => "💧",
             FrameSelected | FrameAll => "⛶",
@@ -1180,6 +1189,9 @@ impl Act {
             BakePhysics => {
                 !edit && app.scene.objects.iter().any(|o| o.physics == atlas_core::physics::BodyKind::Active && o.has_surface())
             }
+            EnableCloth => !edit && app.active().and_then(|id| app.scene.get(id)).is_some_and(|o|o.mesh().is_some() && o.skin.is_none() && o.sim.soft.is_none() && o.sim.fluid.is_none()),
+            EnableSprings => !edit && app.active().and_then(|id| app.scene.get(id)).is_some_and(|o|o.armature().is_some()),
+            AddSecondaryCollider | BakeSecondary => !edit,
             ClearSimCache => !edit && app.scene.objects.iter().any(|o| o.sim.cache.is_some()),
             FluidToMesh | FluidToPoints => !edit && app.active_object().is_some_and(|o| o.fluid_points(app.frame).is_some()),
             _ => true,
@@ -1495,6 +1507,7 @@ impl Act {
             GraphAutoHandles => crate::graph_editor::auto_handles(app),
             GraphInterp(i) => crate::graph_editor::set_interp(app, i),
             BakePhysics => app.bake_physics(),
+            EnableCloth | EnableSprings | AddSecondaryCollider | BakeSecondary => app.secondary_command(self),
             ClearSimCache => app.clear_sim_cache(),
             FluidToMesh => app.fluid_to_mesh(false),
             FluidToPoints => app.fluid_to_mesh(true),

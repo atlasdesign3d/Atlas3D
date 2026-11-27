@@ -426,3 +426,54 @@ pub fn mesh_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         app.label("Simulation");
     }
 }
+
+impl App {
+    pub fn secondary_command(&mut self, act: Act) {
+        use atlas_core::secondary::{Cloth, Spring, Capsule};
+        match act {
+            Act::EnableCloth => {if let Some(o)=self.active().and_then(|id|self.scene.get_mut(id)) {o.sim.cloth=Some(Cloth::default());}},
+            Act::EnableSprings => {
+                let root=self.active_bone.unwrap_or(0);
+                if let Some(a)=self.active().and_then(|id|self.scene.get_mut(id)).and_then(|o|o.armature_mut()) {
+                    if root<a.bones.len() {let mut chain=a.descendants(root);chain.push(root);for i in chain {a.bones[i].spring=Some(Spring::default());}}
+                }
+            },
+            Act::AddSecondaryCollider => {
+                let mut o=Object::new(0,"Cloth Collider",ObjKind::Empty);o.location=self.scene.cursor;o.sim.secondary_collider=Some(Capsule::default());
+                let id=self.scene.add(o);self.select_only(id);
+            },
+            Act::BakeSecondary => match atlas_core::secondary::bake_copies(&mut self.scene) {
+                Ok(ids)=>{if let Some(id)=ids.first(){self.select_only(*id);} },
+                Err(e)=>{self.toast(e);return;}
+            },
+            _=>return,
+        }
+        self.label(act.label());
+    }
+}
+
+pub fn secondary_props(app:&mut App,ui:&mut egui::Ui,id:ObjId) {
+    let Some(o)=app.scene.get(id).cloned() else{return};
+    let mut sim=o.sim.clone();
+    ui.separator();ui.heading(tr("Secondary Motion"));
+    if o.mesh().is_some() {crate::panels::act_button(ui,app,Act::EnableCloth,false);}
+    if sim.cloth.is_some() {if let Err(e)=atlas_core::secondary::cloth_vertices(&app.scene,id,app.frame){ui.colored_label(egui::Color32::YELLOW,e);}}
+    if let Some(c)=&mut sim.cloth {
+        ui.add(egui::Slider::new(&mut c.stiffness,0.0..=1.0).text(tr("Stiffness")));
+        ui.add(egui::Slider::new(&mut c.damping,0.0..=1.0).text(tr("Damping")));
+        ui.add(egui::Slider::new(&mut c.gravity,-2.0..=2.0).text(tr("Gravity")));
+        ui.label(tr("Pins follow the object; collisions never move pinned vertices"));
+        let mut pins=c.pins.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
+        ui.label(tr("Pinned vertex indices (comma separated)"));
+        if ui.text_edit_singleline(&mut pins).changed(){c.pins=pins.split(',').filter_map(|v|v.trim().parse().ok()).collect();}
+        if ui.button(tr("Pin top edge")).clicked(){if let Some(m)=o.mesh(){let top=m.verts.iter().map(|p|p.z).fold(f32::NEG_INFINITY,f32::max);c.pins=m.verts.iter().enumerate().filter(|(_,p)|(p.z-top).abs()<0.001).map(|(i,_)|i).collect();}}
+        if ui.button(tr("Disable Cloth")).clicked(){sim.cloth=None;}
+    }
+    if let Some(c)=&mut sim.secondary_collider {
+        ui.add(egui::Slider::new(&mut c.radius,0.01..=10.0).text(tr("Radius")));
+        ui.add(egui::Slider::new(&mut c.b.z,0.0..=10.0).text(tr("Capsule length (zero is sphere)")));
+    }
+    crate::panels::act_button(ui,app,Act::AddSecondaryCollider,false);
+    crate::panels::act_button(ui,app,Act::BakeSecondary,false);
+    if sim!=o.sim {if let Some(o)=app.scene.get_mut(id){o.sim=sim;}app.label("Secondary Motion");}
+}

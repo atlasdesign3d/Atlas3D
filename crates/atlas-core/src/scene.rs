@@ -807,11 +807,13 @@ impl Scene {
 
     fn evaluate_stack(&self, id: ObjId, mods: &[Modifier], frame: f32, path: &[ObjId]) -> Option<Mesh> {
         let o = self.get(id)?;
-        let mut base = crate::decimate::decimate(o.mesh()?, 1.0 - o.reduction.clamp(0.0, 0.95));
+        let mut base = o.mesh()?.clone();
+        if o.sim.cloth.is_some() {if let Ok(verts)=crate::secondary::cloth_vertices(self,id,frame){base.verts=verts;}}
         // A baked soft body: the cached vertices replace the mesh's own.
         if let Some(verts) = o.soft_verts(frame) {
             base.verts = verts;
         }
+        base = crate::decimate::decimate(&base, 1.0-o.reduction.clamp(0.0,0.95));
         let mut path = path.to_vec();
         path.push(id);
         let t = |target| if target == id || path.contains(&target) { None } else { self.target_data(target) };
@@ -1126,13 +1128,17 @@ impl Scene {
             // Curves and text: generated mesh with modifiers.
             return o.evaluated_mesh(frame);
         };
+        if o.sim.cloth.is_some() {
+            if let Ok(verts) = crate::secondary::cloth_vertices(self, id, frame) { m.verts = verts; }
+        }
         // A baked soft body: the cached vertices replace the mesh's own.
         if let Some(verts) = o.soft_verts(frame) {
             m.verts = verts;
         }
         if let Some(skin) = &o.skin {
             if let Some(ObjKind::Armature(arm)) = self.get(skin.armature).map(|a| &a.kind) {
-                m.verts = crate::rig::skinning(&m, skin, arm, self.world_matrix(id), self.world_matrix(skin.armature));
+                let secondary = arm.bones.iter().any(|b| b.spring.is_some()).then(|| crate::secondary::spring_pose(self, skin.armature, frame).ok()).flatten();
+                m.verts = crate::rig::skinning(&m, skin, secondary.as_ref().unwrap_or(arm), self.world_matrix(id), self.world_matrix(skin.armature));
             }
         }
         // Polygon reduction first, then the modifier stack (Boolean

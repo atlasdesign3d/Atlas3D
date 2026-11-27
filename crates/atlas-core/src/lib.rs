@@ -54,3 +54,5 @@ pub use glam;
 
 pub mod remesh;
 pub mod multires;
+
+pub mod secondary;

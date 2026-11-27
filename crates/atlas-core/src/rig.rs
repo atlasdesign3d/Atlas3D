@@ -73,6 +73,8 @@ fn two() -> u32 {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Bone {
+    #[serde(default)]
+    pub spring: Option<crate::secondary::Spring>,
     pub name: String,
     #[serde(default)]
     pub parent: Option<usize>,
@@ -91,7 +93,7 @@ pub struct Bone {
 
 impl Bone {
     pub fn new(name: impl Into<String>, head: Vec3, tail: Vec3) -> Self {
-        Self { name: name.into(), parent: None, head, tail, loc: Vec3::ZERO, rot: Vec3::ZERO, scale: Vec3::ONE }
+        Self { spring: None, name: name.into(), parent: None, head, tail, loc: Vec3::ZERO, rot: Vec3::ZERO, scale: Vec3::ONE }
     }
 
     pub fn len(&self) -> f32 {

@@ -965,6 +965,7 @@ fn object_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     }
     crate::ui_fx::physics_props(app, ui, id);
     crate::ui_sim::mesh_props(app, ui, id);
+    crate::ui_sim::secondary_props(app, ui, id);
     crate::ui_cinema::cinema_props(app, ui, id);
     ui.separator();
     ui.horizontal(|ui| {
@@ -1416,6 +1417,7 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         ObjKind::Empty => {
             ui.label(RichText::new(tr("An empty is a helper: use it as a parent or pivot.")).weak());
             crate::ui_sim::empty_props(app, ui, id);
+            crate::ui_sim::secondary_props(app, ui, id);
         }
         ObjKind::Armature(_) => {
             crate::ui_rig::armature_panel(app, ui, id);

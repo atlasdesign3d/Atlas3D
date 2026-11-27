@@ -1622,3 +1622,14 @@ Pulls toward it; a negative strength pushes away.§Atrae hacia él; una fuerza n
 Fewest particles: best for phones§Menos partículas: lo mejor para móviles
 Balanced§Equilibrada
 Most particles: slow to bake§Más partículas: tarda en hornear
+Enable Cloth§Activar tela
+Enable Spring Chain§Activar cadena de muelles
+Add Cloth Collider§Añadir colisionador de tela
+Bake Secondary to Copies§Hornear movimiento secundario en copias
+Secondary Motion§Movimiento secundario
+Spring Bone§Hueso con muelle
+Pins follow the object; collisions never move pinned vertices§Los anclajes siguen al objeto; las colisiones no los desplazan
+Pinned vertex indices (comma separated)§Índices de vértices anclados (separados por comas)
+Pin top edge§Anclar borde superior
+Disable Cloth§Desactivar tela
+Capsule length (zero is sphere)§Longitud de cápsula (cero es esfera)
