@@ -396,3 +396,50 @@ mod tests {
         }
     }
 }
+
+/// A project action keeps the existing property paths and interpolation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NamedAction {
+    pub name: String,
+    pub animation: Action,
+    pub length: f32,
+    #[serde(default)]
+    pub bone_names: Vec<String>,
+    #[serde(default)]
+    pub shape_names: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NlaStrip {
+    pub action: String,
+    pub start: f32,
+    pub repeat: u32,
+    pub speed: f32,
+    pub blend_in: f32,
+    pub blend_out: f32,
+    pub influence: f32,
+    pub mute: bool,
+    pub additive: bool,
+}
+impl Default for NlaStrip {
+    fn default() -> Self {
+        Self { action: String::new(), start: 1., repeat: 1, speed: 1., blend_in: 0., blend_out: 0., influence: 1., mute: false, additive: false }
+    }
+}
+impl NlaStrip {
+    pub fn duration(&self, action: &NamedAction) -> f32 {
+        action.length.max(1.) * self.repeat.clamp(1, 10000) as f32 / self.speed.clamp(0.05, 100.)
+    }
+    pub fn sample(&self, action: &NamedAction, frame: f32) -> Option<(f32, f32)> {
+        let local = frame - self.start;
+        let duration = self.duration(action);
+        if self.mute || !local.is_finite() || !(0. ..=duration).contains(&local) { return None; }
+        let mut weight = self.influence.clamp(0., 1.);
+        if self.blend_in > 0. { weight *= (local / self.blend_in).min(1.); }
+        if self.blend_out > 0. { weight *= ((duration - local) / self.blend_out).min(1.); }
+        let length = action.length.max(1.);
+        let time = if local >= duration { length } else { (local * self.speed.clamp(0.05, 100.)).rem_euclid(length) };
+        Some((time, weight))
+    }
+}
