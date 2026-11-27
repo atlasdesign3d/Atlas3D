@@ -969,6 +969,7 @@ impl App {
                         base_tex: bt,
                         norm_tex: nt,
                         emit_tex: et,
+                        surface: crate::render::SurfaceDraw::of(&o.material, &mut self.tex_cache, base_dir.as_deref(), textured),
                         selected: if edit { 0 } else { selected },
                         wire: None,
                     });
@@ -1082,6 +1083,7 @@ impl App {
                             base_tex: bt,
                             norm_tex: nt,
                             emit_tex: et,
+                            surface: crate::render::SurfaceDraw::of(&mo.material, &mut self.tex_cache, base_dir.as_deref(), textured),
                             selected,
                             wire: None,
                         });

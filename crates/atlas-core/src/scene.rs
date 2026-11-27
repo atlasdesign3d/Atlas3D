@@ -144,6 +144,20 @@ pub struct Material {
     pub normal_tex: crate::texture::TextureSlot,
     #[serde(default)]
     pub emit_tex: crate::texture::TextureSlot,
+    /// Extra PBR maps (grayscale, the red channel is used). Roughness and
+    /// metal multiply the values above; occlusion darkens ambient light;
+    /// height shifts the texture coordinates (simple parallax).
+    #[serde(default)]
+    pub rough_tex: crate::texture::TextureSlot,
+    #[serde(default)]
+    pub metal_tex: crate::texture::TextureSlot,
+    #[serde(default)]
+    pub ao_tex: crate::texture::TextureSlot,
+    #[serde(default)]
+    pub height_tex: crate::texture::TextureSlot,
+    /// Glass, subsurface, clear coat, sheen, specular, anisotropy.
+    #[serde(default)]
+    pub surface: crate::surface::Surface,
     /// Material node graph (see `nodes.rs`); baked into the textures above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nodes: Option<crate::nodes::NodeGraph>,
@@ -164,6 +178,11 @@ impl Default for Material {
             base_tex: Default::default(),
             normal_tex: Default::default(),
             emit_tex: Default::default(),
+            rough_tex: Default::default(),
+            metal_tex: Default::default(),
+            ao_tex: Default::default(),
+            height_tex: Default::default(),
+            surface: Default::default(),
             nodes: None,
         }
     }

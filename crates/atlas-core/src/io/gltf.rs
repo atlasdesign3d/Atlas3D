@@ -287,10 +287,76 @@ fn read_material(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path>, mi: usize
     if e.len() == 3 {
         mat.emission = e[0].max(e[1]).max(e[2]);
     }
+    read_surface_extensions(&mdoc["extensions"], &mut mat.surface);
     mat.base_tex = read_texture(doc, buffers, dir, &pbr["baseColorTexture"]["index"]);
     mat.normal_tex = read_texture(doc, buffers, dir, &mdoc["normalTexture"]["index"]);
     mat.emit_tex = read_texture(doc, buffers, dir, &mdoc["emissiveTexture"]["index"]);
     (Some(mat.base_color), Some(mat))
+}
+
+/// `KHR_materials_*` for the realistic surface layers (those that exist:
+/// transmission, volume tint, IOR, clear coat, sheen, specular,
+/// anisotropy). Subsurface has no ratified extension and is not written.
+pub(crate) fn surface_extensions(s: &crate::surface::Surface) -> Option<Value> {
+    use crate::surface::fx;
+    let s = s.sanitized();
+    let mut e = serde_json::Map::new();
+    let mask = s.fx_mask();
+    if mask & fx::TRANSMISSION != 0 {
+        e.insert("KHR_materials_transmission".into(), json!({"transmissionFactor": s.transmission}));
+        if s.glass_tint != [1.0; 3] {
+            e.insert("KHR_materials_volume".into(), json!({"thicknessFactor": 0.1, "attenuationColor": s.glass_tint, "attenuationDistance": 0.5}));
+        }
+    }
+    if (s.ior - 1.5).abs() > 1e-4 {
+        e.insert("KHR_materials_ior".into(), json!({"ior": s.ior}));
+    }
+    if mask & fx::CLEARCOAT != 0 {
+        e.insert("KHR_materials_clearcoat".into(), json!({"clearcoatFactor": s.clearcoat, "clearcoatRoughnessFactor": s.clearcoat_roughness}));
+    }
+    if mask & fx::SHEEN != 0 {
+        let c = [1.0 - s.sheen_tint * 0.5; 3];
+        e.insert("KHR_materials_sheen".into(), json!({"sheenColorFactor": c.map(|v| v * s.sheen), "sheenRoughnessFactor": 0.5}));
+    }
+    if (s.specular - 0.5).abs() > 1e-4 || s.specular_tint > 1e-4 {
+        e.insert("KHR_materials_specular".into(), json!({"specularFactor": s.specular * 2.0}));
+    }
+    if mask & fx::ANISOTROPY != 0 {
+        e.insert("KHR_materials_anisotropy".into(), json!({"anisotropyStrength": s.anisotropy.abs(), "anisotropyRotation": s.aniso_rotation * std::f32::consts::TAU}));
+    }
+    (!e.is_empty()).then(|| Value::Object(e))
+}
+
+/// Inverse of [`surface_extensions`] (missing extensions leave defaults).
+pub(crate) fn read_surface_extensions(ext: &Value, s: &mut crate::surface::Surface) {
+    if let Some(v) = ext["KHR_materials_transmission"]["transmissionFactor"].as_f64() {
+        s.transmission = v as f32;
+    }
+    if let Some(v) = ext["KHR_materials_ior"]["ior"].as_f64() {
+        s.ior = v as f32;
+    }
+    let tint = floats(&ext["KHR_materials_volume"]["attenuationColor"]);
+    if tint.len() == 3 {
+        s.glass_tint = [tint[0], tint[1], tint[2]];
+    }
+    let c = &ext["KHR_materials_clearcoat"];
+    if let Some(v) = c["clearcoatFactor"].as_f64() {
+        s.clearcoat = v as f32;
+        s.clearcoat_roughness = c["clearcoatRoughnessFactor"].as_f64().unwrap_or(0.0) as f32;
+    }
+    let sheen = floats(&ext["KHR_materials_sheen"]["sheenColorFactor"]);
+    if sheen.len() == 3 {
+        s.sheen = sheen[0].max(sheen[1]).max(sheen[2]);
+    }
+    if let Some(v) = ext["KHR_materials_specular"]["specularFactor"].as_f64() {
+        s.specular = v as f32 * 0.5;
+    }
+    let a = &ext["KHR_materials_anisotropy"];
+    if let Some(v) = a["anisotropyStrength"].as_f64() {
+        s.anisotropy = v as f32;
+        s.aniso_rotation = (a["anisotropyRotation"].as_f64().unwrap_or(0.0) as f32 / std::f32::consts::TAU).rem_euclid(1.0);
+    }
+    *s = s.sanitized();
 }
 
 fn read_texture(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path>, idx: &Value) -> TextureSlot {
@@ -573,6 +639,9 @@ impl GlbBuilder {
             "emissiveFactor": [bc[0]*e, bc[1]*e, bc[2]*e],
             "alphaMode": if bc[3] < 0.999 { "BLEND" } else { "OPAQUE" },
         });
+        if let Some(ext) = surface_extensions(&mat.surface) {
+            mat_j["extensions"] = ext;
+        }
         let [tb, tn, te] = tex;
         if let Some(t) = tb {
             mat_j["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index": self.push_image(t)});
@@ -597,6 +666,20 @@ impl GlbBuilder {
             self.bin.push(0);
         }
         doc["asset"] = json!({"version": "2.0", "generator": "ATLAS 3D (Rust)"});
+        // Every KHR_materials_* extension a material uses must be declared.
+        let mut used: Vec<String> = doc["extensionsUsed"].as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect()).unwrap_or_default();
+        for m in &self.materials {
+            if let Some(e) = m["extensions"].as_object() {
+                for k in e.keys() {
+                    if !used.contains(k) {
+                        used.push(k.clone());
+                    }
+                }
+            }
+        }
+        if !used.is_empty() {
+            doc["extensionsUsed"] = json!(used);
+        }
         for (k, v) in [
             ("meshes", self.meshes),
             ("materials", self.materials),
@@ -2007,5 +2090,49 @@ mod scene_exchange {
             }
             s
         }
+    }
+}
+
+#[cfg(test)]
+mod surface_tests {
+    use super::*;
+    use crate::surface::{Preset, Surface};
+
+    #[test]
+    fn plain_material_writes_no_extensions() {
+        assert!(surface_extensions(&Surface::default()).is_none());
+    }
+
+    #[test]
+    fn layers_round_trip_through_khr_extensions() {
+        for p in [Preset::Glass, Preset::Water, Preset::CarPaint, Preset::Velvet, Preset::BrushedMetal] {
+            let mut m = Material::default();
+            p.apply(&mut m);
+            let ext = surface_extensions(&m.surface).unwrap();
+            let mut back = Surface::default();
+            read_surface_extensions(&ext, &mut back);
+            let (a, b) = (m.surface.sanitized(), back);
+            assert!((a.transmission - b.transmission).abs() < 1e-5, "{p:?}");
+            assert!((a.ior - b.ior).abs() < 1e-5, "{p:?}");
+            assert!((a.clearcoat - b.clearcoat).abs() < 1e-5, "{p:?}");
+            assert!((a.anisotropy - b.anisotropy).abs() < 1e-5, "{p:?}");
+            assert!((a.sheen - b.sheen).abs() < 0.01, "{p:?}");
+            assert!((a.specular - b.specular).abs() < 0.01, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn glb_declares_the_extensions_it_uses() {
+        let mut g = GlbBuilder::default();
+        let mut m = Material::default();
+        Preset::Glass.apply(&mut m);
+        let mesh = crate::primitives::Primitive::Cube.build();
+        g.add_mesh("glass", &mesh, &m, [None, None, None]).unwrap();
+        let glb = g.finish(json!({"scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}]}));
+        let len = u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
+        let doc: Value = serde_json::from_slice(&glb[20..20 + len]).unwrap();
+        let used: Vec<&str> = doc["extensionsUsed"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
+        assert!(used.contains(&"KHR_materials_transmission"), "{used:?}");
+        assert!(doc["materials"][0]["extensions"]["KHR_materials_transmission"]["transmissionFactor"].as_f64().unwrap() > 0.9);
     }
 }

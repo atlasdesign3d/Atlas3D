@@ -114,6 +114,7 @@ unsafe fn proof(es: bool) {
         base_tex: None,
         norm_tex: None,
         emit_tex: None,
+        surface: Default::default(),
         selected: 0,
         wire: None,
         cast_shadow: true,
