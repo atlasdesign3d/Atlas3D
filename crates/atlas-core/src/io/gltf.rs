@@ -92,6 +92,7 @@ pub(crate) fn read_node_mesh(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path
             continue;
         }
         let Some(pa) = prim["attributes"]["POSITION"].as_u64() else { continue };
+        if doc["accessors"][pa as usize]["type"] != "VEC3" { return Err("positions must be VEC3".into()); }
         let pos = read_accessor(doc, buffers, pa as usize)?;
         let base = mesh.verts.len() as u32;
         let col = prim["attributes"]["COLOR_0"].as_u64().and_then(|ca| read_colors(doc, buffers, ca as usize, pos.len() / 3));
@@ -148,7 +149,7 @@ pub(crate) fn read_node_mesh(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path
     }
     // glTF meshes often come split per triangle corner: weld them
     // (per-corner UVs keep texture seams intact).
-    mesh.merge_by_distance(1e-6);
+    if !node["skin"].is_u64() && !mdoc["primitives"].as_array().is_some_and(|ps| ps.iter().any(|p| p["targets"].is_array())) { mesh.merge_by_distance(1e-6); }
     let name = node["name"].as_str().or(mdoc["name"].as_str()).unwrap_or("Mesh").to_string();
     Ok(Some(NodeMesh { name, mesh, color, material }))
 }
@@ -187,41 +188,63 @@ pub(crate) fn node_matrix(n: &Value) -> Mat4 {
 }
 
 pub(crate) fn read_accessor(doc: &Value, buffers: &[Vec<u8>], i: usize) -> Result<Vec<f32>, String> {
-    let a = &doc["accessors"][i];
+    let a = doc["accessors"].get(i).ok_or("missing accessor")?;
     let count = a["count"].as_u64().ok_or("accessor without count")? as usize;
     let comps = match a["type"].as_str() {
-        Some("SCALAR") => 1,
-        Some("VEC2") => 2,
-        Some("VEC3") => 3,
-        Some("VEC4") => 4,
-        _ => return Err("unsupported accessor type".into()),
+        Some("SCALAR") => 1, Some("VEC2") => 2, Some("VEC3") => 3, Some("VEC4") => 4,
+        Some("MAT4") => 16, _ => return Err("unsupported accessor type".into()),
     };
-    let ct = a["componentType"].as_u64().unwrap_or(5126);
-    let csize = match ct {
-        5120 | 5121 => 1,
-        5122 | 5123 => 2,
-        _ => 4,
-    };
-    let Some(bv) = a["bufferView"].as_u64() else { return Ok(vec![0.0; count * comps]) };
-    let view = &doc["bufferViews"][bv as usize];
-    let buf = buffers.get(view["buffer"].as_u64().unwrap_or(0) as usize).ok_or("missing buffer")?;
-    let start = view["byteOffset"].as_u64().unwrap_or(0) as usize + a["byteOffset"].as_u64().unwrap_or(0) as usize;
-    let stride = view["byteStride"].as_u64().map(|s| s as usize).unwrap_or(comps * csize);
-    let mut out = Vec::with_capacity(count * comps);
-    for e in 0..count {
-        for c in 0..comps {
-            let o = start + e * stride + c * csize;
-            let s = buf.get(o..o + csize).ok_or("accessor out of bounds")?;
-            out.push(match ct {
-                5120 => s[0] as i8 as f32,
-                5121 => s[0] as f32,
-                5122 => i16::from_le_bytes([s[0], s[1]]) as f32,
-                5123 => u16::from_le_bytes([s[0], s[1]]) as f32,
-                5125 => u32::from_le_bytes(s.try_into().unwrap()) as f32,
-                _ => f32::from_le_bytes(s.try_into().unwrap()),
-            });
+    let ct = a["componentType"].as_u64().ok_or("missing component type")?;
+    let csize = match ct { 5120 | 5121 => 1, 5122 | 5123 => 2, 5125 | 5126 => 4, _ => return Err("unsupported component type".into()) };
+    let len = count.checked_mul(comps).filter(|n| *n <= 64_000_000).ok_or("accessor too large")?;
+    let mut out = vec![0.; len];
+    if let Some(bv) = a["bufferView"].as_u64() {
+        let view = doc["bufferViews"].get(bv as usize).ok_or("missing buffer view")?;
+        let buf = buffers.get(view["buffer"].as_u64().unwrap_or(0) as usize).ok_or("missing buffer")?;
+        let start = view["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let size = view["byteLength"].as_u64().ok_or("missing view length")? as usize;
+        let end = start.checked_add(size).ok_or("view overflow")?;
+        let bytes = buf.get(start..end).ok_or("view out of bounds")?;
+        let offset = a["byteOffset"].as_u64().unwrap_or(0) as usize;
+        let stride = view["byteStride"].as_u64().map(|s| s as usize).unwrap_or(comps * csize);
+        if stride < comps * csize { return Err("invalid accessor stride".into()); }
+        for e in 0..count {
+            let base = e.checked_mul(stride).and_then(|n| n.checked_add(offset)).ok_or("accessor overflow")?;
+            for c in 0..comps {
+                let o = base.checked_add(c * csize).ok_or("accessor overflow")?;
+                let end = o.checked_add(csize).ok_or("accessor overflow")?;
+                let b = bytes.get(o..end).ok_or("accessor out of bounds")?;
+                out[e * comps + c] = match ct {
+                    5120 => b[0] as i8 as f32, 5121 => b[0] as f32,
+                    5122 => i16::from_le_bytes(b.try_into().unwrap()) as f32,
+                    5123 => u16::from_le_bytes(b.try_into().unwrap()) as f32,
+                    5125 => u32::from_le_bytes(b.try_into().unwrap()) as f32,
+                    _ => f32::from_le_bytes(b.try_into().unwrap()),
+                };
+            }
         }
     }
+    if let Some(sparse) = a.get("sparse") {
+        let n = sparse["count"].as_u64().ok_or("missing sparse count")? as usize;
+        if n > count { return Err("sparse count out of range".into()); }
+        let index_type = sparse["indices"]["componentType"].as_u64().ok_or("missing sparse index type")?;
+        if ![5121, 5123, 5125].contains(&index_type) { return Err("invalid sparse index type".into()); }
+        let mut temp = doc.clone();
+        temp["accessors"] = json!([
+            {"bufferView": sparse["indices"]["bufferView"], "byteOffset": sparse["indices"]["byteOffset"].as_u64().unwrap_or(0), "componentType": index_type, "count": n, "type": "SCALAR"},
+            {"bufferView": sparse["values"]["bufferView"], "byteOffset": sparse["values"]["byteOffset"].as_u64().unwrap_or(0), "componentType": ct, "count": n, "type": a["type"]}
+        ]);
+        let indices = read_accessor(&temp, buffers, 0)?;
+        let values = read_accessor(&temp, buffers, 1)?;
+        let mut previous = None;
+        for (j, index) in indices.into_iter().enumerate() {
+            let k = index as usize;
+            if k >= count || previous.is_some_and(|p| k <= p) { return Err("invalid sparse index".into()); }
+            previous = Some(k);
+            out[k * comps..(k + 1) * comps].copy_from_slice(&values[j * comps..(j + 1) * comps]);
+        }
+    }
+    if out.iter().any(|v| !v.is_finite()) { return Err("non-finite accessor".into()); }
     Ok(out)
 }
 
@@ -387,6 +410,7 @@ pub(crate) struct GlbBuilder {
     views: Vec<Value>,
     pub accessors: Vec<Value>,
     pub meshes: Vec<Value>,
+    mesh_vertices: Vec<Vec<usize>>,
     pub materials: Vec<Value>,
     images: Vec<Value>,
     textures: Vec<Value>,
@@ -469,6 +493,7 @@ impl GlbBuilder {
         let c = y_to_z_matrix().inverse(); // Z-up -> Y-up
                                            // Unweld for flat shading so each face gets its own normal, and for
                                            // split UVs (seams) so each corner keeps its own coordinate.
+        let mut source_vertices = Vec::new();
         let mut pos: Vec<f32> = Vec::new();
         let mut nrm: Vec<f32> = Vec::new();
         let mut tuv: Vec<f32> = Vec::new();
@@ -491,6 +516,7 @@ impl GlbBuilder {
                 }
             }
             for (vi, ((v, n), u)) in m.verts.iter().zip(&vn).zip(&vuv).enumerate() {
+                source_vertices.push(vi);
                 if has_col {
                     cols.extend(m.vcolor_at(vi));
                 }
@@ -506,6 +532,7 @@ impl GlbBuilder {
                 let n = c.transform_vector3(m.face_normal(f));
                 let base = (pos.len() / 3) as u32;
                 for (k, &v) in f.iter().enumerate() {
+                    source_vertices.push(v as usize);
                     if has_col {
                         cols.extend(m.vcolor_at(v as usize));
                     }
@@ -556,6 +583,7 @@ impl GlbBuilder {
         if let Some(t) = te {
             mat_j["emissiveTexture"] = json!({"index": self.push_image(t)});
         }
+        self.mesh_vertices.push(source_vertices);
         self.materials.push(mat_j);
         self.meshes.push(json!({"name": name, "primitives": [{"attributes": attrs, "indices": ia, "material": self.materials.len()-1}]}));
         Some(self.meshes.len() - 1)
@@ -722,7 +750,7 @@ mod tests {
 }
 
 // Scene exchange shares the mesh codec above.
-pub use scene_exchange::{export_scene, read_nodes, GlbOptions};
+pub use scene_exchange::{export_scene, try_export_scene, read_nodes, read_exchange, GlbOptions};
 
 mod scene_exchange {
     //! glTF scene exchange: node hierarchy, cameras, lights
@@ -738,12 +766,6 @@ mod scene_exchange {
     //! bounce, elastic…) plays the same in any engine. Rotations are written
     //! as quaternions with sign continuity (no 360° spins between samples).
     //!
-    //! Extension points (blocked by bones, issue #1): a skin is one more node
-    //! property (`"skin"`) plus a `skins` entry built from the armature, and
-    //! shape keys become morph `targets` on the mesh primitive plus a
-    //! `"weights"` channel. Both fit [`Channel`] and [`GlbBuilder`] without
-    //! changing the transform code.
-
     use super as gltf;
     use super::{ExportTex, GlbBuilder};
     use crate::anim::{FCurve, Interp};
@@ -798,12 +820,13 @@ mod scene_exchange {
         }
     }
 
-    /// The animated property of a glTF channel. Morph weights go here later.
+    /// The animated property of a glTF channel.
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     enum Channel {
         Translation,
         Rotation,
         Scale,
+        Weights(usize),
     }
 
     impl Channel {
@@ -812,49 +835,27 @@ mod scene_exchange {
                 Channel::Translation => "translation",
                 Channel::Rotation => "rotation",
                 Channel::Scale => "scale",
+                Channel::Weights(_) => "weights",
             }
         }
     }
 
     // ---------------------------------------------------------------- export
 
-    /// Local matrix of `o` at frame `f` from its own F-curves (`None` = the
-    /// pose it has now).
-    fn local_at(o: &Object, f: Option<f32>) -> Mat4 {
-        let Some(f) = f else { return o.local_matrix() };
-        let mut t = Object::new(0, "", ObjKind::Empty);
-        (t.location, t.rotation, t.scale) = (o.location, o.rotation, o.scale);
-        for (path, c) in &o.action.curves {
-            if let (Some(v), true) = (c.eval(f), ["location.", "rotation.", "scale."].iter().any(|p| path.starts_with(p))) {
-                t.set_prop(path, v);
+    /// Checked application entry point: live deformations need stable vertex topology.
+    pub fn try_export_scene(scene: &Scene, ids: &[ObjId], frame: f32, opts: &GlbOptions, tex: &TexLookup) -> Result<Vec<u8>, String> {
+        for object in scene.objects.iter().filter(|o| ids.contains(&o.id)) {
+            if object.skin.is_some() || !object.shape_keys.is_empty() {
+                if opts.apply_modifiers && (!object.modifiers.is_empty() || object.reduction > 0. || object.soft_verts(frame).is_some()) {
+                    return Err(format!("{}: live skin/morph export requires disabling Apply modifiers or baking a separate copy", object.name));
+                }
+                if let Some(skin) = &object.skin {
+                    let arm = scene.get(skin.armature).and_then(Object::armature).ok_or("missing skin armature")?;
+                    if arm.bones.len() > u16::MAX as usize { return Err("too many skin joints".into()); }
+                }
             }
         }
-        t.local_matrix()
-    }
-
-    fn world_at(scene: &Scene, id: ObjId, f: Option<f32>) -> Mat4 {
-        let mut m = Mat4::IDENTITY;
-        let mut cur = scene.get(id);
-        let mut guard = 0;
-        while let (Some(o), true) = (cur, guard < 64) {
-            m = local_at(o, f) * m;
-            cur = o.parent.and_then(|p| scene.get(p));
-            guard += 1;
-        }
-        m
-    }
-
-    fn any_animated(scene: &Scene, id: ObjId) -> bool {
-        let mut cur = scene.get(id);
-        let mut guard = 0;
-        while let (Some(o), true) = (cur, guard < 64) {
-            if o.action.curves.keys().any(|p| ["location.", "rotation.", "scale."].iter().any(|k| p.starts_with(k))) {
-                return true;
-            }
-            cur = o.parent.and_then(|p| scene.get(p));
-            guard += 1;
-        }
-        false
+        Ok(export_scene(scene, ids, frame, opts, tex))
     }
 
     /// Write `ids` (in scene order) as a GLB with their hierarchy. Objects
@@ -864,7 +865,13 @@ mod scene_exchange {
     pub fn export_scene(scene: &Scene, ids: &[ObjId], frame: f32, opts: &GlbOptions, tex: &TexLookup) -> Vec<u8> {
         let c = to_y();
         let ci = c.inverse();
-        let objs: Vec<&Object> = scene.objects.iter().filter(|o| ids.contains(&o.id)).collect();
+        let mut included = ids.to_vec();
+        for id in ids {
+            if let Some(skin) = scene.get(*id).and_then(|o| o.skin.as_ref()) {
+                if !included.contains(&skin.armature) { included.push(skin.armature); }
+            }
+        }
+        let objs: Vec<&Object> = scene.objects.iter().filter(|o| included.contains(&o.id)).collect();
         let index: HashMap<ObjId, usize> = objs.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
         let parent: Vec<Option<usize>> = objs
             .iter()
@@ -881,10 +888,10 @@ mod scene_exchange {
             })
             .collect();
         let fix: Vec<Mat4> = objs.iter().map(|o| view_fix(&o.kind)).collect();
-        let local = |i: usize, f: Option<f32>| -> Mat4 {
-            let w = world_at(scene, objs[i].id, f);
+        let local = |sample: &Scene, i: usize| -> Mat4 {
+            let w = sample.world_matrix(objs[i].id);
             let rel = match parent[i] {
-                Some(p) => world_at(scene, objs[p].id, f).inverse() * w,
+                Some(p) => sample.world_matrix(objs[p].id).inverse() * w,
                 None => w,
             };
             let kp = parent[i].map_or(Mat4::IDENTITY, |p| fix[p]);
@@ -895,18 +902,40 @@ mod scene_exchange {
         let mut nodes: Vec<Value> = Vec::new();
         let mut cameras: Vec<Value> = Vec::new();
         let mut lights: Vec<Value> = Vec::new();
+        let mut skins = Vec::new();
+        let mut joints = HashMap::new();
+        let mut legacy_joints: HashMap<ObjId, Vec<usize>> = HashMap::new();
         let aspect = scene.render.width as f32 / scene.render.height.max(1) as f32;
+        let initial = scene.sample_animation(if opts.animation { opts.frame_start as f32 } else { frame });
         for (i, o) in objs.iter().enumerate() {
-            let (s, r, t) = local(i, opts.animation.then_some(opts.frame_start as f32)).to_scale_rotation_translation();
+            let (s, r, t) = local(&initial, i).to_scale_rotation_translation();
             let mut n = json!({"name": o.name, "translation": t.to_array(), "rotation": r.normalize().to_array(), "scale": s.to_array()});
+            n["extras"]["atlasNodeId"] = json!(o.exchange_node.unwrap_or(o.id));
             match &o.kind {
                 ObjKind::Mesh(_) | ObjKind::Curve(_) | ObjKind::Text(_) => {
-                    let mesh = if opts.apply_modifiers { o.evaluated_mesh(frame) } else { o.mesh().cloned().or_else(|| o.generated_mesh()) };
+                    let live = o.skin.is_some() || !o.shape_keys.is_empty();
+                    let mesh = if opts.apply_modifiers && !live { o.evaluated_mesh(frame) } else { o.mesh().cloned().or_else(|| o.generated_mesh()) };
                     let slots = [&o.material.base_tex, &o.material.normal_tex, &o.material.emit_tex];
                     let raw: Vec<Option<(Vec<u8>, String)>> = slots.iter().map(|s| tex(s)).collect();
                     let et = |k: usize| raw[k].as_ref().map(|(b, m)| ExportTex { bytes: b, mime: m });
                     if let Some(mi) = mesh.and_then(|m| g.add_mesh(&o.name, &m, &o.material, [et(0), et(1), et(2)])) {
                         n["mesh"] = json!(mi);
+                        let map = g.mesh_vertices[mi].clone();
+                        if !o.shape_keys.is_empty() {
+                            let mut targets = Vec::new();
+                            for key in &o.shape_keys.keys {
+                                let data: Vec<f32> = map.iter().flat_map(|&v| c.transform_vector3(key.delta.get(v).copied().unwrap_or(Vec3::ZERO)).to_array()).collect();
+                                targets.push(json!({"POSITION": g.push_floats(&data, "VEC3", Some(34962))}));
+                            }
+                            g.meshes[mi]["primitives"][0]["targets"] = json!(targets);
+                            g.meshes[mi]["extras"]["targetNames"] = json!(o.shape_keys.keys.iter().map(|k| &k.name).collect::<Vec<_>>());
+                            let weights: Vec<f32> = initial.get(o.id).unwrap().shape_keys.keys.iter().map(|k| k.value).collect();
+                            g.meshes[mi]["weights"] = json!(weights);
+                            n["weights"] = json!(weights);
+                        }
+                        if live && opts.apply_modifiers && (!o.modifiers.is_empty() || o.reduction > 0.) {
+                            n["extras"]["atlasWarning"] = json!("Modifiers omitted to preserve skin/morph vertex correspondence");
+                        }
                     }
                 }
                 ObjKind::Camera(cam) => {
@@ -951,7 +980,101 @@ mod scene_exchange {
             }
         }
 
+        // Joint identity never depends on names or scene selection order.
+        for (i, o) in objs.iter().enumerate() {
+            let Some(arm) = o.armature() else { continue };
+            let globals = initial.get(o.id).unwrap().armature().unwrap().solved_globals();
+            for (bi, bone) in arm.bones.iter().enumerate() {
+                let ni = nodes.len();
+                joints.insert((o.id, bi), ni);
+                let rest = bone.parent.map_or(globals[bi], |p| globals[p].inverse() * globals[bi]);
+                let (s, r, t) = (c * rest * ci).to_scale_rotation_translation();
+                nodes.push(json!({"name": bone.name, "translation": t.to_array(), "rotation": r.normalize().to_array(), "scale": s.to_array()}));
+            }
+            for (bi, bone) in arm.bones.iter().enumerate() {
+                let parent = bone.parent.map_or(i, |p| joints[&(o.id, p)]);
+                let child = joints[&(o.id, bi)];
+                let ch = nodes[parent].as_object_mut().unwrap().entry("children").or_insert_with(|| json!([]));
+                ch.as_array_mut().unwrap().push(json!(child));
+            }
+        }
+        for (i, o) in objs.iter().enumerate() {
+            let Some(skin) = &o.skin else { continue };
+            let Some(arm) = scene.get(skin.armature).and_then(Object::armature) else { continue };
+            let Some(mi) = nodes[i]["mesh"].as_u64().map(|m| m as usize) else { continue };
+            if arm.bones.is_empty() { continue; }
+            let mesh_world = scene.world_matrix(o.id);
+            let arm_world = scene.world_matrix(skin.armature);
+            let has_unweighted = g.mesh_vertices[mi].iter().any(|&v| !arm.bones.iter().any(|bone| skin.weights.get(&bone.name).and_then(|w| w.get(v)).is_some_and(|w| w.is_finite() && *w > 0.)));
+            let mut binds: Vec<f32> = (0..arm.bones.len()).flat_map(|b| {
+                let bind = skin.inverse_bind.get(b).copied().unwrap_or_else(|| (arm_world * arm.rest_global(b)).inverse() * mesh_world);
+                (c * bind * ci).to_cols_array()
+            }).collect();
+            if has_unweighted { binds.extend(Mat4::IDENTITY.to_cols_array()); }
+            let inverse = g.push_floats(&binds, "MAT4", None);
+            let mut joint_nodes: Vec<usize> = if skin.inverse_bind.is_empty() {
+                // Legacy skins recompute mesh-to-arm space at each frame. Give each
+                // binding its own joints so that behavior survives a fixed GLB bind.
+                let bind_to_arm = arm_world.inverse() * mesh_world;
+                let sampled_arm = initial.get(skin.armature).unwrap().armature().unwrap();
+                let poses = sampled_arm.solved_globals();
+                let relative = initial.world_matrix(skin.armature).inverse() * initial.world_matrix(o.id);
+                let globals: Vec<Mat4> = poses.iter().enumerate().map(|(b, pose)| *pose * arm.rest_global(b).inverse() * relative * bind_to_arm.inverse() * arm.rest_global(b)).collect();
+                let indices: Vec<usize> = (0..arm.bones.len()).map(|b| nodes.len() + b).collect();
+                for (b, bone) in arm.bones.iter().enumerate() {
+                    let local = bone.parent.map_or(globals[b], |p| globals[p].inverse() * globals[b]);
+                    let (scale, rotation, translation) = (c * local * ci).to_scale_rotation_translation();
+                    nodes.push(json!({"name": format!("{} / {}", o.name, bone.name), "translation": translation.to_array(), "rotation": rotation.normalize().to_array(), "scale": scale.to_array()}));
+                }
+                for (b, bone) in arm.bones.iter().enumerate() {
+                    let parent = bone.parent.map_or(index[&skin.armature], |p| indices[p]);
+                    let children = nodes[parent].as_object_mut().unwrap().entry("children").or_insert_with(|| json!([]));
+                    children.as_array_mut().unwrap().push(json!(indices[b]));
+                }
+                legacy_joints.insert(o.id, indices.clone());
+                indices
+            } else { (0..arm.bones.len()).map(|b| joints[&(skin.armature, b)]).collect() };
+            if has_unweighted { joint_nodes.push(i); }
+            skins.push(json!({"joints": joint_nodes, "inverseBindMatrices": inverse}));
+            nodes[i]["skin"] = json!(skins.len() - 1);
+            let map = g.mesh_vertices[mi].clone();
+            let rows: Vec<Vec<(usize, f32)>> = map.iter().map(|&v| {
+                let mut row: Vec<(usize, f32)> = arm.bones.iter().enumerate().filter_map(|(b, bone)| skin.weights.get(&bone.name).and_then(|w| w.get(v)).copied().filter(|w| w.is_finite() && *w > 0.).map(|w| (b, w))).collect();
+                let sum: f32 = row.iter().map(|x| x.1).sum();
+                if sum > 0. { for x in &mut row { x.1 /= sum; } } else { row.push((arm.bones.len(), 1.)); }
+                row
+            }).collect();
+            let sets = rows.iter().map(|r| r.len().div_ceil(4)).max().unwrap_or(1);
+            for set in 0..sets {
+                let js: Vec<u8> = rows.iter().flat_map(|row| (0..4).flat_map(move |k| (row.get(set * 4 + k).map_or(0, |x| x.0) as u16).to_le_bytes())).collect();
+                let view = g.push_view(&js, Some(34962));
+                g.accessors.push(json!({"bufferView": view, "componentType": 5123, "type": "VEC4", "count": rows.len()}));
+                let ja = g.accessors.len() - 1;
+                let ws: Vec<f32> = rows.iter().flat_map(|row| (0..4).map(move |k| row.get(set * 4 + k).map_or(0., |x| x.1))).collect();
+                let wa = g.push_floats(&ws, "VEC4", Some(34962));
+                g.meshes[mi]["primitives"][0]["attributes"][format!("JOINTS_{set}")] = json!(ja);
+                g.meshes[mi]["primitives"][0]["attributes"][format!("WEIGHTS_{set}")] = json!(wa);
+            }
+        }
+
         // Animation: one sample per frame, LINEAR, only for channels that move.
+        let mut animations = Vec::new();
+        let mut takes = vec![("Scene".to_string(), scene.clone())];
+        let mut clip_names = BTreeSet::new();
+        for action in &scene.actions {
+            if let (Some(_), Some(name)) = (action.target, &action.clip) { clip_names.insert(name.clone()); }
+        }
+        for name in clip_names {
+            let mut take = scene.clone();
+            for object in &mut take.objects { object.action = Default::default(); object.strips.clear(); }
+            for action in &scene.actions {
+                if action.clip.as_ref() == Some(&name) {
+                    if let Some(object) = action.target.and_then(|id| take.get_mut(id)) { object.action = action.animation.clone(); }
+                }
+            }
+            takes.push((name, take));
+        }
+        for (clip_name, take) in takes {
         let mut samplers: Vec<Value> = Vec::new();
         let mut channels: Vec<Value> = Vec::new();
         let (fs, fe) = (opts.frame_start as i64, (opts.frame_end as i64).min(opts.frame_start as i64 + MAX_FRAMES));
@@ -960,16 +1083,54 @@ mod scene_exchange {
             let frames: Vec<f32> = (fs..=fe).map(|f| f as f32).collect();
             let times: Vec<f32> = frames.iter().map(|f| (f - fs as f32) / fps).collect();
             let mut time_acc = None;
-            for i in 0..objs.len() {
-                let moves = any_animated(scene, objs[i].id) || parent[i].is_some_and(|p| any_animated(scene, objs[p].id));
-                if !moves {
-                    continue;
+            let mut joint_samples: HashMap<usize, Vec<Mat4>> = joints.values().chain(legacy_joints.values().flatten()).map(|&ni| (ni, Vec::with_capacity(frames.len()))).collect();
+            let mut morph_samples = vec![Vec::new(); objs.len()];
+            let mut samples = vec![Vec::with_capacity(frames.len()); objs.len()];
+            for &f in &frames {
+                let sample = take.sample_animation(f);
+                for (&mesh, indices) in &legacy_joints {
+                    let skin = scene.get(mesh).unwrap().skin.as_ref().unwrap();
+                    let arm = scene.get(skin.armature).unwrap().armature().unwrap();
+                    let poses = sample.get(skin.armature).unwrap().armature().unwrap().solved_globals();
+                    let bind_relative = scene.world_matrix(skin.armature).inverse() * scene.world_matrix(mesh);
+                    let relative = sample.world_matrix(skin.armature).inverse() * sample.world_matrix(mesh);
+                    let globals: Vec<Mat4> = poses.iter().enumerate().map(|(b, pose)| *pose * arm.rest_global(b).inverse() * relative * bind_relative.inverse() * arm.rest_global(b)).collect();
+                    for (b, bone) in arm.bones.iter().enumerate() {
+                        let local = bone.parent.map_or(globals[b], |p| globals[p].inverse() * globals[b]);
+                        joint_samples.get_mut(&indices[b]).unwrap().push(c * local * ci);
+                    }
                 }
+                for (i, values) in samples.iter_mut().enumerate() {
+                    values.push(local(&sample, i));
+                    let object = sample.get(objs[i].id).unwrap();
+                    morph_samples[i].extend(object.shape_keys.keys.iter().map(|k| k.value));
+                    if let Some(arm) = object.armature() {
+                        let globals = arm.solved_globals();
+                        for (bi, bone) in arm.bones.iter().enumerate() {
+                            let m = bone.parent.map_or(globals[bi], |p| globals[p].inverse() * globals[bi]);
+                            joint_samples.get_mut(&joints[&(object.id, bi)]).unwrap().push(c * m * ci);
+                        }
+                    }
+                }
+            }
+            for (i, values) in morph_samples.iter().enumerate() {
+                let n = objs[i].shape_keys.keys.len();
+                if n == 0 || (clip_name == "Scene" && !values.chunks(n).any(|w| w != &values[..n])) { continue; }
+                let input = *time_acc.get_or_insert_with(|| g.push_floats(&times, "SCALAR", None));
+                let output = g.push_floats(values, "SCALAR", None);
+                samplers.push(json!({"input": input, "output": output, "interpolation": "LINEAR"}));
+                channels.push(json!({"sampler": samplers.len()-1, "target": {"node": i, "path": "weights"}}));
+            }
+            let mut transforms: Vec<(usize, &Vec<Mat4>)> = samples.iter().enumerate().collect();
+            let mut joint_order: Vec<_> = joint_samples.iter().collect();
+            joint_order.sort_by_key(|(ni, _)| **ni);
+            transforms.extend(joint_order.into_iter().map(|(&ni, values)| (ni, values)));
+            for (i, values) in transforms {
                 let mut ts = Vec::with_capacity(frames.len());
                 let mut rs: Vec<Quat> = Vec::with_capacity(frames.len());
                 let mut ss = Vec::with_capacity(frames.len());
-                for &f in &frames {
-                    let (s, r, t) = local(i, Some(f)).to_scale_rotation_translation();
+                for matrix in values {
+                    let (s, r, t) = matrix.to_scale_rotation_translation();
                     let mut r = r.normalize();
                     if rs.last().is_some_and(|p: &Quat| p.dot(r) < 0.0) {
                         r = -r;
@@ -985,7 +1146,7 @@ mod scene_exchange {
                     (Channel::Scale, ss.iter().flat_map(|v| v.to_array()).collect(), "VEC3", varies3(&ss)),
                 ];
                 for (ch, data, ty, varies) in tracks {
-                    if !varies {
+                    if !varies && clip_name == "Scene" {
                         continue;
                     }
                     let input = *time_acc.get_or_insert_with(|| g.push_floats(&times, "SCALAR", None));
@@ -996,11 +1157,13 @@ mod scene_exchange {
             }
         }
 
+        if !channels.is_empty() { animations.push(json!({"name": clip_name, "samplers": samplers, "channels": channels})); }
+        }
+
         let roots: Vec<usize> = (0..objs.len()).filter(|&i| parent[i].is_none()).collect();
         let mut doc = json!({"scene": 0, "scenes": [{"nodes": roots}], "nodes": nodes, "cameras": cameras});
-        if !channels.is_empty() {
-            doc["animations"] = json!([{"name": "Scene", "samplers": samplers, "channels": channels}]);
-        }
+        if !skins.is_empty() { doc["skins"] = json!(skins); }
+        if !animations.is_empty() { doc["animations"] = json!(animations); }
         if !lights.is_empty() {
             doc["extensionsUsed"] = json!(["KHR_lights_punctual"]);
             doc["extensions"] = json!({"KHR_lights_punctual": {"lights": lights}});
@@ -1029,11 +1192,7 @@ mod scene_exchange {
 
     impl Track {
         fn n(&self) -> usize {
-            if self.ch == Channel::Rotation {
-                4
-            } else {
-                3
-            }
+            match self.ch { Channel::Rotation => 4, Channel::Weights(n) => n, _ => 3 }
         }
 
         /// Value number `k` (the middle one for cubic splines).
@@ -1109,7 +1268,13 @@ mod scene_exchange {
                 "translation" => Channel::Translation,
                 "rotation" => Channel::Rotation,
                 "scale" => Channel::Scale,
-                _ => continue, // "weights": shape keys are not in the scene yet
+                "weights" => {
+                    let mi = doc["nodes"][node as usize]["mesh"].as_u64().unwrap_or(0) as usize;
+                    let n = doc["meshes"][mi]["primitives"][0]["targets"].as_array().map_or(0, Vec::len);
+                    if n == 0 { continue; }
+                    Channel::Weights(n)
+                }
+                _ => continue,
             };
             let s = &anim["samplers"][si as usize];
             let sampling = match s["interpolation"].as_str() {
@@ -1189,9 +1354,13 @@ mod scene_exchange {
     /// children (as the flat importer did), so plain models stay plain.
     pub fn read_nodes(bytes: &[u8], dir: Option<&Path>, tm: AnimTiming) -> Result<Vec<ImportNode>, String> {
         let (doc, buffers) = gltf::load(bytes, dir)?;
+        Ok(read_node_document(&doc, &buffers, dir, tm, false)?.0)
+    }
+
+    fn read_node_document(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path>, tm: AnimTiming, keep: bool) -> Result<(Vec<ImportNode>, Vec<usize>), String> {
         let yz = y_to_z_matrix();
         let zy = yz.inverse();
-        let tracks = read_tracks(&doc, &buffers);
+        let tracks = read_tracks(doc, buffers);
         let fix_of = |node: &Value| -> Mat4 {
             if node["camera"].is_u64() || node["extensions"]["KHR_lights_punctual"]["light"].is_u64() {
                 to_y()
@@ -1204,7 +1373,7 @@ mod scene_exchange {
         // Depth-first so parents come first. (Raw node, parent raw node.)
         let mut order: Vec<(usize, Option<usize>)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
-        let mut stack: Vec<(usize, Option<usize>, u32)> = gltf::scene_roots(&doc).into_iter().rev().map(|n| (n, None, 0)).collect();
+        let mut stack: Vec<(usize, Option<usize>, u32)> = gltf::scene_roots(doc).into_iter().rev().map(|n| (n, None, 0)).collect();
         while let Some((ni, p, depth)) = stack.pop() {
             if depth > 64 || !seen.insert(ni) || doc["nodes"][ni].is_null() {
                 continue;
@@ -1219,6 +1388,7 @@ mod scene_exchange {
         // What a node hands its children: (output parent, folded matrix).
         let mut give: HashMap<usize, (Option<usize>, Mat4)> = HashMap::new();
         let mut out: Vec<ImportNode> = Vec::new();
+        let mut raw_ids = Vec::new();
         for (ni, p) in order {
             let node = &doc["nodes"][ni];
             let (out_parent, fold) = p.and_then(|p| give.get(&p).copied()).unwrap_or((None, Mat4::IDENTITY));
@@ -1230,7 +1400,7 @@ mod scene_exchange {
             let my_tracks: Vec<&Track> = tracks.iter().filter(|t| t.node == ni).collect();
 
             let name = node["name"].as_str().unwrap_or("").to_string();
-            let kind = if let Some(nm) = gltf::read_node_mesh(&doc, &buffers, dir, node)? {
+            let kind = if let Some(nm) = gltf::read_node_mesh(doc, buffers, dir, node)? {
                 ImportKind::Mesh { mesh: nm.mesh, color: nm.color, material: nm.material }
             } else if let Some(ci) = node["camera"].as_u64() {
                 ImportKind::Camera(read_camera(&doc["cameras"][ci as usize]))
@@ -1239,7 +1409,7 @@ mod scene_exchange {
             } else {
                 ImportKind::Empty
             };
-            if matches!(kind, ImportKind::Empty) && my_tracks.is_empty() {
+            if !keep && matches!(kind, ImportKind::Empty) && my_tracks.is_empty() {
                 give.insert(ni, (out_parent, to_local(rest)));
                 continue;
             }
@@ -1267,6 +1437,7 @@ mod scene_exchange {
                             Channel::Translation => tr = Vec3::from_slice(&v),
                             Channel::Rotation => r = Quat::from_slice(&v).normalize(),
                             Channel::Scale => s = Vec3::from_slice(&v),
+                            Channel::Weights(_) => {},
                         }
                     }
                     scratch.set_local_matrix(to_local(Mat4::from_scale_rotation_translation(s, r, tr)));
@@ -1291,10 +1462,196 @@ mod scene_exchange {
                     imp.action.curves.insert(path.to_string(), c);
                 }
             }
+            for track in my_tracks.iter().filter(|t| matches!(t.ch, Channel::Weights(_))) {
+                for f in sample_frames(&[track], tm) {
+                    let values = track.eval((f as f32 - tm.frame_start) / tm.fps);
+                    for (k, value) in values.into_iter().enumerate() {
+                        imp.action.curves.entry(format!("shape.{k}")).or_default().insert(f as f32, value, if track.sampling == Sampling::Step { Interp::Constant } else { Interp::Linear });
+                    }
+                }
+            }
             give.insert(ni, (Some(out.len()), Mat4::IDENTITY));
+            raw_ids.push(ni);
             out.push(imp);
         }
-        Ok(out)
+        Ok((out, raw_ids))
+    }
+
+    /// Read hierarchy, deformation data and every named animation take.
+    pub fn read_exchange(bytes: &[u8], dir: Option<&Path>, tm: AnimTiming) -> Result<crate::io::ExchangeScene, String> {
+        use crate::io::{ExchangeClip, ExchangeScene};
+        use crate::rig::{Armature, Bone, ShapeKey, Skin};
+        if !tm.fps.is_finite() || tm.fps <= 0. || !tm.frame_start.is_finite() { return Err("invalid animation timing".into()); }
+        let (doc, buffers) = gltf::load(bytes, dir)?;
+        let all_nodes = doc["nodes"].as_array().ok_or("missing nodes")?;
+        let mut parents = vec![None; all_nodes.len()];
+        for (i, node) in all_nodes.iter().enumerate() {
+            for child in node["children"].as_array().into_iter().flatten() {
+                let child = child.as_u64().ok_or("invalid child node")? as usize;
+                if child >= parents.len() || parents[child].replace(i).is_some() { return Err("invalid or multiply parented node".into()); }
+            }
+        }
+        for i in 0..all_nodes.len() {
+            let mut cur = Some(i);
+            let mut depth = 0;
+            while let Some(node) = cur {
+                depth += 1;
+                if depth > 64 { return Err("cyclic or excessively deep node hierarchy".into()); }
+                cur = parents[node];
+            }
+        }
+        for clip in doc["animations"].as_array().into_iter().flatten() {
+            for channel in clip["channels"].as_array().into_iter().flatten() {
+                let node = channel["target"]["node"].as_u64().ok_or("missing animation node")? as usize;
+                if doc["nodes"].get(node).is_none() { return Err("animation node out of bounds".into()); }
+                let sampler = channel["sampler"].as_u64().and_then(|i| clip["samplers"].get(i as usize)).ok_or("missing animation sampler")?;
+                let input = sampler["input"].as_u64().ok_or("missing animation input")? as usize;
+                let output = sampler["output"].as_u64().ok_or("missing animation output")? as usize;
+                let times = read_values(&doc, &buffers, input)?;
+                let values = read_values(&doc, &buffers, output)?;
+                if times.is_empty() || times.windows(2).any(|w| w[0] >= w[1]) || times.len() > MAX_FRAMES as usize { return Err("invalid animation times or frame limit".into()); }
+                let n = match channel["target"]["path"].as_str() {
+                    Some("translation" | "scale") => 3, Some("rotation") => 4,
+                    Some("weights") => {
+                        let mesh = doc["nodes"][node]["mesh"].as_u64().ok_or("weights without mesh")? as usize;
+                        doc["meshes"][mesh]["primitives"][0]["targets"].as_array().map_or(0, Vec::len)
+                    }
+                    _ => return Err("unsupported animation target".into()),
+                };
+                let multiplier = match sampler["interpolation"].as_str().unwrap_or("LINEAR") { "CUBICSPLINE" => 3, "STEP" | "LINEAR" => 1, _ => return Err("unsupported interpolation".into()) };
+                if n == 0 || values.len() != times.len() * n * multiplier { return Err("animation output count mismatch".into()); }
+                if (times[times.len()-1] - times[0]) * tm.fps > MAX_FRAMES as f32 { return Err("animation duration exceeds frame limit".into()); }
+            }
+        }
+        let (nodes, node_ids) = read_node_document(&doc, &buffers, dir, tm, true)?;
+        let mut rest_scene = Scene::default();
+        crate::io::add_to_scene(&mut rest_scene, nodes, Vec3::ZERO);
+        let mut objects = rest_scene.objects.clone();
+        let raw_index: HashMap<usize, usize> = node_ids.iter().enumerate().map(|(i, &n)| (n, i)).collect();
+        let object_index: HashMap<ObjId, usize> = objects.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
+        for (i, object) in objects.iter_mut().enumerate() {
+            object.exchange_node = Some(doc["nodes"][node_ids[i]]["extras"]["atlasNodeId"].as_u64().unwrap_or(node_ids[i] as u64));
+            object.parent = object.parent.map(|p| object_index[&p] as ObjId);
+            object.action = Default::default();
+        }
+        let yz = y_to_z_matrix();
+        let zy = yz.inverse();
+        let mut rig_maps: Vec<(usize, Vec<usize>)> = Vec::new();
+        for (oi, &raw) in node_ids.iter().enumerate() {
+            let node = &doc["nodes"][raw];
+            let Some(mi) = node["mesh"].as_u64() else { continue };
+            let mesh_doc = &doc["meshes"][mi as usize];
+            let primitives = mesh_doc["primitives"].as_array().ok_or("missing primitives")?;
+            let n = primitives.first().and_then(|p| p["targets"].as_array()).map_or(0, Vec::len);
+            let mut deltas = vec![Vec::new(); n];
+            let mut rows = Vec::new();
+            for primitive in primitives {
+                if primitive["mode"].as_u64().unwrap_or(4) != 4 { continue; }
+                let pa = primitive["attributes"]["POSITION"].as_u64().ok_or("missing positions")? as usize;
+                let count = gltf::read_accessor(&doc, &buffers, pa)?.len() / 3;
+                if primitive["targets"].as_array().map_or(0, Vec::len) != n { return Err("inconsistent morph target count".into()); }
+                for (k, delta) in deltas.iter_mut().enumerate() {
+                    let data = match primitive["targets"][k]["POSITION"].as_u64() {
+                        Some(a) => gltf::read_accessor(&doc, &buffers, a as usize)?,
+                        None => vec![0.; count * 3],
+                    };
+                    if data.len() != count * 3 { return Err("morph vertex count mismatch".into()); }
+                    delta.extend(data.as_chunks::<3>().0.iter().map(|v| yz.transform_vector3(Vec3::from_slice(v))));
+                }
+                let base = rows.len();
+                rows.resize(base + count, Vec::new());
+                let mut set = 0;
+                while let Some(ja) = primitive["attributes"][format!("JOINTS_{set}")].as_u64() {
+                    let wa = primitive["attributes"][format!("WEIGHTS_{set}")].as_u64().ok_or("missing skin weights")?;
+                    let js = gltf::read_accessor(&doc, &buffers, ja as usize)?;
+                    let ws = read_values(&doc, &buffers, wa as usize)?;
+                    if js.len() != count * 4 || ws.len() != count * 4 { return Err("skin vertex count mismatch".into()); }
+                    for v in 0..count { for k in 0..4 {
+                        let j = js[v * 4 + k]; let w = ws[v * 4 + k];
+                        if j < 0. || j.fract() != 0. || w < 0. { return Err("invalid skin influence".into()); }
+                        if w > 0. { rows[base + v].push((j as usize, w)); }
+                    } }
+                    set += 1;
+                }
+            }
+            let weights = node.get("weights").unwrap_or(&mesh_doc["weights"]);
+            objects[oi].shape_keys.basis = objects[oi].mesh().map(|m| m.verts.clone()).unwrap_or_default();
+            for (k, delta) in deltas.into_iter().enumerate() {
+                let name = mesh_doc["extras"]["targetNames"][k].as_str().map(str::to_owned).unwrap_or_else(|| format!("Target {k}"));
+                objects[oi].shape_keys.keys.push(ShapeKey { name, delta, value: weights[k].as_f64().unwrap_or(0.) as f32 });
+            }
+            let Some(si) = node["skin"].as_u64() else { continue };
+            let skin_doc = doc["skins"].get(si as usize).ok_or("missing skin")?;
+            let raw_joints: Vec<usize> = skin_doc["joints"].as_array().ok_or("missing joints")?.iter().map(|v| v.as_u64().map(|v| v as usize).ok_or("invalid joint")).collect::<Result<_, _>>()?;
+            if raw_joints.is_empty() || raw_joints.len() > u16::MAX as usize { return Err("invalid joint count".into()); }
+            // Include non-joint ancestors, so animation on intermediate nodes is retained.
+            let mut ancestors = BTreeSet::new();
+            for raw_joint in &raw_joints {
+                let mut cur = Some(*raw_index.get(raw_joint).ok_or("joint outside imported hierarchy")?);
+                for _ in 0..65 {
+                    let Some(i) = cur else { break };
+                    ancestors.insert(i);
+                    cur = objects[i].parent.map(|p| p as usize);
+                }
+            }
+            let source: Vec<usize> = ancestors.into_iter().collect();
+            let slots: HashMap<usize, usize> = source.iter().enumerate().map(|(b, &o)| (o, b)).collect();
+            let mut arm = Armature { bones: Vec::new(), ik: Vec::new() };
+            for &i in &source {
+                let world = rest_scene.world_matrix(rest_scene.objects[i].id);
+                let head = world.transform_point3(Vec3::ZERO);
+                let name = arm.unique_bone_name(&objects[i].name);
+                let mut bone = Bone::new(name, head, head + world.transform_vector3(Vec3::Y) * 0.1);
+                bone.parent = objects[i].parent.and_then(|p| slots.get(&(p as usize)).copied());
+                bone.rest_matrix = Some(world);
+                arm.bones.push(bone);
+            }
+            let joint_slots: Vec<usize> = raw_joints.iter().map(|j| slots[&raw_index[j]]).collect();
+            for row in &mut rows { for (j, _) in row {
+                *j = *joint_slots.get(*j).ok_or("skin joint index out of range")?;
+            } }
+            let weights = crate::io::rigged::weights_by_name(&arm, &rows);
+            let raw_bind = match skin_doc["inverseBindMatrices"].as_u64() {
+                Some(a) => {
+                    if doc["accessors"][a as usize]["type"] != "MAT4" { return Err("inverse binds must be MAT4".into()); }
+                    gltf::read_accessor(&doc, &buffers, a as usize)?
+                }
+                None => (0..raw_joints.len()).flat_map(|_| Mat4::IDENTITY.to_cols_array()).collect(),
+            };
+            if raw_bind.len() != raw_joints.len() * 16 { return Err("inverse bind count mismatch".into()); }
+            let mut inverse_bind = vec![Mat4::IDENTITY; source.len()];
+            for (j, &slot) in joint_slots.iter().enumerate() { inverse_bind[slot] = yz * Mat4::from_cols_slice(&raw_bind[j * 16..j * 16 + 16]) * zy; }
+            let ai = objects.len();
+            objects[oi].skin = Some(Skin { armature: ai as ObjId, weights, inverse_bind });
+            objects.push(Object::new(0, format!("{} Rig", objects[oi].name), ObjKind::Armature(arm)));
+            rig_maps.push((ai, source));
+        }
+        let mut clips = Vec::new();
+        for (ci, clip) in doc["animations"].as_array().into_iter().flatten().enumerate() {
+            let mut clip_doc = doc.clone();
+            clip_doc["animations"] = json!([clip]);
+            let (nodes, _) = read_node_document(&clip_doc, &buffers, dir, tm, true)?;
+            let mut sampled_scene = Scene::default();
+            crate::io::add_to_scene(&mut sampled_scene, nodes, Vec3::ZERO);
+            let mut actions: Vec<_> = sampled_scene.objects.iter().enumerate().filter(|(_, o)| !o.action.is_empty()).map(|(i, o)| (i, o.action.clone())).collect();
+            let last = sampled_scene.objects.iter().flat_map(|o| o.action.key_frames()).fold(tm.frame_start, f32::max);
+            for (ai, source) in &rig_maps {
+                let arm = objects[*ai].armature().unwrap();
+                let mut action = crate::anim::Action::default();
+                for frame in (tm.frame_start.floor() as i64..=last.ceil() as i64).take(MAX_FRAMES as usize) {
+                    let sampled = sampled_scene.sample_animation(frame as f32);
+                    for (bi, &oi) in source.iter().enumerate() {
+                        let global = sampled.world_matrix(sampled.objects[oi].id);
+                        let local = arm.bones[bi].parent.map_or(global, |p| sampled.world_matrix(sampled.objects[source[p]].id).inverse() * global);
+                        let rest = arm.bones[bi].parent.map_or(arm.rest_global(bi), |p| arm.rest_global(p).inverse() * arm.rest_global(bi));
+                        crate::io::insert_transform(&mut action, &format!("bone.{bi}."), frame as f32, rest.inverse() * local);
+                    }
+                }
+                actions.push((*ai, action));
+            }
+            clips.push(ExchangeClip { name: clip["name"].as_str().map(str::to_owned).unwrap_or_else(|| format!("Animation {ci}")), actions });
+        }
+        Ok(ExchangeScene { objects, node_ids, clips })
     }
 
     fn read_camera(c: &Value) -> Camera {
@@ -1320,6 +1677,130 @@ mod scene_exchange {
         }
     }
 
+    #[cfg(test)]
+    mod deformation_tests {
+        use super::*;
+        use crate::rig::{Armature, Bone, ShapeKey, Skin};
+        use crate::mesh::MeshRef;
+        use std::collections::BTreeMap;
+
+        fn fixture() -> (Scene, ObjId) {
+            let mut scene = Scene { frame_start: 1, frame_end: 11, ..Default::default() };
+            let mut bone = Bone::new("Oriented", Vec3::ZERO, Vec3::Z);
+            bone.rest_matrix = Some(Mat4::from_rotation_z(0.7));
+            let mut rig = Object::new(0, "Rig", ObjKind::Armature(Armature { bones: vec![bone], ik: Vec::new() }));
+            rig.location = Vec3::new(2., 0., 1.);
+            let rig_id = scene.add(rig);
+            let mut mesh = crate::primitives::cube(1.);
+            mesh.smooth = false;
+            let n = mesh.verts.len();
+            let mut object = Object::new(0, "ShapeSkin", ObjKind::Mesh(MeshRef::new(mesh.clone())));
+            object.location = Vec3::new(1., 2., 0.);
+            object.shape_keys.basis = mesh.verts.clone();
+            object.shape_keys.keys.push(ShapeKey { name: "Smile".into(), delta: vec![Vec3::Z * 0.3; n], value: -0.5 });
+            object.skin = Some(Skin { armature: rig_id, weights: BTreeMap::from([("Oriented".into(), vec![1.; n])]), inverse_bind: vec![(scene.world_matrix(rig_id) * scene.get(rig_id).unwrap().armature().unwrap().rest_global(0)).inverse() * object.local_matrix()] });
+            let mesh_id = scene.add(object);
+            for (id, path) in [(rig_id, "bone.0.rotation.1"), (mesh_id, "shape.0"), (mesh_id, "location.0")] {
+                let mut animation = crate::anim::Action::default();
+                animation.curves.entry(path.into()).or_default().insert(0., 0., Interp::Linear);
+                animation.curves.get_mut(path).unwrap().insert(10., 1.5, Interp::Linear);
+                let index = scene.actions.len();
+                scene.actions.push(crate::anim::NamedAction { target: None, clip: None, name: path.into(), animation, length: 10., bone_names: Vec::new(), shape_names: Vec::new() });
+                scene.add_strip(id, index, 1.);
+            }
+            (scene, mesh_id)
+        }
+
+        #[test]
+        fn oriented_skin_morph_seams_and_strip_motion_roundtrip_without_mutation() {
+            let (scene, mesh) = fixture();
+            for legacy in [false, true] {
+            let mut scene = scene.clone();
+            if legacy { scene.get_mut(mesh).unwrap().skin.as_mut().unwrap().inverse_bind.clear(); }
+            let original = scene.to_json();
+            let bytes = try_export_scene(&scene, &[mesh], 6., &GlbOptions::for_scene(&scene), &|_| None).unwrap();
+            let (doc, buffers) = gltf::load(&bytes, None).unwrap();
+            assert_eq!(doc["skins"].as_array().unwrap().len(), 1);
+            assert_eq!(doc["meshes"][0]["extras"]["targetNames"][0], "Smile");
+            let primitive = &doc["meshes"][0]["primitives"][0];
+            let pa = primitive["attributes"]["POSITION"].as_u64().unwrap() as usize;
+            let ja = primitive["attributes"]["JOINTS_0"].as_u64().unwrap() as usize;
+            let count = gltf::read_accessor(&doc, &buffers, pa).unwrap().len() / 3;
+            assert_eq!(gltf::read_accessor(&doc, &buffers, ja).unwrap().len(), count * 4);
+            assert!(count > scene.get(mesh).unwrap().mesh().unwrap().verts.len());
+            let imported = read_exchange(&bytes, None, AnimTiming { fps: scene.fps as f32, frame_start: 1. }).unwrap();
+            let mut back = Scene::default();
+            let ids = imported.append(&mut back, Vec3::ZERO);
+            let target = ids.iter().copied().find(|&id| back.get(id).unwrap().name == "ShapeSkin").unwrap();
+            let mut max_error = 0f32;
+            for frame in [11., 1., 6., 3., 8., 6.] {
+                let source = scene.sample_animation(frame);
+                let roundtrip = back.sample_animation(frame);
+                let a = source.evaluated(mesh, frame).unwrap();
+                let b = roundtrip.evaluated(target, frame).unwrap();
+                let aw = source.world_matrix(mesh);
+                let bw = roundtrip.world_matrix(target);
+                for v in &b.verts {
+                    let point = bw.transform_point3(*v);
+                    let error = a.verts.iter().map(|v| aw.transform_point3(*v).distance(point)).fold(f32::INFINITY, f32::min);
+                    max_error = max_error.max(error);
+                }
+            }
+            println!("shape+skin: frames=6 split_vertices={count} joints=1 max_world_error={max_error:e}");
+            assert!(max_error < 2e-4, "world error {max_error}");
+            assert_eq!(scene.to_json(), original);
+            }
+        }
+
+        #[test]
+        fn topology_modifiers_require_explicit_unmodified_export() {
+            let (mut scene, mesh) = fixture();
+            scene.get_mut(mesh).unwrap().reduction = 0.5;
+            assert!(try_export_scene(&scene, &[mesh], 1., &GlbOptions::for_scene(&scene), &|_| None).is_err());
+            let mut options = GlbOptions::for_scene(&scene);
+            options.apply_modifiers = false;
+            assert!(try_export_scene(&scene, &[mesh], 1., &options, &|_| None).is_ok());
+        }
+
+        #[test]
+        fn named_clips_and_more_than_four_influences_survive() {
+            let (mut scene, mesh) = fixture();
+            let arm_id = scene.get(mesh).unwrap().skin.as_ref().unwrap().armature;
+            for i in 1..6 {
+                let ObjKind::Armature(arm) = &mut scene.get_mut(arm_id).unwrap().kind else { panic!("armature") };
+                arm.bones.push(Bone::new(format!("B{i}"), Vec3::ZERO, Vec3::Z));
+            }
+            let n = scene.get(mesh).unwrap().mesh().unwrap().verts.len();
+            let object = scene.get_mut(mesh).unwrap();
+            let skin = object.skin.as_mut().unwrap();
+            skin.inverse_bind.clear();
+            for i in 1..6 { skin.weights.insert(format!("B{i}"), vec![0.2; n]); }
+            object.strips.clear();
+            for (name, end) in [("Walk", 1.5), ("Run", -0.75)] {
+                let mut animation = crate::anim::Action::default();
+                animation.curves.entry("shape.0".into()).or_default().insert(1., 0., Interp::Constant);
+                animation.curves.get_mut("shape.0").unwrap().insert(11., end, Interp::Linear);
+                scene.actions.push(crate::anim::NamedAction { target: Some(mesh), clip: Some(name.into()), name: name.into(), animation, length: 11., bone_names: Vec::new(), shape_names: Vec::new() });
+            }
+            let bytes = try_export_scene(&scene, &[mesh], 1., &GlbOptions::for_scene(&scene), &|_| None).unwrap();
+            let (doc, _) = gltf::load(&bytes, None).unwrap();
+            assert!(doc["meshes"][0]["primitives"][0]["attributes"]["JOINTS_1"].is_number());
+            let back = read_exchange(&bytes, None, AnimTiming { fps: scene.fps as f32, frame_start: 1. }).unwrap();
+            assert!(back.clips.iter().any(|c| c.name == "Walk"));
+            assert!(back.clips.iter().any(|c| c.name == "Run"));
+            let weights = &back.objects.iter().find(|o| o.name == "ShapeSkin").unwrap().skin.as_ref().unwrap().weights;
+            assert_eq!(weights.len(), 6);
+            for i in 0..24 { assert!((weights.values().map(|w| w[i]).sum::<f32>() - 1.).abs() < 1e-6); }
+        }
+
+        #[test]
+        fn sparse_morph_and_mat4_bounds_are_checked() {
+            let data: Vec<u8> = [0., 0.25, -0.5, 1.].into_iter().flat_map(f32::to_le_bytes).collect();
+            let doc = json!({"bufferViews": [{"buffer":0,"byteOffset":0,"byteLength":1},{"buffer":0,"byteOffset":4,"byteLength":12}], "accessors": [{"componentType":5126,"type":"VEC3","count":2,"sparse":{"count":1,"indices":{"bufferView":0,"componentType":5121},"values":{"bufferView":1}}},{"componentType":5126,"type":"MAT4","count":1,"bufferView":1}]});
+            assert_eq!(gltf::read_accessor(&doc, std::slice::from_ref(&data), 0).unwrap(), [0.25,-0.5,1.,0.,0.,0.]);
+            assert!(gltf::read_accessor(&doc, &[data], 1).is_err());
+        }
+    }
     #[cfg(test)]
     mod tests {
         use super::*;

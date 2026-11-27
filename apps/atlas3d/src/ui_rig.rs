@@ -243,7 +243,7 @@ impl App {
         let weights = Skin::automatic(&mesh, &arm, aw.inverse() * mw);
         self.scene.set_parent(mesh_id, Some(arm_id));
         if let Some(o) = self.scene.get_mut(mesh_id) {
-            o.skin = Some(Skin { armature: arm_id, weights });
+            o.skin = Some(Skin { armature: arm_id, inverse_bind: Vec::new(), weights });
         }
         self.label("Parent to Armature");
         self.toast(tr("Mesh parented: it now follows the bones"));
@@ -269,7 +269,7 @@ impl App {
             if let (Some(mesh), Some(arm_data)) = (mesh, arm_data) {
                 let weights = Skin::automatic(&mesh, &arm_data, aw.inverse() * mw);
                 if let Some(o) = self.scene.get_mut(mesh_id) {
-                    o.skin = Some(Skin { armature: arm, weights });
+                    o.skin = Some(Skin { armature: arm, inverse_bind: Vec::new(), weights });
                 }
                 self.label("Update Weights");
             }
@@ -294,7 +294,7 @@ impl App {
             }
             self.scene.set_parent(mesh_id, Some(arm));
             if let Some(o) = self.scene.get_mut(mesh_id) {
-                o.skin = Some(Skin { armature: arm, weights });
+                o.skin = Some(Skin { armature: arm, inverse_bind: Vec::new(), weights });
             }
         }
         self.selection.push(arm);

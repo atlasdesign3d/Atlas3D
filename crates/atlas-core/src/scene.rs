@@ -137,6 +137,8 @@ pub struct Object {
     #[serde(default)]
     pub multires: crate::multires::Multires,
     pub id: ObjId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exchange_node: Option<u64>,
     pub name: String,
     pub kind: ObjKind,
     pub location: Vec3,
@@ -244,6 +246,7 @@ impl Object {
         Self {
             multires: Default::default(),
             id,
+            exchange_node: None,
             name: name.into(),
             kind,
             location: Vec3::ZERO,
@@ -1162,7 +1165,7 @@ impl Scene {
         }
         let mut suffix = self.actions.len() + 1;
         while self.actions.iter().any(|action| action.name == format!("{} {suffix}", object.name)) { suffix += 1; }
-        self.actions.push(NamedAction { name: format!("{} {suffix}", object.name), animation, length: (last - first).max(1.), bone_names: object.armature().map(|arm| arm.bones.iter().map(|b| b.name.clone()).collect()).unwrap_or_default(), shape_names: object.shape_keys.keys.iter().map(|key| key.name.clone()).collect() });
+        self.actions.push(NamedAction { target: None, clip: None, name: format!("{} {suffix}", object.name), animation, length: (last - first).max(1.), bone_names: object.armature().map(|arm| arm.bones.iter().map(|b| b.name.clone()).collect()).unwrap_or_default(), shape_names: object.shape_keys.keys.iter().map(|key| key.name.clone()).collect() });
         true
     }
 
@@ -1694,7 +1697,7 @@ mod tests {
         // Skinning runs inside Scene::evaluated.
         let weights = crate::rig::Skin::automatic(s.get(mesh_id).unwrap().mesh().unwrap(), s.get(arm).unwrap().armature().unwrap(), Mat4::IDENTITY);
         let o = s.get_mut(mesh_id).unwrap();
-        o.skin = Some(crate::rig::Skin { armature: arm, weights });
+        o.skin = Some(crate::rig::Skin { armature: arm, inverse_bind: Vec::new(), weights });
         let posed = s.evaluated(mesh_id, 1.0).unwrap();
         assert_eq!(posed.verts.len(), 8);
         // Shape values animate too.
@@ -2145,7 +2148,7 @@ mod nla_sampling_tests {
             curve.insert(0., 0., Interp::Linear);
             curve.insert(10., 1., Interp::Linear);
         }
-        scene.actions.push(NamedAction { name: "Motion".into(), animation, length: 10., bone_names: Vec::new(), shape_names: Vec::new() });
+        scene.actions.push(NamedAction { target: None, clip: None, name: "Motion".into(), animation, length: 10., bone_names: Vec::new(), shape_names: Vec::new() });
         for id in [arm, mesh] {
             scene.add_strip(id, 0, 1.);
             scene.get_mut(id).unwrap().strips[0].repeat = 2;
