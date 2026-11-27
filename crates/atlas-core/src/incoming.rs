@@ -49,7 +49,7 @@ pub fn list_batches(root: &Path) -> Vec<PathBuf> {
         .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.is_dir() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("b_")))
+        .filter(|p| p.is_dir() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("b_") && !n.ends_with(".part")))
         .collect();
     v.sort();
     v
@@ -351,6 +351,8 @@ mod tests {
         std::fs::create_dir_all(root.join("b_2")).unwrap();
         std::fs::create_dir_all(root.join("b_1")).unwrap();
         std::fs::create_dir_all(root.join("other")).unwrap();
+        // Still being copied by the platform layer: not ready.
+        std::fs::create_dir_all(root.join("b_3.part")).unwrap();
         let list = list_batches(&root);
         assert_eq!(list.len(), 2);
         assert!(list[0].ends_with("b_1"));

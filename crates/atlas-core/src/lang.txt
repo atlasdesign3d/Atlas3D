@@ -1723,3 +1723,5 @@ Generate Lip Sync Copy§Generar copia con sincronización labial
 Attack§Ataque
 Release§Relajación
 Preset§Preajuste
+Bring in models the browser downloads (Downloads folder)§Traer los modelos que descargue el navegador (carpeta Descargas)
+Browser download added to Downloads§Descarga del navegador añadida a Descargas
