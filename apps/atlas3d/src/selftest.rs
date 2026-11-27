@@ -1098,6 +1098,26 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         let img = app.tex_cache.get(&app.scene.get(id).unwrap().material.base_tex, None);
         eprintln!("SELFTEST texture resolve: {} (tex setup embeds a checker)", if img.is_some() { "ok" } else { "none" });
     }
+    if frame == 10 && setup.contains("nodes") {
+        use atlas_core::nodes::{NodeGraph, NodeKind};
+        if let Some(id) = app.active() {
+            let mut g = NodeGraph::default_material();
+            let p = g.principled().unwrap().id;
+            let n = g.add_node(NodeKind::Noise, [-420.0, 20.0]).unwrap();
+            let r = g.add_node(NodeKind::ColorRamp, [-210.0, 20.0]).unwrap();
+            let c = g.add_node(NodeKind::TexCoord, [-620.0, 60.0]).unwrap();
+            g.node_mut(r).unwrap().ramp = vec![(0.2, [0.05, 0.1, 0.3, 1.0]), (0.6, [0.9, 0.5, 0.1, 1.0]), (1.0, [1.0, 0.95, 0.8, 1.0])];
+            g.connect(c, 0, n, 0).unwrap();
+            g.connect(n, 0, r, 0).unwrap();
+            g.connect(r, 0, p, 0).unwrap();
+            g.add_frame(&[n, r], "Lava");
+            let o = app.scene.get_mut(id).unwrap();
+            crate::ui_nodes::apply_material(&g, &mut o.material);
+            o.material.nodes = Some(g);
+            app.node_editor.open = true;
+            app.node_editor.fit = true;
+        }
+    }
     if frame == 10 && setup.contains("material-editor") {
         let id = app.active().unwrap();
         let eye = app.view.eye(atlas_core::glam::Vec2::ZERO, atlas_core::glam::Vec2::splat(400.));

@@ -290,9 +290,9 @@ fn body(app: &mut App, st: &mut NodeEditor, ui: &mut egui::Ui) {
                 cmd = Some(c);
             }
         };
-        b(ui, &format!("＋ {}", tr("Add")), tr("Add a node (Shift+A)"), "add");
-        b(ui, &format!("▭ {}", tr("Frame")), tr("Put the selected nodes in a frame (Ctrl+J)"), "frame");
-        b(ui, &format!("⧉ {}", tr("Duplicate")), tr("Duplicate the selected nodes (Shift+D)"), "dup");
+        b(ui, &format!("+ {}", tr("Add")), tr("Add a node (Shift+A)"), "add");
+        b(ui, &format!("{}", tr("Node Frame")), tr("Put the selected nodes in a frame (Ctrl+J)"), "frame");
+        b(ui, &format!("{}", tr("Duplicate")), tr("Duplicate the selected nodes (Shift+D)"), "dup");
         b(ui, &format!("🗑 {}", tr("Delete")), tr("Delete the selected nodes (X)"), "del");
         b(ui, &format!("⛶ {}", tr("Fit")), tr("Show all nodes (Home)"), "fit");
     });
@@ -307,7 +307,7 @@ fn body(app: &mut App, st: &mut NodeEditor, ui: &mut egui::Ui) {
         match st.tab {
             Domain::Material => {
                 ui.label(tr("This material has no nodes yet. Build it from nodes: noise, patterns, color ramps, mix."));
-                if ui.add(egui::Button::new(format!("＋ {}", tr("Use Nodes"))).min_size(Vec2::new(160.0, 36.0))).clicked() {
+                if ui.add(egui::Button::new(format!("+ {}", tr("Use Nodes"))).min_size(Vec2::new(160.0, 36.0))).clicked() {
                     let g = material_graph_from(&o.material);
                     app.scene.get_mut(id).unwrap().material.nodes = Some(g);
                     st.fit = true;
@@ -316,7 +316,7 @@ fn body(app: &mut App, st: &mut NodeEditor, ui: &mut egui::Ui) {
             }
             Domain::Geometry => {
                 ui.label(tr("Geometry nodes build or change the mesh without destroying it: primitives, transform, scatter points, instances."));
-                if ui.add(egui::Button::new(format!("＋ {}", tr("Add Geometry Nodes"))).min_size(Vec2::new(200.0, 36.0))).clicked() {
+                if ui.add(egui::Button::new(format!("+ {}", tr("Add Geometry Nodes"))).min_size(Vec2::new(200.0, 36.0))).clicked() {
                     let o = app.scene.get_mut(id).unwrap();
                     o.modifiers.push(Modifier { kind: ModKind::Nodes { graph: Box::new(NodeGraph::default_geometry()) }, enabled: true });
                     st.fit = true;
@@ -466,7 +466,7 @@ fn canvas(app: &mut App, st: &mut NodeEditor, ui: &mut egui::Ui, g: &mut NodeGra
         }
         Some("frame") => {
             let ids: Vec<u32> = st.selected.iter().copied().collect();
-            g.add_frame(&ids, tr("Frame"));
+            g.add_frame(&ids, tr("Node Frame"));
             st.frame_sel = g.frames.len().checked_sub(1);
         }
         _ => {}
@@ -744,7 +744,7 @@ fn canvas(app: &mut App, st: &mut NodeEditor, ui: &mut egui::Ui, g: &mut NodeGra
         painter.text(
             rect.center_bottom() - Vec2::new(0.0, 12.0),
             egui::Align2::CENTER_BOTTOM,
-            tr("Shift+A or ＋ Add: add a node. Drag from a socket to connect."),
+            tr("Shift+A or + Add: add a node. Drag from a socket to connect."),
             egui::FontId::proportional(13.0),
             Color32::from_gray(140),
         );
@@ -856,7 +856,7 @@ fn add_popup(st: &mut NodeEditor, ui: &mut egui::Ui, g: &mut NodeGraph) {
 
 fn side(st: &mut NodeEditor, ui: &mut egui::Ui, g: &mut NodeGraph) {
     if let Some(f) = st.frame_sel.filter(|f| *f < g.frames.len()) {
-        ui.heading(tr("Frame"));
+        ui.heading(tr("Node Frame"));
         ui.add(egui::TextEdit::singleline(&mut g.frames[f].label).desired_width(f32::INFINITY));
         let mut c = g.frames[f].color;
         if ui.color_edit_button_srgb(&mut c).changed() {
@@ -953,7 +953,7 @@ fn ramp_editor(ui: &mut egui::Ui, n: &mut atlas_core::nodes::Node) {
     if let Some(i) = remove.filter(|_| n.ramp.len() > 2) {
         n.ramp.remove(i);
     }
-    if ui.button(format!("＋ {}", tr("Add Stop"))).clicked() && n.ramp.len() < 12 {
+    if ui.button(format!("+ {}", tr("Add Stop"))).clicked() && n.ramp.len() < 12 {
         let mid = 0.5;
         let c = ramp_at(&n.ramp, mid);
         n.ramp.push((mid, c));

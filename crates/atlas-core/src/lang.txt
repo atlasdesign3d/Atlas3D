@@ -1741,7 +1741,7 @@ Edit Nodes§Editar nodos
 nodes§nodos
 links§conexiones
 Connect an output to an input§Conecta una salida con una entrada
-Shift+A or ＋ Add: add a node. Drag from a socket to connect.§Mayús+A o ＋ Añadir: añade un nodo. Arrastra desde un conector para unir.
+Shift+A or + Add: add a node. Drag from a socket to connect.§Mayús+A o + Añadir: añade un nodo. Arrastra desde un conector para unir.
 Search…§Buscar…
 Delete Frame§Eliminar marco
 Select a node to edit its values.§Selecciona un nodo para editar sus valores.
@@ -1789,3 +1789,4 @@ Geometry B§Geometría B
 Geometry C§Geometría C
 UV§UV
 BSDF§BSDF
+Node Frame§Marco
