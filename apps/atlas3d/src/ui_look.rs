@@ -271,7 +271,7 @@ pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
         crate::panels::act_button(ui, app, crate::actions::Act::SaveLook, false);
     });
     let mut l = app.scene.look.clone();
-    egui::CollapsingHeader::new(tr("Realtime lighting")).show(ui, |ui| {
+    egui::CollapsingHeader::new(tr("Realtime lighting")).default_open(l.ssr || l.ssgi || l.contact_shadows || l.volumetric).show(ui, |ui| {
         egui::ComboBox::from_id_salt("lighting_quality").selected_text(tr(l.lighting_quality.name())).show_ui(ui, |ui| {
             for q in Quality::ALL { ui.selectable_value(&mut l.lighting_quality,q,tr(q.name())); }
         });
@@ -287,6 +287,28 @@ pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
         });
         slider(ui,"Shadow distance",&mut l.shadow_distance,1.0..=200.0);
         slider(ui,"Shadow bias",&mut l.shadow_bias,0.00001..=0.02);
+        slider(ui,"Light size (soft penumbra)",&mut l.shadow_softness,0.0..=10.0);
+        ui.checkbox(&mut l.contact_shadows,tr("Contact shadows")).on_hover_text(tr("Short rays toward the light so objects sit on the floor"));
+        if l.contact_shadows {
+            slider(ui,"Contact length",&mut l.contact_length,0.05..=2.0);
+            slider(ui,"Contact strength",&mut l.contact_strength,0.0..=1.0);
+        }
+        ui.checkbox(&mut l.ssr,tr("Screen reflections")).on_hover_text(tr("Shiny floors and objects reflect nearby things (heavier on phones)"));
+        if l.ssr {
+            slider(ui,"Reflection strength",&mut l.ssr_strength,0.0..=1.0);
+            slider(ui,"Reflection distance",&mut l.ssr_distance,1.0..=60.0);
+        }
+        ui.checkbox(&mut l.ssgi,tr("Bounce light (GI)")).on_hover_text(tr("Nearby surfaces tint each other with their color"));
+        if l.ssgi {
+            slider(ui,"Bounce strength",&mut l.ssgi_strength,0.0..=3.0);
+            slider(ui,"Bounce radius",&mut l.ssgi_radius,0.1..=6.0);
+        }
+        ui.checkbox(&mut l.volumetric,tr("Volumetric fog")).on_hover_text(tr("Fog lit by the shadow light: visible beams. Turn on Soft shadows for beams"));
+        if l.volumetric {
+            slider(ui,"Fog density",&mut l.volumetric_density,0.0..=0.5);
+            slider(ui,"Forward scatter",&mut l.volumetric_anisotropy,-0.9..=0.9);
+            slider(ui,"Fog distance",&mut l.volumetric_distance,5.0..=200.0);
+        }
         ui.checkbox(&mut l.ao,tr("Ambient occlusion"));
         slider(ui,"Occlusion radius",&mut l.ao_radius,0.01..=5.0);
         slider(ui,"Occlusion strength",&mut l.ao_strength,0.0..=3.0);
