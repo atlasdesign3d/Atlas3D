@@ -33,14 +33,14 @@ impl App {
     pub fn select_same_kind(&mut self) {
         if let Some(id) = self.active() {
             let ids = selection::same_kind(&self.scene, id);
-            self.select_set(ids, &tr("same type"));
+            self.select_set(ids, tr("same type"));
         }
     }
 
     pub fn select_same_color(&mut self) {
         if let Some(id) = self.active() {
             let ids = selection::same_color(&self.scene, id);
-            self.select_set(ids, &tr("same colour"));
+            self.select_set(ids, tr("same colour"));
         }
     }
 
