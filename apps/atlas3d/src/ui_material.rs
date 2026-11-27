@@ -96,13 +96,13 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         .max_height(ui.available_height().max(180.))
                         .show(ui, |ui| {
                             ui.set_width((width - 260.).max(300.));
-                            controls(app, ui, id, &mut m);
+                            ui.vertical(|ui| controls(app, ui, id, &mut m));
                         });
                 });
             } else {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     preview(app, ui, &m);
-                    controls(app, ui, id, &mut m);
+                    ui.vertical(|ui| controls(app, ui, id, &mut m));
                 });
             }
             if app.scene.get(id).unwrap().material != m {
