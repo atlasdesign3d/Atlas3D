@@ -155,6 +155,20 @@ impl NodeKind {
         matches!(self, NodeKind::Value | NodeKind::Rgb)
     }
 
+    /// Every fixed text of the nodes (names, groups, modes, sockets) so the
+    /// interface can be translated.
+    pub fn texts() -> Vec<&'static str> {
+        let mut v = vec![];
+        for k in Self::MATERIAL.iter().chain(Self::GEOMETRY.iter()) {
+            v.push(k.name());
+            v.push(k.category());
+            v.extend(k.modes());
+            v.extend(k.inputs().iter().map(|s| s.name));
+            v.extend(k.outputs().iter().map(|s| s.0));
+        }
+        v
+    }
+
     pub fn inputs(self) -> Vec<SockDef> {
         use SockTy::*;
         match self {
@@ -356,8 +370,8 @@ fn ramp_color(stops: &[(f32, [f32; 4])], f: f32) -> Val {
     for w in stops.windows(2) {
         if f >= w[0].0 {
             let t = ((f - w[0].0) / (w[1].0 - w[0].0).max(1e-6)).clamp(0.0, 1.0);
-            for k in 0..4 {
-                c[k] = w[0].1[k] + (w[1].1[k] - w[0].1[k]) * t;
+            for (k, ck) in c.iter_mut().enumerate() {
+                *ck = w[0].1[k] + (w[1].1[k] - w[0].1[k]) * t;
             }
         }
     }
@@ -507,6 +521,10 @@ impl NodeGraph {
         Some(self.links.remove(i))
     }
 
+    pub fn is_linked(&self, to: u32, to_sock: usize) -> bool {
+        self.link_into(to, to_sock).is_some()
+    }
+
     fn link_into(&self, to: u32, to_sock: usize) -> Option<Link> {
         self.links.iter().find(|l| l.to == to && l.to_sock == to_sock).copied()
     }
@@ -587,7 +605,8 @@ impl NodeGraph {
         })
     }
 
-    fn principled(&self) -> Option<&Node> {
+    /// The Principled node connected to the material output.
+    pub fn principled(&self) -> Option<&Node> {
         let out = self.nodes.iter().find(|n| n.kind == NodeKind::MaterialOutput)?;
         let l = self.link_into(out.id, 0)?;
         self.node(l.from).filter(|n| n.kind == NodeKind::Principled)

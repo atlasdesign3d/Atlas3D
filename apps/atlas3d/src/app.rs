@@ -333,6 +333,7 @@ pub struct App {
     pub uv_stretch: bool,
     pub uv_margin: f32,
     pub material_editor: crate::ui_material::MaterialEditor,
+    pub node_editor: crate::ui_nodes::NodeEditor,
     pub bake: crate::ui_bake::BakeState,
     /// Selected UV corners (face, corner).
     pub uv_sel: HashSet<(u32, u32)>,
@@ -474,6 +475,7 @@ impl App {
             uv_stretch: false,
             uv_margin: 0.02,
             material_editor: crate::ui_material::MaterialEditor::default(),
+            node_editor: Default::default(),
             bake: Default::default(),
             uv_sel: HashSet::new(),
             uv_drag: None,

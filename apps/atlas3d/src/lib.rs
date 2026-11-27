@@ -27,6 +27,7 @@ mod theme;
 mod ui_cinema;
 mod ui_constraints;
 mod ui_nla;
+mod ui_nodes;
 mod ui_attachments;
 mod ui_curve;
 mod ui_bake;
@@ -170,6 +171,7 @@ mod tests {
             include_str!("onion.rs"),
             include_str!("ui_constraints.rs"),
             include_str!("ui_nla.rs"),
+            include_str!("ui_nodes.rs"),
             include_str!("ui_attachments.rs"),
             include_str!("mesh_tools.rs"),
             include_str!("ux.rs"),
@@ -201,6 +203,7 @@ mod tests {
         keys.extend(atlas_core::report::TAGS.iter().map(|t| t.to_string()));
         keys.extend(atlas_core::pattern::PatternKind::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::ux::Workspace::ALL.iter().flat_map(|w| [w.name().to_string(), w.tip().to_string()]));
+        keys.extend(atlas_core::nodes::NodeKind::texts().iter().map(|s| s.to_string()));
         keys.extend(["Down", "Up", "Emitter"].iter().map(|s| s.to_string()));
         keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));
         keys.sort();
