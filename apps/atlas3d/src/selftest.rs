@@ -358,6 +358,22 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.insert_key();
                     app.set_frame(20.0);
                 }
+                "secondary" => {
+                    use atlas_core::{glam::Vec3,mesh::MeshRef,scene::{Object,ObjKind},secondary::{Cloth,Spring}};
+                    app.scene.objects.clear();
+                    app.scene.frame_end=24;
+                    let mut m=atlas_core::primitives::grid(8,2.0);
+                    for v in &mut m.verts { *v=Vec3::new(v.x,0.0,v.y+3.0); }
+                    let pins=m.verts.iter().enumerate().filter(|(_,v)|v.z>3.99).map(|(i,_)|i).collect();
+                    let mut cloth=Object::new(0,"Cloth · pinned top",ObjKind::Mesh(MeshRef::new(m)));
+                    cloth.sim.cloth=Some(Cloth{pins,..Default::default()});app.scene.add(cloth);
+                    let mut a=atlas_core::rig::Armature::new();a.bones[0].tail=Vec3::X;a.extrude(0);
+                    for b in &mut a.bones {b.spring=Some(Spring::default());}
+                    let mut rig=Object::new(0,"Spring chain",ObjKind::Armature(a));rig.location=Vec3::new(2.0,0.0,3.0);
+                    let id=app.scene.add(rig);app.select_only(id);app.active_bone=Some(0);
+                    app.ui_state.props_tab=crate::app::PropsTab::Data;
+                    app.set_frame(18.0);app.frame_all();
+                }
                 "rig" => {
                     app.scene.cursor = atlas_core::glam::Vec3::new(3.5, 0.0, 0.0);
                     app.add_armature();

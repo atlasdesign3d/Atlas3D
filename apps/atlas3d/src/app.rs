@@ -636,8 +636,17 @@ impl App {
                 self.scene.world_matrix(target.id).to_cols_array().map(f32::to_bits).hash(&mut h);
             }
         }
-        if o.has_vertex_cache() || o.sim.fluid.is_some() || o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) || rigged {
+        if o.sim.cloth.is_some() || o.has_vertex_cache() || o.sim.fluid.is_some() || o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) || rigged {
             self.frame.to_bits().hash(&mut h);
+        }
+        if o.sim.cloth.is_some() || o.skin.is_some() {
+            format!("{:?}",o.sim.cloth).hash(&mut h);
+            for collider in &self.scene.objects {
+                if collider.sim.secondary_collider.is_some() {
+                    format!("{:?}",collider.sim.secondary_collider).hash(&mut h);
+                    self.scene.world_matrix(collider.id).to_cols_array().map(f32::to_bits).hash(&mut h);
+                }
+            }
         }
         if rigged {
             // Poses and shape values animate: hash the rig state numerically
@@ -658,6 +667,7 @@ impl App {
                             }
                         }
                         b.parent.hash(&mut h);
+                        format!("{:?}",b.spring).hash(&mut h);
                     }
                     for c in &a.ik {
                         c.tip.hash(&mut h);

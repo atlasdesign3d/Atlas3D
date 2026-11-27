@@ -419,7 +419,7 @@ impl App {
         let a = o.armature()?;
         let w = self.scene.world_matrix(arm_id);
         let ends: Vec<(Vec3, Vec3)> =
-            if use_rest { a.bones.iter().map(|b| (b.head, b.tail)).collect() } else { a.solved_endpoints() };
+            if use_rest { a.bones.iter().map(|b| (b.head, b.tail)).collect() } else { atlas_core::secondary::spring_pose(&self.scene, arm_id, self.frame).unwrap_or_else(|_|a.clone()).solved_endpoints() };
         Some(ends.into_iter().map(|(h, t)| (w.transform_point3(h), w.transform_point3(t))).collect())
     }
 
@@ -539,7 +539,7 @@ impl App {
             let ends: Vec<(Vec3, Vec3)> = if use_rest {
                 a.bones.iter().map(|b| (b.head, b.tail)).collect()
             } else {
-                a.solved_endpoints()
+                atlas_core::secondary::spring_pose(&self.scene, arm_id, self.frame).unwrap_or_else(|_|a.clone()).solved_endpoints()
             };
             let is_active = Some(arm_id) == self.active();
             for (i, b) in a.bones.iter().enumerate() {
@@ -630,6 +630,26 @@ pub fn armature_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         act_button(ui, app, Act::ToggleEdit, false);
     });
 
+    act_button(ui, app, Act::EnableSprings, false);
+    act_button(ui, app, Act::BakeSecondary, false);
+    if let Some(i) = app.active_bone {
+        if let Some(b) = a.bones.get(i) {
+            let mut spring = b.spring.clone();
+            let mut enabled = spring.is_some();
+            ui.checkbox(&mut enabled, tr("Spring Bone"));
+            if enabled && spring.is_none() {spring = Some(atlas_core::secondary::Spring::default());}
+            if !enabled {spring=None;}
+            if let Some(p) = &mut spring {
+                ui.add(egui::Slider::new(&mut p.stiffness, 0.0..=200.0).text(tr("Stiffness")));
+                ui.add(egui::Slider::new(&mut p.damping, 0.0..=1.0).text(tr("Damping")));
+                ui.add(egui::Slider::new(&mut p.gravity, -2.0..=2.0).text(tr("Gravity")));
+            }
+            if spring != b.spring {
+                if let Some(a)=app.scene.get_mut(id).and_then(|o|o.armature_mut()) {a.bones[i].spring=spring;}
+                app.label("Spring Bone");
+            }
+        }
+    }
     // Bone list.
     ui.separator();
     ui.label(RichText::new(tr("Bones")).strong());
