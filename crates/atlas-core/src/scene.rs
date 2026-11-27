@@ -135,6 +135,8 @@ impl Default for Material {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     #[serde(default)]
+    pub expressions: Vec<crate::expressions::Expression>,
+    #[serde(default)]
     pub multires: crate::multires::Multires,
     pub id: ObjId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -244,6 +246,7 @@ fn default_gravity() -> Vec3 {
 impl Object {
     pub fn new(id: ObjId, name: impl Into<String>, kind: ObjKind) -> Self {
         Self {
+            expressions: Vec::new(),
             multires: Default::default(),
             id,
             exchange_node: None,
@@ -1153,6 +1156,70 @@ impl Scene {
         baked.strips.clear();
         baked.nla_base.clear();
         Some(self.add(baked))
+    }
+
+    /// Full integer-frame sampling of one named imported take into independent copies.
+    pub fn bake_imported_clip(&mut self, id: ObjId, index: usize) -> Option<ObjId> {
+        let selected = self.actions.get(index)?.clone();
+        let clip = selected.clip.as_ref()?;
+        if selected.target != Some(id) || !selected.length.is_finite() || selected.length > 100000. { return None; }
+        let actions: Vec<_> = self.actions.iter().filter(|a| a.clip.as_ref() == Some(clip)).cloned().collect();
+        let mut sampling = self.clone();
+        let mut ids = std::collections::BTreeSet::new();
+        let mut last = 0.;
+        for action in &actions {
+            let target = action.target?;
+            ids.insert(target);
+            last = f32::max(last, action.length);
+            let object = sampling.get_mut(target)?;
+            object.action = Action::default();
+            object.strips.clear();
+            object.nla_base.clear();
+            for (path, curve) in &action.animation.curves {
+                if let Some(mapped) = object.nla_path(action, path) { object.action.curves.insert(mapped, curve.clone()); }
+            }
+        }
+        if !last.is_finite() || last > 100000. { return None; }
+        for object in &self.objects {
+            if object.skin.as_ref().is_some_and(|s| ids.contains(&s.armature)) { ids.insert(object.id); }
+        }
+        let mut copies: Vec<_> = ids.iter().filter_map(|id| self.get(*id).cloned()).collect();
+        for copy in &mut copies {
+            copy.name = format!("{} Baked", copy.name);
+            copy.action = Action::default();
+            copy.strips.clear();
+            copy.nla_base.clear();
+        }
+        for frame in 0..=last.ceil() as i32 {
+            let sampled = sampling.sample_animation(frame as f32);
+            for copy in &mut copies {
+                let object = sampled.get(copy.id)?;
+                let mut paths: Vec<String> = sampling.get(copy.id)?.action.curves.keys().cloned().collect();
+                if let Some(arm) = object.armature() {
+                    for bone in 0..arm.bones.len() { for prop in ["location", "rotation", "scale"] { for axis in 0..3 { paths.push(format!("bone.{bone}.{prop}.{axis}")); } } }
+                }
+                for path in paths {
+                    if let Some(value) = object.get_prop(&path) { copy.action.curves.entry(path).or_default().insert(frame as f32, value, Interp::Linear); }
+                }
+            }
+        }
+        let mut mapping = std::collections::BTreeMap::new();
+        for mut copy in copies {
+            let old = copy.id;
+            copy.exchange_node = None;
+            let new = self.add(copy);
+            mapping.insert(old, new);
+        }
+        for new in mapping.values() {
+            let copy = self.get_mut(*new)?;
+            if let Some(parent) = copy.parent { if let Some(new) = mapping.get(&parent) { copy.parent = Some(*new); } }
+            if let Some(skin) = &mut copy.skin { if let Some(new) = mapping.get(&skin.armature) { skin.armature = *new; } }
+            copy.look_at = None;
+            copy.follow = None;
+            copy.shake = Default::default();
+        }
+        for new in mapping.values() { self.save_action(*new); }
+        mapping.get(&id).copied()
     }
 
     pub fn save_action(&mut self, id: ObjId) -> bool {

@@ -1634,3 +1634,16 @@ Repeats§Repeticiones
 Move to Current Frame§Mover al fotograma actual
 Mute§Silenciar
 Delete Action§Borrar acción
+Paint Bone Weights§Pintar pesos de huesos
+Weight Brush: Add§Pincel de pesos: sumar
+Weight Brush: Subtract§Pincel de pesos: restar
+Weight Brush: Smooth§Pincel de pesos: suavizar
+Weight Brush: Set§Pincel de pesos: fijar
+Save Facial Expression§Guardar expresión facial
+Apply Facial Expression§Aplicar expresión facial
+Bake Imported Clip to New Copy§Pasar clip importado a claves en una copia
+Normalize weights§Normalizar pesos
+Facial Expressions§Expresiones faciales
+Unmatched channels§Canales sin coincidencia
+Copy Expressions from Model§Copiar expresiones de un modelo
+Expressions travel with the model in My Models.§Las expresiones viajan con el modelo en Mis modelos.
