@@ -108,6 +108,7 @@ pub enum BrowserKind {
     FramesDir,
     SavePng { suggested: String },
     SaveBake { suggested: String },
+    UvTemplate { suggested: String },
 }
 
 #[cfg(target_os = "android")]
@@ -129,7 +130,7 @@ impl BrowserKind {
             BrowserKind::ImportPcf => tr("SFM particles").into(),
             BrowserKind::Export { .. } => tr("Export model").into(),
             BrowserKind::FramesDir => tr("Choose a folder for the frames").into(),
-            BrowserKind::SavePng { .. } | BrowserKind::SaveBake { .. } => tr("Save Image…").into(),
+            BrowserKind::UvTemplate { .. } | BrowserKind::SavePng { .. } | BrowserKind::SaveBake { .. } => tr("Save Image…").into(),
         }
     }
 
@@ -138,7 +139,7 @@ impl BrowserKind {
         match self {
             BrowserKind::Backup { export: true } => Some("ATLAS3D.zip"),
             BrowserKind::Media { suggested, .. } => suggested.as_deref(),
-            BrowserKind::SaveScene { suggested } | BrowserKind::Export { suggested, .. } | BrowserKind::SavePng { suggested } | BrowserKind::SaveBake { suggested } => Some(suggested),
+            BrowserKind::UvTemplate { suggested } | BrowserKind::SaveScene { suggested } | BrowserKind::Export { suggested, .. } | BrowserKind::SavePng { suggested } | BrowserKind::SaveBake { suggested } => Some(suggested),
             _ => None,
         }
     }
@@ -176,7 +177,7 @@ impl BrowserKind {
             BrowserKind::Backup { export: true } => Some("zip"),
             BrowserKind::SaveScene { .. } => Some("atlas"),
             BrowserKind::Export { ext, .. } => Some(ext.as_str()),
-            BrowserKind::SavePng { .. } | BrowserKind::SaveBake { .. } => Some("png"),
+            BrowserKind::UvTemplate { .. } | BrowserKind::SavePng { .. } | BrowserKind::SaveBake { .. } => Some("png"),
             _ => None,
         };
         if let Some(ext) = want {
@@ -212,6 +213,7 @@ impl BrowserKind {
             BrowserKind::FramesDir => app.begin_render(true, Some(path)),
             BrowserKind::SavePng { .. } => app.save_render_to(path),
             BrowserKind::SaveBake { .. } => crate::ui_bake::save_to(app, path),
+            BrowserKind::UvTemplate { .. } => crate::ui_uv::request_template_save(app, path),
         }
     }
 }
@@ -508,4 +510,16 @@ pub fn request_backup(app: &mut App, export: bool) {
 #[cfg(target_os = "android")]
 pub fn request_backup(app: &mut App, export: bool) {
     app.file_browser = Some(FileBrowser::new(BrowserKind::Backup { export }));
+}
+
+/// The native dialog and Android browser both confirm overwrites.
+#[cfg(not(target_os = "android"))]
+pub fn request_uv_template(app: &mut App) {
+    if let Some(path) = rfd::FileDialog::new().add_filter("PNG", &["png"]).set_file_name("uv-template.png").save_file() {
+        crate::ui_uv::request_template_save(app, if path.extension().is_none() { path.with_extension("png") } else { path });
+    }
+}
+#[cfg(target_os = "android")]
+pub fn request_uv_template(app: &mut App) {
+    app.file_browser = Some(FileBrowser::new(BrowserKind::UvTemplate { suggested: "uv-template.png".into() }));
 }

@@ -1622,3 +1622,15 @@ Pulls toward it; a negative strength pushes away.§Atrae hacia él; una fuerza n
 Fewest particles: best for phones§Menos partículas: lo mejor para móviles
 Balanced§Equilibrada
 Most particles: slow to bake§Más partículas: tarda en hornear
+
+Seam LSCM Unwrap§Desplegar LSCM por costuras
+Relax UVs§Relajar UV
+Pack UV Islands§Empaquetar islas UV
+Inspect UV Stretch§Inspeccionar estiramiento UV
+Export UV Template…§Exportar plantilla UV…
+Island margin§Margen entre islas
+Stretch: blue shrunk · green average · red enlarged§Estiramiento: azul encogido · verde promedio · rojo ampliado
+UV fallback islands (closed, degenerate or solver limit); relax keeps failed islands§Islas UV con alternativa (cerradas, degeneradas o límite del cálculo); relajar conserva las islas fallidas
+
+Replace existing UV template?§¿Reemplazar la plantilla UV existente?
+Replace§Reemplazar

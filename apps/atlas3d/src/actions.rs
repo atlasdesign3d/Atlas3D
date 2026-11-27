@@ -148,6 +148,11 @@ pub enum Act {
     UnwrapCylindrical,
     UnwrapSpherical,
     UvClear,
+    UnwrapSeams,
+    UvRelax,
+    UvPack,
+    UvStretch,
+    UvTemplate,
     ToggleSculpt,
     SculptDraw,
     SculptSmooth,
@@ -331,7 +336,7 @@ impl Act {
             MarkSeam, ClearSeam, MarkSharp, ClearSharp, ToggleProportional, GroupNew, GroupAssign, GroupRemove, GroupSelect, GroupDeselect,
             MergeCenter, MergeByDistance, Fill, FlipNormals,
             RecalcNormals, MaterialEditor, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
-            UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
+            UnwrapSeams, UvRelax, UvPack, UvStretch, UvTemplate, UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
             MaskClear, MaskInvert, TogglePaintTexture, TogglePaintVertex, PaintDraw, PaintErase, PaintBlur,
             PaintClone, PaintFill, PaintNewTexture, PaintExportPng, PaintFillAll, PaintClearColors,
             SculptClayStrips, SculptPinch, SculptCrease, SculptSnakeHook, SculptLayer, SculptScrape, SculptStamp, SculptRemesh, SculptDynamic, MultiresAdd, MultiresLower, MultiresHigher, SculptRadius, SculptStrength, AddMenu,
@@ -524,6 +529,11 @@ impl Act {
             UnwrapCylindrical => "Cylindrical UV Unwrap",
             UnwrapSpherical => "Spherical UV Unwrap",
             UvClear => "Clear UVs",
+            UnwrapSeams => "Seam LSCM Unwrap",
+            UvRelax => "Relax UVs",
+            UvPack => "Pack UV Islands",
+            UvStretch => "Inspect UV Stretch",
+            UvTemplate => "Export UV Template…",
             ToggleSculpt => "Toggle Sculpt Mode",
             SculptDraw => "Sculpt Brush: Draw",
             SculptSmooth => "Sculpt Brush: Smooth",
@@ -777,7 +787,7 @@ impl Act {
             ToggleProportional => "◎",
             GroupNew | GroupAssign | GroupRemove | GroupSelect | GroupDeselect => "▤",
             FlipNormals | RecalcNormals => "⇅",
-            MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
+            UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => "◩",
             ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask => "✎",
             SculptClayStrips | SculptPinch | SculptCrease | SculptSnakeHook | SculptLayer | SculptScrape | SculptStamp | SculptRemesh | SculptDynamic | MultiresAdd | MultiresLower | MultiresHigher | SculptRadius | SculptStrength => "✎",
             MaskClear | MaskInvert => "◍",
@@ -1054,7 +1064,7 @@ impl Act {
         // transforms are disabled while a stroke could be in flight.
         if sculpt {
             return match self {
-                MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
+                UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
                     app.active_object().is_some_and(|o| o.mesh().is_some())
                 }
                 ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => true,
@@ -1078,7 +1088,7 @@ impl Act {
         match self {
             AddModifier(_) | ReducePolygons => !edit && !sculpt && app.active_object().is_some_and(|o| o.mesh().is_some()),
             Boolean(_) => !edit && !sculpt && app.selection.iter().filter(|&&id| app.scene.get(id).is_some_and(|o| o.mesh().is_some())).count() == 2 && app.active_object().is_some_and(|o| o.mesh().is_some()),
-            MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
+            UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert => {
                 app.active_object().is_some_and(|o| o.mesh().is_some())
             }
             TogglePaintTexture | TogglePaintVertex => {
@@ -1362,6 +1372,9 @@ impl Act {
             UnwrapPlanar => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Planar),
             UnwrapCylindrical => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Cylindrical),
             UnwrapSpherical => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Spherical),
+            UnwrapSeams | UvRelax | UvPack => crate::ui_uv::advanced(app, self),
+            UvStretch => { app.uv_stretch = !app.uv_stretch; app.uv_open = true; },
+            UvTemplate => crate::file_dialog::request_uv_template(app),
             UvClear => {
                 if let Some(id) = app.active() {
                     if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
