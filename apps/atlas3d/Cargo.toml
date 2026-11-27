@@ -15,6 +15,10 @@ path = "src/main.rs"
 name = "atlas3d"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Linux EGL offscreen proof harness; adds no Rust dependencies.
+gpu-proof = []
+
 [dependencies]
 atlas-core = { path = "../../crates/atlas-core" }
 glam.workspace = true

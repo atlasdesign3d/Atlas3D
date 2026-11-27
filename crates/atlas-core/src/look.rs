@@ -92,6 +92,14 @@ impl Quality {
         }
     }
 
+    pub fn shadow_size(self) -> i32 {
+        match self { Self::Low => 512, Self::Medium => 1024, Self::High => 2048 }
+    }
+
+    pub fn ao_samples(self) -> i32 {
+        match self { Self::Low => 4, Self::Medium => 8, Self::High => 16 }
+    }
+
     /// Multisample anti-aliasing samples for the scene image.
     pub fn msaa(self) -> i32 {
         match self {
@@ -134,6 +142,26 @@ pub struct Look {
     pub saturation: f32,
     /// -1 cold (blue) … +1 warm (orange).
     pub warmth: f32,
+
+    /// Opt-in raster shadows. The light identity survives reordering the scene.
+    pub lighting_quality: Quality,
+    pub shadows: bool,
+    pub shadow_light: Option<crate::scene::ObjId>,
+    pub shadow_distance: f32,
+    pub shadow_bias: f32,
+    pub ao: bool,
+    pub ao_radius: f32,
+    pub ao_strength: f32,
+    pub shafts: bool,
+    pub shaft_strength: f32,
+    pub sky_rotation: f32,
+    pub panorama: crate::texture::TextureSlot,
+    pub sun_color: [f32; 3],
+    pub sun_size: f32,
+    pub environment: bool,
+    pub horizon: [f32; 3],
+    pub zenith: [f32; 3],
+    pub environment_strength: f32,
 
     pub bloom: bool,
     pub bloom_intensity: f32,
@@ -182,6 +210,24 @@ impl Default for Look {
             contrast: 1.0,
             saturation: 1.0,
             warmth: 0.0,
+            lighting_quality: Quality::Medium,
+            shadows: false,
+            shadow_light: None,
+            shadow_distance: 30.0,
+            shadow_bias: 0.002,
+            ao: false,
+            ao_radius: 0.5,
+            ao_strength: 1.0,
+            shafts: false,
+            shaft_strength: 0.3,
+            sky_rotation: 0.0,
+            panorama: Default::default(),
+            sun_color: [3.0, 2.7, 2.2],
+            sun_size: 2.0,
+            environment: false,
+            horizon: [0.45, 0.55, 0.7],
+            zenith: [0.08, 0.2, 0.5],
+            environment_strength: 0.5,
             bloom: false,
             bloom_intensity: 0.4,
             bloom_threshold: 1.0,
@@ -252,7 +298,7 @@ impl Look {
 
     /// Any effect besides the tonemap/grade on? (Cheap path otherwise.)
     pub fn has_effects(&self) -> bool {
-        self.bloom || self.vignette || self.fog || self.lens_dirt || self.rain || self.grain || self.chroma
+        self.ao || self.shafts || self.bloom || self.vignette || self.fog || self.lens_dirt || self.rain || self.grain || self.chroma
     }
 }
 
@@ -519,6 +565,33 @@ pub fn lens_dirt(size: u32) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_look_disables_lighting_and_medium_is_bounded() {
+        let old: Look=serde_json::from_str("{}").unwrap();
+        assert!(!old.shadows && !old.ao && !old.shafts && !old.environment);
+        assert_eq!(old.lighting_quality,Quality::Medium);
+        assert_eq!(old.lighting_quality.shadow_size(),1024);
+        assert_eq!(old.lighting_quality.ao_samples(),8);
+        let custom=Look {shadows:true,shadow_light:Some(42),shadow_bias:0.003,shadow_distance:25.0,
+            environment:true,horizon:[0.2,0.4,0.6],zenith:[0.1,0.2,0.3],ao:true,shafts:true,..old};
+        let back: Look=serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
+        assert_eq!(custom,back);
+        assert!(Quality::ALL.into_iter().all(|q| q.shadow_size()<=2048 && q.ao_samples()<=16));
+    }
+
+    #[test]
+    fn old_object_defaults_to_casting_and_receiving_shadows() {
+        let obj=crate::scene::Object::new(1,"legacy",crate::scene::ObjKind::Mesh(crate::mesh::MeshRef::new(crate::primitives::cube(2.0))));
+        let mut json=serde_json::to_value(obj).unwrap();
+        json.as_object_mut().unwrap().remove("cast_shadow");
+        json.as_object_mut().unwrap().remove("receive_shadow");
+        let mut old: crate::scene::Object=serde_json::from_value(json).unwrap();
+        assert!(old.cast_shadow && old.receive_shadow);
+        old.cast_shadow=false; old.receive_shadow=false;
+        let back: crate::scene::Object=serde_json::from_str(&serde_json::to_string(&old).unwrap()).unwrap();
+        assert!(!back.cast_shadow && !back.receive_shadow);
+    }
 
     #[test]
     fn tonemaps_invert() {

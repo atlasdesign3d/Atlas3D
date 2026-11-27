@@ -240,3 +240,6 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux", feature = "gpu-proof"))]
+mod lighting_proof;

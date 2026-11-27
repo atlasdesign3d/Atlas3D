@@ -189,6 +189,10 @@ pub struct Object {
     /// Master opacity multiplier (0 = fully transparent, skipped by the final render).
     #[serde(default = "default_mass")]
     pub opacity: f32,
+    #[serde(default = "yes")]
+    pub cast_shadow: bool,
+    #[serde(default = "yes")]
+    pub receive_shadow: bool,
     /// Video/image shown on this object (textured plane), if any.
     #[serde(default)]
     pub video: Option<VideoSource>,
@@ -282,6 +286,8 @@ impl Object {
             shape_keys: ShapeKeyData::default(),
             group: String::new(),
             opacity: 1.0,
+            cast_shadow: true,
+            receive_shadow: true,
             video: None,
             physics: BodyKind::None,
             mass: 1.0,

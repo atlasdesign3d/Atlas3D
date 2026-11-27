@@ -4,7 +4,7 @@
 //! ```text
 //!  scene ─► HDR target (RGBA16F, or encoded RGBA8 on GPUs without float
 //!  │        render targets) + depth/stencil, MSAA resolved
-//!  ├─► HDR stack, in order (full resolution, ping-pong):   Fog
+//!  ├─► HDR stack: half-resolution SSAO, light shafts, Fog
 //!  │      (#15 adds SSAO, reflections, volumetrics here; #16 toon/outline)
 //!  ├─► Depth of field  (post resolution, side image + blend mask)
 //!  ├─► Bloom           (post resolution / 2, down + up chain)
@@ -53,6 +53,8 @@ pub struct PostDesc {
 /// The ordered post stack for a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
+    Ao,
+    Shafts,
     Fog,
     Dof,
     Bloom,
@@ -61,6 +63,8 @@ pub enum Stage {
 pub fn stack(p: &PostDesc) -> Vec<Stage> {
     let l = &p.look;
     let mut s = Vec::new();
+    if l.ao { s.push(Stage::Ao); }
+    if l.shafts { s.push(Stage::Shafts); }
     if l.fog {
         s.push(Stage::Fog);
     }
@@ -110,6 +114,82 @@ float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
     return fract((p3.x + p3.y) * p3.z);
+}
+"#;
+
+const AO_FS: &str = r#"
+uniform highp sampler2D u_depth;
+uniform mat4 u_inv_proj;
+uniform mat4 u_proj;
+uniform vec2 u_px;
+uniform float u_radius;
+uniform float u_strength;
+uniform int u_n;
+vec3 position(vec2 uv) {
+    vec4 p = u_inv_proj * vec4(uv*2.0-1.0,texture(u_depth,uv).r*2.0-1.0,1.0);
+    return p.xyz / p.w;
+}
+void main() {
+    if (texture(u_depth,v_uv).r >= 0.999999) { o_color=vec4(1.0); return; }
+    vec3 p = position(v_uv);
+    vec3 dx=position(v_uv+vec2(u_px.x,0.0))-p;
+    vec3 dy=position(v_uv+vec2(0.0,u_px.y))-p;
+    vec3 n=normalize(cross(dx,dy));
+    if(dot(n,-p)<0.0) n=-n;
+    float blocked=0.0;
+    float divisor = u_proj[3][3] > 0.5 ? 1.0 : max(abs(p.z),0.01);
+    vec2 scale = min(vec2(0.2),vec2(abs(u_proj[0][0]),abs(u_proj[1][1]))*u_radius/divisor*0.5);
+    for(int i=0;i<16;i++) {
+        if(i>=u_n) break;
+        float a=float(i)*2.399963;
+        float r=sqrt((float(i)+0.5)/float(u_n));
+        vec2 uv=v_uv+vec2(cos(a),sin(a))*scale*r;
+        if(any(lessThan(uv,vec2(0.0)))||any(greaterThan(uv,vec2(1.0)))) continue;
+        vec3 delta=position(uv)-p;
+        float dist=length(delta);
+        blocked += max(dot(n,delta/max(dist,0.0001))-0.08,0.0)*(1.0-smoothstep(u_radius*0.5,u_radius,dist));
+    }
+    float ao=clamp(1.0-u_strength*blocked*3.0/float(u_n),0.0,1.0);
+    o_color=vec4(ao,ao,ao,1.0);
+}
+"#;
+const AO_MIX_FS: &str = r#"
+uniform sampler2D u_src;
+uniform sampler2D u_ao;
+uniform highp sampler2D u_depth;
+uniform vec2 u_px;
+void main() {
+    vec4 s=texture(u_src,v_uv);
+    float d=texture(u_depth,v_uv).r;
+    float sum=0.0, weights=0.0;
+    for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++) {
+        vec2 uv=v_uv+vec2(x,y)*u_px;
+        float w=exp(-abs(texture(u_depth,uv).r-d)*2000.0);
+        sum+=texture(u_ao,uv).r*w; weights+=w;
+    }
+    o_color=vec4(enc(dec(s.rgb)*sum/max(weights,0.0001)),s.a);
+}
+"#;
+const SHAFT_FS: &str = r#"
+uniform sampler2D u_src;
+uniform highp sampler2D u_depth;
+uniform vec2 u_light_uv;
+uniform vec3 u_light_color;
+uniform float u_amount;
+void main() {
+    vec4 s=texture(u_src,v_uv);
+    vec2 step_uv=(u_light_uv-v_uv)/24.0;
+    vec2 uv=v_uv;
+    float sum=0.0;
+    float decay=1.0;
+    for(int i=0;i<24;i++) {
+        uv+=step_uv;
+        if(all(greaterThanEqual(uv,vec2(0.0)))&&all(lessThanEqual(uv,vec2(1.0))))
+            sum+=step(0.999999,texture(u_depth,uv).r)*decay;
+        decay*=0.96;
+    }
+    float radial=exp(-length(v_uv-u_light_uv)*2.0);
+    o_color=vec4(enc(dec(s.rgb)+u_light_color*u_amount*sum/24.0*radial*s.a),s.a);
 }
 "#;
 
@@ -362,7 +442,10 @@ void main() { o_color = texture(u_src, v_uv); }
 
 /// Every post shader (name, fragment source), for the compile test.
 #[cfg(test)]
-pub const SHADERS: [(&str, &str); 7] = [
+pub const SHADERS: [(&str, &str); 10] = [
+    ("ao",AO_FS),
+    ("ao_mix",AO_MIX_FS),
+    ("shafts",SHAFT_FS),
     ("fog", FOG_FS),
     ("dof", DOF_FS),
     ("bloom_pre", BLOOM_PRE_FS),
@@ -403,6 +486,7 @@ struct Targets {
     ms: Option<(glow::Framebuffer, glow::Renderbuffer, glow::Renderbuffer)>,
     /// MSAA LDR (final + overlays, shares the MSAA depth).
     ms_ldr: Option<(glow::Framebuffer, glow::Renderbuffer)>,
+    ao: Tex,
     dof: Tex,
     down: Vec<Tex>,
     up: Vec<Tex>,
@@ -465,6 +549,7 @@ impl Targets {
         let hdr = [next(), next()];
         let dof = next();
         let ldr = next();
+        let ao = next();
         let rest: Vec<Tex> = it.collect();
         let (down, up) = {
             let mut down = Vec::new();
@@ -478,7 +563,7 @@ impl Targets {
             }
             (down, up)
         };
-        Ok(Targets { key, w, h, samples, depth, hdr, scene_fb, ms, ms_ldr, dof, down, up, ldr, ldr_depth_fb, last_used: 0 })
+        Ok(Targets { key, w, h, samples, depth, hdr, scene_fb, ms, ms_ldr, ao, dof, down, up, ldr, ldr_depth_fb, last_used: 0 })
     }
 
     #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -506,6 +591,7 @@ impl Targets {
         let (pw, ph) = (((w as f32 * scale) as i32).max(4), ((h as f32 * scale) as i32).max(4));
         made.push(color_tex(gl, pw, ph, fmt.internal, fmt.ty)?);
         made.push(color_tex(gl, w, h, glow::RGBA8, glow::UNSIGNED_BYTE)?);
+        made.push(color_tex(gl, (w/2).max(1), (h/2).max(1), glow::RGBA8, glow::UNSIGNED_BYTE)?);
         let (mut bw, mut bh) = ((pw / 2).max(2), (ph / 2).max(2));
         for _ in 0..levels {
             made.push(color_tex(gl, bw, bh, fmt.internal, fmt.ty)?);
@@ -582,7 +668,7 @@ impl Targets {
     }
 
     unsafe fn free(self, gl: &glow::Context) {
-        for t in self.hdr.iter().chain([&self.dof, &self.ldr]).chain(self.down.iter()).chain(self.up.iter()) {
+        for t in self.hdr.iter().chain([&self.dof, &self.ldr, &self.ao]).chain(self.down.iter()).chain(self.up.iter()) {
             free_tex(gl, t);
         }
         gl.delete_framebuffer(self.scene_fb);
@@ -601,6 +687,9 @@ impl Targets {
 }
 
 struct Progs {
+    ao: glow::Program,
+    ao_mix: glow::Program,
+    shafts: glow::Program,
     fog: glow::Program,
     dof: glow::Program,
     pre: glow::Program,
@@ -652,6 +741,9 @@ impl PostFx {
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             let mk = |fs: &str| compile(gl, embedded, vertex_source(), &fragment_source(fs, fmt.encoded));
             let progs = Progs {
+                ao: mk(AO_FS)?,
+                ao_mix: mk(AO_MIX_FS)?,
+                shafts: mk(SHAFT_FS)?,
                 fog: mk(FOG_FS)?,
                 dof: mk(DOF_FS)?,
                 pre: mk(BLOOM_PRE_FS)?,
@@ -680,7 +772,7 @@ impl PostFx {
                 t.free(gl);
             }
             let p = &self.progs;
-            for prog in [p.fog, p.dof, p.pre, p.down, p.up, p.fin, p.blit] {
+            for prog in [p.ao, p.ao_mix, p.shafts, p.fog, p.dof, p.pre, p.down, p.up, p.fin, p.blit] {
                 gl.delete_program(prog);
             }
             gl.delete_vertex_array(self.vao);
@@ -787,6 +879,43 @@ impl PostFx {
             let mut have_bloom = false;
             for st in &stages {
                 match st {
+                    Stage::Ao => {
+                        let t = self.targets[slot as usize].as_ref().unwrap();
+                        let (ao_tex, ao_fb, aw, ah) = (t.ao.tex,t.ao.fb,t.ao.w,t.ao.h);
+                        let pr=self.progs.ao;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl,pr,0,"u_depth",depth);
+                        gl.uniform_matrix_4_f32_slice(uloc(gl,pr,"u_inv_proj").as_ref(),false,&d.proj.inverse().to_cols_array());
+                        gl.uniform_matrix_4_f32_slice(uloc(gl,pr,"u_proj").as_ref(),false,&d.proj.to_cols_array());
+                        gl.uniform_2_f32(uloc(gl,pr,"u_px").as_ref(),1.0/tw as f32,1.0/th as f32);
+                        gl.uniform_1_f32(uloc(gl,pr,"u_radius").as_ref(),look.ao_radius.clamp(0.01,5.0));
+                        gl.uniform_1_f32(uloc(gl,pr,"u_strength").as_ref(),look.ao_strength.clamp(0.0,3.0));
+                        gl.uniform_1_i32(uloc(gl,pr,"u_n").as_ref(),d.lighting.lighting_quality.ao_samples());
+                        self.draw_to(gl,ao_fb,aw,ah);
+                        let pr=self.progs.ao_mix;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl,pr,0,"u_src",hdr[cur].0);
+                        bind_tex(gl,pr,1,"u_ao",ao_tex);
+                        bind_tex(gl,pr,2,"u_depth",depth);
+                        gl.uniform_2_f32(uloc(gl,pr,"u_px").as_ref(),1.0/aw as f32,1.0/ah as f32);
+                        self.draw_to(gl,hdr[1-cur].1,tw,th); cur=1-cur;
+                    }
+                    Stage::Shafts => {
+                        let Some(l)=d.shadow_light.and_then(|i| d.lights.get(i)) else {continue};
+                        let point=if l.pos[3]<0.5 { d.cam_pos+atlas_core::glam::Vec3::new(l.pos[0],l.pos[1],l.pos[2])*1000.0 }
+                            else {atlas_core::glam::Vec3::new(l.pos[0],l.pos[1],l.pos[2])};
+                        let clip=d.proj*d.view*point.extend(1.0);
+                        if clip.w<=0.0 {continue;}
+                        let uv=clip.truncate()/clip.w*0.5+atlas_core::glam::Vec3::splat(0.5);
+                        let pr=self.progs.shafts;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl,pr,0,"u_src",hdr[cur].0);
+                        bind_tex(gl,pr,1,"u_depth",depth);
+                        gl.uniform_2_f32(uloc(gl,pr,"u_light_uv").as_ref(),uv.x,uv.y);
+                        gl.uniform_3_f32(uloc(gl,pr,"u_light_color").as_ref(),l.color[0].min(10.0),l.color[1].min(10.0),l.color[2].min(10.0));
+                        gl.uniform_1_f32(uloc(gl,pr,"u_amount").as_ref(),look.shaft_strength.clamp(0.0,2.0));
+                        self.draw_to(gl,hdr[1-cur].1,tw,th); cur=1-cur;
+                    }
                     Stage::Fog => {
                         let pr = self.progs.fog;
                         gl.use_program(Some(pr));
@@ -996,6 +1125,9 @@ mod tests {
             px_scale: 1.0,
         };
         assert_eq!(stack(&p), vec![Stage::Fog, Stage::Dof, Stage::Bloom]);
+        p.look.ao=true; p.look.shafts=true;
+        assert_eq!(stack(&p),vec![Stage::Ao,Stage::Shafts,Stage::Fog,Stage::Dof,Stage::Bloom]);
+        p.look.ao=false; p.look.shafts=false;
         p.dof = None;
         p.look.fog = false;
         assert_eq!(stack(&p), vec![Stage::Bloom]);

@@ -1622,6 +1622,29 @@ Pulls toward it; a negative strength pushes away.§Atrae hacia él; una fuerza n
 Fewest particles: best for phones§Menos partículas: lo mejor para móviles
 Balanced§Equilibrada
 Most particles: slow to bake§Más partículas: tarda en hornear
+
+Realtime lighting§Iluminación en tiempo real
+Soft shadows§Sombras suaves
+Automatic§Automática
+Shadow distance§Distancia de sombras
+Shadow bias§Sesgo de sombras
+Ambient occlusion§Oclusión ambiental
+Occlusion radius§Radio de oclusión
+Occlusion strength§Intensidad de oclusión
+Light shafts§Rayos de luz
+Shaft strength§Intensidad de rayos
+Sky lighting§Iluminación del cielo
+Horizon§Horizonte
+Zenith§Cénit
+Sun color§Color del sol
+Sun size§Tamaño del sol
+Environment strength§Intensidad del entorno
+Remove panorama§Quitar panorama
+Load panorama…§Cargar panorama…
+Cast shadows§Proyectar sombras
+Receive shadows§Recibir sombras
+Sky rotation§Rotación del cielo
+Missing light§Luz no encontrada
 Enable Cloth§Activar tela
 Enable Spring Chain§Activar cadena de muelles
 Add Cloth Collider§Añadir colisionador de tela

@@ -271,6 +271,35 @@ pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
         crate::panels::act_button(ui, app, crate::actions::Act::SaveLook, false);
     });
     let mut l = app.scene.look.clone();
+    egui::CollapsingHeader::new(tr("Realtime lighting")).show(ui, |ui| {
+        egui::ComboBox::from_id_salt("lighting_quality").selected_text(tr(l.lighting_quality.name())).show_ui(ui, |ui| {
+            for q in Quality::ALL { ui.selectable_value(&mut l.lighting_quality,q,tr(q.name())); }
+        });
+        ui.checkbox(&mut l.shadows,tr("Soft shadows"));
+        let current=match l.shadow_light { None=>tr("Automatic"), Some(id)=>app.scene.get(id).map(|o|o.name.as_str()).unwrap_or(tr("Missing light")) };
+        egui::ComboBox::from_id_salt("shadow_light").selected_text(current).show_ui(ui,|ui| {
+            ui.selectable_value(&mut l.shadow_light,None,tr("Automatic"));
+            for o in &app.scene.objects {
+                if matches!(&o.kind,ObjKind::Light(light) if light.kind != atlas_core::scene::LightKind::Point) {
+                    ui.selectable_value(&mut l.shadow_light,Some(o.id),&o.name);
+                }
+            }
+        });
+        slider(ui,"Shadow distance",&mut l.shadow_distance,1.0..=200.0);
+        slider(ui,"Shadow bias",&mut l.shadow_bias,0.00001..=0.02);
+        ui.checkbox(&mut l.ao,tr("Ambient occlusion"));
+        slider(ui,"Occlusion radius",&mut l.ao_radius,0.01..=5.0);
+        slider(ui,"Occlusion strength",&mut l.ao_strength,0.0..=3.0);
+        ui.checkbox(&mut l.shafts,tr("Light shafts"));
+        slider(ui,"Shaft strength",&mut l.shaft_strength,0.0..=2.0);
+        ui.checkbox(&mut l.environment,tr("Sky lighting"));
+        ui.horizontal(|ui| {ui.label(tr("Horizon"));ui.color_edit_button_rgb(&mut l.horizon);});
+        ui.horizontal(|ui| {ui.label(tr("Zenith"));ui.color_edit_button_rgb(&mut l.zenith);});
+        ui.horizontal(|ui| {ui.label(tr("Sun color"));ui.color_edit_button_rgb(&mut l.sun_color);});
+        slider(ui,"Sky rotation",&mut l.sky_rotation,0.0..=360.0);
+        slider(ui,"Sun size",&mut l.sun_size,0.1..=20.0);
+        slider(ui,"Environment strength",&mut l.environment_strength,0.0..=3.0);
+    });
     ui.add_enabled_ui(l.enabled, |ui| {
         egui::CollapsingHeader::new(RichText::new(tr("Color")).strong()).default_open(true).show(ui, |ui| {
             egui::Grid::new("look_color").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
@@ -339,6 +368,12 @@ pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
         app.scene.look = l;
         app.label("Look");
     }
+    ui.horizontal(|ui| {
+        crate::panels::act_button(ui,app,crate::actions::Act::LoadPanorama,false);
+        if !app.scene.look.panorama.empty() && ui.button(tr("Remove panorama")).clicked() {
+            app.scene.look.panorama.clear(); app.label("Look");
+        }
+    });
     let cam = app.scene.active_camera.and_then(|c| app.scene.get(c)).and_then(|o| match &o.kind {
         ObjKind::Camera(c) => Some(c.dof.enabled),
         _ => None,
