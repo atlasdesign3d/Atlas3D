@@ -388,6 +388,17 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.props_tab=crate::app::PropsTab::Data;
                     app.set_frame(18.0);app.frame_all();
                 }
+                "human" => {
+                    app.add_human_rig();
+                    app.rig_ui.quick.hands[0].fist = 0.8;
+                    let id = app.active().unwrap();
+                    app.rig_ui.quick.hand_side = 0;
+                    app.generate_walk();
+                    app.scene.get_mut(id).unwrap().quick.sliders.push(atlas_core::quickchar::PoseSlider { name: "Bow".into(), bones: Default::default(), shapes: Default::default(), value: 0.0 });
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    app.set_frame(10.0);
+                    app.frame_all();
+                }
                 "rig" => {
                     app.scene.cursor = atlas_core::glam::Vec3::new(3.5, 0.0, 0.0);
                     app.add_armature();

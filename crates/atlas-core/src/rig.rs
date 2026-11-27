@@ -295,7 +295,7 @@ impl Armature {
         self.bones[idx].rest_matrix.unwrap_or_else(|| Mat4::from_translation(self.bones[idx].head))
     }
 
-    fn rest_local(&self, idx: usize) -> Mat4 {
+    pub(crate) fn rest_local(&self, idx: usize) -> Mat4 {
         match self.bones[idx].parent {
             Some(p) => self.rest_global(p).inverse() * self.rest_global(idx),
             None => self.rest_global(idx),
