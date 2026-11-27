@@ -621,8 +621,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.scene.look.enabled = true;
                     for y in [-4.0f32, 6.0] {
                         let cube = atlas_core::scene::Object::new(0, "Cube", atlas_core::scene::ObjKind::Mesh(atlas_core::mesh::MeshRef::new(atlas_core::primitives::cube(1.5))));
-                        let id = app.add_object(cube, "Add");
-                        let _ = id;
+                        app.add_object(cube, "Add");
                         let a = app.active().unwrap();
                         app.scene.get_mut(a).unwrap().location = Vec3::new(1.0, y, 0.5);
                     }

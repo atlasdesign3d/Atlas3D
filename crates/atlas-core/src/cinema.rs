@@ -267,7 +267,7 @@ impl Accum {
         if rgba.len() != self.sum.len() {
             return;
         }
-        for (s, p) in self.sum.chunks_exact_mut(4).zip(rgba.chunks_exact(4)) {
+        for (s, p) in self.sum.as_chunks_mut::<4>().0.iter_mut().zip(rgba.as_chunks::<4>().0) {
             let a = p[3] as f32 / 255.0;
             s[0] += p[0] as f32 * a;
             s[1] += p[1] as f32 * a;
@@ -284,7 +284,7 @@ impl Accum {
             return out;
         }
         let n = self.count as f32;
-        for (o, s) in out.chunks_exact_mut(4).zip(self.sum.chunks_exact(4)) {
+        for (o, s) in out.as_chunks_mut::<4>().0.iter_mut().zip(self.sum.as_chunks::<4>().0) {
             if s[3] > 1e-6 {
                 for c in 0..3 {
                     o[c] = (s[c] / s[3]).round().clamp(0.0, 255.0) as u8;

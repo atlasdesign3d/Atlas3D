@@ -1972,3 +1972,4 @@ MP4§MP4
 Stop§Parar
 Stop the render (a progressive image keeps what is ready)§Detener el render (una imagen progresiva conserva lo ya hecho)
 Your own sky: a 360° image (PNG, JPG or .hdr). It also lights the scene; use Sky rotation and Environment strength.§Tu propio cielo: una imagen 360° (PNG, JPG o .hdr). También ilumina la escena; usa Rotación del cielo y Intensidad del entorno.
+Light Effects§Efectos de luz

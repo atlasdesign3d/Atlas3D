@@ -1003,7 +1003,6 @@ impl App {
                                 let x = w.x_axis.truncate().normalize_or(Vec3::X);
                                 (Quat::from_axis_angle(z, o.light_fx.gobo_rotation.to_radians()) * x).to_array()
                             },
-                            ..Default::default()
                         },
                     });
                     if !for_render {

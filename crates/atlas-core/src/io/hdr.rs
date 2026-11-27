@@ -112,7 +112,7 @@ impl HdrImage {
             (t.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5) as u8
         };
         let mut out = Vec::with_capacity(self.rgb.len() / 3 * 4);
-        for p in self.rgb.chunks_exact(3) {
+        for p in self.rgb.as_chunks::<3>().0 {
             out.extend_from_slice(&[enc(p[0]), enc(p[1]), enc(p[2]), 255]);
         }
         out
