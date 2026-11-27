@@ -65,11 +65,23 @@ pub struct RigUi {
     pub weight_bone: Option<String>,
     /// Weight given by "Assign Weight to Bone" (0–1).
     pub weight_value: f32,
+    pub painting: bool,
+    pub brush: atlas_core::weights::Brush,
+    pub radius: f32,
+    pub strength: f32,
+    pub normalize: bool,
+    pub mirror: bool,
+    pub stroke: Option<(ObjId, Skin)>,
+    pub expression_name: String,
+    pub expression_index: usize,
+    pub clip_index: usize,
 }
 
 impl Default for RigUi {
     fn default() -> Self {
-        Self { weight_bone: None, weight_value: 1.0 }
+        Self { weight_bone: None, weight_value: 1.0, painting: false,
+            brush: Default::default(), radius: 0.5, strength: 0.5, normalize: true, mirror: false,
+            stroke: None, expression_name: "Expression".into(), expression_index: 0, clip_index: 0 }
     }
 }
 
@@ -582,7 +594,7 @@ impl App {
         let (mesh, skin, bone) = (o.mesh()?, o.skin.as_ref()?, self.rig_ui.weight_bone.as_ref()?);
         // Smaller than the edit-mode vertex dots, so the selection colour
         // still shows as a ring around each weight dot.
-        let size = if self.prefs.touch { 5.0 } else { 3.5 };
+        let size = if self.rig_ui.painting { 10.0 } else if self.prefs.touch { 5.0 } else { 3.5 };
         let mut dots = Batch { points: true, point_size: size, depth_test: true, model: self.scene.world_matrix(id), ..Default::default() };
         for (v, p) in mesh.verts.iter().enumerate() {
             dots.point(*p, weight_color(skin.weight(bone, v)));
@@ -607,6 +619,7 @@ pub fn weight_color(w: f32) -> [f32; 4] {
 
 /// Data tab for armatures: bones, pose transform and IK.
 pub fn armature_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
+    expression_tools(app, ui, id);
     let Some(o) = app.scene.get(id).cloned() else { return };
     let Some(a) = o.armature().cloned() else { return };
     let frame = app.frame.round();
@@ -869,6 +882,7 @@ pub fn mesh_rig_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         }
     }
 
+    expression_tools(app, ui, id);
     ui.separator();
     ui.label(RichText::new(format!("◉ {}", tr("Shape Keys"))).strong());
     let data = app.scene.get(id).map(|o| o.shape_keys.clone()).unwrap_or_default();
@@ -936,6 +950,16 @@ fn weight_tools(app: &mut App, ui: &mut egui::Ui, skin: &Skin) {
     })
     .response
     .on_hover_text(tr("In Edit Mode the vertices show this bone's weight: blue 0, green half, red 1"));
+    act_button(ui, app, Act::PaintWeights, app.rig_ui.painting);
+    if app.rig_ui.painting {
+        for (act, brush) in [(Act::WeightAdd, atlas_core::weights::Brush::Add), (Act::WeightSubtract, atlas_core::weights::Brush::Subtract), (Act::WeightSmooth, atlas_core::weights::Brush::Smooth), (Act::WeightSet, atlas_core::weights::Brush::Set)] {
+            act_button(ui, app, act, app.rig_ui.brush == brush);
+        }
+        ui.add(egui::Slider::new(&mut app.rig_ui.radius, 0.01..=5.).text(tr("Radius")));
+        ui.add(egui::Slider::new(&mut app.rig_ui.strength, 0.01..=1.).text(tr("Strength")));
+        ui.checkbox(&mut app.rig_ui.normalize, tr("Normalize weights"));
+        ui.checkbox(&mut app.rig_ui.mirror, tr("Mirror X"));
+    }
     if app.mode != Mode::Edit {
         ui.label(RichText::new(tr("Enter Edit Mode and select vertices to change their weights.")).weak());
         return;
@@ -948,4 +972,74 @@ fn weight_tools(app: &mut App, ui: &mut egui::Ui, skin: &Skin) {
         act_button(ui, app, Act::AssignWeight, false);
         act_button(ui, app, Act::RemoveWeight, false);
     });
+}
+
+fn expression_tools(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
+    ui.separator();
+    ui.label(RichText::new(tr("Facial Expressions")).strong());
+    ui.text_edit_singleline(&mut app.rig_ui.expression_name);
+    act_button(ui, app, Act::SaveExpression, false);
+    let expressions = app.scene.get(id).map(|o| o.expressions.clone()).unwrap_or_default();
+    for (i,e) in expressions.iter().enumerate() {
+        if ui.selectable_label(app.rig_ui.expression_index == i, &e.name).clicked() { app.rig_ui.expression_index = i; Act::ApplyExpression.run(app, ui.ctx()); }
+    }
+    ui.menu_button(tr("Copy Expressions from Model"), |ui| {
+        let models: Vec<_> = app.scene.objects.iter().filter(|o| o.id != id && !o.expressions.is_empty()).map(|o| (o.name.clone(),o.expressions.clone())).collect();
+        for (name,expressions) in models {
+            if ui.button(name).clicked() {
+                if let Some(object) = app.scene.get_mut(id) {
+                    for e in expressions { object.expressions.retain(|old| old.name != e.name); object.expressions.push(e); }
+                }
+                app.label("Copy Expressions from Model"); app.commit(); ui.close();
+            }
+        }
+    });
+    ui.label(RichText::new(tr("Expressions travel with the model in My Models.")).weak());
+}
+
+pub fn cancel_weight_stroke(app: &mut App) {
+    if let Some((id, skin)) = app.rig_ui.stroke.take() { if let Some(o) = app.scene.get_mut(id) { o.skin = Some(skin); } }
+}
+
+pub fn weight_input(app: &mut App, ctx: &egui::Context, resp: &egui::Response, eye: &Eye, size: Vec2) {
+    crate::sculpt_tool::navigate(app, ctx, resp, size, app.rig_ui.stroke.is_some());
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) { cancel_weight_stroke(app); return; }
+    if !ctx.input(|i| i.pointer.primary_down()) {
+        if app.rig_ui.stroke.take().is_some() { app.label("Paint Bone Weights"); app.commit(); }
+        return;
+    }
+    let Some(pos) = ctx.input(|i| i.pointer.latest_pos()) else { return };
+    if !resp.rect.contains(pos) { return; }
+    if app.rig_ui.stroke.is_none() && !(resp.hovered() && ctx.input(|i| i.pointer.primary_pressed() && !i.modifiers.alt)) { return; }
+    let Some(id) = app.active() else { return };
+    let Some(bone) = app.rig_ui.weight_bone.clone() else { return };
+    let Some(object) = app.scene.get(id) else { return };
+    let (Some(mesh), Some(skin)) = (object.mesh().cloned(), object.skin.clone()) else { return };
+    let bones: Vec<_> = app.scene.get(skin.armature).and_then(|o| o.armature()).map(|a| a.bones.iter().map(|b| b.name.clone()).collect()).unwrap_or_default();
+    let world = app.scene.world_matrix(id);
+    if world.determinant().abs() < 1e-10 { return; }
+    let inv = world.inverse();
+    let (ro,rd) = eye.ray(Vec2::new(pos.x,pos.y));
+    let Some((t,face)) = mesh.raycast(inv.transform_point3(ro), inv.transform_vector3(rd)) else { return };
+    // Normals use the inverse transpose, including nonuniform object scale.
+    let normal = inv.transpose().transform_vector3(mesh.face_normal(&mesh.faces[face])).normalize_or_zero();
+    if normal.dot(rd) >= 0. { return; }
+    let blocked = |origin: Vec3, direction: Vec3, distance: f32| app.scene.objects.iter().filter(|o| o.visible).any(|o| {
+        let Some(m) = o.mesh() else { return false };
+        let inverse = app.scene.world_matrix(o.id).inverse();
+        m.raycast(inverse.transform_point3(origin), inverse.transform_vector3(direction)).is_some_and(|(hit,_)| hit < distance - 1e-4 * distance.max(1.))
+    });
+    if blocked(ro,rd,t) { return; }
+    let visible: Vec<_> = mesh.verts.iter().map(|p| {
+        if p.distance(inv.transform_point3(ro+rd*t)) >= app.rig_ui.radius { return false; }
+        let wp = world.transform_point3(*p);
+        let Some(screen) = eye.project(wp) else { return false };
+        let (origin, direction) = eye.ray(screen);
+        let distance = (wp-origin).dot(direction);
+        distance > 1e-6 && !blocked(origin,direction,distance)
+    }).collect();
+    let dab = atlas_core::weights::Dab { center: inv.transform_point3(ro+rd*t), radius: app.rig_ui.radius, strength: app.rig_ui.strength, value: app.rig_ui.weight_value, brush: app.rig_ui.brush, normalize: app.rig_ui.normalize, mirror: app.rig_ui.mirror };
+    if app.rig_ui.stroke.is_none() { app.rig_ui.stroke = Some((id,skin)); }
+    if let Some(skin) = app.scene.get_mut(id).and_then(|o| o.skin.as_mut()) { skin.paint_dab(&mesh,&bone,&dab,&visible,&bones); }
+    ctx.request_repaint();
 }

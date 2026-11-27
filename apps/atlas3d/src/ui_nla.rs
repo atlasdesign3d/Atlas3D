@@ -15,6 +15,14 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 }
             }
         });
+        let clips: Vec<_> = app.scene.actions.iter().enumerate().filter(|(_,a)| a.clip.is_some() && a.target == Some(id)).map(|(i,a)| (i,a.name.clone())).collect();
+        if !clips.is_empty() {
+            if !clips.iter().any(|(i,_)| *i == app.rig_ui.clip_index) { app.rig_ui.clip_index = clips[0].0; }
+            egui::ComboBox::from_id_salt("bake_clip").selected_text(app.scene.actions.get(app.rig_ui.clip_index).map(|a| a.name.clone()).unwrap_or_default()).show_ui(ui, |ui| {
+                for (i,name) in clips { ui.selectable_value(&mut app.rig_ui.clip_index, i, name); }
+            });
+            if ui.button(tr("Bake Imported Clip to New Copy")).clicked() { Act::BakeImportedClip.run(app, ui.ctx()); }
+        }
         let mut remove_action = None;
         for (index, action) in app.scene.actions.clone().iter().enumerate() {
             ui.push_id(("action", index), |ui| {
