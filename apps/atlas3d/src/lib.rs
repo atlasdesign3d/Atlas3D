@@ -27,6 +27,7 @@ mod theme;
 mod ui_cinema;
 mod ui_constraints;
 mod ui_nla;
+mod ui_attachments;
 mod ui_curve;
 mod ui_bake;
 mod ui_fx;
@@ -169,6 +170,7 @@ mod tests {
             include_str!("onion.rs"),
             include_str!("ui_constraints.rs"),
             include_str!("ui_nla.rs"),
+            include_str!("ui_attachments.rs"),
             include_str!("mesh_tools.rs"),
             include_str!("ux.rs"),
         ] {

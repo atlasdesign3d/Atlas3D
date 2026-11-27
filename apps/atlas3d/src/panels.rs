@@ -836,7 +836,7 @@ fn properties(app: &mut App, ui: &mut egui::Ui) {
                 return;
             };
             match tab {
-                PropsTab::Object => { object_props(app, ui, id); crate::ui_nla::props(app, ui, id); },
+                PropsTab::Object => { crate::ui_attachments::props(app, ui, id); object_props(app, ui, id); crate::ui_nla::props(app, ui, id); },
                 PropsTab::Modifiers => modifier_props(app, ui, id),
                 PropsTab::Constraints => crate::ui_constraints::constraint_props(app, ui, id),
                 PropsTab::Material => material_props(app, ui, id),
