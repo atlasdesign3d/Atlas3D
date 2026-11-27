@@ -236,6 +236,55 @@ unsafe fn proof(es: bool) {
         assert_eq!(pixels,renderer.render_image(&gl,&frame,640,360,1).unwrap());
         assert_eq!(gl.get_error(),glow::NO_ERROR);
     }
+    for it in &mut frame.items { it.toon_style = Default::default(); }
+    frame.items[1].toon_style.outline = 4.0;
+    let hull = renderer.render_image(&gl,&frame,640,360,1).unwrap();
+    let changed = hull.iter().zip(&plain).filter(|(a,b)|a != b).count();
+    eprintln!("TOON es={es} outline_only_changed_channels={changed}");
+    assert!(changed > 100);
+    frame.items[1].color[3] = 0.5;
+    let transparent_hull = renderer.render_image(&gl,&frame,640,360,1).unwrap();
+    frame.items[1].toon_style.outline = 0.0;
+    assert_eq!(transparent_hull,renderer.render_image(&gl,&frame,640,360,1).unwrap());
+    frame.items[1].color[3] = 1.0;
+    frame.items[1].base_tex = Some(Arc::new(crate::textures::TexImage {
+        width: 2, height: 2, rgba: [255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,0,255].to_vec(), live:false,
+    }));
+    for style in 0..=3 {
+        frame.items[1].toon = true;
+        frame.items[1].toon_style = atlas_core::scene::ToonStyle::preset(style);
+        let textured = renderer.render_image(&gl,&frame,640,360,1).unwrap();
+        let tex = frame.items[1].base_tex.take();
+        let untextured = renderer.render_image(&gl,&frame,640,360,1).unwrap();
+        assert!(textured != untextured,"textures must survive style {style}");
+        frame.items[1].base_tex = tex;
+    }
+    assert_eq!(gl.get_error(),glow::NO_ERROR);
+    frame.items.truncate(1);
+    frame.items[0].mesh = Arc::new(RenderMesh::build(&primitives::uv_sphere(64,32,1.0)));
+    frame.items[0].model = Mat4::IDENTITY;
+    frame.items[0].color = [1.0;4];
+    frame.items[0].base_tex = None;
+    frame.items[0].toon = false;
+    frame.items[0].toon_style = Default::default();
+    frame.items[0].toon_style.outline = 4.0;
+    frame.items[0].toon_style.outline_color = [0.0;3];
+    frame.background = [1.0;4];
+    frame.shading = Shading::Solid;
+    for ortho in [false,true] {
+        for distance in [5.0,10.0] {
+            frame.cam_pos = Vec3::new(0.0,-distance,0.0);
+            frame.view = crate::camera::look_at(frame.cam_pos,Vec3::ZERO,Vec3::Z);
+            frame.proj = if ortho { crate::camera::orthographic(-3.0,3.0,-1.6875,1.6875,0.1,100.0) }
+                else { crate::camera::perspective(50_f32.to_radians(),640.0/360.0,0.1,100.0) };
+            let px = renderer.render_image(&gl,&frame,640,360,1).unwrap();
+            let row = &px[180*640*4..181*640*4];
+            let width = row.as_chunks::<4>().0[..320].iter().filter(|c| c[0]<30 && c[1]<30 && c[2]<30).count();
+            eprintln!("TOON es={es} ortho={ortho} distance={distance} left_outline_pixels={width}");
+            assert!((2..=6).contains(&width),"4px hull must remain constant within raster tolerance");
+        }
+    }
+    assert_eq!(gl.get_error(),glow::NO_ERROR);
     frame = artistic_base;
     frame.lighting = Look {
         shadows: true,

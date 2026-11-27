@@ -1,0 +1,56 @@
+    Blocking waiting for file lock on build directory
+   Compiling atlas3d v0.3.2 (/home/skyyuno/Downloads/atlas3d-rust/apps/atlas3d)
+    Finished `test` profile [optimized + debuginfo] target(s) in 1m 39s
+     Running unittests src/lib.rs (target/debug/deps/atlas3d-de38e119b6495eb6)
+
+running 1 test
+LIGHTING GPU NVIDIA GeForce RTX 3060/PCIe/SSE2 (3.3.0 NVIDIA 620.70.06)
+LIGHTING false before elapsed_with_readback_ms=204.63
+LIGHTING false shadow elapsed_with_readback_ms=4.25
+LIGHTING false environment elapsed_with_readback_ms=3.90
+LIGHTING false ao elapsed_with_readback_ms=3.96
+LIGHTING false shafts elapsed_with_readback_ms=3.81
+LIGHTING false after elapsed_with_readback_ms=4.16
+LIGHTING mode=1 changed_pixels=24962
+LIGHTING mode=2 changed_pixels=230400
+LIGHTING mode=3 changed_pixels=20051
+LIGHTING mode=4 changed_pixels=227840
+LIGHTING mode=5 changed_pixels=230400
+TOON es=false style=1 changed_pixels=77012 GL_error=0
+TOON es=false style=2 changed_pixels=77013 GL_error=0
+TOON es=false style=3 changed_pixels=77013 GL_error=0
+TOON es=false outline_only_changed_channels=1722
+TOON es=false ortho=false distance=5 left_outline_pixels=4
+TOON es=false ortho=false distance=10 left_outline_pixels=4
+TOON es=false ortho=true distance=5 left_outline_pixels=4
+TOON es=false ortho=true distance=10 left_outline_pixels=4
+LIGHTING GPU NVIDIA GeForce RTX 3060/PCIe/SSE2 (OpenGL ES 3.2 NVIDIA 620.70.06)
+LIGHTING true before elapsed_with_readback_ms=766.70
+LIGHTING true shadow elapsed_with_readback_ms=3.80
+LIGHTING true environment elapsed_with_readback_ms=3.57
+LIGHTING true ao elapsed_with_readback_ms=3.62
+LIGHTING true shafts elapsed_with_readback_ms=3.57
+LIGHTING true after elapsed_with_readback_ms=3.68
+LIGHTING mode=1 changed_pixels=24962
+LIGHTING mode=2 changed_pixels=230400
+LIGHTING mode=3 changed_pixels=20051
+LIGHTING mode=4 changed_pixels=227840
+LIGHTING mode=5 changed_pixels=230400
+TOON es=true style=1 changed_pixels=77012 GL_error=0
+TOON es=true style=2 changed_pixels=77013 GL_error=0
+TOON es=true style=3 changed_pixels=77013 GL_error=0
+TOON es=true outline_only_changed_channels=1722
+TOON es=true ortho=false distance=5 left_outline_pixels=4
+TOON es=true ortho=false distance=10 left_outline_pixels=4
+TOON es=true ortho=true distance=5 left_outline_pixels=4
+TOON es=true ortho=true distance=10 left_outline_pixels=4
+test lighting_proof::realtime_lighting_gpu_proof ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 14.18s
+
+     Running unittests src/main.rs (target/debug/deps/atlas3d-fcb791d718680702)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

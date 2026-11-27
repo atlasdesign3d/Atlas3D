@@ -242,6 +242,20 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.mt.spin_open = true;
                     app.ui_state.props_tab = crate::app::PropsTab::Data;
                 }
+                "toon" => {
+                    app.commit();
+                    let before = app.scene.clone();
+                    crate::actions::Act::AnimePreset.run(app,ctx);
+                    app.commit();
+                    let after = app.scene.clone();
+                    assert_ne!(before,after);
+                    app.undo();
+                    assert_eq!(app.scene,before);
+                    app.redo();
+                    assert_eq!(app.scene,after);
+                    assert_eq!(atlas_core::scene::Scene::from_json(&app.scene.to_json()).unwrap(),after);
+                    eprintln!("SELFTEST toon preset undo/redo/save roundtrip passed");
+                }
                 "material-editor" => {
                     app.material_editor.open = true;
                     app.shading = crate::render::Shading::Material;

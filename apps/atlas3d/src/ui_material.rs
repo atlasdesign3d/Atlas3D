@@ -443,7 +443,7 @@ fn preview(app: &mut App, ui: &mut egui::Ui, m: &Material) {
 }
 
 pub fn toon_controls(ui: &mut egui::Ui, m: &mut Material) {
-    ui.collapsing(tr("Artistic shading"), |ui| {
+    egui::CollapsingHeader::new(tr("Artistic shading")).default_open(true).show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             for (style,name) in [(0,"Legacy"),(1,"Cartoon"),(2,"Anime"),(3,"Poster")] {
                 if ui.selectable_label(m.toon_style.style == style,tr(name)).clicked() {

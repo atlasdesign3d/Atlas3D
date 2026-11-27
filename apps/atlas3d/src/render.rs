@@ -511,7 +511,7 @@ void main() {
         if (u_style == 2) col += base * u_anime.x * step(0.65, 1.0-max(dot(n,V),0.0));
         if (u_style == 3) {
             float bands = max(u_bands.x, 2.0);
-            col = floor(max(col,vec3(0.0))*bands+0.5)/bands;
+            col = floor(base*bands+0.5)/bands * clamp(floor(length(col)*bands+0.5)/bands,0.25,1.0);
         }
         col += base * u_emit * emit_map;
         if (u_hdr == 1) { o_color = vec4(max(col, vec3(0.0)), alpha); return; }
