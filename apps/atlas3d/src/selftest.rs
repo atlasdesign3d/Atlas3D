@@ -1145,6 +1145,12 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
             app.node_editor.fit = true;
         }
     }
+    if frame == 10 && setup.contains("realcam") {
+        app.apply_look(atlas_core::look::LookPreset::RealCamera);
+        app.ui_state.props_tab = crate::app::PropsTab::Render;
+        app.prefs.show_sidebar = true;
+        app.prefs.show_timeline = false;
+    }
     if frame == 10 && setup.contains("material-editor") {
         let id = app.active().unwrap();
         let eye = app.view.eye(atlas_core::glam::Vec2::ZERO, atlas_core::glam::Vec2::splat(400.));

@@ -88,7 +88,7 @@ unsafe fn proof(es: bool) {
         emission,
         toon: false,
         toon_style: Default::default(),
-        pure_emission: emission > 0.0,
+        pure_emission: false,
         uv_transform: [1.0, 1.0, 0.0, 0.0],
         bump: 1.0,
         base_tex: None,
@@ -144,8 +144,8 @@ unsafe fn proof(es: bool) {
     prev_models[1] = cube_at(-0.7);
     let motion = crate::postfx::MotionDesc { prev_vp: proj * prev_view, prev_models };
     let fov = 46.0;
-    let dof = atlas_core::look::Dof { enabled: true, focus_distance: 7.2, f_stop: 1.6, focus_object: None };
-    let dof_desc = crate::postfx::DofDesc { focus: 7.2, coc: dof.coc_factor(fov, 7.2) };
+    let dof = atlas_core::look::Dof { enabled: true, focus_distance: 6.9, f_stop: 1.8, focus_object: None };
+    let dof_desc = crate::postfx::DofDesc { focus: 6.9, coc: dof.coc_factor(fov, 6.9) };
 
     let base = Look { exposure: 0.1, ..Look::default() };
     let real = atlas_core::look::LookPreset::RealCamera.look();

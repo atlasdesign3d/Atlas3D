@@ -56,11 +56,13 @@ const AGX_MAX_EV: f32 = 4.026_069;
 
 /// Rows of the AgX input matrix (rec.709 → working space, rows sum to 1 so
 /// greys stay grey) and its inverse.
+#[allow(clippy::excessive_precision)]
 const AGX_IN: [[f32; 3]; 3] = [
     [0.842_479_06, 0.078_433_6, 0.079_223_745],
     [0.042_328_242, 0.878_468_64, 0.079_166_126],
     [0.042_375_654, 0.078_433_6, 0.879_142_97],
 ];
+#[allow(clippy::excessive_precision)]
 const AGX_OUT: [[f32; 3]; 3] = [
     [1.196_879, -0.098_020_88, -0.099_029_74],
     [-0.052_896_85, 1.151_903_1, -0.098_961_18],
@@ -220,15 +222,15 @@ impl Default for LensFx {
             bokeh_rotation: 0.0,
             cat_eye: 0.5,
             aberration: 0.25,
-            highlights: 1.5,
+            highlights: 1.0,
             glare: false,
             glare_threshold: 2.0,
-            glare_intensity: 0.5,
+            glare_intensity: 0.4,
             star: true,
             star_points: 4,
             star_length: 0.12,
             ghosts: true,
-            ghost_strength: 0.35,
+            ghost_strength: 0.25,
             haze: true,
             haze_strength: 0.3,
             cavity: false,

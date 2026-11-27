@@ -43,7 +43,8 @@ pub fn color_rows(ui: &mut egui::Ui, l: &mut Look) {
 /// The "Real camera" section. `quality` is this device's viewport quality.
 pub fn section(ui: &mut egui::Ui, l: &mut Look, quality: Quality) {
     let lens = &mut l.lens;
-    egui::CollapsingHeader::new(RichText::new(format!("{ICON} {}", tr("Real camera"))).strong()).default_open(false).show(ui, |ui| {
+    let open = lens.any();
+    let shown = egui::CollapsingHeader::new(RichText::new(format!("{ICON} {}", tr("Real camera"))).strong()).default_open(open).show(ui, |ui| {
         effect(ui, &mut lens.motion_blur, "Motion blur", "Streaks from camera and object movement (while playing, in camera view and in renders)", |ui| {
             slider(ui, "Shutter angle", &mut lens.shutter_deg, 0.0..=360.0);
         });
@@ -86,4 +87,8 @@ pub fn section(ui: &mut egui::Ui, l: &mut Look, quality: Quality) {
             ui.label(RichText::new(tr("Heavy effects are off in Low quality (this device).")).weak());
         }
     });
+    // Developer screenshots (ATLAS_SETUP=realcam) scroll to this section.
+    if cfg!(debug_assertions) && std::env::var("ATLAS_SETUP").is_ok_and(|v| v.contains("realcam")) {
+        shown.header_response.scroll_to_me(Some(egui::Align::TOP));
+    }
 }

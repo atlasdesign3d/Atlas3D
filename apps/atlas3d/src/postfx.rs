@@ -281,7 +281,7 @@ float poly(float a) {
     return cos(3.14159265 / n) / cos(t);
 }
 float boost(vec3 c) {
-    return 1.0 + u_hl * clamp(dot(c, vec3(0.2126, 0.7152, 0.0722)) - 1.0, 0.0, 12.0);
+    return 1.0 + u_hl * clamp(dot(c, vec3(0.2126, 0.7152, 0.0722)) - 1.0, 0.0, 3.0);
 }
 void main() {
     vec2 c0 = coc_z(v_uv);
@@ -299,7 +299,8 @@ void main() {
     for (int i = 0; i < 96; i++) {
         if (i >= u_n) break;
         float fi = float(i) + 0.5;
-        float a = fi * 2.39996;
+        // A different spin per pixel turns the sample pattern into fine noise instead of visible dots.
+        float a = fi * 2.39996 + 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
         float pr = sqrt(fi / float(u_n)) * poly(a);
         vec2 q = vec2(cos(a), sin(a)) * pr;
         float open = 1.0;
@@ -463,10 +464,11 @@ uniform int u_taps;
 uniform int u_ghosts;
 uniform float u_len;     // spike length (fraction of the width)
 uniform float u_aspect;
-vec3 src(vec2 uv) {
+vec3 srcl(vec2 uv, float lod) {
     if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec3(0.0);
-    return dec(texture(u_src, uv).rgb);
+    return dec(textureLod(u_src, uv, lod).rgb);
 }
+vec3 src(vec2 uv) { return srcl(uv, 0.7); }
 void main() {
     vec3 total = vec3(0.0);
     if (u_k.x > 0.0) {
@@ -493,10 +495,10 @@ void main() {
             vec2 g = vec2(0.5) - (v_uv - vec2(0.5)) * k;
             float win = 1.0 - smoothstep(0.35, 0.75, length((g - vec2(0.5)) * vec2(u_aspect, 1.0)));
             vec3 tint = i == 0 ? vec3(1.0, 0.55, 0.3) : i == 1 ? vec3(0.35, 0.65, 1.0) : i == 2 ? vec3(0.8, 0.35, 1.0) : vec3(0.4, 1.0, 0.6);
-            vec3 c = src(g) * 0.4;
+            vec3 c = src(g) * 0.5;
             for (int j = 0; j < 4; j++) {
                 float aj = 1.5708 * float(j) + 0.7;
-                c += src(g + vec2(cos(aj), sin(aj) * u_aspect) * 0.018) * 0.15;
+                c += src(g + vec2(cos(aj), sin(aj) * u_aspect) * 0.008) * 0.125;
             }
             gh += c * tint * win / float(i + 1);
         }
@@ -505,12 +507,13 @@ void main() {
     if (u_k.z > 0.0) {
         vec3 hz = vec3(0.0);
         float ws = 0.0;
-        for (int i = 0; i < 14; i++) {
+        float spin = 0.0;
+        for (int i = 0; i < 20; i++) {
             float fi = float(i) + 0.5;
-            float a = fi * 2.39996;
-            float r = sqrt(fi / 14.0) * 0.14;
-            float w = 1.0 - fi / 15.0;
-            hz += src(v_uv + vec2(cos(a), sin(a) * u_aspect) * r) * w;
+            float a = fi * 2.39996 + spin;
+            float t = sqrt(fi / 20.0);
+            float w = exp(-3.0 * t * t);
+            hz += srcl(v_uv + vec2(cos(a), sin(a) * u_aspect) * (t * 0.16), 2.5) * w;
             ws += w;
         }
         total += hz / ws * u_k.z;
@@ -693,10 +696,10 @@ void main() {
         c += b;
         if ((u_flags & 4) != 0) c += b * texture(u_dirt, v_uv).rgb * u_dirt_k * 4.0;
     }
-    vec3 gl_add = vec3(0.0);
+    vec3 glare_add = vec3(0.0);
     if ((u_flags & 128) != 0) {
-        gl_add = dec(texture(u_glare, uv).rgb) * u_glare_k;
-        c += gl_add;
+        glare_add = dec(texture(u_glare, uv).rgb) * u_glare_k;
+        c += glare_add;
     }
     c *= 1.0 + wet * 0.12;
     c = tonemap(c * u_expo * u_wb);
@@ -716,7 +719,7 @@ void main() {
     }
     float a = s.a;
     if ((u_flags & 2) != 0) a = max(a, clamp(dot(b, vec3(0.333)), 0.0, 1.0));
-    if ((u_flags & 128) != 0) a = max(a, clamp(dot(gl_add, vec3(0.333)), 0.0, 1.0));
+    if ((u_flags & 128) != 0) a = max(a, clamp(dot(glare_add, vec3(0.333)), 0.0, 1.0));
     o_color = vec4(c, a);
 }
 "#;
@@ -1323,6 +1326,10 @@ impl PostFx {
                         gl.uniform_2_f32(uloc(gl, pr, "u_step").as_ref(), f / tw as f32, f / th as f32);
                         gl.uniform_1_f32(uloc(gl, pr, "u_thr").as_ref(), lens.glare_threshold.max(0.1));
                         self.draw_to(gl, a.1, gw, gh);
+                        // Mip levels give the haze and ghosts a soft source.
+                        gl.bind_texture(glow::TEXTURE_2D, Some(a.0));
+                        gl.generate_mipmap(glow::TEXTURE_2D);
+                        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
                         let pr = self.progs.glare;
                         gl.use_program(Some(pr));
                         bind_tex(gl, pr, 0, "u_src", a.0);
