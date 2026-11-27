@@ -1655,3 +1655,6 @@ Attach Here§Agarrar aquí
 Release Here§Soltar aquí
 Bake Attachments to New Copy§Hornear uniones en copia nueva
 Generate Lip Sync Copy§Generar copia con sincronización labial
+Attack§Ataque
+Release§Relajación
+Preset§Preajuste

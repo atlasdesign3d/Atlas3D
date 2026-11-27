@@ -660,7 +660,7 @@ impl Object {
     }
 
     /// Reusable rig and morph channels match names, independently of list order.
-    fn nla_path(&self, action: &NamedAction, path: &str) -> Option<String> {
+    pub(crate) fn nla_path(&self, action: &NamedAction, path: &str) -> Option<String> {
         if let Some(rest) = path.strip_prefix("bone.") {
             if !action.bone_names.is_empty() {
                 let (index, property) = rest.split_once('.')?;
@@ -1120,7 +1120,7 @@ impl Scene {
     /// Parent `child` to `parent` keeping its world position.
     pub fn set_parent(&mut self, child: ObjId, parent: Option<ObjId>) -> bool {
         if let Some(p) = parent {
-            if p == child || self.is_ancestor(child, p) {
+            if crate::constraints::would_loop(self, child, p) {
                 return false;
             }
         }

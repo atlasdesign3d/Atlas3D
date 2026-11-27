@@ -239,6 +239,17 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.props_tab = crate::app::PropsTab::Object;
                     eprintln!("SELFTEST NLA: action saved, strip repeated, scrubbed to frame 13");
                 }
+                "attachments" => {
+                    let id = app.active().unwrap();
+                    let target = app.scene.add(atlas_core::scene::Object::new(0,"Hand",atlas_core::scene::ObjKind::Empty));
+                    app.scene.get_mut(id).unwrap().anchor_target = Some(target);
+                    app.scene.anchor_event(id,Some(target),None,1.).unwrap();
+                    app.scene.anchor_event(id,None,None,12.).unwrap();
+                    app.scene.anchor_event(id,Some(target),None,20.).unwrap();
+                    app.set_frame(8.);
+                    app.ui_state.props_tab = crate::app::PropsTab::Object;
+                    eprintln!("SELFTEST attachments: grip 1, release 12, regrip 20; visible at 8");
+                }
                 "edit" => {
                     app.toggle_edit();
                     app.set_edit_sel_mode(crate::app::EditSelMode::Face);

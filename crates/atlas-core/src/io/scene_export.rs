@@ -214,7 +214,7 @@ pub fn build(
     let mut materials: Vec<ExMaterial> = Vec::new();
     let mut nodes: Vec<ExNode> = Vec::new();
     let mut anim_plan: Vec<(usize, ObjId, Option<usize>, i64, i64)> = Vec::new();
-    let evaluated_motion = scene.objects.iter().any(|o| !o.strips.is_empty() || !o.constraints.is_empty() || !o.drivers.is_empty() || o.follow.is_some());
+    let evaluated_motion = scene.objects.iter().any(|o| !o.attachments.is_empty() || !o.strips.is_empty() || !o.constraints.is_empty() || !o.drivers.is_empty() || o.follow.is_some());
     for (ni, &id) in ids.iter().enumerate() {
         let o = scene.get(id).unwrap();
         let (parent, skipped) = parent_info(id);
@@ -402,6 +402,22 @@ mod tests {
         println!("shared FBX/USD sampling: samples=11 max_matrix_error={max_error:e}");
         assert!(max_error < 1e-6);
         assert_eq!(scene.to_json(), json);
+    }
+
+    #[test]
+    fn temporal_release_export_parity() {
+        let (mut scene,parent,child) = two_cubes();
+        scene.frame_start=1; scene.frame_end=11;
+        let parent_object = scene.get_mut(parent).unwrap();
+        parent_object.action.curves.entry("location.0".into()).or_default().insert(1.,0.,Interp::Linear);
+        parent_object.action.curves.get_mut("location.0").unwrap().insert(11.,10.,Interp::Linear);
+        scene.anchor_event(child,Some(parent),None,1.).unwrap();
+        scene.anchor_event(child,None,None,6.).unwrap();
+        let json=scene.to_json();
+        let options=ExportOptions { selection_only:true,up:UpAxis::Z,..Default::default() };
+        let export=build(&scene,&[child],&options,1.,&no_tex);
+        for key in &export.nodes[0].anim { assert!(key.local.abs_diff_eq(scene.sample_animation(key.frame).world_matrix(child),1e-5)); }
+        assert_eq!(scene.to_json(),json);
     }
 
     #[test]

@@ -437,7 +437,18 @@ pub fn evaluate_scene(scene: &mut Scene, frame: f32) {
 
 /// Applies constraints to all objects in the scene.
 pub fn evaluate_constraints(scene: &mut Scene) {
-    let ids: Vec<ObjId> = scene.objects.iter().map(|o| o.id).collect();
+    fn visit(scene: &Scene, id: ObjId, seen: &mut std::collections::BTreeSet<ObjId>, ids: &mut Vec<ObjId>) {
+        if !seen.insert(id) { return; }
+        if let Some(o) = scene.get(id) {
+            for target in o.parent.into_iter().chain(targets(o)).chain(o.constraints.iter().filter_map(|c| c.kind.target())).chain(o.attachments.iter().filter_map(|e| e.target)) {
+                visit(scene,target,seen,ids);
+            }
+            ids.push(id);
+        }
+    }
+    let mut ids = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for object in &scene.objects { visit(scene,object.id,&mut seen,&mut ids); }
 
     for id in ids {
         let (has_active, constraints) = {
@@ -482,7 +493,11 @@ pub fn evaluate_constraints(scene: &mut Scene) {
             let w = c.influence.clamp(0.0, 1.0);
 
             let target_transform = match c.kind.target() {
-                Some(tid) if tid != id => scene.get(tid).map(|t| (t.location, t.quat(), t.scale)),
+                Some(tid) if tid != id => scene.get(tid).map(|_| {
+                    let matrix = scene.parent_matrix(id).inverse() * scene.world_matrix(tid);
+                    let (scale, rotation, position) = matrix.to_scale_rotation_translation();
+                    (position, rotation, scale)
+                }),
                 _ => None,
             };
 
