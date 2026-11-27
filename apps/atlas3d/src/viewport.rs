@@ -1678,6 +1678,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if app.mode == Mode::Paint {
         crate::paint_tool::overlay(app, &painter);
     }
+    crate::dopesheet::draw_paths(app, &painter, &eye);
     crate::ux::draw_marks(app, &painter, &eye, rect);
     // Light icons so lights are easy to see and click.
     for o in app.scene.objects.iter().filter(|o| app.scene.is_obj_visible(o) && matches!(o.kind, ObjKind::Light(_))) {

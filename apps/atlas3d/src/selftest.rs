@@ -388,6 +388,17 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.props_tab=crate::app::PropsTab::Data;
                     app.set_frame(18.0);app.frame_all();
                 }
+                "human" => {
+                    app.add_human_rig();
+                    app.rig_ui.quick.hands[0].fist = 0.8;
+                    let id = app.active().unwrap();
+                    app.rig_ui.quick.hand_side = 0;
+                    app.generate_walk();
+                    app.scene.get_mut(id).unwrap().quick.sliders.push(atlas_core::quickchar::PoseSlider { name: "Bow".into(), bones: Default::default(), shapes: Default::default(), value: 0.0 });
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    app.set_frame(10.0);
+                    app.frame_all();
+                }
                 "rig" => {
                     app.scene.cursor = atlas_core::glam::Vec3::new(3.5, 0.0, 0.0);
                     app.add_armature();
@@ -460,7 +471,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.props_tab = crate::app::PropsTab::Data;
                     app.scene.cursor = atlas_core::glam::Vec3::ZERO;
                 }
-                "onion" | "graph" => {
+                "onion" | "graph" | "dope" => {
                     // The cube moves and turns between frames 1 and 40.
                     let id = app.scene.objects.iter().find(|o| o.mesh().is_some()).map(|o| o.id);
                     if let Some(id) = id {
@@ -479,6 +490,22 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     if part == "onion" {
                         app.prefs.onion.enabled = true;
                         app.prefs.onion.step = 5;
+                    } else if part == "dope" {
+                        app.prefs.show_timeline = true;
+                        app.dope.open = true;
+                        app.dope.paths = true;
+                        app.dope.all = true;
+                        app.set_frame(20.0);
+                        app.scene.add_marker(1);
+                        let m = app.scene.add_marker(40);
+                        app.scene.markers[m].name = "Close-up".into();
+                        crate::dopesheet::bind_camera(app);
+                        app.commit();
+                        if let Some(id) = id {
+                            for (path, idx) in [("location.0", 1), ("location.1", 1), ("rotation.2", 0)] {
+                                app.graph.selected.insert(crate::graph_editor::KeyRef { obj: id, path: path.into(), idx });
+                            }
+                        }
                     } else {
                         app.graph.open = true;
                         app.prefs.show_timeline = true;

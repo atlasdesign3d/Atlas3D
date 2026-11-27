@@ -9,6 +9,7 @@ mod android;
 mod app;
 mod camera;
 mod file_dialog;
+mod dopesheet;
 mod graph_editor;
 mod media;
 mod mesh_tools;
@@ -35,6 +36,7 @@ mod ui_fx;
 mod ui_look;
 mod ui_outliner;
 mod ui_projects;
+mod ui_quickchar;
 mod ui_rig;
 mod project_workflows;
 mod ui_script;
@@ -172,6 +174,7 @@ mod tests {
             include_str!("ui_constraints.rs"),
             include_str!("ui_nla.rs"),
             include_str!("ui_nodes.rs"),
+            include_str!("ui_quickchar.rs"),
             include_str!("ui_attachments.rs"),
             include_str!("mesh_tools.rs"),
             include_str!("ux.rs"),
@@ -233,6 +236,7 @@ mod tests {
                         (Act::LoopCut, Act::SculptRemesh),
                         (Act::Fill, Act::SculptRadius),
                         (Act::ClearParent, Act::RunScript),
+                        (Act::Bevel, Act::BindCameraToMarker),
                     ];
                     assert!(
                         pairs.iter().any(|(x, y)| (*x == prev && *y == a) || (*x == a && *y == prev)),

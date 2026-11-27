@@ -166,8 +166,8 @@ fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
     });
     if panel == Some(MobilePanel::Timeline) {
         let h = ctx.content_rect().height();
-        let height = if app.graph.open { (h * 0.55).clamp(160.0, 420.0) } else { (h * 0.36).clamp(88.0, 156.0) };
-        egui::Panel::bottom(if app.graph.open { "mobile_graph" } else { "mobile_timeline" }).resizable(false).exact_size(height).show(ui, |ui| {
+        let height = if app.graph.open || app.dope.open { (h * 0.55).clamp(160.0, 420.0) } else { (h * 0.36).clamp(88.0, 156.0) };
+        egui::Panel::bottom(if app.graph.open { "mobile_graph" } else if app.dope.open { "mobile_dope" } else { "mobile_timeline" }).resizable(false).exact_size(height).show(ui, |ui| {
             ui.spacing_mut().interact_size.y = app.prefs.touch_button_size.min(40.0);
             timeline_contents(app, ui, true);
         });
@@ -246,7 +246,7 @@ fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
         ui.label(RichText::new(tr("Light")).weak());
         menu_acts(ui, app, &[Act::AddLight(LightKind::Point), Act::AddLight(LightKind::Sun), Act::AddLight(LightKind::Spot)]);
         ui.separator();
-        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty, Act::AddArmature, Act::AddLattice, Act::AddMetaball, Act::AddVideoPlane, Act::AddInstance]);
+        menu_acts(ui, app, &[Act::AddCamera, Act::AddEmpty, Act::AddArmature, Act::AddHumanRig, Act::AddLattice, Act::AddMetaball, Act::AddVideoPlane, Act::AddInstance]);
         ui.separator();
         ui.menu_button(format!("◎  {}", tr("Effect")), |ui| {
             for p in FxPreset::MENU {
@@ -435,14 +435,16 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.checkbox(&mut app.prefs.show_timeline, tr("Show Timeline"));
                 ui.checkbox(&mut app.show_grid, tr("Show Grid"));
                 ui.separator();
-                menu_acts(ui, app, &[Act::GraphEditor]);
+                menu_acts(ui, app, &[Act::DopeSheet, Act::GraphEditor, Act::ToggleMotionPaths]);
                 ui.menu_button(format!("◐  {}", tr("Onion Skin")), |ui| crate::onion::settings_ui(app, ui));
                 ui.checkbox(&mut app.prefs.show_stats, tr("Show Statistics"));
             });
             ui.menu_button(tr("Animation"), |ui| {
                 menu_acts(ui, app, &[Act::InsertKey, Act::DeleteKey, Act::ClearAnimation, Act::SaveAction, Act::AddAction, Act::BakeActions]);
                 ui.separator();
-                menu_acts(ui, app, &[Act::GraphEditor, Act::ToggleOnion]);
+                menu_acts(ui, app, &[Act::DopeSheet, Act::GraphEditor, Act::ToggleOnion, Act::ToggleMotionPaths]);
+                ui.separator();
+                menu_acts(ui, app, &[Act::AddMarker, Act::BindCameraToMarker, Act::PrevMarker, Act::NextMarker, Act::TogglePreviewRange]);
                 ui.separator();
                 menu_acts(ui, app, &[Act::AddSound, Act::RecordVoice, Act::StopRecording, Act::Sounds]);
                 menu_acts(ui, app, &[Act::BakePhysics, Act::ClearSimCache]);
@@ -1619,7 +1621,7 @@ fn render_props(app: &mut App, ui: &mut egui::Ui) {
 
 fn timeline(app: &mut App, ui: &mut egui::Ui) {
     // The curves get their own (taller) panel size, remembered separately.
-    let (id, size) = if app.graph.open { ("graph_panel", 300.0) } else { ("timeline", 118.0) };
+    let (id, size) = if app.graph.open { ("graph_panel", 300.0) } else if app.dope.open { ("dope_panel", 260.0) } else { ("timeline", 118.0) };
     egui::Panel::bottom(id).resizable(true).default_size(size).min_size(70.0).show(ui, |ui| {
         timeline_contents(app, ui, false);
     });
@@ -1627,14 +1629,24 @@ fn timeline(app: &mut App, ui: &mut egui::Ui) {
 
 /// "Timeline / Curves" switch at the left of the bottom panel header.
 fn bottom_tabs(app: &mut App, ui: &mut egui::Ui) {
-    if ui.add(egui::Button::selectable(!app.graph.open, format!("⏱ {}", tr("Timeline")))).on_hover_text(tr("Keyframes of the scene over time")).clicked() {
+    if ui.add(egui::Button::selectable(!app.graph.open && !app.dope.open, format!("⏱ {}", tr("Timeline")))).on_hover_text(tr("Keyframes of the scene over time")).clicked() {
         app.graph.open = false;
+        app.dope.open = false;
+    }
+    let dope = egui::Button::selectable(app.dope.open && !app.graph.open, format!("▤ {}", tr("Dope Sheet")));
+    if ui.add(dope).on_hover_text(tr("Dope Sheet: every key of every object, to select, move, scale and copy (Shift+F12)")).clicked() {
+        crate::dopesheet::open(app);
     }
     let curves = egui::Button::selectable(app.graph.open, format!("〰 {}", tr("Curves")));
     if ui.add(curves).on_hover_text(tr("Graph Editor: edit the animation curves (Shift+F6)")).clicked() {
         app.graph.open = true;
+        app.dope.open = false;
     }
     crate::onion::header_controls(app, ui);
+    let paths = egui::Button::selectable(app.dope.paths, format!("↝ {}", tr("Motion Paths")));
+    if ui.add(paths).on_hover_text(tr("Show the path the selected objects follow in the viewport")).clicked() {
+        app.dope.paths = !app.dope.paths;
+    }
     ui.separator();
 }
 
@@ -1679,6 +1691,7 @@ fn timeline_contents(app: &mut App, ui: &mut egui::Ui, scroll: bool) {
             ui.add(egui::DragValue::new(&mut app.scene.frame_start).range(-10000..=app.scene.frame_end));
             ui.label(tr("End"));
             ui.add(egui::DragValue::new(&mut app.scene.frame_end).range(app.scene.frame_start..=100000));
+            playback_controls(app, ui);
             ui.separator();
             let has_sel = !app.selection.is_empty() && (app.mode == Mode::Object || app.mode == Mode::Pose);
             if ui.add_enabled(has_sel, egui::Button::new(RichText::new(format!("◆ {}", tr("Insert Keyframe"))).color(KEYED))).on_hover_text(tr("Save the position, rotation and scale of the selection on this frame (I)")).clicked() {
@@ -1703,6 +1716,7 @@ fn timeline_contents(app: &mut App, ui: &mut egui::Ui, scroll: bool) {
             if ui.button(RichText::new(snd).size(15.0)).on_hover_text(tr("Sounds…")).clicked() {
                 app.ui_state.sounds_open = true;
             }
+            crate::dopesheet::marker_menu(app, ui);
         });
     };
     // Scrolls sideways when the window is too narrow for every control.
@@ -1710,9 +1724,35 @@ fn timeline_contents(app: &mut App, ui: &mut egui::Ui, scroll: bool) {
     if app.graph.open {
         let compact = scroll || ui.available_width() < 700.0;
         crate::graph_editor::show(app, ui, compact);
+    } else if app.dope.open {
+        crate::dopesheet::show(app, ui, scroll || ui.available_width() < 700.0);
     } else {
         track_area(app, ui, scroll);
     }
+}
+
+/// Preview range and playback speed, in the timeline header.
+fn playback_controls(app: &mut App, ui: &mut egui::Ui) {
+    let on = app.scene.preview_range.is_some();
+    let b = egui::Button::selectable(on, format!("⟲ {}", tr("Preview Range")));
+    if ui.add(b).on_hover_text(tr("Play and loop only a part of the animation (set its first and last frame here)")).clicked() {
+        Act::TogglePreviewRange.run(app, ui.ctx());
+    }
+    if let Some([a, b]) = app.scene.preview_range.as_mut() {
+        ui.add(egui::DragValue::new(a).range(-10000..=100000).prefix(format!("{} ", tr("Start"))));
+        ui.add(egui::DragValue::new(b).range(-10000..=100000).prefix(format!("{} ", tr("End"))));
+    }
+    let cur = app.scene.play_speed;
+    let name = |v: f32| format!("×{v}");
+    egui::ComboBox::from_id_salt("play_speed").selected_text(name(cur)).width(60.0).show_ui(ui, |ui| {
+        for v in atlas_core::timeline::SPEEDS {
+            if ui.selectable_label((cur - v).abs() < 1e-3, name(v)).clicked() {
+                app.scene.play_speed = v;
+            }
+        }
+    })
+    .response
+    .on_hover_text(tr("Playback speed (1 = the scene frame rate)"));
 }
 
 fn track_area(app: &mut App, ui: &mut egui::Ui, compact: bool) {
@@ -1732,18 +1772,25 @@ fn track_area(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     // A bottom panel shrink-wraps its content, so the track asks for the
     // room its rows need (key rows + one row per sound).
     let avail = ui.available_rect_before_wrap();
-    let need = 28.0 + (rows.len() + app.scene.sounds.len()) as f32 * row_h;
+    let need = 28.0 + 18.0 + (rows.len() + app.scene.sounds.len()) as f32 * row_h;
     let h = if compact { avail.height() - 8.0 } else { need.max(avail.height() - 8.0).min(280.0) };
     if h < 20.0 {
         return;
     }
     let rect = egui::Rect::from_min_size(avail.min + egui::vec2(4.0, 2.0), egui::vec2((avail.width() - 8.0).max(20.0), (h - 4.0).max(8.0)));
     let resp = ui.allocate_rect(rect, egui::Sense::click_and_drag());
+    crate::dopesheet::mark_timeline_hover(app, ui.ctx(), resp.hovered() || resp.dragged());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 3.0, ui.visuals().extreme_bg_color);
     let (s, e) = (app.scene.frame_start as f32, app.scene.frame_end.max(app.scene.frame_start + 1) as f32);
     let x_of = |f: f32| rect.min.x + 8.0 + (f - s) / (e - s) * (rect.width() - 16.0);
     let f_of = |x: f32| s + (x - rect.min.x - 8.0) / (rect.width() - 16.0) * (e - s);
+    if let Some([a, b]) = app.scene.preview_range {
+        let (xa, xb) = (x_of(a.min(b) as f32).clamp(rect.min.x, rect.max.x), x_of(a.max(b) as f32).clamp(rect.min.x, rect.max.x));
+        painter.rect_filled(egui::Rect::from_min_max(egui::pos2(xa, rect.min.y), egui::pos2(xb, rect.min.y + 14.0)), 0.0, Color32::from_rgba_unmultiplied(230, 140, 50, 90));
+    }
+    let strip = egui::Rect::from_min_max(egui::pos2(rect.min.x, rect.max.y - 18.0), rect.max);
+    let marker_busy = crate::dopesheet::marker_strip(app, &painter, &resp, strip, &x_of, &f_of);
     // Ruler.
     let span = e - s;
     let step = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1000].into_iter().find(|st| span / *st as f32 * 40.0 < rect.width()).unwrap_or(1000);
@@ -1760,7 +1807,7 @@ fn track_area(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     let mut hovered_key: Option<(f32, Option<ObjId>)> = None;
     for (ri, (name, keys, id)) in rows.iter().enumerate() {
         let y = rect.min.y + 24.0 + ri as f32 * row_h;
-        if y > rect.max.y - 4.0 {
+        if y > rect.max.y - 22.0 {
             break;
         }
         painter.text(egui::pos2(rect.max.x - 6.0, y), egui::Align2::RIGHT_CENTER, name, egui::FontId::proportional(10.0), Color32::from_gray(120));
@@ -1811,7 +1858,7 @@ fn track_area(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     painter.text(egui::pos2(px, rect.min.y + 7.0), egui::Align2::CENTER_CENTER, (app.frame as i32).to_string(), egui::FontId::proportional(10.0), Color32::WHITE);
 
     // Interaction: drag a summary key to move it, otherwise scrub.
-    if resp.drag_started() {
+    if resp.drag_started() && !marker_busy {
         if let Some((k, None)) = hovered_key {
             app.drag_key = Some((k, k));
         }
@@ -1834,7 +1881,7 @@ fn track_area(app: &mut App, ui: &mut egui::Ui, compact: bool) {
                     app.set_frame(to);
                 }
             }
-        } else if resp.dragged() || resp.clicked() {
+        } else if (resp.dragged() || resp.clicked()) && !marker_busy {
             app.set_frame(f_of(m.x).round().clamp(s, e));
         }
     }
@@ -1844,7 +1891,7 @@ fn track_area(app: &mut App, ui: &mut egui::Ui, compact: bool) {
             app.delete_key();
         }
     }
-    resp.on_hover_text(tr("Click or drag to change frame · drag a ◆ to move it · right-click a ◆ to delete it"));
+    resp.on_hover_text(tr("Click or drag to change frame · drag a ◆ to move it · right-click a ◆ to delete it · M adds a marker"));
 }
 
 // ------------------------------------------------------------------ status
