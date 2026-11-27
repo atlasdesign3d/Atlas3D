@@ -215,6 +215,7 @@ pub enum Act {
     PaintWeights, WeightAdd, WeightSubtract, WeightSmooth, WeightSet, SaveExpression, ApplyExpression, BakeImportedClip,
     AssignWeight,
     RemoveWeight,
+    AutoRigStart, AutoRigGenerate, RetargetAnimation,
     AddLattice,
     AddMetaball,
     ConvertMetaball,
@@ -381,7 +382,7 @@ impl Act {
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddArmature]);
         v.extend([PaintWeights, WeightAdd, WeightSubtract, WeightSmooth, WeightSet, SaveExpression, ApplyExpression, BakeImportedClip]);
-        v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight, AddHumanRig, GenerateWalk, ClearWalk, SavePoseSlider]);
+        v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight, AddHumanRig, GenerateWalk, ClearWalk, SavePoseSlider, AutoRigStart, AutoRigGenerate, RetargetAnimation]);
         v.extend(CurvePreset::ALL.iter().map(|p| AddCurve(*p)));
         v.extend([AddText, ConvertToMesh, CurveAddPoint, CurveRemovePoint]);
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddLattice, AddMetaball, ConvertMetaball]);
@@ -642,6 +643,9 @@ impl Act {
             SaveExpression => "Save Facial Expression",
             ApplyExpression => "Apply Facial Expression",
             BakeImportedClip => "Bake Imported Clip to New Copy",
+            AutoRigStart => "Auto-Rig Character",
+            AutoRigGenerate => "Generate Rig",
+            RetargetAnimation => "Retarget Animation",
             AssignWeight => "Assign Weight to Bone",
             RemoveWeight => "Remove Weight from Bone",
             AddLattice => "Lattice",
@@ -895,6 +899,8 @@ impl Act {
             GenerateWalk => "🚶",
             ClearWalk => "🧹",
             SavePoseSlider => "🎚",
+            AutoRigStart | AutoRigGenerate => "🧍",
+            RetargetAnimation => "🔁",
             AssignWeight => "➕",
             RemoveWeight => "➖",
             AddLattice => "▦",
@@ -1260,6 +1266,9 @@ impl Act {
             }
             AddShapeKey => app.active_object().is_some_and(|o| o.mesh().is_some()),
             GenerateWalk | ClearWalk | SavePoseSlider => app.active_armature_id().is_some(),
+            AutoRigStart => app.active_object().is_some_and(|o| o.mesh().is_some()),
+            AutoRigGenerate => app.rig_ui.auto.markers.is_some(),
+            RetargetAnimation => app.active_armature_id().is_some() && app.rig_ui.auto.source.is_some(),
             PaintWeights | WeightAdd | WeightSubtract | WeightSmooth | WeightSet => active_mesh && app.active_object().is_some_and(|o| o.skin.is_some()),
             SaveExpression | ApplyExpression => app.active_object().is_some(),
             BakeImportedClip => app.active().is_some_and(|id| app.scene.actions.get(app.rig_ui.clip_index).is_some_and(|a| a.target == Some(id) && a.clip.is_some())),
@@ -1578,6 +1587,9 @@ impl Act {
             AddIk => app.add_ik(),
             AddShapeKey => app.add_shape_key(),
             AddHumanRig => app.add_human_rig(),
+            AutoRigStart => app.auto_rig_start(),
+            AutoRigGenerate => app.auto_rig_generate(),
+            RetargetAnimation => app.retarget_animation(),
             GenerateWalk => app.generate_walk(),
             ClearWalk => app.clear_walk(),
             SavePoseSlider => app.save_pose_slider(),

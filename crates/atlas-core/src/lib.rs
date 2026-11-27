@@ -61,6 +61,8 @@ pub mod secondary;
 pub mod weights;
 pub mod expressions;
 pub mod quickchar;
+pub mod autorig;
+pub mod retarget;
 
 pub mod attachments;
 pub mod lipsync;

@@ -1898,3 +1898,30 @@ Hand Pose§Pose de mano
 Pose Slider§Slider de pose
 Remove Pose Slider§Quitar slider de pose
 Save Pose Slider§Guardar slider de pose
+Auto-Rig§Auto-rig
+Auto-Rig Character§Auto-rig de personaje
+Generate Rig§Generar rig
+Retarget Animation§Retargeting de animación
+Adjust the markers on the Data tab, then press Generate Rig§Ajusta los marcadores en la pestaña Datos y pulsa Generar rig
+Select a character mesh first§Primero selecciona la malla de un personaje
+Rig ready: pose it, paint weights, or retarget an animation onto it§Rig listo: ponlo en pose, pinta pesos o aplica una animación con retargeting
+Choose the character the animation comes from§Elige el personaje del que viene la animación
+Nothing to retarget: the source needs bone keys and bones named like the standard skeleton§Nada que retargetear: el origen necesita claves de huesos y huesos con nombres como el esqueleto estándar
+Animation retargeted, bones matched§Animación retargeteada, huesos emparejados
+Fits a standard human skeleton to this mesh and skins it.§Ajusta un esqueleto humano estándar a esta malla y la enlaza a él.
+Move the markers (orange) onto the joints of your character. The right side mirrors the left.§Mueve los marcadores (naranja) sobre las articulaciones de tu personaje. El lado derecho copia el izquierdo.
+Reset Markers§Restablecer marcadores
+Import a character with an animation (FBX, glTF) to copy its movement here.§Importa un personaje con animación (FBX, glTF) para copiar su movimiento aquí.
+Current animation§Animación actual
+Bones are matched by role (Hips, UpperArm.L…), so Mixamo-style names work.§Los huesos se emparejan por función (Hips, UpperArm.L…), así que los nombres tipo Mixamo funcionan.
+Floor§Suelo
+Head top§Coronilla
+Chin§Barbilla
+Neck§Cuello
+Shoulder§Hombro
+Elbow§Codo
+Wrist§Muñeca
+Groin§Ingle
+Knee§Rodilla
+Ankle§Tobillo
+From§Desde
