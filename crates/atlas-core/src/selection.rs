@@ -178,8 +178,7 @@ mod tests {
 
     #[test]
     fn kind_color_and_name() {
-        let mut s = Scene::default();
-        s.physics_ground = false;
+        let mut s = Scene { physics_ground: false, ..Default::default() };
         let a = cube(&mut s, "Red Box", Vec3::ZERO, [1.0, 0.0, 0.0, 1.0]);
         let b = cube(&mut s, "Red Crate", Vec3::X * 3.0, [1.0, 0.01, 0.0, 1.0]);
         let c = cube(&mut s, "Blue", Vec3::X * 6.0, [0.0, 0.0, 1.0, 1.0]);
