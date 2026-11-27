@@ -3,6 +3,7 @@
 
 pub mod addon;
 pub mod anim;
+pub mod timeline;
 pub mod curve;
 pub mod deform;
 pub mod audio;

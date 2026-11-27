@@ -816,6 +816,15 @@ pub struct Scene {
     /// Freehand viewport notes: each stroke is a list of world points.
     #[serde(default)]
     pub annotations: Vec<Vec<Vec3>>,
+    /// Named flags on the timeline (can switch the active camera).
+    #[serde(default)]
+    pub markers: Vec<crate::timeline::Marker>,
+    /// Loop only these frames when playing (`[start, end]`).
+    #[serde(default)]
+    pub preview_range: Option<[i32; 2]>,
+    /// Playback speed (1 = the scene frame rate).
+    #[serde(default = "crate::timeline::default_speed")]
+    pub play_speed: f32,
 }
 
 /// The evaluated frame. Not saved and never counts as a change, so moving
@@ -870,6 +879,9 @@ impl Default for Scene {
             clock: EvalClock::default(),
             collections: Vec::new(),
             annotations: Vec::new(),
+            markers: Vec::new(),
+            preview_range: None,
+            play_speed: 1.0,
         }
     }
 }
@@ -1332,6 +1344,9 @@ impl Scene {
 
     pub fn apply_animation(&mut self, frame: f32) {
         self.clock.frame = frame;
+        if let Some(cam) = self.marker_camera(frame) {
+            self.active_camera = Some(cam);
+        }
         for o in &mut self.objects {
             // Restore the authored pose before every sample, including outside strips.
             for (path, value) in o.nla_base.clone() { o.set_prop(&path, value); }
