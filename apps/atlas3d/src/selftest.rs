@@ -187,6 +187,21 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         }
         for part in setup.split(',') {
             match part {
+                "unity-import" | "unity-home" => {
+                    let source = std::env::var("ATLAS_UNITY_FIXTURE").expect("synthetic Unity fixture path");
+                    let before = atlas_core::projects::list_projects(&crate::platform::projects_dir());
+                    app.import_unity(std::path::Path::new(&source));
+                    let project = atlas_core::projects::list_projects(&crate::platform::projects_dir()).into_iter()
+                        .find(|p| !before.iter().any(|old| old.dir == p.dir)).expect("new Unity copy");
+                    let (json, _) = atlas_core::projects::load_project_scene(&project.dir).unwrap();
+                    let scene = atlas_core::scene::Scene::from_json(&json).unwrap();
+                    assert!(scene.objects.iter().any(|o| o.mesh().is_some()));
+                    assert!(project.dir.join("unity-import-report.txt").is_file());
+                    app.saved_marker();
+                    app.open_project(&project.name);
+                    app.ui_state.home_open = part == "unity-home";
+                    eprintln!("SELFTEST Unity import: new copy, portable save/reopen, {} objects, report present: {}", scene.objects.len(), project.dir.display());
+                }
                 "projects" | "versions" | "library" | "downloads" => {
                     let root = crate::platform::projects_dir();
                     let name = atlas_core::projects::unique_project_name(&root, "Proyecto de prueba");

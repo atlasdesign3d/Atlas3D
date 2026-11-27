@@ -218,23 +218,44 @@ fn mesh(bytes: &[u8], report: &mut Vec<String>) -> Result<Mesh, String> {
     Ok(m)
 }
 
-fn validate_resources(v: &Value, base: &Path, budget: &mut u64) -> Result<(), String> {
+fn resource(base: &Path, uri: &str, archive: &Path) -> Result<PathBuf, String> {
+    let p = Path::new(uri);
+    if uri.is_empty() || uri.contains(['\\', ':']) || p.is_absolute() {
+        return Err(format!("Unsafe Unity resource: {uri}"));
+    }
+    let target = base.join(p).canonicalize().map_err(|e| e.to_string())?;
+    if !target.starts_with(archive) || !target.is_file() {
+        return Err(format!("Unity resource escapes copied project: {uri}"));
+    }
+    Ok(target)
+}
+
+fn validate_resources(
+    v: &Value,
+    base: &Path,
+    archive: &Path,
+    budget: &mut u64,
+) -> Result<(), String> {
     match v {
         Value::Object(map) => {
             for (key, value) in map {
                 if key == "uri" {
                     let uri = value.as_str().ok_or("Invalid resource URI")?;
                     if !uri.starts_with("data:") {
-                        let bytes = read(&base.join(safe(uri)?))?;
+                        let bytes = read(&resource(base, uri, archive)?)?;
                         *budget += bytes.len() as u64;
                         if *budget > 512 * 1024 * 1024 {
                             return Err("Model resource budget exceeded".into());
                         }
                     }
+                } else if ["byteOffset", "byteStride", "byteLength"].contains(&key.as_str())
+                    && value.as_u64().is_some_and(|n| n > LIMIT)
+                {
+                    return Err("Model byte range limit exceeded".into());
                 } else if key == "count" && value.as_u64().is_some_and(|n| n > 1_000_000) {
                     return Err("Model accessor limit exceeded".into());
                 }
-                validate_resources(value, base, budget)?;
+                validate_resources(value, base, archive, budget)?;
             }
         }
         Value::Array(a) => {
@@ -242,14 +263,18 @@ fn validate_resources(v: &Value, base: &Path, budget: &mut u64) -> Result<(), St
                 return Err("Model array limit exceeded".into());
             }
             for value in a {
-                validate_resources(value, base, budget)?;
+                validate_resources(value, base, archive, budget)?;
             }
         }
         _ => {}
     }
     Ok(())
 }
-fn model(path: &Path, tm: super::AnimTiming) -> Result<Vec<super::ImportNode>, String> {
+fn model(
+    path: &Path,
+    archive: &Path,
+    tm: super::AnimTiming,
+) -> Result<Vec<super::ImportNode>, String> {
     let bytes = read(path)?;
     let json = if bytes.starts_with(b"glTF") {
         let header = bytes.get(12..20).ok_or("Truncated GLB")?;
@@ -262,7 +287,40 @@ fn model(path: &Path, tm: super::AnimTiming) -> Result<Vec<super::ImportNode>, S
         &bytes
     };
     let doc: Value = serde_json::from_slice(json).map_err(|e| e.to_string())?;
-    validate_resources(&doc, path.parent().ok_or("Missing model folder")?, &mut 0)?;
+    validate_numbers(&doc)?;
+    let mut vertices = 0u64;
+    for node in doc["nodes"].as_array().map(Vec::as_slice).unwrap_or(&[]) {
+        if let Some(mi) = node["mesh"].as_u64() {
+            for prim in doc["meshes"][mi as usize]["primitives"]
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
+            {
+                let index = prim["attributes"]["POSITION"]
+                    .as_u64()
+                    .ok_or("Missing model positions")?;
+                let accessor = &doc["accessors"][index as usize];
+                if accessor["type"].as_str() != Some("VEC3") {
+                    return Err("Model positions must be VEC3".into());
+                }
+                vertices = vertices.saturating_add(
+                    accessor["count"]
+                        .as_u64()
+                        .ok_or("Missing model vertex count")?,
+                );
+                if vertices > 1_000_000 {
+                    return Err("Model instance geometry budget exceeded".into());
+                }
+            }
+        }
+    }
+
+    validate_resources(
+        &doc,
+        path.parent().ok_or("Missing model folder")?,
+        archive,
+        &mut 0,
+    )?;
     super::gltf::read_nodes(&bytes, path.parent(), tm)
 }
 
@@ -453,7 +511,7 @@ pub fn import_project(source: &Path, root: &Path) -> Result<(PathBuf, Vec<String
                         path.extension().and_then(|s| s.to_str()),
                         Some("glb" | "gltf")
                     ) {
-                        let nodes = model(&path, super::AnimTiming::of(&scene))?;
+                        let nodes = model(&path, &archive, super::AnimTiming::of(&scene))?;
                         let ids = super::add_to_scene(&mut scene, nodes, Vec3::ZERO);
                         // glTFast reflects X; compose that with Unity Y-up → Rust Z-up.
                         let basis = glam::Mat4::from_scale(Vec3::new(-1., -1., 1.));
@@ -469,14 +527,12 @@ pub fn import_project(source: &Path, root: &Path) -> Result<(PathBuf, Vec<String
                                 &mut obj.material.emit_tex,
                             ] {
                                 if !slot.path.is_empty() {
-                                    slot.path = path
-                                        .parent()
-                                        .unwrap()
-                                        .strip_prefix(&dst)
-                                        .map_err(|e| e.to_string())?
-                                        .join(safe(&slot.path)?)
-                                        .to_string_lossy()
-                                        .into_owned();
+                                    slot.path =
+                                        resource(path.parent().unwrap(), &slot.path, &archive)?
+                                            .strip_prefix(&dst)
+                                            .map_err(|e| e.to_string())?
+                                            .to_string_lossy()
+                                            .into_owned();
                                 }
                             }
                         }
@@ -494,9 +550,23 @@ pub fn import_project(source: &Path, root: &Path) -> Result<(PathBuf, Vec<String
             .map_err(|e| e.to_string())?;
         // Publish only a complete conversion. Reserve final name without replacing it.
         std::fs::create_dir(&final_dir).map_err(|e| e.to_string())?;
-        if let Err(e) = std::fs::rename(&dst, &final_dir) {
-            let _ = std::fs::remove_dir(&final_dir);
-            return Err(e.to_string());
+        let publish = (|| -> Result<(), String> {
+            // Move into our exclusively reserved directory on every platform.
+            // scene.atlas is published last, after all of its resources.
+            for entry in std::fs::read_dir(&dst).map_err(|e| e.to_string())? {
+                let entry = entry.map_err(|e| e.to_string())?;
+                if entry.file_name() != "scene.atlas" {
+                    std::fs::rename(entry.path(), final_dir.join(entry.file_name()))
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            std::fs::rename(dst.join("scene.atlas"), final_dir.join("scene.atlas"))
+                .map_err(|e| e.to_string())?;
+            std::fs::remove_dir(&dst).map_err(|e| e.to_string())
+        })();
+        if let Err(e) = publish {
+            let _ = std::fs::remove_dir_all(&final_dir);
+            return Err(e);
         }
         Ok((final_dir.clone(), report))
     })();
@@ -582,6 +652,53 @@ mod tests {
         assert_ne!(dst, second);
         std::fs::remove_dir_all(p).unwrap();
     }
+    #[test]
+    fn gltf_parent_resources_hierarchy_and_escape() {
+        let p = fixture();
+        let src = p.join("source");
+        std::fs::create_dir_all(src.join("models/sub")).unwrap();
+        let mut bytes = Vec::new();
+        for v in [[0f32, 0., 0.], [1., 0., 0.], [0., 1., 0.]] {
+            for f in v {
+                bytes.extend(f.to_le_bytes());
+            }
+        }
+        std::fs::write(src.join("models/geometry.bin"), bytes).unwrap();
+        let doc = json!({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+            "nodes":[{"name":"parent","mesh":0,"children":[1],"translation":[1,2,3]},{"name":"child","mesh":0,"translation":[0,1,0]}],
+            "meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],
+            "materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.2,0.3,0.4,1]}}],
+            "buffers":[{"uri":"../geometry.bin","byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}]});
+        std::fs::write(src.join("models/sub/model.gltf"), doc.to_string()).unwrap();
+        std::fs::write(
+            src.join("scene.json"),
+            json!({"version":1,"items":[{"name":"holder","modelFile":"sub/model.gltf"}]})
+                .to_string(),
+        )
+        .unwrap();
+        let (dst, _) = import_project(&src, &p.join("projects")).unwrap();
+        let (saved, _) = projects::load_project_scene(&dst).unwrap();
+        let scene = Scene::from_json(&saved).unwrap();
+        assert_eq!(scene.objects.len(), 3);
+        assert_eq!(scene.objects[2].parent, Some(scene.objects[1].id));
+        assert_eq!(scene.objects[1].parent, Some(scene.objects[0].id));
+        assert_eq!(scene.objects[1].material.base_color, [0.2, 0.3, 0.4, 1.]);
+        assert!(
+            (scene
+                .world_matrix(scene.objects[1].id)
+                .transform_point3(Vec3::ZERO)
+                - Vec3::new(-1., 3., 2.))
+            .length()
+                < 1e-5
+        );
+        let archive = dst.join("unity-source");
+        assert!(resource(&archive.join("models/sub"), "../geometry.bin", &archive).is_ok());
+        std::fs::write(p.join("outside.bin"), b"outside").unwrap();
+        assert!(resource(&archive, "../../../outside.bin", &archive).is_err());
+        std::fs::remove_dir_all(p).unwrap();
+    }
+
     #[test]
     fn malformed_missing_and_unsafe_leave_no_project() {
         let p = fixture();
