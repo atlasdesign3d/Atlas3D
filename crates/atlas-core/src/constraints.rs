@@ -1000,6 +1000,8 @@ pub fn would_loop(scene: &Scene, obj: ObjId, target: ObjId) -> bool {
         if let Some(o) = scene.get(id) {
             todo.extend(o.parent);
             todo.extend(targets(o));
+            todo.extend(o.constraints.iter().filter_map(|c| c.kind.target()));
+            todo.extend(o.attachments.iter().filter_map(|e| e.target));
         }
     }
     false

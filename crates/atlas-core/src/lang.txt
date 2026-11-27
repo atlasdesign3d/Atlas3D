@@ -1647,3 +1647,11 @@ Facial Expressions§Expresiones faciales
 Unmatched channels§Canales sin coincidencia
 Copy Expressions from Model§Copiar expresiones de un modelo
 Expressions travel with the model in My Models.§Las expresiones viajan con el modelo en Mis modelos.
+Attachments and Lip Sync§Uniones y sincronización labial
+Grip Offset§Desplazamiento del agarre
+Mouth Target§Destino de la boca
+Jaw Angle§Ángulo de mandíbula
+Attach Here§Agarrar aquí
+Release Here§Soltar aquí
+Bake Attachments to New Copy§Hornear uniones en copia nueva
+Generate Lip Sync Copy§Generar copia con sincronización labial

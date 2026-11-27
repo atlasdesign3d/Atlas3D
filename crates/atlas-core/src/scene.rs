@@ -135,6 +135,14 @@ impl Default for Material {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Object {
     #[serde(default)]
+    pub anchor_target: Option<ObjId>,
+    #[serde(default)]
+    pub anchor_bone: Option<String>,
+    #[serde(default)]
+    pub lip_settings: crate::lipsync::LipSettings,
+    #[serde(default)]
+    pub attachments: Vec<crate::attachments::AnchorEvent>,
+    #[serde(default)]
     pub expressions: Vec<crate::expressions::Expression>,
     #[serde(default)]
     pub multires: crate::multires::Multires,
@@ -246,6 +254,10 @@ fn default_gravity() -> Vec3 {
 impl Object {
     pub fn new(id: ObjId, name: impl Into<String>, kind: ObjKind) -> Self {
         Self {
+            anchor_target: None,
+            anchor_bone: None,
+            lip_settings: Default::default(),
+            attachments: Vec::new(),
             expressions: Vec::new(),
             multires: Default::default(),
             id,
@@ -940,6 +952,21 @@ impl Scene {
             m = crate::constraints::apply(o, m, self.clock.frame, fps, |t| {
                 (self.get(t).is_some() && !chain.ids[..chain.n].contains(&t)).then(|| self.eval_world(t, chain))
             });
+        }
+        if let Some(event) = o.attachments.iter().filter(|e| e.frame <= self.clock.frame).max_by(|a, b| a.frame.total_cmp(&b.frame)) {
+            m = if let Some(target) = event.target {
+                if !chain.ids[..chain.n].contains(&target) {
+                    let mut anchor = self.eval_world(target, chain);
+                    if let Some(bone) = &event.bone {
+                        if let Some(arm) = self.get(target).and_then(|o| o.armature()) {
+                            if let Some(index) = arm.bones.iter().position(|b| &b.name == bone) {
+                                anchor *= arm.solved_globals()[index];
+                            }
+                        }
+                    }
+                    anchor * event.offset
+                } else { m }
+            } else { event.offset };
         }
         chain.n -= 1;
         m

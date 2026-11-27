@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/atlas-core", "apps/atlas3d"]
 
 [workspace.package]
-version = "0.3.3"
+version = "0.3.4"
 edition = "2021"
 license = "GPL-3.0-only"
 repository = "https://github.com/Daniel25r/atlas3d-rust"
