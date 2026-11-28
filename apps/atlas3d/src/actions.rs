@@ -251,6 +251,9 @@ pub enum Act {
     ToggleToolbar,
     ToggleSidebar,
     ToggleTimeline,
+    ToggleStatusBar,
+    CleanView,
+    ShowAllPanels,
     InsertKey,
     DeleteKey,
     SaveAction,
@@ -407,7 +410,7 @@ impl Act {
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
             ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
-            ToggleSidebar, ToggleTimeline, SaveAction, AddAction, BakeActions, AttachHere, ReleaseHere, BakeAttachments, GenerateLipSync, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
+            ToggleSidebar, ToggleTimeline, ToggleStatusBar, CleanView, ShowAllPanels, SaveAction, AddAction, BakeActions, AttachHere, ReleaseHere, BakeAttachments, GenerateLipSync, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, RecordVoice, StopRecording, Sounds, AddVideoPlane, RenderImage,
             BakeTextures,
             RenderAnimation, RenderGif, RenderMp4, RenderQueue, Shortcuts, About, Welcome, ToggleLanguage, ObjectMode,
@@ -701,6 +704,9 @@ impl Act {
             ToggleToolbar => "Show Toolbar",
             ToggleSidebar => "Show Properties",
             ToggleTimeline => "Show Timeline",
+            ToggleStatusBar => "Show Status Bar",
+            CleanView => "Clean View (hide all panels)",
+            ShowAllPanels => "Show All Panels",
             InsertKey => "Insert Keyframe",
             DeleteKey => "Delete Keyframe",
             SaveAction => "Save Action",
@@ -966,6 +972,8 @@ impl Act {
             ToggleLanguage => "🌐",
             ReportBug => "🐞",
             ToggleStats => "📊",
+            CleanView => "⛶",
+            ShowAllPanels => "▦",
             FreeMemory => "🧹",
             ScriptEditor | ScriptConsole | Addons | ReloadAddons => "✎",
             RunScript => "▶",
@@ -1108,6 +1116,7 @@ impl Act {
             Favorites => sc(NONE, Key::Q),
             ToggleToolbar => sc(NONE, Key::T),
             ToggleSidebar => sc(NONE, Key::N),
+            CleanView => sc(NONE, Key::F11),
             InsertKey => sc(NONE, Key::I),
             DeleteKey => sc(ALT, Key::I),
             PlayPause => sc(NONE, Key::Space),
@@ -1684,6 +1693,15 @@ impl Act {
             ToggleToolbar => app.prefs.show_toolbar = !app.prefs.show_toolbar,
             ToggleSidebar => app.prefs.show_sidebar = !app.prefs.show_sidebar,
             ToggleTimeline => app.prefs.show_timeline = !app.prefs.show_timeline,
+            ToggleStatusBar => app.prefs.show_status = !app.prefs.show_status,
+            CleanView => app.clean_view = !app.clean_view,
+            ShowAllPanels => {
+                app.clean_view = false;
+                app.prefs.show_toolbar = true;
+                app.prefs.show_sidebar = true;
+                app.prefs.show_timeline = true;
+                app.prefs.show_status = true;
+            }
             InsertKey => app.insert_key(),
             DeleteKey => app.delete_key(),
             SaveAction => { if let Some(id) = app.active() { app.scene.save_action(id); app.commit(); } },
