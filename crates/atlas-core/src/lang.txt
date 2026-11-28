@@ -1900,6 +1900,24 @@ Hand Pose§Pose de mano
 Pose Slider§Slider de pose
 Remove Pose Slider§Quitar slider de pose
 Save Pose Slider§Guardar slider de pose
+Light size (soft penumbra)§Tamaño de luz (penumbra suave)
+Contact shadows§Sombras de contacto
+Short rays toward the light so objects sit on the floor§Rayos cortos hacia la luz para que los objetos se apoyen en el suelo
+Contact length§Longitud de contacto
+Contact strength§Intensidad de contacto
+Screen reflections§Reflejos en pantalla
+Shiny floors and objects reflect nearby things (heavier on phones)§Suelos y objetos brillantes reflejan lo cercano (más pesado en móviles)
+Reflection strength§Intensidad de reflejos
+Reflection distance§Distancia de reflejos
+Bounce light (GI)§Luz rebotada (GI)
+Nearby surfaces tint each other with their color§Las superficies cercanas se tiñen con su color
+Bounce strength§Intensidad del rebote
+Bounce radius§Radio del rebote
+Volumetric fog§Niebla volumétrica
+Fog lit by the shadow light: visible beams. Turn on Soft shadows for beams§Niebla iluminada por la luz con sombra: haces visibles. Activa Sombras suaves para ver haces
+Fog density§Densidad de niebla
+Forward scatter§Dispersión hacia delante
+Fog distance§Distancia de niebla
 Light effects§Efectos de luz
 Gobo§Gobo (plantilla)
 A cut-out in front of the spotlight: the light throws its shape§Un recorte delante del foco: la luz proyecta su forma

@@ -223,6 +223,37 @@ unsafe fn proof(es: bool) {
         eprintln!("LIGHTING mode={i} changed_pixels={changed}");
         assert!(changed > 500, "effect {i} did not alter scene");
     }
+    // Issue 95: screen reflections, contact shadows, bounce light, fog beams.
+    let mut realistic = vec![];
+    for mode in ["ssr", "contact", "gi", "volumetric", "realistic"] {
+        frame.lighting = Look::default();
+        let all = mode == "realistic";
+        frame.lighting.shadows = matches!(mode, "volumetric") || all;
+        frame.lighting.environment = all;
+        frame.lighting.ao = all;
+        frame.lighting.ssr = matches!(mode, "ssr") || all;
+        frame.lighting.contact_shadows = matches!(mode, "contact") || all;
+        frame.lighting.contact_length = 1.5;
+        frame.lighting.ssgi = matches!(mode, "gi") || all;
+        frame.lighting.volumetric = matches!(mode, "volumetric") || all;
+        frame.post.as_mut().unwrap().look = frame.lighting.clone();
+        gl.finish();
+        let start = std::time::Instant::now();
+        let px = renderer.render_image(&gl, &frame, 640, 360, 1).unwrap();
+        gl.finish();
+        eprintln!("LIGHTING95 {es} {mode} elapsed_with_readback_ms={:.2}", start.elapsed().as_secs_f64() * 1000.0);
+        assert_eq!(gl.get_error(), glow::NO_ERROR, "GL error for {mode}");
+        image::save_buffer(format!("{folder}/{}-{mode}.png", if es { "gles" } else { "desktop" }), &px, 640, 360, image::ColorType::Rgba8).unwrap();
+        let changed = images[0].as_chunks::<4>().0.iter().zip(px.as_chunks::<4>().0).filter(|(a, b)| a != b).count();
+        eprintln!("LIGHTING95 mode={mode} changed_pixels={changed}");
+        assert!(changed > 300, "effect {mode} did not alter scene");
+        realistic.push(px);
+    }
+    assert_eq!(realistic[0], {
+        frame.lighting = Look { ssr: true, ..Look::default() };
+        frame.post.as_mut().unwrap().look = frame.lighting.clone();
+        renderer.render_image(&gl, &frame, 640, 360, 1).unwrap()
+    }, "SSR must be deterministic");
     let artistic_base = frame.clone();
     frame.lighting = Look::default();
     frame.post = None;
