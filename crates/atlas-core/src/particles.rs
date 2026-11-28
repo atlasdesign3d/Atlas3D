@@ -9,6 +9,7 @@
 
 use crate::forces::{self, FieldSrc};
 use glam::{Mat4, Quat, Vec3};
+use crate::realism::{blackbody, ember};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
 
@@ -456,8 +457,15 @@ impl FxPreset {
                 p.random_rotation = true;
                 p.spin_min = -0.4;
                 p.spin_max = 0.4;
-                p.color1 = [0.55, 0.55, 0.58, 0.55];
-                p.color2 = [0.6, 0.6, 0.63, 0.55];
+                // Fresh smoke is dark soot; it pales and thins as it mixes
+                // with the air and slows down against the drag.
+                p.color1 = [0.2, 0.2, 0.21, 0.6];
+                p.color2 = [0.3, 0.3, 0.32, 0.55];
+                p.color_fade = [0.62, 0.62, 0.65, 0.0];
+                p.has_color_fade = true;
+                p.fade_start = 0.2;
+                p.fade_end = 1.0;
+                p.drag = 0.35;
                 p.noise = 1.0;
                 p.fade_in = 0.15;
                 p.fade_out = 0.25;
@@ -501,9 +509,12 @@ impl FxPreset {
                 p.size_start = 1.0;
                 p.size_end = 0.15;
                 p.random_rotation = true;
-                p.color1 = [1.0, 0.95, 0.6, 0.9];
-                p.color2 = [1.0, 0.55, 0.1, 0.7];
-                p.color_fade = [0.85, 0.15, 0.05, 0.0];
+                // Flame colours come from the temperature of the gas:
+                // ~2600 K core, ~1700 K body, glowing red at the tip.
+                let (core, body, tip) = (blackbody(2600.0), blackbody(1700.0), ember(1000.0));
+                p.color1 = [core[0], core[1], core[2], 0.9];
+                p.color2 = [body[0], body[1] * 0.9, body[2], 0.7];
+                p.color_fade = [tip[0] * 0.9, tip[1], tip[2], 0.0];
                 p.has_color_fade = true;
                 p.fade_start = 0.5;
                 p.fade_end = 1.0;

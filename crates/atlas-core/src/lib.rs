@@ -37,6 +37,7 @@ pub mod particles;
 pub mod pattern;
 pub mod perf;
 pub mod physics;
+pub mod realism;
 pub mod primitives;
 pub mod projects;
 pub mod report;
