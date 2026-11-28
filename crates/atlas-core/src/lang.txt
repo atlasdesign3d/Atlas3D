@@ -2125,4 +2125,20 @@ Pick with the system picker§Elegir con el selector del sistema
 Save with the system picker§Guardar con el selector del sistema
 System picker is not available§El selector del sistema no está disponible
 Could not read the chosen files§No se pudieron leer los archivos elegidos
+Home§Inicio
+Multi§Varios
+Focus§Enfocar
+Deselect§Quitar
+Animate§Animar
+Menu§Menú
+Modes§Modos
+Mobile§Móvil
+Desktop§Escritorio
+Interface style§Estilo de interfaz
+Nothing selected§Nada seleccionado
+OBJECT§OBJETO
+EDIT§EDICIÓN
+POSE§POSE
+SCULPT§ESCULPIR
+PAINT§PINTAR
 Clearcoat§Barniz

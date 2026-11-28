@@ -30,6 +30,7 @@ mod theme;
 mod ui_cinema;
 mod render_queue;
 mod ui_constraints;
+mod ui_mobile;
 mod ui_nla;
 mod ui_lens;
 mod ui_nodes;
