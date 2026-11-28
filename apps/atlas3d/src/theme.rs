@@ -16,22 +16,26 @@ pub fn apply(ctx: &egui::Context, prefs: &Prefs) {
         v.panel_fill = Color32::from_rgb(29, 25, 34);
         v.window_fill = Color32::from_rgb(24, 21, 29);
         v.extreme_bg_color = Color32::from_rgb(16, 14, 20);
-        v.faint_bg_color = Color32::from_gray(54);
-        v.widgets.noninteractive.bg_fill = Color32::from_gray(48);
-        v.widgets.inactive.bg_fill = Color32::from_gray(70);
-        v.widgets.inactive.weak_bg_fill = Color32::from_gray(62);
-        v.widgets.hovered.bg_fill = Color32::from_gray(88);
-        v.widgets.hovered.weak_bg_fill = Color32::from_gray(80);
-        v.widgets.inactive.fg_stroke = Stroke::new(1.0, Color32::from_gray(225));
+        // Violet-tinted greys: ATLAS's own look, not the neutral grey of other 3D tools.
+        v.faint_bg_color = Color32::from_rgb(46, 40, 56);
+        v.widgets.noninteractive.bg_fill = Color32::from_rgb(40, 35, 49);
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(58, 51, 70));
+        v.widgets.inactive.bg_fill = Color32::from_rgb(62, 54, 76);
+        v.widgets.inactive.weak_bg_fill = Color32::from_rgb(54, 47, 66);
+        v.widgets.hovered.bg_fill = Color32::from_rgb(84, 70, 106);
+        v.widgets.hovered.weak_bg_fill = Color32::from_rgb(74, 62, 94);
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+        v.widgets.inactive.fg_stroke = Stroke::new(1.0, Color32::from_gray(228));
         v.widgets.noninteractive.fg_stroke = Stroke::new(1.0, Color32::from_gray(215));
+        v.window_stroke = Stroke::new(1.0, Color32::from_rgb(78, 62, 104));
     }
     v.selection.bg_fill = accent;
     v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
     v.widgets.active.bg_fill = accent;
     for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive] {
-        w.corner_radius = CornerRadius::same(4);
+        w.corner_radius = CornerRadius::same(6);
     }
-    v.window_corner_radius = CornerRadius::same(8);
+    v.window_corner_radius = CornerRadius::same(10);
     ctx.set_visuals(v);
     ctx.all_styles_mut(|s| {
         let touch = prefs.touch;

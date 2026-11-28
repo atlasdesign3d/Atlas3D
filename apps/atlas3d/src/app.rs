@@ -77,6 +77,8 @@ pub struct Prefs {
     pub show_toolbar: bool,
     pub show_sidebar: bool,
     pub show_timeline: bool,
+    /// Bottom hint bar.
+    pub show_status: bool,
     pub toolbar_labels: bool,
     pub recent: Vec<String>,
     pub first_run_done: bool,
@@ -142,6 +144,7 @@ impl Default for Prefs {
             show_toolbar: true,
             show_sidebar: true,
             show_timeline: true,
+            show_status: true,
             toolbar_labels: true,
             recent: Vec::new(),
             first_run_done: false,
@@ -309,6 +312,8 @@ pub struct App {
     pub shading: Shading,
     pub xray: bool,
     pub show_grid: bool,
+    /// Clean view: every panel hidden, only the 3D view (not saved).
+    pub clean_view: bool,
     pub frame: f32,
     pub playing: bool,
     pub auto_key: bool,
@@ -412,6 +417,7 @@ impl App {
             shading: Shading::Solid,
             xray: false,
             show_grid: true,
+            clean_view: false,
             frame: 1.0,
             playing: false,
             auto_key: false,

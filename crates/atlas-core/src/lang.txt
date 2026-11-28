@@ -317,6 +317,11 @@ Show Grid§Mostrar rejilla
 Show Hidden§Mostrar ocultos
 Show Properties§Mostrar propiedades
 Show Timeline§Mostrar línea de tiempo
+Show Status Bar§Mostrar barra de estado
+Clean View (hide all panels)§Vista limpia (ocultar todos los paneles)
+Show All Panels§Mostrar todos los paneles
+Show panels§Mostrar paneles
+Leave the clean view (F11)§Salir de la vista limpia (F11)
 Show Toolbar§Mostrar barra de herramientas
 Show in renders§Mostrar en renders
 Show in viewport§Mostrar en el visor

@@ -57,19 +57,34 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         windows(app, &ctx);
         return;
     }
-    top_bar(app, ui);
-    status_bar(app, ui);
-    if app.prefs.show_timeline {
-        timeline(app, ui);
-    }
-    if app.prefs.show_toolbar {
-        toolbar(app, ui);
-    }
-    if app.prefs.show_sidebar {
-        sidebar(app, ui);
+    if app.clean_view {
+        clean_exit_button(app, &ctx);
+    } else {
+        top_bar(app, ui);
+        if app.prefs.show_status {
+            status_bar(app, ui);
+        }
+        if app.prefs.show_timeline {
+            timeline(app, ui);
+        }
+        if app.prefs.show_toolbar {
+            toolbar(app, ui);
+        }
+        if app.prefs.show_sidebar {
+            sidebar(app, ui);
+        }
     }
     egui::CentralPanel::no_frame().show(ui, |ui| crate::viewport::show(app, ui));
     windows(app, &ctx);
+}
+
+/// Small floating button that brings the panels back from the clean view.
+fn clean_exit_button(app: &mut App, ctx: &egui::Context) {
+    egui::Area::new(egui::Id::unique("clean_exit")).anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0]).order(egui::Order::Foreground).show(ctx, |ui| {
+        if ui.button(format!("⛶  {}", tr("Show panels"))).on_hover_text(tr("Leave the clean view (F11)")).clicked() {
+            app.clean_view = false;
+        }
+    });
 }
 
 // ------------------------------------------------------------------ top bar
@@ -293,6 +308,8 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.checkbox(&mut app.prefs.show_toolbar, tr("Show Toolbar"));
                 ui.checkbox(&mut app.prefs.show_sidebar, tr("Show Properties"));
                 ui.checkbox(&mut app.prefs.show_timeline, tr("Show Timeline"));
+                ui.checkbox(&mut app.prefs.show_status, tr("Show Status Bar"));
+                menu_acts(ui, app, &[Act::CleanView, Act::ShowAllPanels]);
                 ui.checkbox(&mut app.show_grid, tr("Show Grid"));
                 ui.separator();
                 menu_acts(ui, app, &[Act::DopeSheet, Act::GraphEditor, Act::ToggleMotionPaths]);
