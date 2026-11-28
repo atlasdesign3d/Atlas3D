@@ -539,7 +539,6 @@ Stretch along motion§Estiramiento en movimiento
 Style§Estilo
 The simulation ignores it§La simulación lo ignora
 This .pcf emits no particles§Este .pcf no emite partículas
-Up§Arriba
 Your own settings below§Tus propios ajustes abajo
 systems§sistemas
 Box UV Unwrap§Desplegado UV en caja
@@ -740,7 +739,6 @@ Clear Look At / Follow§Quitar Mirar a / Seguir a
 Camera Motion§Movimiento de cámara
 Camera Shake§Sacudida de cámara
 Shake§Sacudida
-Off§Apagada
 Variation§Variación
 Another number gives another, repeatable motion§Otro número da otro movimiento, siempre repetible
 Blast frame§Fotograma de la explosión
@@ -945,7 +943,6 @@ Scale (Uniform)§Escala (uniforme)
 Scale X§Escala X
 Scale Y§Escala Y
 Scale Z§Escala Z
-Light Power§Potencia de luz
 Camera FOV§Campo de visión de cámara
 Property§Propiedad
 Record Voice§Grabar voz
@@ -970,7 +967,6 @@ Taper§Estrechar
 Weld§Soldar
 Decimate§Diezmar
 Boolean§Booleana
-Curve§Seguir curva
 Union§Unión
 Difference§Diferencia
 Intersection§Intersección
@@ -1429,8 +1425,6 @@ Layer§Capa
 Scrape§Alisar plano
 Alpha Stamp§Estampar alfa
 Voxel size§Tamaño del vóxel
-Falloff§Caída del pincel
-Sharp§Aguda
 Multires level§Nivel multirresolución
 Dynamic topology enabled§Topología dinámica activada
 Dynamic topology disabled§Topología dinámica desactivada
@@ -1507,7 +1501,6 @@ Move each point to the closest spot of the target§Mover cada punto al lugar má
 Move the points to deform every mesh that uses this lattice (Modifiers > Lattice). Scale the lattice object to resize it.§Mueve los puntos para deformar toda malla que use esta celosía (Modificadores > Celosía). Escala el objeto para cambiar su tamaño.
 Nearest surface§Superficie más cercana
 Pick an empty and move it to pull the points near it.§Elige un vacío y muévelo para arrastrar los puntos cercanos.
-Project§Proyectar
 Push the outer points away from the centre§Separar los puntos exteriores del centro
 Reset hook position§Reiniciar posición del gancho
 Reset points§Reiniciar puntos
@@ -1516,7 +1509,6 @@ Shrinkwrap§Envolver
 Skin§Piel
 Smaller = smoother surface, slower§Más pequeño = superficie más suave, más lento
 Stiffness§Rigidez
-Taper§Afilar
 Turns§Vueltas
 Use the current place of the target as the rest position§Usar el lugar actual del objetivo como posición de reposo
 Generate§Generar
@@ -1540,7 +1532,6 @@ done§hecho
 Saved add-on§Complemento guardado
 Run§Ejecutar
 Run the script§Ejecutar el script
-New§Nuevo
 Example: Row of Cubes§Ejemplo: Fila de cubos
 Script name§Nombre del script
 Save as add-on§Guardar como complemento
@@ -1620,7 +1611,6 @@ Swirls around the blue Z axis.§Gira alrededor del eje Z azul.
 Random gusts that change over time.§Ráfagas aleatorias que cambian con el tiempo.
 Pulls toward it; a negative strength pushes away.§Atrae hacia él; una fuerza negativa empuja lejos.
 Fewest particles: best for phones§Menos partículas: lo mejor para móviles
-Balanced§Equilibrada
 Most particles: slow to bake§Más partículas: tarda en hornear
 
 Realtime lighting§Iluminación en tiempo real
@@ -1850,11 +1840,8 @@ No fingers found in this rig.§No se encontraron dedos en este esqueleto.
 Left§Izquierda
 Right§Derecha
 Both§Ambas
-Close§Cerrar
-Spread§Separar
 Fist§Puño
 Relax§Relajar
-Open§Abrir
 Curl all fingers§Doblar todos los dedos
 Fan the fingers apart§Separar los dedos
 Closed fingers with the thumb wrapped§Dedos cerrados con el pulgar envuelto
@@ -1864,7 +1851,6 @@ Per Finger§Por dedo
 Thumb§Pulgar
 Index§Índice
 Middle§Corazón
-Ring§Anular
 Pinky§Meñique
 Reset Hand§Reiniciar mano
 Key Hand§Poner clave a la mano
@@ -1880,14 +1866,12 @@ Pose the selected bones (or all), name it and save: you get a 0–1 slider.§Col
 No legs found: name the bones like UpperLeg.L or add a Human Skeleton.§No se encontraron piernas: nombra los huesos como UpperLeg.L o añade un esqueleto humano.
 Walk Generator§Generador de caminata
 Walk§Caminar
-Run§Correr
 Speed (steps/s)§Velocidad (pasos/s)
 Stride (°)§Zancada (°)
 Hip bounce§Rebote de cadera
 Arm swing (°)§Balanceo de brazos (°)
 Move forward§Avanzar
 Also move the hips forward; off = walk in place§También mueve la cadera hacia delante; apagado = caminar en el sitio
-Frame range§Rango de fotogramas
 Quick Expressions§Expresiones rápidas
 Neutral§Neutra
 Happy§Feliz
@@ -1900,6 +1884,116 @@ Hand Pose§Pose de mano
 Pose Slider§Slider de pose
 Remove Pose Slider§Quitar slider de pose
 Save Pose Slider§Guardar slider de pose
+Contrast look§Aspecto de contraste
+Temperature§Temperatura
+White balance: 6500 K is neutral, higher is warmer§Balance de blancos: 6500 K es neutro, más alto es más cálido
+Real camera§Cámara real
+Motion blur§Desenfoque de movimiento
+Streaks from camera and object movement (while playing, in camera view and in renders)§Estelas del movimiento de la cámara y de los objetos (al reproducir, en vista de cámara y en los renders)
+Shutter angle§Ángulo del obturador
+Realistic bokeh§Bokeh realista
+Blur shaped like the lens aperture (needs Depth of field on the camera)§Desenfoque con la forma del diafragma (necesita Profundidad de campo en la cámara)
+Blades§Palas
+0 = round§0 = redondo
+Cat-eye§Ojo de gato
+Lens fringes§Bordes de color
+Bright discs§Discos brillantes
+Lens glare§Destellos de lente
+Stars, ghosts and haze over very bright lights§Estrellas, fantasmas y bruma sobre las luces muy brillantes
+Star spikes§Estrellas
+Spike length§Largo de las puntas
+Ghosts§Fantasmas
+Haze§Bruma
+Cavity and edges§Cavidades y bordes
+Darken creases and brighten edges for more detail§Oscurece los pliegues y aclara los bordes para más detalle
+Cavities§Cavidades
+Edges§Bordes
+Heavy effects are off in Low quality (this device).§Los efectos pesados están apagados en calidad Baja (este dispositivo).
+Punchy§Vivo
+High contrast§Contraste alto
+Low contrast§Contraste bajo
+AgX§AgX
+Real Camera§Cámara real
+Like a real camera: AgX colors, motion blur, bokeh, lens flares and edge detail§Como una cámara real: colores AgX, desenfoque de movimiento, bokeh, destellos y detalle en los bordes
+Look: Real Camera§Look: Cámara real
+Realistic surface§Superficie realista
+One-click looks§Aspectos con un clic
+Layers cost nothing until you use them. Best seen in Material Preview.§Las capas no cuestan nada hasta que las usas. Se ven mejor en Vista de material.
+Clear glass: see-through with reflections§Vidrio claro: transparente con reflejos
+Water: bluish, see-through§Agua: azulada y transparente
+Skin: soft light bleeding into the shadows§Piel: la luz se filtra suavemente hacia las sombras
+Wax: warm, translucent§Cera: cálida y translúcida
+Jade: green stone with a polished layer§Jade: piedra verde con una capa pulida
+Brushed metal: highlights stretched in one direction§Metal cepillado: reflejos alargados en una dirección
+Car paint: colored base with a glossy varnish§Pintura de coche: base de color con barniz brillante
+Velvet: fuzzy light on the edges§Terciopelo: luz difusa en los bordes
+Brushed metal§Metal cepillado
+Car paint§Barniz de coche
+Wax§Cera
+Velvet§Terciopelo
+Tip: turn on Sky lighting in Render → Look for richer reflections§Consejo: activa la iluminación del cielo en Render → Aspecto para reflejos más ricos
+Transmission§Transmisión
+How see-through the surface is§Qué tan transparente es la superficie
+IOR§IOR
+Index of refraction: water 1.33, glass 1.5, diamond 2.4§Índice de refracción: agua 1,33, vidrio 1,5, diamante 2,4
+Glass tint§Tinte del vidrio
+Color of the glass§Color del vidrio
+Roughness above frosts the glass.§La rugosidad empaña el vidrio.
+Subsurface§Dispersión interna
+Light scattering inside skin, wax or jade§Dispersión de la luz dentro de piel, cera o jade
+Scatter radius§Radio de dispersión
+How far light bleeds into the shadow side§Cuánto se filtra la luz hacia el lado de sombra
+Scatter color§Color de dispersión
+Color of the light that bleeds through§Color de la luz que se filtra
+Clear coat§Barniz
+Glossy varnish layer on top (car paint)§Capa de barniz brillante encima (pintura de coche)
+Coat roughness§Rugosidad del barniz
+0 = mirror varnish§0 = barniz de espejo
+Sheen§Brillo de tela
+Fuzzy light on the edges of cloth and velvet§Luz difusa en los bordes de tela y terciopelo
+Sheen tint§Tinte del brillo de tela
+0 = white sheen, 1 = base color§0 = brillo blanco, 1 = color base
+Specular§Especular
+Specular level§Nivel de especular
+Strength of highlights on non-metals (0.5 is neutral)§Fuerza de los reflejos en no metales (0,5 es neutro)
+Specular tint§Tinte del especular
+0 = white highlights, 1 = base color§0 = reflejos blancos, 1 = color base
+Anisotropy§Anisotropía
+Stretches highlights along the surface (brushed metal)§Alarga los reflejos sobre la superficie (metal cepillado)
+Direction§Dirección
+Turns the brush direction (one full turn = 1)§Gira la dirección del cepillado (una vuelta completa = 1)
+Reset realistic surface§Restablecer superficie realista
+PBR maps§Mapas PBR
+Grayscale images: white = full value.§Imágenes en grises: blanco = valor completo.
+Roughness map§Mapa de rugosidad
+Multiplies the roughness§Multiplica la rugosidad
+Metal map§Mapa de metal
+Multiplies the metallic value§Multiplica el valor metálico
+Occlusion map§Mapa de oclusión
+Darkens crevices in ambient light§Oscurece las grietas con la luz ambiente
+Height map§Mapa de altura
+Shifts the texture with the view angle (simple parallax)§Desplaza la textura según el ángulo de vista (paralaje simple)
+Height strength§Fuerza de la altura
+How strongly the height map shifts the surface§Cuánto desplaza la superficie el mapa de altura
+How much the occlusion map darkens ambient light§Cuánto oscurece la luz ambiente el mapa de oclusión
+Light size (soft penumbra)§Tamaño de luz (penumbra suave)
+Contact shadows§Sombras de contacto
+Short rays toward the light so objects sit on the floor§Rayos cortos hacia la luz para que los objetos se apoyen en el suelo
+Contact length§Longitud de contacto
+Contact strength§Intensidad de contacto
+Screen reflections§Reflejos en pantalla
+Shiny floors and objects reflect nearby things (heavier on phones)§Suelos y objetos brillantes reflejan lo cercano (más pesado en móviles)
+Reflection strength§Intensidad de reflejos
+Reflection distance§Distancia de reflejos
+Bounce light (GI)§Luz rebotada (GI)
+Nearby surfaces tint each other with their color§Las superficies cercanas se tiñen con su color
+Bounce strength§Intensidad del rebote
+Bounce radius§Radio del rebote
+Volumetric fog§Niebla volumétrica
+Fog lit by the shadow light: visible beams. Turn on Soft shadows for beams§Niebla iluminada por la luz con sombra: haces visibles. Activa Sombras suaves para ver haces
+Fog density§Densidad de niebla
+Forward scatter§Dispersión hacia delante
+Fog distance§Distancia de niebla
 Light effects§Efectos de luz
 Gobo§Gobo (plantilla)
 A cut-out in front of the spotlight: the light throws its shape§Un recorte delante del foco: la luz proyecta su forma
@@ -1933,7 +2027,6 @@ Best§Mejor
 Passes§Pasadas
 Depth of field from the lens§Profundidad de campo desde la lente
 Uses the camera's Depth of Field settings§Usa los ajustes de profundidad de campo de la cámara
-Motion blur§Desenfoque de movimiento
 Shutter (frames)§Obturador (fotogramas)
 You see the image build up pass by pass: press Stop to keep what is ready.§Verás la imagen formarse pasada a pasada: pulsa Parar para quedarte con lo que esté listo.
 Pass§Pasada
@@ -2011,7 +2104,6 @@ Save Selection Set§Guardar conjunto de selección
 Drop to Surface§Poner sobre la superficie
 Smooth Sculpt Mask§Suavizar máscara de esculpido
 Nothing to select§Nada que seleccionar
-selected§seleccionados
 same type§mismo tipo
 same colour§mismo color
 objects visible again§objetos vuelven a verse
@@ -2049,3 +2141,4 @@ EDIT§EDICIÓN
 POSE§POSE
 SCULPT§ESCULPIR
 PAINT§PINTAR
+Clearcoat§Barniz

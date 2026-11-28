@@ -18,16 +18,20 @@ pub enum Tonemap {
     Soft,
     /// No curve: values above 1 just clip.
     Standard,
+    /// AgX (like Blender): bright colors fade smoothly to white instead of
+    /// turning into hard orange / cyan. The realistic choice.
+    AgX,
 }
 
 impl Tonemap {
-    pub const ALL: [Tonemap; 3] = [Tonemap::Filmic, Tonemap::Soft, Tonemap::Standard];
+    pub const ALL: [Tonemap; 4] = [Tonemap::AgX, Tonemap::Filmic, Tonemap::Soft, Tonemap::Standard];
 
     pub fn name(self) -> &'static str {
         match self {
             Tonemap::Filmic => "Filmic",
             Tonemap::Soft => "Soft",
             Tonemap::Standard => "Standard",
+            Tonemap::AgX => "AgX",
         }
     }
 
@@ -37,17 +41,52 @@ impl Tonemap {
             Tonemap::Filmic => 0,
             Tonemap::Soft => 1,
             Tonemap::Standard => 2,
+            Tonemap::AgX => 3,
         }
     }
 
-    /// Linear scene value → linear display value in 0..1.
+    /// Curve id the scene shaders use to undo the tonemap on display-ready
+    /// colors (video frames, particles): AgX borrows the Filmic inverse,
+    /// which is close in the mid tones.
+    pub fn scene_id(self) -> i32 {
+        match self {
+            Tonemap::AgX => 0,
+            t => t.id(),
+        }
+    }
+
+    /// Full color version of [`Tonemap::apply`] (AgX mixes the channels).
+    pub fn apply_rgb(self, c: [f32; 3]) -> [f32; 3] {
+        match self {
+            Tonemap::AgX => crate::lens::agx(c),
+            t => c.map(|v| t.apply(v)),
+        }
+    }
+
+    /// Linear scene value → linear display value in 0..1 (greys for AgX).
     pub fn apply(self, x: f32) -> f32 {
         let x = x.max(0.0);
         match self {
+            Tonemap::AgX => crate::lens::agx([x; 3])[0],
             Tonemap::Filmic => ((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14)).clamp(0.0, 1.0),
             Tonemap::Soft => x / (1.0 + x),
             Tonemap::Standard => x.min(1.0),
         }
+    }
+
+    /// Colour version of [`Tonemap::invert`]: AgX mixes channels, so it is
+    /// solved by a few corrections instead of per channel.
+    pub fn invert_rgb(self, y: [f32; 3]) -> [f32; 3] {
+        let mut x = y.map(|c| self.invert(c));
+        if self == Tonemap::AgX {
+            for _ in 0..30 {
+                let out = self.apply_rgb(x);
+                for i in 0..3 {
+                    x[i] = (x[i] * ((y[i] + 1e-4) / (out[i] + 1e-4)).clamp(0.5, 2.0)).max(0.0);
+                }
+            }
+        }
+        x
     }
 
     /// The scene value that [`Tonemap::apply`] maps to `y` (used so the
@@ -68,6 +107,14 @@ impl Tonemap {
             }
             Tonemap::Soft => y / (1.0 - y),
             Tonemap::Standard => y,
+            Tonemap::AgX => {
+                let (mut lo, mut hi) = (0.0f32, 64.0f32);
+                for _ in 0..40 {
+                    let mid = 0.5 * (lo + hi);
+                    if self.apply(mid) < y { lo = mid } else { hi = mid }
+                }
+                0.5 * (lo + hi)
+            }
         }
     }
 }
@@ -98,6 +145,31 @@ impl Quality {
 
     pub fn ao_samples(self) -> i32 {
         match self { Self::Low => 4, Self::Medium => 8, Self::High => 16 }
+    }
+
+    /// Shadow-map taps for the soft (penumbra) filter.
+    pub fn soft_shadow_samples(self) -> i32 {
+        match self { Self::Low => 6, Self::Medium => 12, Self::High => 24 }
+    }
+
+    /// Ray-march steps of screen-space reflections.
+    pub fn ssr_steps(self) -> i32 {
+        match self { Self::Low => 16, Self::Medium => 32, Self::High => 64 }
+    }
+
+    /// Steps of the short screen-space contact-shadow ray.
+    pub fn contact_steps(self) -> i32 {
+        match self { Self::Low => 8, Self::Medium => 14, Self::High => 24 }
+    }
+
+    /// Taps per pixel of the approximate global illumination.
+    pub fn gi_samples(self) -> i32 {
+        match self { Self::Low => 6, Self::Medium => 10, Self::High => 16 }
+    }
+
+    /// Steps of the volumetric light march.
+    pub fn volumetric_steps(self) -> i32 {
+        match self { Self::Low => 12, Self::Medium => 24, Self::High => 48 }
     }
 
     /// Multisample anti-aliasing samples for the scene image.
@@ -154,6 +226,28 @@ pub struct Look {
     pub ao_strength: f32,
     pub shafts: bool,
     pub shaft_strength: f32,
+    /// Light size in degrees: the penumbra grows with the distance to the
+    /// occluder (0 = the fixed 3×3 filter).
+    pub shadow_softness: f32,
+    /// Screen-space reflections of nearby surfaces.
+    pub ssr: bool,
+    pub ssr_strength: f32,
+    /// Longest reflection ray (metres).
+    pub ssr_distance: f32,
+    /// Short screen-space rays toward the light so objects "sit" on things.
+    pub contact_shadows: bool,
+    pub contact_length: f32,
+    pub contact_strength: f32,
+    /// Approximate global illumination: color bounce from nearby surfaces.
+    pub ssgi: bool,
+    pub ssgi_strength: f32,
+    pub ssgi_radius: f32,
+    /// Fog lit by the shadow-casting light (visible beams).
+    pub volumetric: bool,
+    pub volumetric_density: f32,
+    /// -1 back-scatter … 0 even … 1 forward scatter (towards the light).
+    pub volumetric_anisotropy: f32,
+    pub volumetric_distance: f32,
     pub sky_rotation: f32,
     pub panorama: crate::texture::TextureSlot,
     pub sun_color: [f32; 3],
@@ -199,6 +293,13 @@ pub struct Look {
 
     pub chroma: bool,
     pub chroma_amount: f32,
+
+    /// Contrast look after the tone curve (AgX / Filmic).
+    pub tone_look: crate::lens::ToneLook,
+    /// White balance in Kelvin (6500 = neutral, higher = warmer image).
+    pub temperature: f32,
+    /// Real-camera effects: motion blur, bokeh, glare, cavity.
+    pub lens: crate::lens::LensFx,
 }
 
 impl Default for Look {
@@ -220,6 +321,20 @@ impl Default for Look {
             ao_strength: 1.0,
             shafts: false,
             shaft_strength: 0.3,
+            shadow_softness: 1.5,
+            ssr: false,
+            ssr_strength: 0.8,
+            ssr_distance: 12.0,
+            contact_shadows: false,
+            contact_length: 0.35,
+            contact_strength: 0.7,
+            ssgi: false,
+            ssgi_strength: 0.8,
+            ssgi_radius: 1.5,
+            volumetric: false,
+            volumetric_density: 0.015,
+            volumetric_anisotropy: 0.5,
+            volumetric_distance: 25.0,
             sky_rotation: 0.0,
             panorama: Default::default(),
             sun_color: [3.0, 2.7, 2.2],
@@ -250,6 +365,9 @@ impl Default for Look {
             grain_amount: 0.12,
             chroma: false,
             chroma_amount: 0.3,
+            tone_look: Default::default(),
+            temperature: crate::lens::NEUTRAL_KELVIN,
+            lens: Default::default(),
         }
     }
 }
@@ -267,7 +385,8 @@ impl Look {
     /// White-balance multiplier for `warmth` (applied before the tonemap).
     pub fn warmth_gain(&self) -> [f32; 3] {
         let w = self.warmth.clamp(-1.0, 1.0);
-        [1.0 + 0.18 * w, 1.0 + 0.03 * w, 1.0 - 0.18 * w]
+        let k = crate::lens::kelvin_gain(self.temperature);
+        [(1.0 + 0.18 * w) * k[0], (1.0 + 0.03 * w) * k[1], (1.0 - 0.18 * w) * k[2]]
     }
 
     /// CPU reference of the shader's color path (without lens effects):
@@ -275,9 +394,9 @@ impl Look {
     pub fn display(&self, hdr: [f32; 3]) -> [f32; 3] {
         let e = self.exposure_gain();
         let wg = self.warmth_gain();
-        let mut c = [0.0; 3];
-        for i in 0..3 {
-            c[i] = self.tonemap.apply(hdr[i] * e * wg[i]);
+        let mut c = self.tonemap.apply_rgb([hdr[0] * e * wg[0], hdr[1] * e * wg[1], hdr[2] * e * wg[2]]);
+        if matches!(self.tonemap, Tonemap::AgX | Tonemap::Filmic) {
+            c = crate::lens::apply_tone_look(self.tone_look, c);
         }
         let l = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
         for v in &mut c {
@@ -293,12 +412,12 @@ impl Look {
         // Undo the tonemap and exposure only: the grade (warmth, contrast,
         // saturation) still tints the background on purpose.
         let e = self.exposure_gain().max(1e-4);
-        world.map(|c| self.tonemap.invert(c.clamp(0.0, 1.0)) / e)
+        self.tonemap.invert_rgb(world.map(|c| c.clamp(0.0, 1.0))).map(|c| c / e)
     }
 
     /// Any effect besides the tonemap/grade on? (Cheap path otherwise.)
     pub fn has_effects(&self) -> bool {
-        self.ao || self.shafts || self.bloom || self.vignette || self.fog || self.lens_dirt || self.rain || self.grain || self.chroma
+        self.ao || self.shafts || self.bloom || self.vignette || self.fog || self.lens_dirt || self.rain || self.grain || self.chroma || self.lens.any()
     }
 }
 
@@ -352,10 +471,11 @@ pub enum LookPreset {
     Comic,
     Rainy,
     Misty,
+    RealCamera,
 }
 
 impl LookPreset {
-    pub const ALL: [LookPreset; 8] = [
+    pub const ALL: [LookPreset; 9] = [
         LookPreset::Natural,
         LookPreset::Cinematic,
         LookPreset::Dream,
@@ -364,6 +484,7 @@ impl LookPreset {
         LookPreset::Comic,
         LookPreset::Rainy,
         LookPreset::Misty,
+        LookPreset::RealCamera,
     ];
 
     pub fn name(self) -> &'static str {
@@ -376,6 +497,7 @@ impl LookPreset {
             LookPreset::Comic => "Comic",
             LookPreset::Rainy => "Rainy",
             LookPreset::Misty => "Misty",
+            LookPreset::RealCamera => "Real Camera",
         }
     }
 
@@ -389,6 +511,7 @@ impl LookPreset {
             LookPreset::Comic => "Punchy colors and strong contrast",
             LookPreset::Rainy => "Rain drops on the lens, cold mist",
             LookPreset::Misty => "Low fog that hugs the ground",
+            LookPreset::RealCamera => "Like a real camera: AgX colors, motion blur, bokeh, lens flares and edge detail",
         }
     }
 
@@ -489,6 +612,29 @@ impl LookPreset {
                 bloom_intensity: 0.25,
                 ..base
             },
+            LookPreset::RealCamera => Look {
+                tonemap: Tonemap::AgX,
+                tone_look: crate::lens::ToneLook::Punchy,
+                exposure: 0.3,
+                bloom: true,
+                bloom_intensity: 0.3,
+                bloom_threshold: 1.2,
+                vignette: true,
+                vignette_amount: 0.28,
+                grain: true,
+                grain_amount: 0.06,
+                chroma: true,
+                chroma_amount: 0.15,
+                ao: true,
+                lens: crate::lens::LensFx {
+                    motion_blur: true,
+                    bokeh: true,
+                    glare: true,
+                    cavity: true,
+                    ..Default::default()
+                },
+                ..base
+            },
         }
     }
 
@@ -581,6 +727,22 @@ mod tests {
     }
 
     #[test]
+    fn realistic_effects_are_off_by_default_and_old_files_open() {
+        let l: Look = serde_json::from_str("{\"fog\":true}").unwrap();
+        assert!(l.fog && !l.ssr && !l.ssgi && !l.contact_shadows && !l.volumetric);
+        assert!(l.shadow_softness > 0.0);
+        let q = Quality::ALL;
+        // Higher quality never means fewer taps; Low stays light for phones.
+        for f in [Quality::ssr_steps, Quality::contact_steps, Quality::gi_samples, Quality::volumetric_steps, Quality::soft_shadow_samples] {
+            assert!(f(q[0]) <= f(q[1]) && f(q[1]) <= f(q[2]));
+        }
+        assert!(q[2].soft_shadow_samples() <= 32 && q[2].ssr_steps() <= 64);
+        let on = Look { ssr: true, ssgi: true, volumetric: true, contact_shadows: true, ..Look::default() };
+        let back: Look = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert_eq!(on, back);
+    }
+
+    #[test]
     fn old_object_defaults_to_casting_and_receiving_shadows() {
         let obj=crate::scene::Object::new(1,"legacy",crate::scene::ObjKind::Mesh(crate::mesh::MeshRef::new(crate::primitives::cube(2.0))));
         let mut json=serde_json::to_value(obj).unwrap();
@@ -616,8 +778,10 @@ mod tests {
 
     #[test]
     fn background_keeps_the_world_color() {
-        let world = [0.05, 0.2, 0.7];
         for t in Tonemap::ALL {
+            // AgX cannot show very saturated colors (it compresses them), so
+            // it is checked with a softer one.
+            let world = if t == Tonemap::AgX { [0.25, 0.3, 0.4] } else { [0.05, 0.2, 0.7] };
             let l = Look { tonemap: t, exposure: 0.7, ..Look::default() };
             let shown = l.display(l.background_hdr(world));
             for i in 0..3 {

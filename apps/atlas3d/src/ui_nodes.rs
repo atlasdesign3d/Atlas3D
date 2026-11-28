@@ -182,6 +182,12 @@ fn material_graph_from(m: &Material) -> NodeGraph {
         p.values[0] = m.base_color;
         p.values[1] = [m.metallic, 0.0, 0.0, 1.0];
         p.values[2] = [m.roughness, 0.0, 0.0, 1.0];
+        let s = &m.surface;
+        for (i, v) in [s.transmission, s.ior, s.subsurface, s.clearcoat, s.sheen, s.specular].into_iter().enumerate() {
+            if let Some(slot) = p.values.get_mut(5 + i) {
+                *slot = [v, 0.0, 0.0, 1.0];
+            }
+        }
         if m.emission > 0.0 {
             p.values[3] = [m.base_color[0], m.base_color[1], m.base_color[2], 1.0];
             p.values[4] = [m.emission, 0.0, 0.0, 1.0];
@@ -214,6 +220,8 @@ pub fn apply_material(g: &NodeGraph, m: &mut Material) {
     }
     m.metallic = b.metallic;
     m.roughness = b.roughness;
+    let [transmission, ior, subsurface, clearcoat, sheen, specular] = b.layers;
+    m.surface = atlas_core::surface::Surface { transmission, ior, subsurface, clearcoat, sheen, specular, ..m.surface.clone() }.sanitized();
 }
 
 fn geo_graph(o: &atlas_core::scene::Object) -> Option<&NodeGraph> {

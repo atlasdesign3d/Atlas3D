@@ -81,10 +81,41 @@ pub struct DrawItem {
     pub base_tex: Option<Arc<crate::textures::TexImage>>,
     pub norm_tex: Option<Arc<crate::textures::TexImage>>,
     pub emit_tex: Option<Arc<crate::textures::TexImage>>,
+    /// Glass, subsurface, varnish, cloth, brushed metal and the extra PBR maps.
+    pub surface: SurfaceDraw,
     /// 0 = not selected, 1 = selected, 2 = active.
     pub selected: u8,
     /// Draw the wire on top (edit mode / wireframe).
     pub wire: Option<[f32; 4]>,
+}
+
+/// The realistic-surface part of a material, ready to draw.
+#[derive(Clone, Default)]
+pub struct SurfaceDraw {
+    pub s: atlas_core::surface::Surface,
+    pub rough_tex: Option<Arc<crate::textures::TexImage>>,
+    pub metal_tex: Option<Arc<crate::textures::TexImage>>,
+    pub ao_tex: Option<Arc<crate::textures::TexImage>>,
+    pub height_tex: Option<Arc<crate::textures::TexImage>>,
+}
+
+impl SurfaceDraw {
+    /// Settings and decoded maps of `m` (maps only when `textured`).
+    pub fn of(m: &atlas_core::scene::Material, cache: &mut crate::textures::TextureCache, base_dir: Option<&std::path::Path>, textured: bool) -> Self {
+        let mut get = |slot: &atlas_core::texture::TextureSlot| if textured { cache.get(slot, base_dir) } else { None };
+        SurfaceDraw {
+            s: m.surface.sanitized(),
+            rough_tex: get(&m.rough_tex),
+            metal_tex: get(&m.metal_tex),
+            ao_tex: get(&m.ao_tex),
+            height_tex: get(&m.height_tex),
+        }
+    }
+
+    /// Glass: drawn in the see-through pass with premultiplied blending.
+    pub fn transmissive(&self) -> bool {
+        self.s.fx_mask() & atlas_core::surface::fx::TRANSMISSION != 0
+    }
 }
 
 /// A mesh drawn with a video/image frame stretched over its local XY
@@ -213,6 +244,8 @@ type TexLocs = (
 
 pub struct Renderer {
     shadow: Option<ShadowTarget>,
+    /// Light matrix of the last shadow pass (volumetric light reads it).
+    shadow_matrix: Option<Mat4>,
     shadow_prog: glow::Program,
     sky_prog: glow::Program,
     mesh_prog: glow::Program,
@@ -241,6 +274,8 @@ pub struct Renderer {
     scale_target: Option<ScaleTarget>,
     stretch_prog: glow::Program,
     stretch_vao: glow::VertexArray,
+    /// Some item left surface maps bound (they are cleared by the next item).
+    surf_maps_on: bool,
 }
 
 struct ShadowTarget {
@@ -373,6 +408,8 @@ uniform vec3 u_sun_dir;
 uniform vec3 u_sun_color;
 uniform float u_sun_size;
 
+uniform float u_soft_k;     // penumbra growth per unit of depth (0 = fixed filter)
+uniform int u_soft_n;       // shadow taps
 float visibility(vec3 n, vec3 l) {
     vec4 q = u_shadow_vp * vec4(v_wpos, 1.0);
     vec3 p = q.xyz / q.w * 0.5 + 0.5;
@@ -380,9 +417,31 @@ float visibility(vec3 n, vec3 l) {
     float bias = u_shadow_bias * (1.0 + 2.0 * (1.0 - max(dot(n,l),0.0)));
     vec2 px = 1.0 / vec2(textureSize(u_shadow,0));
     float sum = 0.0;
-    for (int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
-        sum += p.z-bias <= texture(u_shadow,p.xy+vec2(x,y)*px).r ? 1.0 : 0.0;
-    return sum / 9.0;
+    if (u_soft_k <= 0.0) {
+        for (int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
+            sum += p.z-bias <= texture(u_shadow,p.xy+vec2(x,y)*px).r ? 1.0 : 0.0;
+        return sum / 9.0;
+    }
+    // Soft shadows: find the blockers, grow the filter with their distance.
+    float rot = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898,78.233))) * 43758.5453) * 6.2831853;
+    float search = u_soft_k * 0.5 + 2.0 * px.x;
+    float blockers = 0.0, depth = 0.0;
+    for (int i=0;i<24;i++) {
+        if (i >= u_soft_n) break;
+        float a = float(i) * 2.399963 + rot;
+        float r = sqrt((float(i)+0.5) / float(u_soft_n));
+        float z = texture(u_shadow, p.xy + vec2(cos(a),sin(a)) * r * min(search, 0.05)).r;
+        if (z < p.z - bias) { blockers += 1.0; depth += z; }
+    }
+    if (blockers < 0.5) return 1.0;
+    float pen = clamp((p.z - depth / blockers) * u_soft_k, 1.5 * px.x, 0.04);
+    for (int i=0;i<24;i++) {
+        if (i >= u_soft_n) break;
+        float a = float(i) * 2.399963 + rot;
+        float r = sqrt((float(i)+0.5) / float(u_soft_n));
+        sum += p.z - bias <= texture(u_shadow, p.xy + vec2(cos(a),sin(a)) * r * pen).r ? 1.0 : 0.0;
+    }
+    return sum / float(u_soft_n);
 }
 // Same shapes as `Gobo::mask` in atlas-core/src/cinema.rs.
 float gobo_mask(int g, vec2 p) {
@@ -416,7 +475,76 @@ uniform int u_has_norm;
 uniform sampler2D u_emit_tex;
 uniform int u_has_emit;
 uniform int u_hdr;      // 0 display colors, 1 linear HDR, 2 HDR squeezed into 8 bits
+// Realistic surface layers. u_fx is 0 for plain materials: they skip all of it.
+uniform int u_fx;       // bit 0 glass, 1 subsurface, 2 clear coat, 3 sheen, 4 anisotropy
+uniform int u_fxq;      // 0 light version (Low quality), 1 full
+uniform vec4 u_sf0;     // transmission, ior, specular level, specular tint
+uniform vec4 u_sf1;     // subsurface, radius, sheen, sheen tint
+uniform vec4 u_sf2;     // clear coat, coat roughness, anisotropy, rotation (turns)
+uniform vec3 u_glass;   // glass tint
+uniform vec3 u_sss_col; // scatter color
+uniform vec2 u_sf3;     // height scale, occlusion strength
+uniform sampler2D u_rough_tex;
+uniform int u_has_rough;
+uniform sampler2D u_metal_tex;
+uniform int u_has_metal;
+uniform sampler2D u_ao_tex;
+uniform int u_has_ao;
+uniform sampler2D u_height_tex;
+uniform int u_has_height;
 out vec4 o_color;
+
+// Sky look-up blurred by roughness: the panorama is read from its mip
+// levels (a prefiltered environment), the gradient sky widens its sun.
+vec3 environment_lod(vec3 r, float rough) {
+    r = normalize(r);
+    float blur = rough * rough;
+    vec3 c = mix(u_horizon, u_zenith, smoothstep(0.0, 1.0, max(r.z, 0.0)));
+    if (u_has_panorama == 1) {
+        vec2 uv = vec2(fract(atan(r.y, r.x) / 6.2831853 + 0.5 + u_sky_rotation / 360.0), asin(clamp(r.z, -1.0, 1.0)) / 3.14159265 + 0.5);
+        float top = log2(float(max(textureSize(u_panorama, 0).x, 2)));
+        c = textureLod(u_panorama, uv, clamp(rough * top * 0.85, 0.0, top)).rgb;
+    } else {
+        c = mix(c, mix(u_horizon, u_zenith, 0.4), blur);
+        float spread = 1.0 + 10.0 * blur;
+        float angle = radians(u_sun_size) * spread;
+        c += u_sun_color * (1.0 / (spread * spread)) * smoothstep(cos(angle), cos(angle * 0.8), dot(r, u_sun_dir));
+    }
+    return c * u_env_strength;
+}
+// Soft studio light for glass, varnish and cloth when the sky is off.
+vec3 fx_env(vec3 r, float rough) {
+    if (u_environment == 1) return environment_lod(r, rough);
+    r = normalize(r);
+    float blur = 0.03 + rough * rough;
+    vec3 c = mix(vec3(0.10, 0.11, 0.13), vec3(0.62, 0.68, 0.78), smoothstep(-0.35, 0.9, r.z));
+    c += vec3(3.2) * smoothstep(0.9 - blur, 0.97, dot(r, normalize(vec3(-0.45, -0.55, 0.7))));
+    c += vec3(0.9, 0.95, 1.0) * 1.6 * smoothstep(0.88 - blur, 0.96, dot(r, normalize(vec3(0.6, 0.5, 0.3))));
+    return c;
+}
+// Surface directions from the UV derivatives (no stored tangents).
+bool tangent_frame(vec2 uv, vec3 n, out vec3 T, out vec3 B) {
+    vec3 q0 = dFdx(v_wpos);
+    vec3 q1 = dFdy(v_wpos);
+    vec2 st0 = dFdx(uv);
+    vec2 st1 = dFdy(uv);
+    float handed = sign(st0.s * st1.t - st0.t * st1.s);
+    vec3 S = (q0 * st1.t - q1 * st0.t) * handed;
+    vec3 Tt = (-q0 * st1.s + q1 * st0.s) * handed;
+    T = vec3(1.0, 0.0, 0.0);
+    B = vec3(0.0, 1.0, 0.0);
+    if (length(S) < 1e-8 || length(Tt) < 1e-8) return false;
+    T = normalize(S - n * dot(n, S));
+    B = cross(n, T);
+    if (dot(B, Tt) < 0.0) B = -B;
+    return true;
+}
+float d_aniso(float nh, float th, float bh, float ax, float ay) {
+    float a = th / ax;
+    float b = bh / ay;
+    float d = a * a + b * b + nh * nh;
+    return 1.0 / (3.14159265 * ax * ay * d * d);
+}
 
 vec3 aces(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
@@ -434,7 +562,26 @@ void main() {
     float alpha = u_color.a;
     vec3 emit_map = vec3(1.0);
     vec2 uv = v_uv * u_uv.xy + u_uv.zw;
+    float metal = u_metal;
+    float roughv = u_rough;
+    float ao = 1.0;
+    vec3 n0 = n;
+    float fa = alpha;   // alpha written out
+    float fm = 1.0;     // color multiplier (glass is written premultiplied)
     if (u_mode == 1) {
+        if (u_has_height == 1 && u_fxq == 1 && u_sf3.x > 0.0) {
+            // Simple parallax: slide the UVs along the view direction by the height.
+            vec3 T;
+            vec3 B;
+            if (tangent_frame(uv, n, T, B)) {
+                vec3 vt = vec3(dot(V, T), dot(V, B), max(dot(V, n), 0.2));
+                vec2 uv0 = uv;
+                for (int k = 0; k < 2; k++) uv = uv0 - vt.xy / vt.z * texture(u_height_tex, uv).r * u_sf3.x;
+            }
+        }
+        if (u_has_rough == 1) roughv *= texture(u_rough_tex, uv).r;
+        if (u_has_metal == 1) metal *= texture(u_metal_tex, uv).r;
+        if (u_has_ao == 1) ao = mix(1.0, texture(u_ao_tex, uv).r, u_sf3.y);
         if (u_has_tex == 1) {
             vec4 t = texture(u_tex, uv);
             base *= t.rgb;
@@ -484,16 +631,50 @@ void main() {
         }
         col = clamp(col, 0.0, 1.0);
     } else {
-        float rough = clamp(u_rough, 0.03, 1.0);
+        float rough = clamp(roughv, 0.03, 1.0);
         float shin = 2.0 / (rough * rough * rough * rough) - 2.0;
-        vec3 f0 = mix(vec3(0.04), base, u_metal);
-        vec3 diff = base * (1.0 - u_metal);
-        col = u_ambient * base;
-        if (u_environment == 1) {
-            vec3 F = f0 + (1.0-f0)*pow(1.0-max(dot(n,V),0.0),5.0);
-            vec3 reflected = mix(environment(reflect(-V,n)), environment(n), rough*rough);
-            col += environment(n) * diff + reflected * F * (1.0-0.5*rough);
+        float trans = (u_fx & 1) != 0 ? u_sf0.x : 0.0;
+        float sss = (u_fx & 2) != 0 ? u_sf1.x : 0.0;
+        float cc = (u_fx & 4) != 0 ? u_sf2.x : 0.0;
+        float ccr = max(u_sf2.y, 0.05);
+        float sh = (u_fx & 8) != 0 ? u_sf1.z : 0.0;
+        float aniso = ((u_fx & 16) != 0 && u_fxq == 1) ? u_sf2.z : 0.0;
+        float f0d = pow((u_sf0.y - 1.0) / (u_sf0.y + 1.0), 2.0) * 2.0 * u_sf0.z;
+        vec3 hue = base / max(dot(base, vec3(0.3333)), 1e-3);
+        vec3 f0 = mix(vec3(f0d) * mix(vec3(1.0), hue, u_sf0.w), base, metal);
+        vec3 diff = base * (1.0 - metal) * (1.0 - trans);
+        vec3 sheen_col = sh * mix(vec3(1.0), min(hue, vec3(3.0)), u_sf1.w);
+        float ndv = max(dot(n, V), 0.0);
+        float Fc = 0.04 + 0.96 * pow(1.0 - max(dot(n0, V), 0.0), 5.0);
+        vec3 Ta = vec3(1.0, 0.0, 0.0);
+        vec3 Ba = vec3(0.0, 1.0, 0.0);
+        float ax = 0.0;
+        float ay = 0.0;
+        if (aniso != 0.0) {
+            vec3 T;
+            vec3 B;
+            if (tangent_frame(uv, n, T, B)) {
+                float ang = 6.2831853 * u_sf2.w;
+                Ta = T * cos(ang) + B * sin(ang);
+                Ba = B * cos(ang) - T * sin(ang);
+                float a2 = rough * rough;
+                float asp = sqrt(1.0 - 0.9 * abs(aniso));
+                ax = max(a2 / asp, 0.002);
+                ay = max(a2 * asp, 0.002);
+                if (aniso < 0.0) { float t = ax; ax = ay; ay = t; }
+            } else {
+                aniso = 0.0;
+            }
         }
+        vec3 coat = vec3(0.0);
+        col = u_ambient * base * (1.0 - trans) * ao;
+        if (u_environment == 1 || u_fx != 0) {
+            vec3 F = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
+            if (u_environment == 1) col += environment_lod(n, 1.0) * diff * ao;
+            col += fx_env(reflect(-V, n), rough) * F * (1.0 - 0.5 * rough) * mix(1.0, ao, 0.7);
+            if (sh > 0.0) col += sheen_col * fx_env(n, 1.0) * pow(1.0 - ndv, 4.0) * 0.5 * ao;
+        }
+        if (cc > 0.0) coat += fx_env(reflect(-V, n0), ccr) * Fc;
         for (int i = 0; i < 8; i++) {
             if (i >= u_nlights) break;
             vec3 L;
@@ -530,11 +711,48 @@ void main() {
                 ndl = mix(0.25, 1.0, floor(ndl*(bands-1.0)+0.5)/(bands-1.0));
             }
             vec3 H = normalize(L + V);
-            float spec = (shin + 8.0) / 25.13 * pow(max(dot(n, H), 0.0), shin);
+            float nh = max(dot(n, H), 0.0);
+            float spec = (shin + 8.0) / 25.13 * pow(nh, shin);
+            if (aniso != 0.0) spec = d_aniso(nh, dot(H, Ta), dot(H, Ba), ax, ay);
             vec3 F = f0 + (1.0 - f0) * pow(1.0 - max(dot(H, V), 0.0), 5.0);
             if (u_style == 2) spec = step(1.0-u_anime.y*0.3, max(dot(n,H),0.0));
             vec3 tint = u_style > 0 ? mix(u_shade,vec3(1.0),shade) : vec3(1.0);
-            col += u_lcol[i].rgb * att * ndl * (diff*tint + F * spec * 0.25);
+            vec3 lit = u_lcol[i].rgb * att;
+            vec3 dterm = vec3(ndl);
+            if (sss > 0.0 && u_style == 0) {
+                // Light bleeds past the terminator and picks up the scatter color.
+                float w = u_sf1.y * 0.8;
+                float wr = clamp((dot(n, L) + w) / (1.0 + w), 0.0, 1.0);
+                dterm = vec3(ndl) + sss * (wr - ndl) * (0.4 + 1.6 * u_sss_col);
+                if (u_fxq == 1) {
+                    // Thin parts glow when the light is behind them.
+                    float tb = pow(clamp(dot(V, -normalize(L + n * (0.2 + 0.5 * u_sf1.y))), 0.0, 1.0), 3.0);
+                    col += lit * sss * u_sf1.y * tb * u_sss_col * (1.0 - metal) * 0.8;
+                }
+            }
+            col += lit * (diff * tint * dterm + ndl * F * min(spec, 400.0) * 0.25);
+            if (cc > 0.0) {
+                float cs = 2.0 / (ccr * ccr * ccr * ccr) - 2.0;
+                float Fch = 0.04 + 0.96 * pow(1.0 - max(dot(H, V), 0.0), 5.0);
+                coat += lit * max(dot(n0, L), 0.0) * Fch * min((cs + 8.0) / 25.13 * pow(max(dot(n0, H), 0.0), cs), 400.0) * 0.25;
+            }
+            if (sh > 0.0) {
+                float sn = sqrt(max(1.0 - nh * nh, 0.0));
+                col += lit * ndl * sheen_col * (1.2 * pow(1.0 - ndv, 3.0) + 0.2 * sn * sn);
+            }
+        }
+        if (cc > 0.0) col = col * (1.0 - cc * Fc) + coat * cc;
+        if (trans > 0.0) {
+            // Glass: the sky seen through it (refracted), tinted and frosted by roughness.
+            float Fv = f0d + (1.0 - f0d) * pow(1.0 - ndv, 5.0);
+            float seen = trans * (1.0 - metal) * (1.0 - Fv);
+            vec3 Rr = refract(-V, n, 1.0 / u_sf0.y);
+            if (dot(Rr, Rr) < 1e-4) Rr = reflect(-V, n);
+            float absorb = 1.0 - dot(u_glass, vec3(0.3333));
+            float clear = seen * (1.0 - 0.75 * absorb) * (1.0 - 0.7 * roughv);
+            col += fx_env(Rr, rough) * u_glass * (seen - clear);
+            fa = alpha * (1.0 - clear);
+            fm = alpha;
         }
         if (u_style == 2) col += base * u_anime.x * step(0.65, 1.0-max(dot(n,V),0.0));
         if (u_style == 3) {
@@ -542,15 +760,15 @@ void main() {
             col = floor(base*bands+0.5)/bands * clamp(floor(length(col)*bands+0.5)/bands,0.25,1.0);
         }
         col += base * u_emit * emit_map;
-        if (u_hdr == 1) { o_color = vec4(max(col, vec3(0.0)), alpha); return; }
-        if (u_hdr == 2) { col = max(col, vec3(0.0)); o_color = vec4(pow(col / (vec3(1.0) + col), vec3(1.0 / 2.2)), alpha); return; }
+        if (u_hdr == 1) { o_color = vec4(max(col, vec3(0.0)) * fm, fa); return; }
+        if (u_hdr == 2) { col = max(col, vec3(0.0)); o_color = vec4(pow(col / (vec3(1.0) + col), vec3(1.0 / 2.2)) * fm, fa); return; }
         col = aces(col);
     }
     if (u_face == 1) {
         vec3 fc = gl_FrontFacing ? vec3(0.10, 0.35, 0.85) : vec3(0.85, 0.15, 0.15);
         col = fc * (0.45 + 0.55 * max(dot(n, V), 0.0));
     }
-    o_color = vec4(pow(col, vec3(1.0 / 2.2)), alpha);
+    o_color = vec4(pow(col, vec3(1.0 / 2.2)) * fm, fa);
 }
 "#;
 
@@ -875,6 +1093,7 @@ impl Renderer {
             let (grid_vao, grid_vbo) = upload(gl, &grid.data, &LINE_LAYOUT)?;
             Ok(Self {
                 shadow: None,
+                shadow_matrix: None,
                 shadow_prog,
                 sky_prog,
                 mesh_prog,
@@ -899,6 +1118,7 @@ impl Renderer {
                 scale_target: None,
                 stretch_prog,
                 stretch_vao,
+                surf_maps_on: false,
             })
         }
     }
@@ -952,6 +1172,11 @@ impl Renderer {
         gl.bind_texture(glow::TEXTURE_2D,tex);
         gl.uniform_1_i32(u("u_panorama").as_ref(),4);
         gl.uniform_1_i32(u("u_has_panorama").as_ref(),tex.is_some() as i32);
+    }
+
+    /// Depth map and matrix of the shadow-casting light from the last frame.
+    pub(crate) fn shadow_state(&self) -> Option<(glow::Texture, Mat4)> {
+        Some((self.shadow.as_ref()?.tex, self.shadow_matrix?))
     }
 
     unsafe fn free_shadow(&mut self, gl: &glow::Context) {
@@ -1241,6 +1466,31 @@ impl Renderer {
         }
     }
 
+    /// Surface maps on units 5..8 (unit 3 is the shadow map, 4 the panorama).
+    fn bind_surface_tex(&mut self, gl: &glow::Context, p: glow::Program, it: &DrawItem) {
+        let any = it.surface.rough_tex.is_some() || it.surface.metal_tex.is_some() || it.surface.ao_tex.is_some() || it.surface.height_tex.is_some();
+        if !any && !self.surf_maps_on {
+            return;
+        }
+        self.surf_maps_on = any;
+        let maps = [
+            ("rough", &it.surface.rough_tex, 5u32),
+            ("metal", &it.surface.metal_tex, 6),
+            ("ao", &it.surface.ao_tex, 7),
+            ("height", &it.surface.height_tex, 8),
+        ];
+        for (name, img, unit) in maps {
+            let t = img.as_ref().and_then(|im| self.get_tex(gl, im, false));
+            unsafe {
+                gl.active_texture(glow::TEXTURE0 + unit);
+                gl.bind_texture(glow::TEXTURE_2D, t);
+                gl.uniform_1_i32(gl.get_uniform_location(p, &format!("u_{name}_tex")).as_ref(), unit as i32);
+                gl.uniform_1_i32(gl.get_uniform_location(p, &format!("u_has_{name}")).as_ref(), t.is_some() as i32);
+            }
+        }
+        unsafe { gl.active_texture(glow::TEXTURE0) };
+    }
+
     fn bind_item_tex(&mut self, gl: &glow::Context, locs: &TexLocs, it: &DrawItem) {
         self.tex_unit(gl, 0, &locs.0, &locs.1, &it.base_tex, true);
         self.tex_unit(gl, 1, &locs.2, &locs.3, &it.norm_tex, false);
@@ -1455,6 +1705,7 @@ impl Renderer {
     /// lines). The post pipeline draws them in two passes.
     pub(crate) unsafe fn draw_scene(&mut self, gl: &glow::Context, d: &FrameDesc, vp_px: [f32; 2], scene: bool, overlays: bool) {
         let shadow = if scene && d.shading == Shading::Material { self.draw_shadow(gl, d) } else { None };
+        if scene { self.shadow_matrix = shadow.map(|s| s.1); }
         let vp = d.proj * d.view;
         if scene && d.shading == Shading::Material && d.lighting.environment && d.background[3] > 0.5 {
             let p = self.sky_prog;
@@ -1502,6 +1753,8 @@ impl Renderer {
             gl.uniform_matrix_4_f32_slice(u("u_shadow_vp").as_ref(), false, &matrix.to_cols_array());
         }
         gl.uniform_1_f32(u("u_shadow_bias").as_ref(), d.lighting.shadow_bias.clamp(0.00001,0.05));
+        gl.uniform_1_f32(u("u_soft_k").as_ref(), crate::postfx::soft_shadow_k(d.lighting.shadow_softness));
+        gl.uniform_1_i32(u("u_soft_n").as_ref(), d.lighting.lighting_quality.soft_shadow_samples());
         gl.uniform_1_i32(u("u_environment").as_ref(), d.lighting.environment as i32);
         gl.uniform_3_f32_slice(u("u_horizon").as_ref(), &d.lighting.horizon);
         gl.uniform_3_f32_slice(u("u_zenith").as_ref(), &d.lighting.zenith);
@@ -1557,6 +1810,15 @@ impl Renderer {
             gl.uniform_4_f32(u("u_bands").as_ref(), t.bands.clamp(2,8) as f32, t.threshold.clamp(0.0,1.0), t.softness.clamp(0.0,0.5), 0.0);
             gl.uniform_3_f32_slice(u("u_shade").as_ref(), &t.shadow);
             gl.uniform_2_f32(u("u_anime").as_ref(), t.rim.clamp(0.0,2.0), t.specular.clamp(0.0,1.0));
+            let s = &it.surface.s;
+            gl.uniform_1_i32(u("u_fx").as_ref(), s.fx_mask() as i32);
+            gl.uniform_1_i32(u("u_fxq").as_ref(), (d.lighting.lighting_quality != atlas_core::look::Quality::Low) as i32);
+            gl.uniform_4_f32(u("u_sf0").as_ref(), s.transmission, s.ior, s.specular, s.specular_tint);
+            gl.uniform_4_f32(u("u_sf1").as_ref(), s.subsurface, s.subsurface_radius, s.sheen, s.sheen_tint);
+            gl.uniform_4_f32(u("u_sf2").as_ref(), s.clearcoat, s.clearcoat_roughness, s.anisotropy, s.aniso_rotation);
+            gl.uniform_3_f32_slice(u("u_glass").as_ref(), &s.glass_tint);
+            gl.uniform_3_f32_slice(u("u_sss_col").as_ref(), &s.subsurface_color);
+            gl.uniform_2_f32(u("u_sf3").as_ref(), s.height_scale, s.ao_strength);
         };
         let gpu: Vec<_> = d.items.iter().map(|it| self.gpu(gl, &it.mesh)).collect();
 
@@ -1569,19 +1831,24 @@ impl Renderer {
             for pass in 0..if scene { 2 } else { 0 } {
                 for (it, g) in d.items.iter().zip(&gpu) {
                     let Some((vao, count, _, _)) = *g else { continue };
-                    let transparent = it.color[3] * xray_a < 0.999;
+                    let glass = it.surface.transmissive();
+                    let transparent = it.color[3] * xray_a < 0.999 || glass;
                     if (pass == 0) == transparent {
                         continue;
                     }
                     gl.depth_mask(!transparent);
+                    // Glass is written premultiplied: reflections stay bright, the rest is see-through.
+                    gl.blend_func_separate(if glass { glow::ONE } else { glow::SRC_ALPHA }, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
                     gl.stencil_func(glow::ALWAYS, if it.selected > 0 { 1 } else { 0 }, 0xff);
                     gl.stencil_mask(if it.selected > 0 { 0xff } else { 0x00 });
                     set_item(it, xray_a);
                     self.bind_item_tex(gl, &tex_locs, it);
+                    self.bind_surface_tex(gl, p, it);
                     gl.bind_vertex_array(Some(vao));
                     gl.draw_arrays(glow::TRIANGLES, 0, count);
                 }
             }
+            gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
             gl.depth_mask(true);
             gl.stencil_mask(0x00);
 
@@ -1773,6 +2040,26 @@ impl Renderer {
                 }
             }
             gl.enable(glow::DEPTH_TEST);
+        }
+    }
+
+    /// Draw the items that moved since the previous frame into the bound
+    /// velocity image (uv per frame), depth-tested against the scene.
+    pub(crate) unsafe fn draw_velocity(&mut self, gl: &glow::Context, prog: glow::Program, items: &[DrawItem], prev_models: &[Mat4], vp: Mat4, prev_vp: Mat4) {
+        gl.use_program(Some(prog));
+        gl.disable(glow::BLEND);
+        gl.disable(glow::CULL_FACE);
+        gl.disable(glow::STENCIL_TEST);
+        let (mvp, prev_mvp) = (gl.get_uniform_location(prog, "u_mvp"), gl.get_uniform_location(prog, "u_prev_mvp"));
+        for (it, prev) in items.iter().zip(prev_models) {
+            if prev.abs_diff_eq(it.model, 1e-6) || it.color[3] < 0.5 {
+                continue;
+            }
+            let Some((vao, count, _, _)) = self.gpu(gl, &it.mesh) else { continue };
+            gl.uniform_matrix_4_f32_slice(mvp.as_ref(), false, &(vp * it.model).to_cols_array());
+            gl.uniform_matrix_4_f32_slice(prev_mvp.as_ref(), false, &(prev_vp * *prev).to_cols_array());
+            gl.bind_vertex_array(Some(vao));
+            gl.draw_arrays(glow::TRIANGLES, 0, count);
         }
     }
 
