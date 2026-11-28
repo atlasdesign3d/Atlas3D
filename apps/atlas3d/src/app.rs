@@ -670,6 +670,7 @@ impl App {
             // (no Debug strings: weight tables can be huge).
             hash_rig_state(&mut h, o);
             if let Some(skin) = &o.skin {
+                skin.inverse_bind.len().hash(&mut h);
                 for m in [self.scene.world_matrix(id), self.scene.world_matrix(skin.armature)] {
                     for c in m.to_cols_array() {
                         c.to_bits().hash(&mut h);
@@ -684,6 +685,7 @@ impl App {
                             }
                         }
                         b.parent.hash(&mut h);
+                        if let Some(rm) = b.rest_matrix { rm.to_cols_array().map(f32::to_bits).hash(&mut h); }
                         format!("{:?}",b.spring).hash(&mut h);
                     }
                     for c in &a.ik {
