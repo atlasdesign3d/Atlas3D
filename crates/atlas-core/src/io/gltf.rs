@@ -1835,6 +1835,26 @@ mod scene_exchange {
         }
 
         #[test]
+        fn posing_a_bone_of_an_imported_skin_moves_the_mesh() {
+            let (scene, mesh) = fixture();
+            let bytes = try_export_scene(&scene, &[mesh], 1., &GlbOptions::for_scene(&scene), &|_| None).unwrap();
+            let imported = read_exchange(&bytes, None, AnimTiming { fps: scene.fps as f32, frame_start: 1. }).unwrap();
+            let mut back = Scene::default();
+            let ids = imported.append(&mut back, Vec3::ZERO);
+            let target = ids.iter().copied().find(|&id| back.get(id).unwrap().name == "ShapeSkin").unwrap();
+            let arm = back.get(target).unwrap().skin.as_ref().unwrap().armature;
+            // Both the imported-bind path and the FBX-style path (no inverse binds).
+            for legacy in [false, true] {
+                if legacy { back.get_mut(target).unwrap().skin.as_mut().unwrap().inverse_bind.clear(); }
+                back.get_mut(arm).unwrap().armature_mut().unwrap().bones[0].clear_pose();
+                let before = back.evaluated(target, 1.).unwrap().verts;
+                back.get_mut(arm).unwrap().armature_mut().unwrap().bones[0].rot = Vec3::new(0., 0., 60.);
+                let after = back.evaluated(target, 1.).unwrap().verts;
+                assert!(before.iter().zip(&after).any(|(a, b)| a.distance(*b) > 0.05), "mesh did not follow the bone (legacy={legacy})");
+            }
+        }
+
+        #[test]
         fn topology_modifiers_require_explicit_unmodified_export() {
             let (mut scene, mesh) = fixture();
             scene.get_mut(mesh).unwrap().reduction = 0.5;

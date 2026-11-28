@@ -1459,7 +1459,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if let Some(start) = app.box_sel {
             if let Some(m) = pointer {
                 let r = Rect::from_two_pos(start, m);
-                ui.painter().rect(r, 0.0, Color32::from_white_alpha(12), Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Inside);
                 if !primary_down {
                     let mode = if mods.ctrl || mods.command { -1 } else if mods.shift || app.multi_select { 1 } else { 0 };
                     app.box_select(&eye, r, mode);
@@ -1715,6 +1714,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     // ---------------------------------------------------------- 2D overlays
     let painter = ui.painter_at(rect);
+    // Box-select rectangle: drawn here, after the 3D callback, so the scene
+    // never covers it (mouse and touch).
+    if let (Some(start), Some(m)) = (app.box_sel, pointer) {
+        let r = Rect::from_two_pos(start, m);
+        painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(90, 160, 255, 48), Stroke::new(1.5, Color32::from_rgb(140, 190, 255)), egui::StrokeKind::Inside);
+    }
     if let Some(fr) = frame_rect {
         let dim = Color32::from_black_alpha(110);
         for r in [
