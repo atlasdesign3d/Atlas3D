@@ -47,6 +47,7 @@ pub mod sculpt;
 pub mod shapegen;
 pub mod stability;
 pub mod stats;
+pub mod surface;
 pub mod sim;
 pub mod softbody;
 pub mod texture;

@@ -333,6 +333,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                         app.scene.get_mut(id).unwrap().material.base_tex.embed_force(&atlas_core::pattern::encode_png_rgba(256,256,&rgba),"image/png");
                     }
                 }
+                "realistic" | "realistic-before" => crate::ui_surface::demo_scene(app, part == "realistic"),
                 "material" => app.shading = crate::render::Shading::Material,
                 "export" => app.ui_state.export_for = Some("fbx"),
                 "mods" => {
@@ -657,6 +658,18 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.start_render(false);
                 }
                 "render" => app.start_render(false),
+                "reallight" => {
+                    // Realistic lighting panel: every new effect on, Material Preview.
+                    let l = &mut app.scene.look;
+                    l.enabled = true;
+                    l.shadows = true;
+                    l.ssr = true;
+                    l.ssgi = true;
+                    l.contact_shadows = true;
+                    l.volumetric = true;
+                    app.shading = crate::render::Shading::Material;
+                    app.ui_state.props_tab = crate::app::PropsTab::Render;
+                }
                 "media" => {
                     // A timeline sound plus a video plane, from generated files.
                     let dir = std::env::temp_dir().join("atlas3d-selftest-media");

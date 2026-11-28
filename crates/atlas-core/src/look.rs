@@ -147,6 +147,31 @@ impl Quality {
         match self { Self::Low => 4, Self::Medium => 8, Self::High => 16 }
     }
 
+    /// Shadow-map taps for the soft (penumbra) filter.
+    pub fn soft_shadow_samples(self) -> i32 {
+        match self { Self::Low => 6, Self::Medium => 12, Self::High => 24 }
+    }
+
+    /// Ray-march steps of screen-space reflections.
+    pub fn ssr_steps(self) -> i32 {
+        match self { Self::Low => 16, Self::Medium => 32, Self::High => 64 }
+    }
+
+    /// Steps of the short screen-space contact-shadow ray.
+    pub fn contact_steps(self) -> i32 {
+        match self { Self::Low => 8, Self::Medium => 14, Self::High => 24 }
+    }
+
+    /// Taps per pixel of the approximate global illumination.
+    pub fn gi_samples(self) -> i32 {
+        match self { Self::Low => 6, Self::Medium => 10, Self::High => 16 }
+    }
+
+    /// Steps of the volumetric light march.
+    pub fn volumetric_steps(self) -> i32 {
+        match self { Self::Low => 12, Self::Medium => 24, Self::High => 48 }
+    }
+
     /// Multisample anti-aliasing samples for the scene image.
     pub fn msaa(self) -> i32 {
         match self {
@@ -201,6 +226,28 @@ pub struct Look {
     pub ao_strength: f32,
     pub shafts: bool,
     pub shaft_strength: f32,
+    /// Light size in degrees: the penumbra grows with the distance to the
+    /// occluder (0 = the fixed 3×3 filter).
+    pub shadow_softness: f32,
+    /// Screen-space reflections of nearby surfaces.
+    pub ssr: bool,
+    pub ssr_strength: f32,
+    /// Longest reflection ray (metres).
+    pub ssr_distance: f32,
+    /// Short screen-space rays toward the light so objects "sit" on things.
+    pub contact_shadows: bool,
+    pub contact_length: f32,
+    pub contact_strength: f32,
+    /// Approximate global illumination: color bounce from nearby surfaces.
+    pub ssgi: bool,
+    pub ssgi_strength: f32,
+    pub ssgi_radius: f32,
+    /// Fog lit by the shadow-casting light (visible beams).
+    pub volumetric: bool,
+    pub volumetric_density: f32,
+    /// -1 back-scatter … 0 even … 1 forward scatter (towards the light).
+    pub volumetric_anisotropy: f32,
+    pub volumetric_distance: f32,
     pub sky_rotation: f32,
     pub panorama: crate::texture::TextureSlot,
     pub sun_color: [f32; 3],
@@ -274,6 +321,20 @@ impl Default for Look {
             ao_strength: 1.0,
             shafts: false,
             shaft_strength: 0.3,
+            shadow_softness: 1.5,
+            ssr: false,
+            ssr_strength: 0.8,
+            ssr_distance: 12.0,
+            contact_shadows: false,
+            contact_length: 0.35,
+            contact_strength: 0.7,
+            ssgi: false,
+            ssgi_strength: 0.8,
+            ssgi_radius: 1.5,
+            volumetric: false,
+            volumetric_density: 0.015,
+            volumetric_anisotropy: 0.5,
+            volumetric_distance: 25.0,
             sky_rotation: 0.0,
             panorama: Default::default(),
             sun_color: [3.0, 2.7, 2.2],
@@ -663,6 +724,22 @@ mod tests {
         let back: Look=serde_json::from_str(&serde_json::to_string(&custom).unwrap()).unwrap();
         assert_eq!(custom,back);
         assert!(Quality::ALL.into_iter().all(|q| q.shadow_size()<=2048 && q.ao_samples()<=16));
+    }
+
+    #[test]
+    fn realistic_effects_are_off_by_default_and_old_files_open() {
+        let l: Look = serde_json::from_str("{\"fog\":true}").unwrap();
+        assert!(l.fog && !l.ssr && !l.ssgi && !l.contact_shadows && !l.volumetric);
+        assert!(l.shadow_softness > 0.0);
+        let q = Quality::ALL;
+        // Higher quality never means fewer taps; Low stays light for phones.
+        for f in [Quality::ssr_steps, Quality::contact_steps, Quality::gi_samples, Quality::volumetric_steps, Quality::soft_shadow_samples] {
+            assert!(f(q[0]) <= f(q[1]) && f(q[1]) <= f(q[2]));
+        }
+        assert!(q[2].soft_shadow_samples() <= 32 && q[2].ssr_steps() <= 64);
+        let on = Look { ssr: true, ssgi: true, volumetric: true, contact_shadows: true, ..Look::default() };
+        let back: Look = serde_json::from_str(&serde_json::to_string(&on).unwrap()).unwrap();
+        assert_eq!(on, back);
     }
 
     #[test]

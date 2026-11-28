@@ -4,8 +4,8 @@
 //! ```text
 //!  scene ─► HDR target (RGBA16F, or encoded RGBA8 on GPUs without float
 //!  │        render targets) + depth/stencil, MSAA resolved
-//!  ├─► HDR stack: half-resolution SSAO, light shafts, Fog
-//!  │      (#15 adds SSAO, reflections, volumetrics here; #16 toon/outline)
+//!  ├─► HDR stack: SSAO, SSGI, contact shadows, SSR, volumetric light,
+//!  │      light shafts, Fog (#16 toon/outline)
 //!  ├─► Cavity / edges  (screen-space curvature, #96)
 //!  ├─► Motion blur     (velocity image: camera reprojection + moving objects)
 //!  ├─► Depth of field  (post resolution, side image + blend mask; bokeh shape)
@@ -70,6 +70,10 @@ pub struct MotionDesc {
 pub enum Stage {
     Ao,
     Cavity,
+    Ssgi,
+    Contact,
+    Ssr,
+    Volumetric,
     Shafts,
     Fog,
     Motion,
@@ -83,6 +87,10 @@ pub fn stack(p: &PostDesc) -> Vec<Stage> {
     let mut s = Vec::new();
     let b = atlas_core::lens::budget(p.quality);
     if l.ao { s.push(Stage::Ao); }
+    if l.ssgi { s.push(Stage::Ssgi); }
+    if l.contact_shadows { s.push(Stage::Contact); }
+    if l.ssr { s.push(Stage::Ssr); }
+    if l.volumetric { s.push(Stage::Volumetric); }
     if l.lens.cavity && b.cavity { s.push(Stage::Cavity); }
     if l.shafts { s.push(Stage::Shafts); }
     if l.fog {
@@ -101,6 +109,13 @@ pub fn stack(p: &PostDesc) -> Vec<Stage> {
         s.push(Stage::Glare);
     }
     s
+}
+
+/// Penumbra growth per unit of shadow depth for a light of `degrees` size
+/// (0 = fixed filter). For a sun's orthographic map the radius cancels:
+/// `world width = 2r`, `world depth = 4r`, so `uv = Δz · 2·tan(size)`.
+pub fn soft_shadow_k(degrees: f32) -> f32 {
+    if degrees < 0.05 { 0.0 } else { 2.0 * degrees.clamp(0.05, 20.0).to_radians().tan() }
 }
 
 const FULL_VS: &str = r#"
@@ -179,6 +194,271 @@ void main() {
     o_color=vec4(ao,ao,ao,1.0);
 }
 "#;
+/// View-space position helper shared by the screen-space effects below.
+/// Reflections: march the mirror ray through the depth buffer; misses keep
+/// the surface (its sky/panorama reflection is already in the material).
+const SSR_FS: &str = r#"
+uniform sampler2D u_src;
+uniform highp sampler2D u_depth;
+uniform mat4 u_proj;
+uniform mat4 u_inv_proj;
+uniform vec2 u_px;
+uniform float u_strength;
+uniform float u_maxdist;
+uniform int u_steps;
+vec3 position(vec2 uv) {
+    vec4 p = u_inv_proj * vec4(uv*2.0-1.0,texture(u_depth,uv).r*2.0-1.0,1.0);
+    return p.xyz / p.w;
+}
+vec3 normal_at(vec3 p) {
+    vec3 dx = position(v_uv+vec2(u_px.x,0.0)) - p;
+    vec3 dx2 = p - position(v_uv-vec2(u_px.x,0.0));
+    vec3 dy = position(v_uv+vec2(0.0,u_px.y)) - p;
+    vec3 dy2 = p - position(v_uv-vec2(0.0,u_px.y));
+    if (dot(dx2,dx2) < dot(dx,dx)) dx = dx2;
+    if (dot(dy2,dy2) < dot(dy,dy)) dy = dy2;
+    return normalize(cross(dx,dy));
+}
+void main() {
+    vec4 s = texture(u_src, v_uv);
+    float d0 = texture(u_depth, v_uv).r;
+    if (d0 >= 0.999999 || u_strength <= 0.0) { o_color = s; return; }
+    vec3 p = position(v_uv);
+    vec3 n = normal_at(p);
+    bool ortho = u_proj[3][3] > 0.5;
+    vec3 v = ortho ? vec3(0.0,0.0,-1.0) : normalize(p);
+    if (dot(n, v) > 0.0) n = -n;
+    float cosv = clamp(-dot(n, v), 0.0, 1.0);
+    // Schlick-style weight: grazing angles reflect most, like real gloss.
+    float fres = 0.05 + 0.95 * pow(1.0 - cosv, 4.0);
+    vec3 r = reflect(v, n);
+    float away = smoothstep(0.35, -0.05, r.z); // rays back to the camera are unseen
+    if (fres * away < 0.004) { o_color = s; return; }
+    float len = u_maxdist;
+    float stepl = len / float(u_steps);
+    float jitter = hash12(gl_FragCoord.xy);
+    float thick = max(0.15, stepl * 2.5);
+    vec3 hit = vec3(0.0);
+    bool found = false;
+    float t = stepl * (0.3 + 0.7 * jitter);
+    vec3 prev = p;
+    float prev_t = 0.0;
+    for (int i = 0; i < 64; i++) {
+        if (i >= u_steps) break;
+        vec3 q = p + r * t;
+        vec4 c = u_proj * vec4(q, 1.0);
+        if (c.w <= 0.0001) break;
+        vec2 uv = c.xy / c.w * 0.5 + 0.5;
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
+        float sd = texture(u_depth, uv).r;
+        if (sd < 0.999999) {
+            vec3 sp = position(uv);
+            float diff = sp.z - q.z; // > 0: the ray is behind the surface
+            if (diff > 0.0 && diff < thick) {
+                // refine between the last two steps
+                float lo = prev_t, hi = t;
+                for (int k = 0; k < 5; k++) {
+                    float mid = 0.5 * (lo + hi);
+                    vec3 qm = p + r * mid;
+                    vec4 cm = u_proj * vec4(qm, 1.0);
+                    vec2 um = cm.xy / cm.w * 0.5 + 0.5;
+                    if (position(um).z - qm.z > 0.0) hi = mid; else lo = mid;
+                }
+                vec3 qh = p + r * hi;
+                vec4 ch = u_proj * vec4(qh, 1.0);
+                hit = vec3(ch.xy / ch.w * 0.5 + 0.5, hi);
+                found = true;
+                break;
+            }
+        }
+        prev_t = t;
+        t += stepl * (1.0 + 0.04 * float(i));
+    }
+    if (!found) { o_color = s; return; }
+    vec2 edge = min(hit.xy, 1.0 - hit.xy);
+    float fade = smoothstep(0.0, 0.1, min(edge.x, edge.y)) * (1.0 - smoothstep(0.6, 1.0, hit.z / len));
+    vec3 refl = dec(texture(u_src, hit.xy).rgb);
+    float w = clamp(fres * away * fade * u_strength, 0.0, 1.0);
+    o_color = vec4(enc(mix(dec(s.rgb), refl, w)), s.a);
+}
+"#;
+
+/// Short screen-space rays toward the light: contact shadows.
+const CONTACT_FS: &str = r#"
+uniform sampler2D u_src;
+uniform highp sampler2D u_depth;
+uniform mat4 u_proj;
+uniform mat4 u_inv_proj;
+uniform vec2 u_px;
+uniform vec4 u_light;   // view space: xyz position or direction toward light, w 1 = position
+uniform float u_len;
+uniform float u_strength;
+uniform int u_steps;
+vec3 position(vec2 uv) {
+    vec4 p = u_inv_proj * vec4(uv*2.0-1.0,texture(u_depth,uv).r*2.0-1.0,1.0);
+    return p.xyz / p.w;
+}
+void main() {
+    vec4 s = texture(u_src, v_uv);
+    float d0 = texture(u_depth, v_uv).r;
+    if (d0 >= 0.999999 || u_strength <= 0.0) { o_color = s; return; }
+    vec3 p = position(v_uv);
+    vec3 l = u_light.w > 0.5 ? normalize(u_light.xyz - p) : normalize(u_light.xyz);
+    vec3 dx = position(v_uv+vec2(u_px.x,0.0)) - p;
+    vec3 dy = position(v_uv+vec2(0.0,u_px.y)) - p;
+    vec3 n = normalize(cross(dx,dy));
+    if (dot(n, -p) < 0.0 && u_proj[3][3] < 0.5) n = -n;
+    float facing = smoothstep(0.0, 0.25, dot(n, l));
+    float stepl = u_len / float(u_steps);
+    float thick = max(0.04, stepl * 3.0);
+    float jitter = hash12(gl_FragCoord.xy);
+    float occ = 0.0;
+    float t = stepl * (0.4 + jitter);
+    for (int i = 0; i < 24; i++) {
+        if (i >= u_steps) break;
+        vec3 q = p + l * t + n * (0.02 + 0.004 * abs(p.z));
+        vec4 c = u_proj * vec4(q, 1.0);
+        if (c.w <= 0.0001) break;
+        vec2 uv = c.xy / c.w * 0.5 + 0.5;
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
+        if (texture(u_depth, uv).r < 0.999999) {
+            float diff = position(uv).z - q.z;
+            if (diff > 0.02 + 0.35 * t + 0.004 * abs(p.z) && diff < thick + t) { occ = 1.0 - t / u_len * 0.5; break; }
+        }
+        t += stepl;
+    }
+    // Only the direct light is shadowed: keep a floor so ambient stays.
+    float k = occ * u_strength * facing;
+    o_color = vec4(enc(dec(s.rgb) * (1.0 - 0.85 * k)), s.a);
+}
+"#;
+
+/// Half-resolution one-bounce color bleeding from nearby lit surfaces.
+const GI_FS: &str = r#"
+uniform sampler2D u_src;
+uniform highp sampler2D u_depth;
+uniform mat4 u_proj;
+uniform mat4 u_inv_proj;
+uniform vec2 u_px;
+uniform float u_radius;
+uniform int u_n;
+vec3 position(vec2 uv) {
+    vec4 p = u_inv_proj * vec4(uv*2.0-1.0,texture(u_depth,uv).r*2.0-1.0,1.0);
+    return p.xyz / p.w;
+}
+void main() {
+    if (texture(u_depth,v_uv).r >= 0.999999) { o_color=vec4(0.0); return; }
+    vec3 p = position(v_uv);
+    vec3 dx=position(v_uv+vec2(u_px.x,0.0))-p;
+    vec3 dy=position(v_uv+vec2(0.0,u_px.y))-p;
+    vec3 n=normalize(cross(dx,dy));
+    if(dot(n,-p)<0.0) n=-n;
+    float divisor = u_proj[3][3] > 0.5 ? 1.0 : max(abs(p.z),0.01);
+    vec2 scale = min(vec2(0.25),vec2(abs(u_proj[0][0]),abs(u_proj[1][1]))*u_radius/divisor*0.5);
+    float rot = hash12(gl_FragCoord.xy) * 6.2831853;
+    vec3 sum = vec3(0.0);
+    for (int i=0;i<16;i++) {
+        if (i>=u_n) break;
+        float a=float(i)*2.399963+rot;
+        float r=sqrt((float(i)+0.5)/float(u_n));
+        vec2 uv=v_uv+vec2(cos(a),sin(a))*scale*r;
+        if(any(lessThan(uv,vec2(0.0)))||any(greaterThan(uv,vec2(1.0)))) continue;
+        if (texture(u_depth,uv).r >= 0.999999) continue;
+        vec3 delta=position(uv)-p;
+        float dist=length(delta);
+        vec3 dir=delta/max(dist,1e-4);
+        // The neighbor must face us and lie in front of our surface.
+        float w = max(dot(n,dir),0.0) * (1.0-smoothstep(u_radius*0.4,u_radius,dist));
+        vec3 c = dec(texture(u_src,uv).rgb);
+        sum += min(c, vec3(4.0)) * w;
+    }
+    o_color = vec4(sum / float(u_n), 1.0);
+}
+"#;
+const GI_MIX_FS: &str = r#"
+uniform sampler2D u_src;
+uniform sampler2D u_gi;
+uniform highp sampler2D u_depth;
+uniform vec2 u_px;
+uniform float u_strength;
+void main() {
+    vec4 s = texture(u_src, v_uv);
+    float d = texture(u_depth, v_uv).r;
+    vec3 sum = vec3(0.0); float weights = 0.0;
+    for (int y=-1;y<=1;y++) for (int x=-1;x<=1;x++) {
+        vec2 uv = v_uv + vec2(x,y)*u_px;
+        float w = exp(-abs(texture(u_depth,uv).r-d)*2000.0);
+        sum += texture(u_gi,uv).rgb * w; weights += w;
+    }
+    vec3 gi = sum / max(weights, 1e-4);
+    vec3 c = dec(s.rgb);
+    // Bounce light is tinted by the receiving surface's own color.
+    o_color = vec4(enc(c + c * gi * u_strength * 1.5), s.a);
+}
+"#;
+
+/// Fog lit by the shadow-casting light: march from the camera to the
+/// surface, adding in-scattered light wherever the shadow map sees the sun.
+const VOLUME_FS: &str = r#"
+uniform sampler2D u_src;
+uniform highp sampler2D u_depth;
+uniform highp sampler2D u_shadow;
+uniform mat4 u_inv_vp;
+uniform mat4 u_shadow_vp;
+uniform int u_has_shadow;
+uniform vec3 u_cam;
+uniform vec4 u_light;      // world: xyz direction toward / position of light, w 1 = position
+uniform vec3 u_light_color;
+uniform vec3 u_ldir;       // spot axis (world), unused for suns
+uniform float u_cone;      // cos of half angle; < -1 means none
+uniform float u_density;
+uniform float u_g;
+uniform float u_maxdist;
+uniform int u_steps;
+float phase(float c) {
+    float g2 = u_g * u_g;
+    return (1.0 - g2) / (12.566371 * pow(1.0 + g2 - 2.0 * u_g * c, 1.5));
+}
+void main() {
+    vec4 s = texture(u_src, v_uv);
+    float d = texture(u_depth, v_uv).r;
+    if (d >= 0.999999 && s.a < 0.5) { o_color = s; return; }
+    vec4 wp = u_inv_vp * vec4(v_uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+    vec3 end = wp.xyz / wp.w;
+    vec3 ray = end - u_cam;
+    float dist = length(ray);
+    vec3 dir = ray / max(dist, 1e-4);
+    if (d >= 0.999999) dist = u_maxdist;
+    dist = min(dist, u_maxdist);
+    float stepl = dist / float(u_steps);
+    float t = stepl * hash12(gl_FragCoord.xy);
+    vec3 scatter = vec3(0.0);
+    float trans = 1.0;
+    for (int i = 0; i < 48; i++) {
+        if (i >= u_steps) break;
+        vec3 q = u_cam + dir * t;
+        vec3 l = u_light.w > 0.5 ? normalize(u_light.xyz - q) : normalize(u_light.xyz);
+        float vis = 1.0;
+        if (u_has_shadow == 1) {
+            vec4 sq = u_shadow_vp * vec4(q, 1.0);
+            vec3 sp = sq.xyz / sq.w * 0.5 + 0.5;
+            if (sq.w > 0.0 && all(greaterThanEqual(sp, vec3(0.0))) && all(lessThanEqual(sp, vec3(1.0))))
+                vis = sp.z - 0.003 <= texture(u_shadow, sp.xy).r ? 1.0 : 0.0;
+        }
+        float atten = 1.0;
+        if (u_light.w > 0.5) {
+            float r2 = dot(u_light.xyz - q, u_light.xyz - q);
+            atten = 1.0 / (1.0 + r2 * 0.02);
+            if (u_cone > -1.0) atten *= smoothstep(u_cone, mix(u_cone, 1.0, 0.25), dot(-l, normalize(u_ldir)));
+        }
+        scatter += trans * vis * atten * phase(dot(dir, l)) * u_density * stepl * u_light_color * 12.566371;
+        trans *= exp(-u_density * stepl);
+        t += stepl;
+    }
+    o_color = vec4(enc(dec(s.rgb) * trans + scatter), s.a);
+}
+"#;
+
 const AO_MIX_FS: &str = r#"
 uniform sampler2D u_src;
 uniform sampler2D u_ao;
@@ -731,7 +1011,12 @@ void main() { o_color = texture(u_src, v_uv); }
 
 /// Every post shader (name, fragment source), for the compile test.
 #[cfg(test)]
-pub const SHADERS: [(&str, &str); 15] = [
+pub const SHADERS: [(&str, &str); 20] = [
+    ("ssr",SSR_FS),
+    ("contact",CONTACT_FS),
+    ("gi",GI_FS),
+    ("gi_mix",GI_MIX_FS),
+    ("volume",VOLUME_FS),
     ("ao",AO_FS),
     ("ao_mix",AO_MIX_FS),
     ("shafts",SHAFT_FS),
@@ -1034,6 +1319,11 @@ impl Targets {
 }
 
 struct Progs {
+    ssr: glow::Program,
+    contact: glow::Program,
+    gi: glow::Program,
+    gi_mix: glow::Program,
+    volume: glow::Program,
     ao: glow::Program,
     ao_mix: glow::Program,
     shafts: glow::Program,
@@ -1094,6 +1384,11 @@ impl PostFx {
             gl.bind_framebuffer(glow::FRAMEBUFFER, None);
             let mk = |fs: &str| compile(gl, embedded, vertex_source(), &fragment_source(fs, fmt.encoded));
             let progs = Progs {
+                ssr: mk(SSR_FS)?,
+                contact: mk(CONTACT_FS)?,
+                gi: mk(GI_FS)?,
+                gi_mix: mk(GI_MIX_FS)?,
+                volume: mk(VOLUME_FS)?,
                 ao: mk(AO_FS)?,
                 ao_mix: mk(AO_MIX_FS)?,
                 shafts: mk(SHAFT_FS)?,
@@ -1131,7 +1426,7 @@ impl PostFx {
                 t.free(gl);
             }
             let p = &self.progs;
-            for prog in [p.ao, p.ao_mix, p.shafts, p.fog, p.dof, p.pre, p.down, p.up, p.fin, p.blit, p.cavity, p.vel_cam, p.vel_obj, p.motion, p.glare_pre, p.glare] {
+            for prog in [p.ssr, p.contact, p.gi, p.gi_mix, p.volume, p.ao, p.ao_mix, p.shafts, p.fog, p.dof, p.pre, p.down, p.up, p.fin, p.blit, p.cavity, p.vel_cam, p.vel_obj, p.motion, p.glare_pre, p.glare] {
                 gl.delete_program(prog);
             }
             gl.delete_vertex_array(self.vao);
@@ -1261,6 +1556,82 @@ impl PostFx {
                         bind_tex(gl,pr,2,"u_depth",depth);
                         gl.uniform_2_f32(uloc(gl,pr,"u_px").as_ref(),1.0/aw as f32,1.0/ah as f32);
                         self.draw_to(gl,hdr[1-cur].1,tw,th); cur=1-cur;
+                    }
+                    Stage::Ssgi => {
+                        let t = self.targets[slot as usize].as_ref().unwrap();
+                        let (gi_tex, gi_fb, aw, ah) = (t.ao.tex, t.ao.fb, t.ao.w, t.ao.h);
+                        let pr = self.progs.gi;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl, pr, 0, "u_src", hdr[cur].0);
+                        bind_tex(gl, pr, 1, "u_depth", depth);
+                        gl.uniform_matrix_4_f32_slice(uloc(gl, pr, "u_inv_proj").as_ref(), false, &d.proj.inverse().to_cols_array());
+                        gl.uniform_matrix_4_f32_slice(uloc(gl, pr, "u_proj").as_ref(), false, &d.proj.to_cols_array());
+                        gl.uniform_2_f32(uloc(gl, pr, "u_px").as_ref(), 1.0 / tw as f32, 1.0 / th as f32);
+                        gl.uniform_1_f32(uloc(gl, pr, "u_radius").as_ref(), look.ssgi_radius.clamp(0.1, 10.0));
+                        gl.uniform_1_i32(uloc(gl, pr, "u_n").as_ref(), d.lighting.lighting_quality.gi_samples());
+                        self.draw_to(gl, gi_fb, aw, ah);
+                        let pr = self.progs.gi_mix;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl, pr, 0, "u_src", hdr[cur].0);
+                        bind_tex(gl, pr, 1, "u_gi", gi_tex);
+                        bind_tex(gl, pr, 2, "u_depth", depth);
+                        gl.uniform_2_f32(uloc(gl, pr, "u_px").as_ref(), 1.0 / aw as f32, 1.0 / ah as f32);
+                        gl.uniform_1_f32(uloc(gl, pr, "u_strength").as_ref(), look.ssgi_strength.clamp(0.0, 3.0));
+                        self.draw_to(gl, hdr[1 - cur].1, tw, th); cur = 1 - cur;
+                    }
+                    Stage::Contact => {
+                        let Some(l) = d.shadow_light.and_then(|i| d.lights.get(i)) else { continue };
+                        let v = d.view * atlas_core::glam::Vec3::new(l.pos[0], l.pos[1], l.pos[2]).extend(if l.pos[3] < 0.5 { 0.0 } else { 1.0 });
+                        let pr = self.progs.contact;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl, pr, 0, "u_src", hdr[cur].0);
+                        bind_tex(gl, pr, 1, "u_depth", depth);
+                        gl.uniform_matrix_4_f32_slice(uloc(gl, pr, "u_inv_proj").as_ref(), false, &d.proj.inverse().to_cols_array());
+                        gl.uniform_matrix_4_f32_slice(uloc(gl, pr, "u_proj").as_ref(), false, &d.proj.to_cols_array());
+                        gl.uniform_2_f32(uloc(gl, pr, "u_px").as_ref(), 1.0 / tw as f32, 1.0 / th as f32);
+                        gl.uniform_4_f32(uloc(gl, pr, "u_light").as_ref(), v.x, v.y, v.z, if l.pos[3] < 0.5 { 0.0 } else { 1.0 });
+                        gl.uniform_1_f32(uloc(gl, pr, "u_len").as_ref(), look.contact_length.clamp(0.02, 3.0));
+                        gl.uniform_1_f32(uloc(gl, pr, "u_strength").as_ref(), look.contact_strength.clamp(0.0, 1.0));
+                        gl.uniform_1_i32(uloc(gl, pr, "u_steps").as_ref(), d.lighting.lighting_quality.contact_steps());
+                        self.draw_to(gl, hdr[1 - cur].1, tw, th); cur = 1 - cur;
+                    }
+                    Stage::Ssr => {
+                        let pr = self.progs.ssr;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl, pr, 0, "u_src", hdr[cur].0);
+                        bind_tex(gl, pr, 1, "u_depth", depth);
+                        gl.uniform_matrix_4_f32_slice(uloc(gl, pr, "u_inv_proj").as_ref(), false, &d.proj.inverse().to_cols_array());
+                        gl.uniform_matrix_4_f32_slice(uloc(gl, pr, "u_proj").as_ref(), false, &d.proj.to_cols_array());
+                        gl.uniform_2_f32(uloc(gl, pr, "u_px").as_ref(), 1.0 / tw as f32, 1.0 / th as f32);
+                        gl.uniform_1_f32(uloc(gl, pr, "u_strength").as_ref(), look.ssr_strength.clamp(0.0, 1.0));
+                        gl.uniform_1_f32(uloc(gl, pr, "u_maxdist").as_ref(), look.ssr_distance.clamp(0.5, 100.0));
+                        gl.uniform_1_i32(uloc(gl, pr, "u_steps").as_ref(), d.lighting.lighting_quality.ssr_steps());
+                        self.draw_to(gl, hdr[1 - cur].1, tw, th); cur = 1 - cur;
+                    }
+                    Stage::Volumetric => {
+                        let Some(l) = d.shadow_light.and_then(|i| d.lights.get(i)) else { continue };
+                        let pr = self.progs.volume;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl, pr, 0, "u_src", hdr[cur].0);
+                        bind_tex(gl, pr, 1, "u_depth", depth);
+                        let shadow = r.shadow_state();
+                        if let Some((tex, m)) = shadow {
+                            bind_tex(gl, pr, 2, "u_shadow", tex);
+                            gl.uniform_matrix_4_f32_slice(uloc(gl, pr, "u_shadow_vp").as_ref(), false, &m.to_cols_array());
+                        }
+                        gl.uniform_1_i32(uloc(gl, pr, "u_has_shadow").as_ref(), shadow.is_some() as i32);
+                        gl.uniform_matrix_4_f32_slice(uloc(gl, pr, "u_inv_vp").as_ref(), false, &inv_vp.to_cols_array());
+                        gl.uniform_3_f32_slice(uloc(gl, pr, "u_cam").as_ref(), &d.cam_pos.to_array());
+                        gl.uniform_4_f32(uloc(gl, pr, "u_light").as_ref(), l.pos[0], l.pos[1], l.pos[2], if l.pos[3] < 0.5 { 0.0 } else { 1.0 });
+                        let k = 0.04;
+                        gl.uniform_3_f32(uloc(gl, pr, "u_light_color").as_ref(), l.color[0].min(10.0) * k, l.color[1].min(10.0) * k, l.color[2].min(10.0) * k);
+                        gl.uniform_3_f32_slice(uloc(gl, pr, "u_ldir").as_ref(), &l.dir);
+                        gl.uniform_1_f32(uloc(gl, pr, "u_cone").as_ref(), if l.pos[3] > 1.5 { l.color[3] } else { -2.0 });
+                        gl.uniform_1_f32(uloc(gl, pr, "u_density").as_ref(), look.volumetric_density.clamp(0.0, 1.0));
+                        gl.uniform_1_f32(uloc(gl, pr, "u_g").as_ref(), look.volumetric_anisotropy.clamp(-0.9, 0.9));
+                        gl.uniform_1_f32(uloc(gl, pr, "u_maxdist").as_ref(), look.volumetric_distance.clamp(1.0, 500.0));
+                        gl.uniform_1_i32(uloc(gl, pr, "u_steps").as_ref(), d.lighting.lighting_quality.volumetric_steps());
+                        self.draw_to(gl, hdr[1 - cur].1, tw, th); cur = 1 - cur;
                     }
                     Stage::Cavity => {
                         let pr = self.progs.cavity;
@@ -1586,6 +1957,9 @@ mod tests {
             motion: None,
         };
         assert_eq!(stack(&p), vec![Stage::Fog, Stage::Dof, Stage::Bloom]);
+        let mut q = p.clone();
+        q.look.ssr = true; q.look.ssgi = true; q.look.contact_shadows = true; q.look.volumetric = true;
+        assert_eq!(&stack(&q)[..4], &[Stage::Ssgi, Stage::Contact, Stage::Ssr, Stage::Volumetric]);
         p.look.ao=true; p.look.shafts=true;
         assert_eq!(stack(&p),vec![Stage::Ao,Stage::Shafts,Stage::Fog,Stage::Dof,Stage::Bloom]);
         p.look.ao=false; p.look.shafts=false;

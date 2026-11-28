@@ -49,6 +49,7 @@ mod ui_script;
 mod ui_sim;
 mod ui_uv;
 mod ui_material;
+mod ui_surface;
 mod ui_world;
 mod ux;
 mod viewport;
