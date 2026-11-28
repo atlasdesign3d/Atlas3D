@@ -299,6 +299,8 @@ pub struct App {
     pub vert_order: Vec<u32>,
     pub snap: bool,
     pub multi_select: bool,
+    /// Touch flow: a tap on the ground puts the active object there.
+    pub place_on_tap: bool,
     pub knife_active: bool,
     pub knife_start: Option<egui::Pos2>,
     pub delete_menu: bool,
@@ -401,6 +403,7 @@ impl App {
             vert_order: Vec::new(),
             snap: false,
             multi_select: false,
+            place_on_tap: false,
             knife_active: false,
             knife_start: None,
             delete_menu: false,

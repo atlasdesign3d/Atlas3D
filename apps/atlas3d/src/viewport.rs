@@ -1261,6 +1261,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     app.ui_state.ux.viewport = Some(rect);
 
     let (mods, pointer, primary_down) = ctx.input(|i| (i.modifiers, i.pointer.latest_pos(), i.pointer.primary_down()));
+    // A finger that just lifted has no pointer position any more: keep the
+    // place where it pressed so the tap can still pick what is under it.
+    let pointer = pointer.or_else(|| resp.interact_pointer_pos());
     let hovered = resp.hovered() || resp.dragged();
     let (pinch, touches_active) = ctx.input(|i| (i.multi_touch(), i.any_touches()));
     let pinch_id = ui.scope_id().with("pinch_owns_touch");
@@ -1417,10 +1420,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 if let Some(x) = app.xform.as_mut() {
                     x.mouse = mouse.unwrap_or(start);
                 }
-            } else if !app.prefs.touch || app.tool == Tool::Select {
+            } else if !app.prefs.touch || (app.tool == Tool::Select && app.multi_select) {
+                // Touch: dragging on empty space orbits; the box only comes
+                // with multi-select on.
                 app.box_sel = Some(p2(start));
             }
         }
+        let placing_drag = app.place_on_tap && app.mode == Mode::Object && app.xform.is_none() && !pinch_owns_touch && !knife_owns_pointer && place_drag(app, &ctx, &resp, &eye, pointer);
         if app.xform.is_none() && !knife_owns_pointer {
             // ------------------------------------------------------ navigation
             let drag = resp.drag_delta();
@@ -1438,7 +1444,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 } else if resp.dragged_by(egui::PointerButton::Secondary) {
                     leave_camera_view(app);
                     app.view.pan(d, size.y);
-                } else if !pinch_owns_touch && resp.dragged_by(egui::PointerButton::Primary) && (mods.alt || app.prefs.touch) && app.box_sel.is_none() {
+                } else if !pinch_owns_touch && resp.dragged_by(egui::PointerButton::Primary) && (mods.alt || app.prefs.touch) && app.box_sel.is_none() && !placing_drag {
                     leave_camera_view(app);
                     app.view.orbit(d);
                 }
@@ -1470,7 +1476,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         if !pinch_owns_touch && !knife_owns_pointer && resp.clicked() && !mods.alt {
             if let Some(m) = mouse {
-                if app.mode == Mode::Pose {
+                if app.place_on_tap && app.mode == Mode::Object {
+                    place_at(app, &eye, m, true);
+                } else if app.mode == Mode::Pose {
                     match app.active_armature_id().and_then(|aid| app.pick_bone(&eye, m, aid, false)) {
                         Some(b) => {
                             if mods.shift {
@@ -1898,14 +1906,55 @@ fn leave_camera_view(app: &mut App) {
     }
 }
 
+/// Put the active object on the ground under the point `m` of the screen.
+fn place_at(app: &mut App, eye: &Eye, m: Vec2, commit: bool) {
+    let Some(id) = app.active() else { return };
+    let (o, d) = eye.ray(m);
+    let reach = (app.view.dist * 6.0).max(10.0);
+    let Some(p) = atlas_core::touch::ground_point(o, d, 0.0, reach) else { return };
+    let p = if app.snap { (p * 2.0).round() / 2.0 } else { p };
+    if let Some(ob) = app.scene.get_mut(id) {
+        ob.location = p;
+    }
+    app.scene.cursor = p;
+    if commit {
+        app.label("Place");
+    }
+}
+
+/// Place mode: dragging the active object slides it over the ground. Returns
+/// true while that drag owns the finger (so the view does not orbit).
+fn place_drag(app: &mut App, ctx: &egui::Context, resp: &egui::Response, eye: &Eye, pointer: Option<Pos2>) -> bool {
+    let id = resp.id.with("place_drag");
+    let mut on = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    if resp.drag_started_by(egui::PointerButton::Primary) {
+        let start = ctx.input(|i| i.pointer.press_origin());
+        on = start.is_some_and(|s| app.pick_object(eye, v2(s)).is_some() && app.pick_object(eye, v2(s)) == app.active());
+    }
+    if on {
+        if resp.dragged() {
+            if let Some(p) = pointer {
+                place_at(app, eye, v2(p), false);
+            }
+        } else {
+            on = false;
+            app.label("Place");
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(id, on));
+    on
+}
+
 /// Navigation gizmo (top-right): click an axis to look along it, drag the
 /// ball to orbit, and big buttons for zoom / pan / camera / perspective.
 fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactive: bool) {
-    let scale = if app.prefs.touch { 1.35 } else { 1.0 };
+    let scale = if app.prefs.touch { atlas_core::touch::metrics(rect.height(), app.prefs.touch_button_size).gizmo_scale } else { 1.0 };
     let r = 42.0 * scale;
+    // Touch: keep clear of the edge where the system "back" swipe starts.
+    let edge = if app.prefs.touch { atlas_core::touch::EDGE_SAFE } else { 14.0 };
     // The mobile floating bar sits at the top right: the gizmo goes under it.
     let inset = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("mobile_top_inset"))).unwrap_or(0.0);
-    let center = Pos2::new(rect.max.x - r - 14.0, rect.min.y + r + 14.0 + inset);
+    let center = Pos2::new(rect.max.x - r - edge, rect.min.y + r + 14.0 + inset);
     let ball = Rect::from_center_size(center, egui::vec2(r * 2.0, r * 2.0));
     let resp = ui.interact(ball, ui.scope_id().with("navball"), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
@@ -1959,7 +2008,7 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactiv
     let bs = 30.0 * scale;
     let mut y = center.y + r + 10.0;
     let horizontal = app.prefs.touch && y + 5.0 * (bs + 6.0) > rect.max.y;
-    let mut x = if horizontal { (rect.max.x - 5.0 * (bs + 6.0) - 12.0).max(rect.min.x) } else { center.x - bs / 2.0 };
+    let mut x = if horizontal { (rect.max.x - 5.0 * (bs + 6.0) - edge).max(rect.min.x) } else { center.x - bs / 2.0 };
     let mut button = |ui: &mut egui::Ui, icon: &str, tip: &str, sense: Sense, on: bool| -> egui::Response {
         let br = Rect::from_min_size(Pos2::new(x, y), egui::vec2(bs, bs));
         if horizontal {

@@ -2155,6 +2155,8 @@ POSE§POSE
 SCULPT§ESCULPIR
 PAINT§PINTAR
 Clearcoat§Barniz
+Tap to place · drag the object to move it§Toca para colocar · arrastra el objeto
+Place§Colocar
 Realistic§Realista
 Look: Realistic§Look: Realista
 Physical sky, soft shadows, AgX colors and occlusion: a believable image in one click§Cielo físico, sombras suaves, colores AgX y oclusión: una imagen creíble con un clic

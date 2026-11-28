@@ -54,6 +54,7 @@ pub mod surface;
 pub mod sim;
 pub mod softbody;
 pub mod texture;
+pub mod touch;
 pub mod ux;
 pub mod uv;
 pub mod video;
