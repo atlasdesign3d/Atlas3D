@@ -960,6 +960,34 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.shading = crate::render::Shading::Material;
                 }
                 p if p.starts_with("look-") => crate::ui_look::selftest(app, p),
+                // Benchmark scenes: `heavy` = about 600k triangles in 12 spheres
+                // (made here, no user files); `orbit` turns the camera every frame.
+                "heavy" => {
+                    for i in 0..12 {
+                        let mesh = atlas_core::primitives::uv_sphere(200, 125, 0.9);
+                        let mut o = atlas_core::scene::Object::new(0, format!("Heavy {i}"), atlas_core::scene::ObjKind::Mesh(atlas_core::mesh::MeshRef::new(mesh)));
+                        o.location = atlas_core::glam::Vec3::new((i % 4) as f32 * 2.2 - 3.3, (i / 4) as f32 * 2.2 - 2.2, 0.9);
+                        app.scene.add(o);
+                    }
+                    app.view.dist = 12.0;
+                }
+                // 3000 small objects: what costs the processor, not the graphics chip.
+                "many" => {
+                    for i in 0..3000 {
+                        let mesh = atlas_core::primitives::uv_sphere(8, 6, 0.12);
+                        let mut o = atlas_core::scene::Object::new(0, format!("Many {i}"), atlas_core::scene::ObjKind::Mesh(atlas_core::mesh::MeshRef::new(mesh)));
+                        o.location = atlas_core::glam::Vec3::new((i % 55) as f32 * 0.4 - 11.0, (i / 55) as f32 * 0.4 - 11.0, 0.2 + (i % 7) as f32 * 0.1);
+                        app.scene.add(o);
+                    }
+                    app.view.dist = 25.0;
+                }
+                p if p.starts_with("profile-") => {
+                    let name = &p["profile-".len()..];
+                    if let Some(prof) = atlas_core::perf::Profile::ALL.into_iter().find(|q| q.name().to_ascii_lowercase().starts_with(name)) {
+                        app.prefs.quality_auto = false;
+                        crate::stability::apply_profile(app, prof);
+                    }
+                }
                 "low" => app.prefs.render_quality = atlas_core::look::Quality::Low,
                 "medium" => app.prefs.render_quality = atlas_core::look::Quality::Medium,
                 _ => {}

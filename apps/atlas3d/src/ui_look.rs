@@ -21,16 +21,21 @@ impl App {
         if !look.enabled || (!for_render && self.shading != Shading::Material) {
             return None;
         }
-        let quality = if for_render { Quality::High } else { self.prefs.render_quality };
+        let perf = self.perf();
+        let quality = if for_render { Quality::High } else { perf.view_quality(self.prefs.render_quality) };
+        let mut look = look.clone();
+        if !for_render {
+            perf.limit_look(&mut look);
+        }
         Some(PostDesc {
-            look: look.clone(),
+            look,
             quality,
             msaa: quality.msaa(),
-            post_scale: if for_render { 1.0 } else { self.prefs.post_scale },
+            post_scale: if for_render { 1.0 } else { perf.view_post_scale(self.prefs.post_scale) },
             world: self.scene.world.color,
             transparent: for_render && self.scene.render.transparent,
             time: (self.frame - 1.0) / self.scene.fps.max(1) as f32,
-            dof: self.dof_desc(eye, for_render),
+            dof: self.dof_desc(eye, for_render).filter(|_| for_render || perf.realistic_fx),
             px_scale: 1.0,
         })
     }
@@ -560,13 +565,21 @@ pub fn bench_step(app: &mut App, ctx: &egui::Context, frame: u64) -> bool {
     }
     let id = egui::Id::unique("bench_start");
     ctx.request_repaint();
+    if std::env::var("ATLAS_SETUP").is_ok_and(|s| s.split(',').any(|p| p == "orbit")) {
+        app.view.yaw += 1.5;
+        app.mark_camera_moved();
+    }
     if frame == 15 {
         ctx.data_mut(|d| d.insert_temp(id, std::time::Instant::now()));
     } else if frame == 15 + n {
         let t0 = ctx.data(|d| d.get_temp::<std::time::Instant>(id)).unwrap();
         let ms = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
         let setup = std::env::var("ATLAS_SETUP").unwrap_or_default();
-        eprintln!("BENCH setup={setup} quality={:?} frames={n} avg_frame_ms={ms:.3} fps={:.1}", app.prefs.render_quality, 1000.0 / ms);
+        let rs = app.health.render_stats.lock().map(|s| *s).unwrap_or_default();
+        eprintln!(
+            "BENCH setup={setup} profile={:?} quality={:?} frames={n} avg_frame_ms={ms:.3} fps={:.1} tris={}/{} boxed={} culled={} shadow_maps={} prep_ms={:.2} paint_cpu_ms={:.2}",
+            app.prefs.quality, app.prefs.render_quality, 1000.0 / ms, rs.tris, rs.scene_tris, rs.boxed, rs.culled, rs.shadow_draws, app.health.prep_ms, rs.cpu_ms
+        );
         app.saved_marker();
         app.ui_state.allow_close = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);

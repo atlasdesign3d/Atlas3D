@@ -93,6 +93,10 @@ pub struct Prefs {
     pub version_keep: usize,
     /// Quality profile; `None` until one is picked for this device.
     pub quality: Option<atlas_core::perf::Profile>,
+    /// The profile is picked for this computer (and lowered if it runs slowly).
+    pub quality_auto: bool,
+    /// The view never draws more frames per second than this (0 = no limit).
+    pub fps_cap: u32,
     /// Fraction of the view's pixels drawn (renders ignore it).
     pub view_res: f32,
     /// The view gets smaller by itself when it runs under ~24 FPS.
@@ -145,6 +149,8 @@ impl Default for Prefs {
             version_every_min: 3,
             version_keep: 10,
             quality: None,
+            quality_auto: true,
+            fps_cap: 0,
             view_res: 1.0,
             auto_res: crate::platform::is_mobile(),
             save_battery: true,
@@ -636,7 +642,11 @@ impl App {
             ObjKind::Meta(m) => format!("{m:?}").hash(&mut h),
             _ => return None,
         }
-        format!("{:?}", o.modifiers).hash(&mut h);
+        if o.modifiers.is_empty() {
+            0u8.hash(&mut h);
+        } else {
+            format!("{:?}", o.modifiers).hash(&mut h);
+        }
         o.reduction.to_bits().hash(&mut h);
         // A referenced stack may itself depend on another object. Hash the
         // scene's mesh inputs conservatively so nested targets never go stale.
