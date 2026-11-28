@@ -36,6 +36,8 @@ pub mod paint;
 pub mod particles;
 pub mod pattern;
 pub mod perf;
+pub mod shared;
+pub mod viewcost;
 pub mod physics;
 pub mod realism;
 pub mod primitives;

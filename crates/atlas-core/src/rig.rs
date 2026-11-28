@@ -464,7 +464,7 @@ pub struct Skin {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inverse_bind: Vec<Mat4>,
     #[serde(default)]
-    pub weights: BTreeMap<String, Vec<f32>>,
+    pub weights: crate::shared::Shared<BTreeMap<String, Vec<f32>>>,
 }
 
 impl Skin {
@@ -608,9 +608,9 @@ pub struct ShapeKey {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ShapeKeyData {
     #[serde(default)]
-    pub basis: Vec<Vec3>,
+    pub basis: crate::shared::Shared<Vec<Vec3>>,
     #[serde(default)]
-    pub keys: Vec<ShapeKey>,
+    pub keys: crate::shared::Shared<Vec<ShapeKey>>,
 }
 
 pub enum Capture {
@@ -643,7 +643,7 @@ impl ShapeKeyData {
     /// the basis; later calls diff against it.
     pub fn capture(&mut self, current: &[Vec3], name: String) -> Capture {
         if self.basis.len() != current.len() {
-            self.basis = current.to_vec();
+            self.basis = current.to_vec().into();
             return Capture::BasisSaved;
         }
         let delta: Vec<Vec3> = current.iter().zip(&self.basis).map(|(c, b)| *c - *b).collect();
@@ -776,7 +776,7 @@ mod tests {
         let a = two_bone_arm();
         let mesh = primitives::cube(2.0);
         let w = Skin::automatic(&mesh, &a, Mat4::IDENTITY);
-        let skin = Skin { armature: 1, inverse_bind: Vec::new(), weights: w };
+        let skin = Skin { armature: 1, inverse_bind: Vec::new(), weights: w.into() };
         let rest = skinning(&mesh, &skin, &a, Mat4::IDENTITY, Mat4::IDENTITY);
         for (r, v) in rest.iter().zip(&mesh.verts) {
             assert!(r.abs_diff_eq(*v, 1e-5));
@@ -909,7 +909,7 @@ mod tests {
 
     #[test]
     fn assign_keeps_rows_normalized() {
-        let mut s = Skin { armature: 1, inverse_bind: Vec::new(), weights: BTreeMap::new() };
+        let mut s = Skin { armature: 1, inverse_bind: Vec::new(), weights: BTreeMap::new().into() };
         s.weights.insert("A".into(), vec![1.0, 0.5, 0.0]);
         s.weights.insert("B".into(), vec![0.0, 0.5, 0.0]);
         s.assign("C", &[0, 1, 2, 9], 0.5, 3);

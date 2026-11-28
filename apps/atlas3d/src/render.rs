@@ -208,6 +208,11 @@ pub struct FrameDesc {
     pub wire_on_top: bool,
     pub face_orient: bool,
     pub matcap: u8,
+    /// Editing view only: skip objects outside the screen or too small to see.
+    pub cull: bool,
+    /// While the camera moves: objects past this many triangles are drawn as
+    /// boxes, smallest on screen first (0 = off).
+    pub lod_budget: u32,
 }
 
 struct GpuMesh {
@@ -232,6 +237,9 @@ struct GpuTex {
     last_used: u64,
 }
 
+/// The buffers of one mesh: triangle VAO and count, edge VAO and count.
+type GpuHandles = (glow::VertexArray, i32, glow::VertexArray, i32);
+
 /// Sampler + switch uniform locations for the 3 texture units.
 type TexLocs = (
     Option<glow::UniformLocation>,
@@ -242,7 +250,30 @@ type TexLocs = (
     Option<glow::UniformLocation>,
 );
 
+/// What the last frame of the view cost, for the statistics box.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct RenderStats {
+    /// Triangles sent to the GPU (without the shadow map and outlines).
+    pub tris: u32,
+    /// Triangles of everything in the scene.
+    pub scene_tris: u32,
+    /// Objects drawn / skipped because they are off screen or tiny / drawn as boxes.
+    pub drawn: u32,
+    pub culled: u32,
+    pub boxed: u32,
+    /// Shadow maps drawn since the start (it stays still while the shadow is reused).
+    pub shadow_draws: u64,
+    /// Time the graphics chip took, when the driver can tell.
+    pub gpu_ms: Option<f32>,
+    /// Time the processor spent sending the frame to the graphics chip (ms).
+    pub cpu_ms: f32,
+}
+
 pub struct Renderer {
+    /// Numbers of the last frame.
+    pub stats: RenderStats,
+    /// An unfinished GPU time measurement.
+    timer: Option<glow::Query>,
     shadow: Option<ShadowTarget>,
     /// Light matrix of the last shadow pass (volumetric light reads it).
     shadow_matrix: Option<Mat4>,
@@ -274,14 +305,21 @@ pub struct Renderer {
     scale_target: Option<ScaleTarget>,
     stretch_prog: glow::Program,
     stretch_vao: glow::VertexArray,
+    /// A unit cube drawn in place of heavy objects while the camera moves.
+    box_vao: glow::VertexArray,
+    box_vbo: glow::Buffer,
+    /// How many shadow maps were drawn (shown by the benchmark).
+    pub shadow_draws: u64,
     /// Some item left surface maps bound (they are cleared by the next item).
-    surf_maps_on: bool,
-}
+    surf_maps_on: bool,}
 
 struct ShadowTarget {
     fb: glow::Framebuffer,
     tex: glow::Texture,
     size: i32,
+    /// What the map was drawn from: it is drawn again only when this changes
+    /// (the light and the casters, not the camera).
+    key: u64,
 }
 
 const SHADOW_VS: &str = r#"
@@ -325,6 +363,8 @@ pub struct PaintOpts {
     pub dest: [i32; 4],
     /// Free the GPU memory that is not needed right now.
     pub trim: bool,
+    /// Measure how long the graphics chip takes (the statistics box is open).
+    pub measure: bool,
 }
 
 const MESH_VS: &str = r#"
@@ -1059,6 +1099,33 @@ fn bytes(d: &[f32]) -> &[u8] {
     unsafe { std::slice::from_raw_parts(d.as_ptr() as *const u8, std::mem::size_of_val(d)) }
 }
 
+/// A cube from (-.5,-.5,-.5) to (.5,.5,.5) in the mesh vertex layout.
+fn unit_box() -> Vec<f32> {
+    let mut v = Vec::with_capacity(36 * 11);
+    for axis in 0..3usize {
+        for sign in [-1.0f32, 1.0] {
+            let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+            let corner = |i: f32, j: f32| {
+                let mut p = [0.0f32; 3];
+                p[axis] = sign * 0.5;
+                p[a] = i * 0.5;
+                p[b] = j * 0.5;
+                p
+            };
+            let mut n = [0.0f32; 3];
+            n[axis] = sign;
+            let quad = [corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)];
+            for k in [0, 1, 2, 0, 2, 3] {
+                v.extend_from_slice(&quad[k]);
+                v.extend_from_slice(&n);
+                v.extend_from_slice(&n);
+                v.extend_from_slice(&[0.0, 0.0]);
+            }
+        }
+    }
+    v
+}
+
 const MESH_LAYOUT: [(u32, i32); 4] = [(0, 3), (1, 3), (2, 3), (3, 2)];
 const MESH_LAYOUT_COLOR: [(u32, i32); 5] = [(0, 3), (1, 3), (2, 3), (3, 2), (4, 4)];
 const LINE_LAYOUT: [(u32, i32); 2] = [(0, 3), (1, 4)];
@@ -1091,7 +1158,10 @@ impl Renderer {
                 grid.line(Vec3::new(f, -n as f32, 0.0), Vec3::new(f, n as f32, 0.0), cy);
             }
             let (grid_vao, grid_vbo) = upload(gl, &grid.data, &LINE_LAYOUT)?;
+            let (box_vao, box_vbo) = upload(gl, &unit_box(), &MESH_LAYOUT)?;
             Ok(Self {
+                stats: RenderStats::default(),
+                timer: None,
                 shadow: None,
                 shadow_matrix: None,
                 shadow_prog,
@@ -1118,8 +1188,10 @@ impl Renderer {
                 scale_target: None,
                 stretch_prog,
                 stretch_vao,
-                surf_maps_on: false,
-            })
+                box_vao,
+                box_vbo,
+                shadow_draws: 0,
+                surf_maps_on: false,            })
         }
     }
 
@@ -1153,6 +1225,8 @@ impl Renderer {
             gl.delete_buffer(self.part_vbo);
             gl.delete_vertex_array(self.grid_vao);
             gl.delete_buffer(self.grid_vbo);
+            gl.delete_vertex_array(self.box_vao);
+            gl.delete_buffer(self.box_vbo);
         }
     }
 
@@ -1224,7 +1298,7 @@ impl Renderer {
                 gl.delete_framebuffer(target); gl.delete_texture(tex);
                 return None;
             }
-            self.shadow = Some(ShadowTarget { fb: target, tex, size });
+            self.shadow = Some(ShadowTarget { fb: target, tex, size, key: 0 });
         }
         let mut min = Vec3::splat(f32::INFINITY);
         let mut max = Vec3::splat(f32::NEG_INFINITY);
@@ -1253,6 +1327,26 @@ impl Renderer {
             crate::camera::perspective((2.0*l.color[3].clamp(-0.999,0.999).acos()).clamp(0.02,3.12),1.0,0.05,d.lighting.shadow_distance.clamp(1.0,200.0))
         };
         let matrix = proj*view;
+        // The map depends on the light and the casters, not on the camera:
+        // while orbiting it stays valid and is not drawn again.
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            size.hash(&mut h);
+            matrix.to_cols_array().iter().for_each(|f| f.to_bits().hash(&mut h));
+            for it in d.items.iter().filter(|it| it.cast_shadow && it.color[3] >= 0.999) {
+                (Arc::as_ptr(&it.mesh) as usize).hash(&mut h);
+                it.mesh.tris.len().hash(&mut h);
+                it.model.to_cols_array().iter().for_each(|f| f.to_bits().hash(&mut h));
+                it.uv_transform.iter().for_each(|f| f.to_bits().hash(&mut h));
+                it.base_tex.as_ref().map(|t| Arc::as_ptr(t) as usize).hash(&mut h);
+            }
+            h.finish()
+        };
+        if self.shadow.as_ref().is_some_and(|s| s.key == key) {
+            return Some((index, matrix));
+        }
+        self.shadow_draws += 1;
         let scissor = gl.is_enabled(glow::SCISSOR_TEST);
         gl.disable(glow::SCISSOR_TEST);
         gl.disable(glow::BLEND);
@@ -1267,15 +1361,16 @@ impl Renderer {
         gl.clear(glow::DEPTH_BUFFER_BIT);
         gl.use_program(Some(self.shadow_prog));
         let loc = gl.get_uniform_location(self.shadow_prog,"u_mvp");
+        let (u_base, u_has_base, u_uv) = (gl.get_uniform_location(self.shadow_prog,"u_base"), gl.get_uniform_location(self.shadow_prog,"u_has_base"), gl.get_uniform_location(self.shadow_prog,"u_uv"));
         gl.vertex_attrib_4_f32(4,1.0,1.0,1.0,1.0);
         for it in &d.items {
             if !it.cast_shadow || it.color[3] < 0.999 { continue; }
             gl.active_texture(glow::TEXTURE0);
             let tex=it.base_tex.as_ref().and_then(|img|self.get_tex(gl,img,true));
             gl.bind_texture(glow::TEXTURE_2D,tex);
-            gl.uniform_1_i32(gl.get_uniform_location(self.shadow_prog,"u_base").as_ref(),0);
-            gl.uniform_1_i32(gl.get_uniform_location(self.shadow_prog,"u_has_base").as_ref(),tex.is_some() as i32);
-            gl.uniform_4_f32_slice(gl.get_uniform_location(self.shadow_prog,"u_uv").as_ref(),&it.uv_transform);
+            gl.uniform_1_i32(u_base.as_ref(),0);
+            gl.uniform_1_i32(u_has_base.as_ref(),tex.is_some() as i32);
+            gl.uniform_4_f32_slice(u_uv.as_ref(),&it.uv_transform);
             if let Some((vao,count,_,_)) = self.gpu(gl,&it.mesh) {
                 gl.uniform_matrix_4_f32_slice(loc.as_ref(),false,&(matrix*it.model).to_cols_array());
                 gl.bind_vertex_array(Some(vao));
@@ -1285,6 +1380,7 @@ impl Renderer {
         gl.bind_framebuffer(glow::FRAMEBUFFER,fb);
         gl.viewport(viewport[0],viewport[1],viewport[2],viewport[3]);
         if scissor { gl.enable(glow::SCISSOR_TEST); }
+        if let Some(s) = self.shadow.as_mut() { s.key = key; }
         Some((index,matrix))
     }
 
@@ -1502,6 +1598,40 @@ impl Renderer {
 
     /// Draw the viewport. GL viewport/scissor are already set by egui.
     pub fn paint(&mut self, gl: &glow::Context, d: &FrameDesc, vp_px: [f32; 2], o: PaintOpts) {
+        // Read the measurement of an earlier frame (without waiting for it).
+        if let Some(q) = self.timer {
+            unsafe {
+                if gl.get_query_parameter_u32(q, glow::QUERY_RESULT_AVAILABLE) != 0 {
+                    let ns = gl.get_query_parameter_u32(q, glow::QUERY_RESULT);
+                    let ms = ns as f32 / 1.0e6;
+                    self.stats.gpu_ms = Some(self.stats.gpu_ms.map_or(ms, |old| old * 0.7 + ms * 0.3));
+                    gl.delete_query(q);
+                    self.timer = None;
+                }
+            }
+        }
+        let v = gl.version();
+        let can_time = !self.embedded && (v.major * 10 + v.minor >= 33 || gl.supported_extensions().contains("GL_ARB_timer_query"));
+        let started = o.measure && can_time && self.timer.is_none() && unsafe {
+            match gl.create_query() {
+                Ok(q) => {
+                    gl.begin_query(glow::TIME_ELAPSED, q);
+                    self.timer = Some(q);
+                    true
+                }
+                Err(_) => false,
+            }
+        };
+        let cpu = std::time::Instant::now();
+        self.paint_frame(gl, d, vp_px, o);
+        let ms = cpu.elapsed().as_secs_f32() * 1000.0;
+        self.stats.cpu_ms = if self.stats.cpu_ms == 0.0 { ms } else { self.stats.cpu_ms * 0.8 + ms * 0.2 };
+        if started {
+            unsafe { gl.end_query(glow::TIME_ELAPSED) };
+        }
+    }
+
+    fn paint_frame(&mut self, gl: &glow::Context, d: &FrameDesc, vp_px: [f32; 2], o: PaintOpts) {
         self.frame += 1;
         if o.trim {
             self.trim(gl);
@@ -1700,6 +1830,80 @@ impl Renderer {
         gl.use_program(None);
     }
 
+    /// What to draw this frame: skips objects outside the screen or too small
+    /// to see (editing view only) and swaps heavy ones for boxes while the
+    /// camera moves. Returns the items to draw and their GPU buffers.
+    unsafe fn plan_items<'a>(&mut self, gl: &glow::Context, d: &'a FrameDesc, vp: Mat4, vp_px: [f32; 2], scene_pass: bool) -> (Vec<std::borrow::Cow<'a, DrawItem>>, Vec<Option<GpuHandles>>) {
+        use atlas_core::viewcost::{box_size_px, box_visible, plan_moving_lod, LodItem};
+        use std::borrow::Cow;
+        let mut items: Vec<Cow<DrawItem>> = Vec::with_capacity(d.items.len());
+        let mut gpu = Vec::with_capacity(d.items.len());
+        // (index into `items`, bounds, size) of what is kept, for the box plan.
+        let mut kept: Vec<(usize, LodItem, Vec3, Vec3)> = Vec::new();
+        for it in &d.items {
+            let mut show = true;
+            let mut px = f32::INFINITY;
+            if d.cull {
+                if let Some((lo, hi)) = it.mesh.bounds {
+                    show = box_visible(&vp, &it.model, lo, hi);
+                    if show {
+                        px = box_size_px(&vp, &it.model, lo, hi, vp_px[1]);
+                        // Under a pixel and not selected: nothing to see.
+                        show = px >= 1.0 || it.selected > 0 || it.wire.is_some();
+                    }
+                }
+            }
+            if !show {
+                // Keep its buffers warm so it does not stutter when it comes back.
+                let frame = self.frame;
+                if let Some(g) = self.cache.get_mut(&(Arc::as_ptr(&it.mesh) as usize)) {
+                    g.last_used = frame;
+                }
+                items.push(Cow::Borrowed(it));
+                gpu.push(None);
+                continue;
+            }
+            let g = self.gpu(gl, &it.mesh);
+            if let (Some((lo, hi)), Some((_, count, _, _))) = (it.mesh.bounds, g) {
+                kept.push((items.len(), LodItem { tris: (count / 3) as u32, px, keep: it.selected > 0 || it.wire.is_some() }, lo, hi));
+            }
+            items.push(Cow::Borrowed(it));
+            gpu.push(g);
+        }
+        if d.lod_budget > 0 && !kept.is_empty() {
+            let plan = plan_moving_lod(&kept.iter().map(|k| k.1).collect::<Vec<_>>(), d.lod_budget);
+            for (k, boxed) in kept.iter().zip(plan) {
+                if !boxed {
+                    continue;
+                }
+                let (i, _, lo, hi) = *k;
+                let mut b = items[i].clone().into_owned();
+                b.model = b.model * Mat4::from_translation((lo + hi) * 0.5) * Mat4::from_scale((hi - lo).max(Vec3::splat(1e-4)));
+                b.wire = None;
+                let evao = gpu[i].map_or(self.box_vao, |g| g.2);
+                gpu[i] = Some((self.box_vao, 36, evao, 0));
+                items[i] = Cow::Owned(b);
+            }
+        }
+        if scene_pass {
+            let mut st = RenderStats { shadow_draws: self.shadow_draws, gpu_ms: self.stats.gpu_ms, cpu_ms: self.stats.cpu_ms, ..Default::default() };
+            for (it, g) in items.iter().zip(&gpu) {
+                let tris = (it.mesh.tris.len() / it.mesh.stride) as u32 / 3;
+                st.scene_tris = st.scene_tris.saturating_add(tris);
+                match g {
+                    None => st.culled += 1,
+                    Some((vao, count, _, _)) => {
+                        st.drawn += 1;
+                        st.boxed += (*vao == self.box_vao) as u32;
+                        st.tris = st.tris.saturating_add(*count as u32 / 3);
+                    }
+                }
+            }
+            self.stats = st;
+        }
+        (items, gpu)
+    }
+
     /// Draw the scene (`scene`: meshes, video planes, particles) and/or the
     /// viewport helpers (`overlays`: grid, edit tint, outline, wires, gizmo
     /// lines). The post pipeline draws them in two passes.
@@ -1792,35 +1996,63 @@ impl Renderer {
         let u_uv = u("u_uv");
         let u_bump = u("u_bump");
         let u_pure = u("u_pure_emission");
+        let (u_recv, u_style, u_bands, u_shade, u_anime) = (u("u_receive_shadow"), u("u_style"), u("u_bands"), u("u_shade"), u("u_anime"));
+        // Many objects share the same look: the uniforms that did not change
+        // since the previous object are not sent again (thousands of GL calls
+        // per frame on a slow processor).
+        let last_look: std::cell::Cell<Option<([u32; 10], bool)>> = std::cell::Cell::new(None);
+        let last_surface: std::cell::RefCell<Option<atlas_core::surface::Surface>> = std::cell::RefCell::new(None);
         let set_item = |it: &DrawItem, alpha: f32| {
             gl.uniform_matrix_4_f32_slice(u_model.as_ref(), false, &it.model.to_cols_array());
             gl.uniform_matrix_4_f32_slice(u_nmat.as_ref(), false, &it.model.inverse().transpose().to_cols_array());
             let c = it.color;
             gl.uniform_4_f32(u_color.as_ref(), c[0], c[1], c[2], c[3] * alpha);
-            gl.uniform_1_f32(u_metal.as_ref(), it.metallic);
-            gl.uniform_1_f32(u_rough.as_ref(), it.roughness);
-            gl.uniform_1_f32(u_emit.as_ref(), it.emission);
-            gl.uniform_4_f32_slice(u_uv.as_ref(), &it.uv_transform);
-            gl.uniform_1_f32(u_bump.as_ref(), it.bump);
-            gl.uniform_1_i32(u_pure.as_ref(), it.pure_emission as i32);
-            gl.uniform_1_i32(u("u_receive_shadow").as_ref(), it.receive_shadow as i32);
-            gl.uniform_1_i32(u_toon.as_ref(), it.toon as i32);
-            let t = &it.toon_style;
-            gl.uniform_1_i32(u("u_style").as_ref(), t.style.min(3) as i32);
-            gl.uniform_4_f32(u("u_bands").as_ref(), t.bands.clamp(2,8) as f32, t.threshold.clamp(0.0,1.0), t.softness.clamp(0.0,0.5), 0.0);
-            gl.uniform_3_f32_slice(u("u_shade").as_ref(), &t.shadow);
-            gl.uniform_2_f32(u("u_anime").as_ref(), t.rim.clamp(0.0,2.0), t.specular.clamp(0.0,1.0));
+            let key = [
+                it.metallic.to_bits(),
+                it.roughness.to_bits(),
+                it.emission.to_bits(),
+                it.bump.to_bits(),
+                it.uv_transform[0].to_bits(),
+                it.uv_transform[1].to_bits(),
+                it.uv_transform[2].to_bits(),
+                it.uv_transform[3].to_bits(),
+                it.pure_emission as u32,
+                it.receive_shadow as u32,
+            ];
+            // Artistic shading always sets its own uniforms.
+            let art = it.toon || it.toon_style.outline > 0.0 || it.toon_style.style != 0;
+            let prev = last_look.get();
+            if prev.is_none_or(|(k, a)| a || k != key) || art {
+                gl.uniform_1_f32(u_metal.as_ref(), it.metallic);
+                gl.uniform_1_f32(u_rough.as_ref(), it.roughness);
+                gl.uniform_1_f32(u_emit.as_ref(), it.emission);
+                gl.uniform_4_f32_slice(u_uv.as_ref(), &it.uv_transform);
+                gl.uniform_1_f32(u_bump.as_ref(), it.bump);
+                gl.uniform_1_i32(u_pure.as_ref(), it.pure_emission as i32);
+                gl.uniform_1_i32(u_recv.as_ref(), it.receive_shadow as i32);
+            }
+            if prev.is_none_or(|(_, a)| a) || art {
+                gl.uniform_1_i32(u_toon.as_ref(), it.toon as i32);
+                let t = &it.toon_style;
+                gl.uniform_1_i32(u_style.as_ref(), t.style.min(3) as i32);
+                gl.uniform_4_f32(u_bands.as_ref(), t.bands.clamp(2,8) as f32, t.threshold.clamp(0.0,1.0), t.softness.clamp(0.0,0.5), 0.0);
+                gl.uniform_3_f32_slice(u_shade.as_ref(), &t.shadow);
+                gl.uniform_2_f32(u_anime.as_ref(), t.rim.clamp(0.0,2.0), t.specular.clamp(0.0,1.0));
+            }
+            last_look.set(Some((key, art)));
             let s = &it.surface.s;
-            gl.uniform_1_i32(u("u_fx").as_ref(), s.fx_mask() as i32);
-            gl.uniform_1_i32(u("u_fxq").as_ref(), (d.lighting.lighting_quality != atlas_core::look::Quality::Low) as i32);
-            gl.uniform_4_f32(u("u_sf0").as_ref(), s.transmission, s.ior, s.specular, s.specular_tint);
-            gl.uniform_4_f32(u("u_sf1").as_ref(), s.subsurface, s.subsurface_radius, s.sheen, s.sheen_tint);
-            gl.uniform_4_f32(u("u_sf2").as_ref(), s.clearcoat, s.clearcoat_roughness, s.anisotropy, s.aniso_rotation);
-            gl.uniform_3_f32_slice(u("u_glass").as_ref(), &s.glass_tint);
-            gl.uniform_3_f32_slice(u("u_sss_col").as_ref(), &s.subsurface_color);
-            gl.uniform_2_f32(u("u_sf3").as_ref(), s.height_scale, s.ao_strength);
-        };
-        let gpu: Vec<_> = d.items.iter().map(|it| self.gpu(gl, &it.mesh)).collect();
+            if last_surface.borrow().as_ref() != Some(s) {
+                gl.uniform_1_i32(u("u_fx").as_ref(), s.fx_mask() as i32);
+                gl.uniform_1_i32(u("u_fxq").as_ref(), (d.lighting.lighting_quality != atlas_core::look::Quality::Low) as i32);
+                gl.uniform_4_f32(u("u_sf0").as_ref(), s.transmission, s.ior, s.specular, s.specular_tint);
+                gl.uniform_4_f32(u("u_sf1").as_ref(), s.subsurface, s.subsurface_radius, s.sheen, s.sheen_tint);
+                gl.uniform_4_f32(u("u_sf2").as_ref(), s.clearcoat, s.clearcoat_roughness, s.anisotropy, s.aniso_rotation);
+                gl.uniform_3_f32_slice(u("u_glass").as_ref(), &s.glass_tint);
+                gl.uniform_3_f32_slice(u("u_sss_col").as_ref(), &s.subsurface_color);
+                gl.uniform_2_f32(u("u_sf3").as_ref(), s.height_scale, s.ao_strength);
+                *last_surface.borrow_mut() = Some(s.clone());
+            }        };
+        let (items, gpu) = self.plan_items(gl, d, vp, vp_px, scene);
 
         if d.shading != Shading::Wireframe {
             gl.uniform_1_i32(u_mode.as_ref(), mode);
@@ -1828,24 +2060,42 @@ impl Renderer {
             gl.enable(glow::STENCIL_TEST);
             gl.stencil_op(glow::KEEP, glow::KEEP, glow::REPLACE);
             let xray_a = if d.xray { 0.45 } else { 1.0 };
+            // GL state is only sent when it changes from one object to the next.
+            let mut last_state: Option<(bool, bool, bool)> = None;
+            let mut no_textures = false;
+            let mut last_vao: Option<glow::VertexArray> = None;
             for pass in 0..if scene { 2 } else { 0 } {
-                for (it, g) in d.items.iter().zip(&gpu) {
+                for (it, g) in items.iter().zip(&gpu) {
                     let Some((vao, count, _, _)) = *g else { continue };
                     let glass = it.surface.transmissive();
                     let transparent = it.color[3] * xray_a < 0.999 || glass;
                     if (pass == 0) == transparent {
                         continue;
                     }
-                    gl.depth_mask(!transparent);
-                    // Glass is written premultiplied: reflections stay bright, the rest is see-through.
-                    gl.blend_func_separate(if glass { glow::ONE } else { glow::SRC_ALPHA }, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
-                    gl.stencil_func(glow::ALWAYS, if it.selected > 0 { 1 } else { 0 }, 0xff);
-                    gl.stencil_mask(if it.selected > 0 { 0xff } else { 0x00 });
+                    let state = (transparent, it.selected > 0, glass);
+                    if last_state != Some(state) {
+                        gl.depth_mask(!transparent);
+                        // Glass is written premultiplied: reflections stay bright, the rest is see-through.
+                        gl.blend_func_separate(if glass { glow::ONE } else { glow::SRC_ALPHA }, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
+                        gl.stencil_func(glow::ALWAYS, if it.selected > 0 { 1 } else { 0 }, 0xff);
+                        gl.stencil_mask(if it.selected > 0 { 0xff } else { 0x00 });
+                        last_state = Some(state);
+                    }
                     set_item(it, xray_a);
-                    self.bind_item_tex(gl, &tex_locs, it);
+                    if it.base_tex.is_none() && it.norm_tex.is_none() && it.emit_tex.is_none() {
+                        if !no_textures {
+                            self.bind_item_tex(gl, &tex_locs, it);
+                            no_textures = true;
+                        }
+                    } else {
+                        self.bind_item_tex(gl, &tex_locs, it);
+                        no_textures = false;
+                    }
                     self.bind_surface_tex(gl, p, it);
-                    gl.bind_vertex_array(Some(vao));
-                    gl.draw_arrays(glow::TRIANGLES, 0, count);
+                    if last_vao != Some(vao) {
+                        gl.bind_vertex_array(Some(vao));
+                        last_vao = Some(vao);
+                    }                    gl.draw_arrays(glow::TRIANGLES, 0, count);
                 }
             }
             gl.blend_func_separate(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA, glow::ONE, glow::ONE_MINUS_SRC_ALPHA);
@@ -1853,13 +2103,13 @@ impl Renderer {
             gl.stencil_mask(0x00);
 
             // Artistic hulls belong to scene/export, independently of selection overlays.
-            if scene && d.items.iter().any(|it| it.toon_style.outline > 0.0 && it.color[3] >= 0.999) {
+            if scene && items.iter().any(|it| it.toon_style.outline > 0.0 && it.color[3] >= 0.999) {
                 gl.uniform_1_i32(u_mode.as_ref(), 2);
                 gl.enable(glow::CULL_FACE);
                 gl.cull_face(glow::FRONT);
                 gl.uniform_1_i32(u("u_art_outline").as_ref(),1);
                 gl.depth_mask(false);
-                for (it,g) in d.items.iter().zip(&gpu) {
+                for (it,g) in items.iter().zip(&gpu) {
                     let Some((vao,count,_,_)) = *g else { continue };
                     let t = &it.toon_style;
                     if t.outline <= 0.0 || it.color[3] < 0.999 { continue; }
@@ -1893,7 +2143,7 @@ impl Renderer {
                 gl.stencil_mask(0xff);
                 gl.clear(glow::STENCIL_BUFFER_BIT);
                 gl.color_mask(false,false,false,false);
-                for (it,g) in d.items.iter().zip(&gpu) {
+                for (it,g) in items.iter().zip(&gpu) {
                     if it.selected == 0 { continue; }
                     let Some((vao,count,_,_)) = *g else { continue };
                     set_item(it,1.0);
@@ -1933,7 +2183,7 @@ impl Renderer {
                 gl.uniform_1_i32(u_mode.as_ref(), 2);
                 gl.stencil_func(glow::NOTEQUAL, 1, 0xff);
                 gl.disable(glow::DEPTH_TEST);
-                for (it, g) in d.items.iter().zip(&gpu) {
+                for (it, g) in items.iter().zip(&gpu) {
                     let Some((vao, count, _, _)) = *g else { continue };
                     if it.selected == 0 || it.wire.is_some() {
                         continue;
@@ -1979,7 +2229,7 @@ impl Renderer {
         let wire_all = d.shading == Shading::Wireframe;
         let wire_top = overlays && d.wire_on_top;
         if overlays || (scene && wire_all) {
-            for (it, g) in d.items.iter().zip(&gpu) {
+            for (it, g) in items.iter().zip(&gpu) {
                 let Some((_, _, evao, ecount)) = *g else { continue };
                 let color = match (it.wire, wire_all) {
                     (Some(c), _) => c,

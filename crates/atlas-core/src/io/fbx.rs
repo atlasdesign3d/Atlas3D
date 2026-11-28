@@ -1455,7 +1455,7 @@ pub fn read_exchange(bytes: &[u8], dir: Option<&Path>, name: &str, tm: super::An
     let arm_index = objects.len();
     if let Some(rig) = rig {
         for (mesh, weights) in rig.skins {
-            objects[mesh_indices[mesh]].skin = Some(crate::rig::Skin { armature: arm_index as crate::scene::ObjId, weights, inverse_bind: Vec::new() });
+            objects[mesh_indices[mesh]].skin = Some(crate::rig::Skin { armature: arm_index as crate::scene::ObjId, weights: weights.into(), inverse_bind: Vec::new() });
         }
         objects.push(Object::new(0, rig.name, ObjKind::Armature(rig.armature)));
     }

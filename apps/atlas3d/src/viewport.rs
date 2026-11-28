@@ -1131,6 +1131,13 @@ impl App {
             p.motion = self.motion_desc(eye, for_render, &items, &owners);
         }
         let world = self.scene.world.clone();
+        let mut lighting = self.scene.look.clone();
+        let perf = self.perf();
+        if !for_render {
+            // The view never pays for more than the quality profile allows.
+            perf.limit_look(&mut lighting);
+        }
+        let lod_budget = if !for_render && self.mode == Mode::Object && self.camera_moving() { perf.moving_tris } else { 0 };
         let mut tint = Vec::new();
         if !for_render && self.mode == Mode::Edit {
             if let Some((e, p, t)) = self.edit_overlay() {
@@ -1189,7 +1196,7 @@ impl App {
             particles,
             lights,
             panorama: self.tex_cache.get(&self.scene.look.panorama, base_dir.as_deref()),
-            lighting: self.scene.look.clone(),
+            lighting,
             shadow_light,
             ambient: [
                 world.color[0] + world.ambient * 0.15,
@@ -1206,6 +1213,8 @@ impl App {
             matcap: if for_render { 0 } else { self.prefs.overlays.matcap },
             grid_scale: 10.0_f32.powf(((self.view.target.length() + self.view.dist) / 30.0).max(1.0).log10().ceil()),
             post,
+            cull: !for_render,
+            lod_budget,
         }
     }
 }
@@ -1247,6 +1256,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     } else {
         app.view.eye(rmin, size)
     };
+    app.note_view(&ctx, eye.view);
     app.last_eye = Some(eye);
     app.ui_state.ux.viewport = Some(rect);
 
@@ -1449,7 +1459,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if let Some(start) = app.box_sel {
             if let Some(m) = pointer {
                 let r = Rect::from_two_pos(start, m);
-                ui.painter().rect(r, 0.0, Color32::from_white_alpha(12), Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Inside);
                 if !primary_down {
                     let mode = if mods.ctrl || mods.command { -1 } else if mods.shift || app.multi_select { 1 } else { 0 };
                     app.box_select(&eye, r, mode);
@@ -1649,18 +1658,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     // ---------------------------------------------------------- paint
+    let prep_start = std::time::Instant::now();
     let mut desc = app.build_desc(&eye, false);
+    let prep = prep_start.elapsed().as_secs_f32() * 1000.0;
+    app.health.prep_ms = if app.health.prep_ms == 0.0 { prep } else { app.health.prep_ms * 0.8 + prep * 0.2 };
     if !app.prefs.view_effects {
         desc.particles.clear();
     }
     app.health.drawn = crate::stability::Drawn {
-        items: desc.items.len(),
         triangles: desc.items.iter().map(|i| i.mesh.tris.len() / 33).sum(),
         particles: desc.particles.iter().map(|p| p.data.len() / 60).sum(),
     };
     let scale = crate::stability::view_scale(app);
     let trim = app.health.trim_gpu.clone();
     let gpu_name = app.health.gpu.clone();
+    let stats_slot = app.health.render_stats.clone();
+    let measure = app.prefs.show_stats;
     let renderer = app.renderer.clone();
     let slot = app.render_slot.clone();
     let cb = egui_glow::CallbackFn::new(move |info, painter| {
@@ -1690,13 +1703,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             scale,
             dest: [vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px],
             trim: trim.swap(false, std::sync::atomic::Ordering::Relaxed),
+            measure,
         };
         r.paint(gl, &desc, [vp.width_px as f32, vp.height_px as f32], opts);
+        if let Ok(mut s) = stats_slot.try_lock() {
+            *s = r.stats;
+        }
     });
     ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
 
     // ---------------------------------------------------------- 2D overlays
     let painter = ui.painter_at(rect);
+    // Box-select rectangle: drawn here, after the 3D callback, so the scene
+    // never covers it (mouse and touch).
+    if let (Some(start), Some(m)) = (app.box_sel, pointer) {
+        let r = Rect::from_two_pos(start, m);
+        painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(90, 160, 255, 48), Stroke::new(1.5, Color32::from_rgb(140, 190, 255)), egui::StrokeKind::Inside);
+    }
     if let Some(fr) = frame_rect {
         let dim = Color32::from_black_alpha(110);
         for r in [
