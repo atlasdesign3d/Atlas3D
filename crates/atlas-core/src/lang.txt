@@ -2142,3 +2142,5 @@ POSE§POSE
 SCULPT§ESCULPIR
 PAINT§PINTAR
 Clearcoat§Barniz
+Tap to place · drag the object to move it§Toca para colocar · arrastra el objeto
+Place§Colocar
