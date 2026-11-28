@@ -1902,13 +1902,13 @@ mod tests {
         // Skinning runs inside Scene::evaluated.
         let weights = crate::rig::Skin::automatic(s.get(mesh_id).unwrap().mesh().unwrap(), s.get(arm).unwrap().armature().unwrap(), Mat4::IDENTITY);
         let o = s.get_mut(mesh_id).unwrap();
-        o.skin = Some(crate::rig::Skin { armature: arm, inverse_bind: Vec::new(), weights });
+        o.skin = Some(crate::rig::Skin { armature: arm, inverse_bind: Vec::new(), weights: weights.into() });
         let posed = s.evaluated(mesh_id, 1.0).unwrap();
         assert_eq!(posed.verts.len(), 8);
         // Shape values animate too.
         let basis = s.get(mesh_id).unwrap().mesh().unwrap().verts.clone();
         let o = s.get_mut(mesh_id).unwrap();
-        o.shape_keys.basis = basis;
+        o.shape_keys.basis = basis.into();
         o.shape_keys.capture(&[Vec3::Z; 8], "Up".into());
         o.key_props(&["shape.0"], 1.0, Interp::Linear);
         o.set_prop("shape.0", 0.5);
@@ -2366,7 +2366,7 @@ mod nla_sampling_tests {
         let arm = scene.add(Object::new(0, "Rig", ObjKind::Armature(crate::rig::Armature::new())));
         let mesh = scene.objects[0].id;
         let basis = scene.get(mesh).unwrap().mesh().unwrap().verts.clone();
-        scene.get_mut(mesh).unwrap().shape_keys.basis = basis;
+        scene.get_mut(mesh).unwrap().shape_keys.basis = basis.into();
         scene.get_mut(mesh).unwrap().shape_keys.capture(&[Vec3::Z; 8], "Up".into());
         let mut animation = Action::default();
         for path in ["location.0", "bone.0.rotation.1", "shape.0"] {

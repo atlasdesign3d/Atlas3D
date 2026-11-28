@@ -1575,7 +1575,7 @@ mod scene_exchange {
                 }
             }
             let weights = node.get("weights").unwrap_or(&mesh_doc["weights"]);
-            objects[oi].shape_keys.basis = objects[oi].mesh().map(|m| m.verts.clone()).unwrap_or_default();
+            objects[oi].shape_keys.basis = objects[oi].mesh().map(|m| m.verts.clone()).unwrap_or_default().into();
             for (k, delta) in deltas.into_iter().enumerate() {
                 let name = mesh_doc["extras"]["targetNames"][k].as_str().map(str::to_owned).unwrap_or_else(|| format!("Target {k}"));
                 objects[oi].shape_keys.keys.push(ShapeKey { name, delta, value: weights[k].as_f64().unwrap_or(0.) as f32 });
@@ -1622,7 +1622,7 @@ mod scene_exchange {
             let mut inverse_bind = vec![Mat4::IDENTITY; source.len()];
             for (j, &slot) in joint_slots.iter().enumerate() { inverse_bind[slot] = yz * Mat4::from_cols_slice(&raw_bind[j * 16..j * 16 + 16]) * zy; }
             let ai = objects.len();
-            objects[oi].skin = Some(Skin { armature: ai as ObjId, weights, inverse_bind });
+            objects[oi].skin = Some(Skin { armature: ai as ObjId, weights: weights.into(), inverse_bind });
             objects.push(Object::new(0, format!("{} Rig", objects[oi].name), ObjKind::Armature(arm)));
             rig_maps.push((ai, source));
         }
@@ -1696,9 +1696,9 @@ mod scene_exchange {
             let n = mesh.verts.len();
             let mut object = Object::new(0, "ShapeSkin", ObjKind::Mesh(MeshRef::new(mesh.clone())));
             object.location = Vec3::new(1., 2., 0.);
-            object.shape_keys.basis = mesh.verts.clone();
+            object.shape_keys.basis = mesh.verts.clone().into();
             object.shape_keys.keys.push(ShapeKey { name: "Smile".into(), delta: vec![Vec3::Z * 0.3; n], value: -0.5 });
-            object.skin = Some(Skin { armature: rig_id, weights: BTreeMap::from([("Oriented".into(), vec![1.; n])]), inverse_bind: vec![(scene.world_matrix(rig_id) * scene.get(rig_id).unwrap().armature().unwrap().rest_global(0)).inverse() * object.local_matrix()] });
+            object.skin = Some(Skin { armature: rig_id, weights: BTreeMap::from([("Oriented".into(), vec![1.; n])]).into(), inverse_bind: vec![(scene.world_matrix(rig_id) * scene.get(rig_id).unwrap().armature().unwrap().rest_global(0)).inverse() * object.local_matrix()] });
             let mesh_id = scene.add(object);
             for (id, path) in [(rig_id, "bone.0.rotation.1"), (mesh_id, "shape.0"), (mesh_id, "location.0")] {
                 let mut animation = crate::anim::Action::default();

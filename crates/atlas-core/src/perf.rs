@@ -3,6 +3,7 @@
 //! These only affect what the editing view costs. Renders (images, GIF,
 //! MP4) never use them: they always come out at full quality.
 
+use crate::look::{Look, Quality};
 use serde::{Deserialize, Serialize};
 
 /// Below this frame rate the view is drawn smaller.
@@ -33,6 +34,25 @@ pub struct ProfileSettings {
     pub auto_res: bool,
     /// Redraw only as often as the animation needs.
     pub save_battery: bool,
+    /// Samples of the window's own anti-aliasing (0 = off). It is chosen when
+    /// the window opens, so a change applies the next time the app starts.
+    pub window_msaa: u8,
+    /// Highest quality of the view's post-processing, blur and shadow sizes.
+    pub fx_quality: Quality,
+    /// Fraction of the window the blur effects (bloom…) are computed at.
+    pub post_scale: f32,
+    /// Shadows, ambient occlusion, light shafts, depth of field, rain, lens
+    /// dirt, grain and colour fringes show in the view. Renders always have them.
+    pub realistic_fx: bool,
+    /// Shadows are never calculated farther than this (scene units).
+    pub shadow_distance: f32,
+    /// Fraction of the view drawn while the camera moves (back to full when it stops).
+    pub moving_scale: f32,
+    /// While the camera moves, objects beyond this many triangles are drawn
+    /// as boxes, smallest on screen first (0 = no limit).
+    pub moving_tris: u32,
+    /// Frames per second the view never exceeds (0 = as fast as the screen).
+    pub fps_cap: u32,
 }
 
 impl Profile {
@@ -50,10 +70,72 @@ impl Profile {
 
     pub fn settings(self) -> ProfileSettings {
         match self {
-            Profile::Toaster => ProfileSettings { view_res: 0.55, view_effects: false, auto_res: true, save_battery: true },
-            Profile::Light => ProfileSettings { view_res: 0.75, view_effects: true, auto_res: true, save_battery: true },
-            Profile::Balanced => ProfileSettings { view_res: 1.0, view_effects: true, auto_res: true, save_battery: true },
-            Profile::Advanced => ProfileSettings { view_res: 1.0, view_effects: true, auto_res: false, save_battery: false },
+            Profile::Toaster => ProfileSettings {
+                view_res: 0.55,
+                view_effects: false,
+                auto_res: true,
+                save_battery: true,
+                window_msaa: 0,
+                fx_quality: Quality::Low,
+                post_scale: 0.5,
+                realistic_fx: false,
+                shadow_distance: 10.0,
+                moving_scale: 0.5,
+                moving_tris: 150_000,
+                fps_cap: 30,
+            },
+            Profile::Light => ProfileSettings {
+                view_res: 0.75,
+                view_effects: true,
+                auto_res: true,
+                save_battery: true,
+                window_msaa: 2,
+                fx_quality: Quality::Low,
+                post_scale: 0.5,
+                realistic_fx: true,
+                shadow_distance: 20.0,
+                moving_scale: 0.7,
+                moving_tris: 400_000,
+                fps_cap: 0,
+            },
+            Profile::Balanced => ProfileSettings {
+                view_res: 1.0,
+                view_effects: true,
+                auto_res: true,
+                save_battery: true,
+                window_msaa: 4,
+                fx_quality: Quality::Medium,
+                post_scale: 1.0,
+                realistic_fx: true,
+                shadow_distance: 60.0,
+                moving_scale: 0.85,
+                moving_tris: 1_500_000,
+                fps_cap: 0,
+            },
+            Profile::Advanced => ProfileSettings {
+                view_res: 1.0,
+                view_effects: true,
+                auto_res: false,
+                save_battery: false,
+                window_msaa: 4,
+                fx_quality: Quality::High,
+                post_scale: 1.0,
+                realistic_fx: true,
+                shadow_distance: 200.0,
+                moving_scale: 1.0,
+                moving_tris: 0,
+                fps_cap: 0,
+            },
+        }
+    }
+
+    /// The next lighter profile (`None` for the lightest).
+    pub fn lighter(self) -> Option<Profile> {
+        match self {
+            Profile::Toaster => None,
+            Profile::Light => Some(Profile::Toaster),
+            Profile::Balanced => Some(Profile::Light),
+            Profile::Advanced => Some(Profile::Balanced),
         }
     }
 
@@ -68,6 +150,175 @@ impl Profile {
             Some(m) if m < 5500 => Profile::Light,
             _ => Profile::Balanced,
         }
+    }
+}
+
+/// What kind of graphics chip the device has, judged by its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GpuClass {
+    /// Drawn by the processor (no graphics chip, or a driver that falls back).
+    Software,
+    /// Old or small integrated chips and most phone chips.
+    Weak,
+    /// Anything else (recent integrated, or a dedicated card).
+    Capable,
+    /// The name was not given.
+    Unknown,
+}
+
+impl GpuClass {
+    pub fn of(name: &str) -> GpuClass {
+        let n = name.to_ascii_lowercase();
+        if n.trim().is_empty() {
+            return GpuClass::Unknown;
+        }
+        if ["llvmpipe", "softpipe", "swrast", "software", "swiftshader", "basic render"].iter().any(|k| n.contains(k)) {
+            return GpuClass::Software;
+        }
+        let intel = n.contains("intel");
+        let old_intel = intel
+            && (n.contains("hd graphics")
+                || n.contains("gma")
+                || n.contains("uhd graphics 6")
+                || n.contains("uhd graphics 60")
+                || n.contains("uhd graphics 61")
+                || n.contains("celeron"));
+        let phone = ["mali-4", "mali-t", "adreno (tm) 3", "adreno (tm) 4", "adreno (tm) 5", "adreno 3", "adreno 4", "adreno 5", "powervr", "videocore", "vivante", "tegra"]
+            .iter()
+            .any(|k| n.contains(k));
+        if old_intel || phone {
+            GpuClass::Weak
+        } else {
+            GpuClass::Capable
+        }
+    }
+}
+
+impl Profile {
+    /// Picks the profile for a computer from what can be read from it: memory,
+    /// processor cores and the name of the graphics chip.
+    pub fn detect_pc(total_ram_mb: Option<u64>, cores: usize, gpu_name: &str) -> Profile {
+        let mut p = match GpuClass::of(gpu_name) {
+            GpuClass::Software => Profile::Toaster,
+            GpuClass::Weak => Profile::Light,
+            GpuClass::Capable | GpuClass::Unknown => Profile::Balanced,
+        };
+        // Little memory is shared with the graphics chip on small computers.
+        if let Some(m) = total_ram_mb {
+            if m < 4600 || cores <= 2 {
+                p = lighter_of(p, Profile::Light);
+            }
+            if m < 3200 && p == Profile::Light {
+                p = Profile::Toaster;
+            }
+        } else if cores <= 2 {
+            p = lighter_of(p, Profile::Light);
+        }
+        // A weak chip together with little memory or few cores is the real low end.
+        if GpuClass::of(gpu_name) == GpuClass::Weak && (cores <= 2 || total_ram_mb.is_some_and(|m| m < 4600)) {
+            p = Profile::Toaster;
+        }
+        p
+    }
+}
+
+/// The lighter of two profiles.
+fn lighter_of(a: Profile, b: Profile) -> Profile {
+    let rank = |p: Profile| Profile::ALL.iter().position(|q| *q == p).unwrap_or(0);
+    if rank(a) <= rank(b) {
+        a
+    } else {
+        b
+    }
+}
+
+impl ProfileSettings {
+    /// Limits the post-processing of a scene for the view so a modest computer
+    /// does not pay for what it cannot show smoothly. Never used for renders.
+    pub fn limit_look(&self, look: &mut Look) {
+        let cap = rank(self.fx_quality);
+        if rank(look.lighting_quality) > cap {
+            look.lighting_quality = self.fx_quality;
+        }
+        look.shadow_distance = look.shadow_distance.min(self.shadow_distance);
+        if !self.realistic_fx {
+            look.shadows = false;
+            look.ao = false;
+            look.shafts = false;
+            look.rain = false;
+            look.lens_dirt = false;
+            look.grain = false;
+            look.chroma = false;
+        }
+    }
+
+    /// The post-processing quality for the view: the user's choice, never above the profile's.
+    pub fn view_quality(&self, wanted: Quality) -> Quality {
+        if rank(wanted) > rank(self.fx_quality) {
+            self.fx_quality
+        } else {
+            wanted
+        }
+    }
+
+    /// The blur resolution for the view: the user's choice, never above the profile's.
+    pub fn view_post_scale(&self, wanted: f32) -> f32 {
+        wanted.min(self.post_scale)
+    }
+}
+
+fn rank(q: Quality) -> u8 {
+    match q {
+        Quality::Low => 0,
+        Quality::Medium => 1,
+        Quality::High => 2,
+    }
+}
+
+/// Steps the profile down by itself when the view stays slow, so the
+/// automatic mode also reacts to what it cannot know in advance. It never
+/// goes up again by itself (the user can pick a heavier profile).
+pub struct AutoProfile {
+    slow_for: f32,
+}
+
+impl AutoProfile {
+    /// Seconds of continuous slow frames before one step down.
+    pub const PATIENCE: f32 = 4.0;
+    /// Under this frame rate the view counts as slow.
+    pub const SLOW_FPS: f32 = 14.0;
+
+    pub fn new() -> Self {
+        Self { slow_for: 0.0 }
+    }
+
+    pub fn reset(&mut self) {
+        self.slow_for = 0.0;
+    }
+
+    /// Feeds one frame; returns `true` when it is time to use a lighter profile.
+    pub fn feed(&mut self, dt: f32, already_smallest_view: bool) -> bool {
+        if dt <= 0.0 || dt > AutoRes::MAX_ACTIVE_DT * 4.0 {
+            self.slow_for = 0.0;
+            return false;
+        }
+        // Only counts once the automatic resolution has nothing left to give.
+        if dt > 1.0 / Self::SLOW_FPS && already_smallest_view {
+            self.slow_for += dt;
+        } else {
+            self.slow_for = (self.slow_for - dt).max(0.0);
+        }
+        if self.slow_for >= Self::PATIENCE {
+            self.slow_for = 0.0;
+            return true;
+        }
+        false
+    }
+}
+
+impl Default for AutoProfile {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -213,6 +464,82 @@ mod tests {
         let r: Vec<f32> = Profile::ALL.iter().map(|p| p.settings().view_res).collect();
         assert!(r.windows(2).all(|w| w[0] <= w[1]));
         assert!(!Profile::Toaster.settings().view_effects);
+    }
+
+    #[test]
+    fn computers_are_sorted_by_what_they_can_do() {
+        // Celeron N4020 + UHD 600 + 4 GB.
+        assert_eq!(Profile::detect_pc(Some(3900), 2, "Mesa Intel(R) UHD Graphics 600 (GLK 2)"), Profile::Toaster);
+        // 6th generation i5 with an HD 520 and 8 GB.
+        assert_eq!(Profile::detect_pc(Some(7900), 4, "Mesa Intel(R) HD Graphics 520 (SKL GT2)"), Profile::Light);
+        assert_eq!(Profile::detect_pc(Some(7900), 8, "NVIDIA GeForce RTX 3060/PCIe/SSE2"), Profile::Balanced);
+        assert_eq!(Profile::detect_pc(Some(16000), 8, "llvmpipe (LLVM 17.0.6, 256 bits)"), Profile::Toaster);
+        assert_eq!(Profile::detect_pc(None, 8, ""), Profile::Balanced);
+        assert_eq!(Profile::detect_pc(Some(3000), 4, "AMD Radeon RX 6600"), Profile::Toaster);
+    }
+
+    #[test]
+    fn lighter_profiles_cost_less() {
+        let s: Vec<_> = Profile::ALL.iter().map(|p| p.settings()).collect();
+        assert!(s.windows(2).all(|w| w[0].window_msaa <= w[1].window_msaa));
+        assert!(s.windows(2).all(|w| w[0].post_scale <= w[1].post_scale));
+        assert!(s.windows(2).all(|w| w[0].shadow_distance <= w[1].shadow_distance));
+        assert!(s.windows(2).all(|w| w[0].moving_scale <= w[1].moving_scale));
+        assert_eq!(Profile::Advanced.lighter(), Some(Profile::Balanced));
+        assert_eq!(Profile::Toaster.lighter(), None);
+    }
+
+    #[test]
+    fn the_lightest_profile_turns_the_expensive_effects_off() {
+        let mut look = Look { shadows: true, ao: true, shafts: true, rain: true, grain: true, bloom: true, lighting_quality: Quality::High, shadow_distance: 100.0, ..Look::default() };
+        Profile::Toaster.settings().limit_look(&mut look);
+        assert!(!look.shadows && !look.ao && !look.shafts && !look.rain && !look.grain);
+        assert!(look.bloom, "cheap effects stay");
+        assert_eq!(look.lighting_quality, Quality::Low);
+        assert_eq!(look.shadow_distance, 10.0);
+    }
+
+    #[test]
+    fn the_top_profile_changes_nothing_of_the_scene() {
+        let original = Look { shadows: true, ao: true, shafts: true, lighting_quality: Quality::High, shadow_distance: 150.0, ..Look::default() };
+        let mut look = original.clone();
+        Profile::Advanced.settings().limit_look(&mut look);
+        assert_eq!(look, original);
+    }
+
+    #[test]
+    fn the_view_quality_never_beats_the_profile() {
+        let s = Profile::Light.settings();
+        assert_eq!(s.view_quality(Quality::High), Quality::Low);
+        assert_eq!(s.view_quality(Quality::Low), Quality::Low);
+        assert_eq!(Profile::Advanced.settings().view_quality(Quality::High), Quality::High);
+        assert_eq!(s.view_post_scale(1.0), 0.5);
+        assert_eq!(s.view_post_scale(0.25), 0.25);
+    }
+
+    #[test]
+    fn the_automatic_mode_steps_down_only_after_a_long_slow_spell() {
+        let mut a = AutoProfile::new();
+        let mut fired = false;
+        for _ in 0..30 {
+            fired |= a.feed(1.0 / 8.0, true);
+        }
+        assert!(!fired, "under 4 s of slowness does nothing");
+        for _ in 0..40 {
+            fired |= a.feed(1.0 / 8.0, true);
+        }
+        assert!(fired);
+        // Fast frames or a view that can still shrink never fire.
+        let mut a = AutoProfile::new();
+        assert!((0..400).all(|_| !a.feed(1.0 / 60.0, true)));
+        assert!((0..400).all(|_| !a.feed(1.0 / 8.0, false)));
+        // Resting (long gaps) resets.
+        let mut a = AutoProfile::new();
+        for _ in 0..20 {
+            a.feed(1.0 / 8.0, true);
+        }
+        a.feed(5.0, true);
+        assert!((0..30).all(|_| !a.feed(1.0 / 8.0, true)));
     }
 
     #[test]

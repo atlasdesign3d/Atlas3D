@@ -1234,7 +1234,6 @@ last FPS§últimos FPS
 Resting: it only redraws when something changes§En reposo: solo se redibuja cuando algo cambia
 Measuring…§Midiendo…
 App work per frame§Trabajo de la app por fotograma
-GPU time and draw calls: not measured§Tiempo de GPU y llamadas de dibujo: no se miden
 Memory used by ATLAS§Memoria usada por ATLAS
 not available on this system§no disponible en este sistema
 Free memory§Memoria libre
@@ -1250,7 +1249,6 @@ Toaster§Tostadora
 Lightweight§Ligero
 Balanced§Equilibrado
 Advanced§Avanzado
-Toaster: very simple phones (small view, no effects). Lightweight: smaller view. Balanced: everything. Advanced: no automatic limits. Renders always come out at full quality.§Tostadora: móviles muy sencillos (visor pequeño, sin efectos). Ligero: visor más pequeño. Equilibrado: todo. Avanzado: sin límites automáticos. Los renders siempre salen a plena calidad.
 Automatic resolution§Resolución automática
 Smaller view if it runs under 24 FPS§Visor más pequeño si va a menos de 24 FPS
 Save battery§Ahorrar batería
@@ -2033,3 +2031,18 @@ Pick with the system picker§Elegir con el selector del sistema
 Save with the system picker§Guardar con el selector del sistema
 System picker is not available§El selector del sistema no está disponible
 Could not read the chosen files§No se pudieron leer los archivos elegidos
+Toaster: very simple computers and phones (small view, no shadows or effects). Lightweight: smaller view and simple shadows. Balanced: everything. Advanced: no automatic limits. Renders always come out at full quality.§Tostadora: equipos y móviles muy sencillos (visor pequeño, sin sombras ni efectos). Ligero: visor más pequeño y sombras simples. Equilibrado: todo. Avanzado: sin límites automáticos. Los renders siempre salen a plena calidad.
+Automatic§Automático
+Picks the quality that suits this computer and lowers it if it runs slowly§Elige la calidad que va bien con este equipo y la baja si va lento
+Now using§Ahora usa
+The smoothing of the window edges changes the next time ATLAS 3D starts.§El suavizado de los bordes de la ventana cambia la próxima vez que se abra ATLAS 3D.
+Frame rate limit§Límite de fotogramas
+No limit§Sin límite
+Quality chosen for this computer§Calidad elegida para este equipo
+It was running slowly, so the quality was lowered to§Iba lento, así que se bajó la calidad a
+Graphics chip time per frame§Tiempo de la gráfica por fotograma
+Graphics chip time: not available on this system§Tiempo de la gráfica: no disponible en este equipo
+hidden§ocultas
+boxes§cajas
+Scene preparation§Preparación de la escena
+sending to the graphics chip§envío a la gráfica

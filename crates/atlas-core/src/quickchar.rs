@@ -943,7 +943,7 @@ mod tests {
     fn faces_use_shape_key_names() {
         use crate::rig::ShapeKey;
         let key = |n: &str| ShapeKey { name: n.into(), delta: vec![], value: 0.0 };
-        let mut sk = ShapeKeyData { basis: vec![], keys: vec![key("Smile"), key("Blink_L"), key("browDown"), key("Unrelated")] };
+        let mut sk = ShapeKeyData { basis: vec![].into(), keys: vec![key("Smile"), key("Blink_L"), key("browDown"), key("Unrelated")].into() };
         sk.keys[3].value = 0.7;
         assert!(Face::Happy.available(&sk) && Face::Blink.available(&sk) && !Face::Surprised.available(&sk));
         assert_eq!(Face::Happy.apply(&mut sk), 1);
