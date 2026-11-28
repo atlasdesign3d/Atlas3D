@@ -244,6 +244,8 @@ type TexLocs = (
 
 pub struct Renderer {
     shadow: Option<ShadowTarget>,
+    /// Light matrix of the last shadow pass (volumetric light reads it).
+    shadow_matrix: Option<Mat4>,
     shadow_prog: glow::Program,
     sky_prog: glow::Program,
     mesh_prog: glow::Program,
@@ -406,6 +408,8 @@ uniform vec3 u_sun_dir;
 uniform vec3 u_sun_color;
 uniform float u_sun_size;
 
+uniform float u_soft_k;     // penumbra growth per unit of depth (0 = fixed filter)
+uniform int u_soft_n;       // shadow taps
 float visibility(vec3 n, vec3 l) {
     vec4 q = u_shadow_vp * vec4(v_wpos, 1.0);
     vec3 p = q.xyz / q.w * 0.5 + 0.5;
@@ -413,9 +417,31 @@ float visibility(vec3 n, vec3 l) {
     float bias = u_shadow_bias * (1.0 + 2.0 * (1.0 - max(dot(n,l),0.0)));
     vec2 px = 1.0 / vec2(textureSize(u_shadow,0));
     float sum = 0.0;
-    for (int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
-        sum += p.z-bias <= texture(u_shadow,p.xy+vec2(x,y)*px).r ? 1.0 : 0.0;
-    return sum / 9.0;
+    if (u_soft_k <= 0.0) {
+        for (int y=-1;y<=1;y++) for(int x=-1;x<=1;x++)
+            sum += p.z-bias <= texture(u_shadow,p.xy+vec2(x,y)*px).r ? 1.0 : 0.0;
+        return sum / 9.0;
+    }
+    // Soft shadows: find the blockers, grow the filter with their distance.
+    float rot = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898,78.233))) * 43758.5453) * 6.2831853;
+    float search = u_soft_k * 0.5 + 2.0 * px.x;
+    float blockers = 0.0, depth = 0.0;
+    for (int i=0;i<24;i++) {
+        if (i >= u_soft_n) break;
+        float a = float(i) * 2.399963 + rot;
+        float r = sqrt((float(i)+0.5) / float(u_soft_n));
+        float z = texture(u_shadow, p.xy + vec2(cos(a),sin(a)) * r * min(search, 0.05)).r;
+        if (z < p.z - bias) { blockers += 1.0; depth += z; }
+    }
+    if (blockers < 0.5) return 1.0;
+    float pen = clamp((p.z - depth / blockers) * u_soft_k, 1.5 * px.x, 0.04);
+    for (int i=0;i<24;i++) {
+        if (i >= u_soft_n) break;
+        float a = float(i) * 2.399963 + rot;
+        float r = sqrt((float(i)+0.5) / float(u_soft_n));
+        sum += p.z - bias <= texture(u_shadow, p.xy + vec2(cos(a),sin(a)) * r * pen).r ? 1.0 : 0.0;
+    }
+    return sum / float(u_soft_n);
 }
 // Same shapes as `Gobo::mask` in atlas-core/src/cinema.rs.
 float gobo_mask(int g, vec2 p) {
@@ -1067,6 +1093,7 @@ impl Renderer {
             let (grid_vao, grid_vbo) = upload(gl, &grid.data, &LINE_LAYOUT)?;
             Ok(Self {
                 shadow: None,
+                shadow_matrix: None,
                 shadow_prog,
                 sky_prog,
                 mesh_prog,
@@ -1145,6 +1172,11 @@ impl Renderer {
         gl.bind_texture(glow::TEXTURE_2D,tex);
         gl.uniform_1_i32(u("u_panorama").as_ref(),4);
         gl.uniform_1_i32(u("u_has_panorama").as_ref(),tex.is_some() as i32);
+    }
+
+    /// Depth map and matrix of the shadow-casting light from the last frame.
+    pub(crate) fn shadow_state(&self) -> Option<(glow::Texture, Mat4)> {
+        Some((self.shadow.as_ref()?.tex, self.shadow_matrix?))
     }
 
     unsafe fn free_shadow(&mut self, gl: &glow::Context) {
@@ -1673,6 +1705,7 @@ impl Renderer {
     /// lines). The post pipeline draws them in two passes.
     pub(crate) unsafe fn draw_scene(&mut self, gl: &glow::Context, d: &FrameDesc, vp_px: [f32; 2], scene: bool, overlays: bool) {
         let shadow = if scene && d.shading == Shading::Material { self.draw_shadow(gl, d) } else { None };
+        if scene { self.shadow_matrix = shadow.map(|s| s.1); }
         let vp = d.proj * d.view;
         if scene && d.shading == Shading::Material && d.lighting.environment && d.background[3] > 0.5 {
             let p = self.sky_prog;
@@ -1720,6 +1753,8 @@ impl Renderer {
             gl.uniform_matrix_4_f32_slice(u("u_shadow_vp").as_ref(), false, &matrix.to_cols_array());
         }
         gl.uniform_1_f32(u("u_shadow_bias").as_ref(), d.lighting.shadow_bias.clamp(0.00001,0.05));
+        gl.uniform_1_f32(u("u_soft_k").as_ref(), crate::postfx::soft_shadow_k(d.lighting.shadow_softness));
+        gl.uniform_1_i32(u("u_soft_n").as_ref(), d.lighting.lighting_quality.soft_shadow_samples());
         gl.uniform_1_i32(u("u_environment").as_ref(), d.lighting.environment as i32);
         gl.uniform_3_f32_slice(u("u_horizon").as_ref(), &d.lighting.horizon);
         gl.uniform_3_f32_slice(u("u_zenith").as_ref(), &d.lighting.zenith);
