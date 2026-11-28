@@ -2155,3 +2155,24 @@ POSE§POSE
 SCULPT§ESCULPIR
 PAINT§PINTAR
 Clearcoat§Barniz
+Realistic§Realista
+Look: Realistic§Look: Realista
+Physical sky, soft shadows, AgX colors and occlusion: a believable image in one click§Cielo físico, sombras suaves, colores AgX y oclusión: una imagen creíble con un clic
+Make Scene More Realistic§Hacer la escena más realista
+Realism check§Revisión de realismo
+Nothing looks artificial.§Nada se ve artificial.
+Fix§Corregir
+Nothing to fix: the scene already looks realistic§Nada que corregir: la escena ya se ve realista
+Scene made more realistic§Escena más realista
+Colors clip to flat white: use the AgX film curve§Los colores se queman a blanco plano: usa la curva de cine AgX
+Flat background: light the scene with a physical sky§Fondo plano: ilumina la escena con un cielo físico
+No shadows: objects look pasted on§Sin sombras: los objetos parecen pegados
+Shadows are razor sharp: real light has soft edges§Sombras afiladas como una cuchilla: la luz real tiene bordes suaves
+No ambient occlusion: corners and contacts are too bright§Sin oclusión ambiental: las esquinas y los contactos están demasiado claros
+Glow is exaggerated: cameras only bloom very bright lights§Brillo exagerado: las cámaras solo desenfocan luces muy intensas
+Colors are over-saturated§Colores sobresaturados
+Vignette, grain or color fringes are too strong§Viñeta, grano o bordes de color demasiado fuertes
+Pure white or pure black surfaces (real ones are never 100 % / 0 %)§Superficies blanco o negro puros (las reales nunca son 100 % / 0 %)
+Half-metal materials: a surface is metal or it is not§Materiales semimetálicos: una superficie es metal o no lo es
+Perfect mirrors (roughness 0): nothing is that smooth§Espejos perfectos (rugosidad 0): nada es tan liso
+Realism§Realismo

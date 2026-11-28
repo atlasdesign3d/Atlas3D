@@ -208,6 +208,7 @@ mod tests {
         keys.extend(atlas_core::physics::BodyKind::ALL.iter().map(|b| b.name().to_string()));
         keys.extend(atlas_core::particles::ParticleTex::ALL.iter().map(|t| t.name().to_string()));
         keys.extend(atlas_core::look::LookPreset::ALL.iter().flat_map(|p| [p.name().to_string(), p.tip().to_string()]));
+        keys.extend(atlas_core::realism::Issue::ALL.iter().map(|i| i.text().to_string()));
         keys.extend(atlas_core::look::Tonemap::ALL.iter().map(|t| t.name().to_string()));
         keys.extend(atlas_core::lens::ToneLook::ALL.iter().map(|t| t.name().to_string()));
         keys.extend(atlas_core::look::Quality::ALL.iter().map(|q| q.name().to_string()));

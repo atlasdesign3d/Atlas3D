@@ -918,7 +918,7 @@ impl Default for Scene {
             cursor: Vec3::ZERO,
             gravity: default_gravity(),
             physics_ground: true,
-            look: crate::look::Look::default(),
+            look: crate::look::Look::new_scene(),
             clock: EvalClock::default(),
             collections: Vec::new(),
             annotations: Vec::new(),
