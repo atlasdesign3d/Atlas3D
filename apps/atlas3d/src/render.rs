@@ -2043,6 +2043,26 @@ impl Renderer {
         }
     }
 
+    /// Draw the items that moved since the previous frame into the bound
+    /// velocity image (uv per frame), depth-tested against the scene.
+    pub(crate) unsafe fn draw_velocity(&mut self, gl: &glow::Context, prog: glow::Program, items: &[DrawItem], prev_models: &[Mat4], vp: Mat4, prev_vp: Mat4) {
+        gl.use_program(Some(prog));
+        gl.disable(glow::BLEND);
+        gl.disable(glow::CULL_FACE);
+        gl.disable(glow::STENCIL_TEST);
+        let (mvp, prev_mvp) = (gl.get_uniform_location(prog, "u_mvp"), gl.get_uniform_location(prog, "u_prev_mvp"));
+        for (it, prev) in items.iter().zip(prev_models) {
+            if prev.abs_diff_eq(it.model, 1e-6) || it.color[3] < 0.5 {
+                continue;
+            }
+            let Some((vao, count, _, _)) = self.gpu(gl, &it.mesh) else { continue };
+            gl.uniform_matrix_4_f32_slice(mvp.as_ref(), false, &(vp * it.model).to_cols_array());
+            gl.uniform_matrix_4_f32_slice(prev_mvp.as_ref(), false, &(prev_vp * *prev).to_cols_array());
+            gl.bind_vertex_array(Some(vao));
+            gl.draw_arrays(glow::TRIANGLES, 0, count);
+        }
+    }
+
     unsafe fn hdr_uniforms(&self, gl: &glow::Context, p: glow::Program) {
         gl.uniform_1_i32(gl.get_uniform_location(p, "u_hdr").as_ref(), self.hdr.0);
         gl.uniform_1_i32(gl.get_uniform_location(p, "u_tm").as_ref(), self.hdr.1);

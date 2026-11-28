@@ -21,6 +21,7 @@ pub mod incoming;
 pub mod text3d;
 pub mod i18n;
 pub mod io;
+pub mod lens;
 pub mod look;
 pub mod material_lib;
 pub mod metaball;

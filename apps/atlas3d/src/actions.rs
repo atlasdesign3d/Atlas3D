@@ -786,6 +786,7 @@ impl Act {
                 LookPreset::Comic => "Look: Comic",
                 LookPreset::Rainy => "Look: Rainy",
                 LookPreset::Misty => "Look: Misty",
+                LookPreset::RealCamera => "Look: Real Camera",
             },
             ToggleLook => "Look Effects On/Off",
             LoadPanorama => "Load panorama…",

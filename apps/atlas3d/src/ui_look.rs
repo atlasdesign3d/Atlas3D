@@ -32,7 +32,44 @@ impl App {
             time: (self.frame - 1.0) / self.scene.fps.max(1) as f32,
             dof: self.dof_desc(eye, for_render),
             px_scale: 1.0,
+            motion: None,
         })
+    }
+
+    /// Where the camera and the objects were one frame earlier, for motion
+    /// blur. `owners[i]` is the object that `items[i]` belongs to. Shown in
+    /// renders, while playing and in camera view (a still free view has
+    /// nothing to blur).
+    pub fn motion_desc(&self, eye: &crate::camera::Eye, for_render: bool, items: &[crate::render::DrawItem], owners: &[ObjId]) -> Option<crate::postfx::MotionDesc> {
+        let look = &self.scene.look;
+        if !look.enabled || !look.lens.motion_blur || look.lens.shutter() <= 0.0 {
+            return None;
+        }
+        if !for_render && !(self.playing || self.camera_view) {
+            return None;
+        }
+        let prev = self.scene.sample_animation(self.frame - 1.0);
+        let prev_view = match self.scene.active_camera.filter(|_| for_render || self.camera_view) {
+            Some(cam) => {
+                let (_, r, t) = prev.world_matrix(cam).to_scale_rotation_translation();
+                atlas_core::glam::Mat4::from_rotation_translation(r, t).inverse()
+            }
+            None => eye.view,
+        };
+        let prev_models = items
+            .iter()
+            .zip(owners)
+            .map(|(it, &id)| {
+                let (now, before) = (self.scene.world_matrix(id), prev.world_matrix(id));
+                let det = now.determinant();
+                if prev.get(id).is_some() && det.is_finite() && det.abs() > 1e-12 {
+                    before * now.inverse() * it.model
+                } else {
+                    it.model
+                }
+            })
+            .collect();
+        Some(crate::postfx::MotionDesc { prev_vp: eye.proj * prev_view, prev_models })
     }
 
     /// Depth of field of the active camera: in renders and when looking
@@ -338,8 +375,10 @@ pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
                 slider(ui, "Contrast", &mut l.contrast, 0.5..=1.8);
                 slider(ui, "Saturation", &mut l.saturation, 0.0..=2.0);
                 slider(ui, "Warmth", &mut l.warmth, -1.0..=1.0);
+                crate::ui_lens::color_rows(ui, &mut l);
             });
         });
+        crate::ui_lens::section(ui, &mut l, app.prefs.render_quality);
         effect_row(ui, &mut l.bloom, "Bloom", "Bright things glow", |ui| {
             slider(ui, "Intensity", &mut l.bloom_intensity, 0.0..=2.0);
             slider(ui, "Threshold", &mut l.bloom_threshold, 0.0..=4.0);

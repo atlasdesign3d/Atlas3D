@@ -6,10 +6,14 @@
 //!  │        render targets) + depth/stencil, MSAA resolved
 //!  ├─► HDR stack: SSAO, SSGI, contact shadows, SSR, volumetric light,
 //!  │      light shafts, Fog (#16 toon/outline)
-//!  ├─► Depth of field  (post resolution, side image + blend mask)
+//!  ├─► Cavity / edges  (screen-space curvature, #96)
+//!  ├─► Motion blur     (velocity image: camera reprojection + moving objects)
+//!  ├─► Depth of field  (post resolution, side image + blend mask; bokeh shape)
 //!  ├─► Bloom           (post resolution / 2, down + up chain)
-//!  └─► Final: lens rain, chroma, DoF mix, bloom + lens dirt, exposure,
-//!      white balance, tonemap, saturation, contrast, vignette, grain ─► LDR
+//!  ├─► Glare           (quarter resolution: stars, ghosts, haze)
+//!  └─► Final: lens rain, chroma, DoF mix, bloom + lens dirt, glare, exposure,
+//!      white balance, tonemap (AgX / Filmic), saturation, contrast, vignette,
+//!      grain ─► LDR
 //!      └─► viewport overlays (grid, outline, gizmos) ─► screen / readback
 //! ```
 //!
@@ -48,39 +52,61 @@ pub struct PostDesc {
     pub dof: Option<DofDesc>,
     /// Size of one output pixel in target pixels (supersampling).
     pub px_scale: f32,
+    /// Previous-frame motion for motion blur (`None` = nothing moves).
+    pub motion: Option<MotionDesc>,
+}
+
+/// Where the camera and the objects were one frame earlier: the motion
+/// blur streaks follow the difference, scaled by the shutter.
+#[derive(Clone, Debug)]
+pub struct MotionDesc {
+    pub prev_vp: atlas_core::glam::Mat4,
+    /// Model matrix of every `FrameDesc::items` entry one frame earlier.
+    pub prev_models: Vec<atlas_core::glam::Mat4>,
 }
 
 /// The ordered post stack for a frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
     Ao,
+    Cavity,
     Ssgi,
     Contact,
     Ssr,
     Volumetric,
     Shafts,
     Fog,
+    Motion,
     Dof,
     Bloom,
+    Glare,
 }
 
 pub fn stack(p: &PostDesc) -> Vec<Stage> {
     let l = &p.look;
     let mut s = Vec::new();
+    let b = atlas_core::lens::budget(p.quality);
     if l.ao { s.push(Stage::Ao); }
     if l.ssgi { s.push(Stage::Ssgi); }
     if l.contact_shadows { s.push(Stage::Contact); }
     if l.ssr { s.push(Stage::Ssr); }
     if l.volumetric { s.push(Stage::Volumetric); }
+    if l.lens.cavity && b.cavity { s.push(Stage::Cavity); }
     if l.shafts { s.push(Stage::Shafts); }
     if l.fog {
         s.push(Stage::Fog);
+    }
+    if l.lens.motion_blur && b.motion_blur && p.motion.is_some() {
+        s.push(Stage::Motion);
     }
     if p.dof.is_some() {
         s.push(Stage::Dof);
     }
     if l.bloom {
         s.push(Stage::Bloom);
+    }
+    if l.lens.glare && b.glare {
+        s.push(Stage::Glare);
     }
     s
 }
@@ -514,34 +540,265 @@ uniform vec3 u_dof; // focus, blur factor, max blur (fractions of the width)
 uniform vec2 u_px;  // one texel of this pass
 uniform float u_aspect;
 uniform int u_n;
+// Bokeh: aperture blades (0 = round), rotation, cat-eye, color fringe, bright-point boost.
+uniform int u_blades;
+uniform float u_rot;
+uniform float u_cat;
+uniform float u_ab;
+uniform float u_hl;
 vec2 coc_z(vec2 uv) {
     float d = texture(u_depth, uv).r;
     vec4 v = u_inv_proj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
     float z = max(-v.z / v.w, 1e-3);
     return vec2(min(u_dof.y * abs(z - u_dof.x) / z, u_dof.z), z);
 }
+// Radius of the aperture polygon at an angle (circumradius 1).
+float poly(float a) {
+    if (u_blades < 3) return 1.0;
+    float n = float(u_blades);
+    float sec = 6.2831853 / n;
+    float t = mod(a - u_rot, sec) - sec * 0.5;
+    return cos(3.14159265 / n) / cos(t);
+}
+float boost(vec3 c) {
+    return 1.0 + u_hl * clamp(dot(c, vec3(0.2126, 0.7152, 0.0722)) - 1.0, 0.0, 3.0);
+}
 void main() {
     vec2 c0 = coc_z(v_uv);
-    vec3 sum = dec(texture(u_src, v_uv).rgb);
-    float wsum = 1.0;
+    vec3 first = dec(texture(u_src, v_uv).rgb);
+    float w0 = boost(first);
+    vec3 sum = first * w0;
+    float wsum = w0;
     float near = 0.0;
     float rmax = u_dof.z * 0.5;
+    // Position in the frame (0 centre, 1 corner) for the cat-eye clipping.
+    vec2 cc = (v_uv - 0.5) * vec2(u_aspect, 1.0);
+    float radial = length(cc) / (0.5 * sqrt(u_aspect * u_aspect + 1.0));
+    vec2 cdir = length(cc) > 1e-5 ? normalize(cc) : vec2(1.0, 0.0);
+    float shift = clamp(u_cat * radial * 1.1, 0.0, 1.5);
     for (int i = 0; i < 96; i++) {
         if (i >= u_n) break;
         float fi = float(i) + 0.5;
-        float r = sqrt(fi / float(u_n)) * rmax;
-        float a = fi * 2.39996;
-        vec2 uv = v_uv + vec2(cos(a), sin(a) * u_aspect) * r;
+        // A different spin per pixel turns the sample pattern into fine noise instead of visible dots.
+        float a = fi * 2.39996 + 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+        float pr = sqrt(fi / float(u_n)) * poly(a);
+        vec2 q = vec2(cos(a), sin(a)) * pr;
+        float open = 1.0;
+        if (u_cat > 0.0) {
+            vec2 e = q - cdir * shift;
+            open = dot(e, e) <= 1.0 ? 1.0 : 0.0;
+        }
+        float r = pr * rmax;
+        vec2 uv = v_uv + vec2(q.x, q.y * u_aspect) * rmax;
         vec2 cs = coc_z(uv);
         // Things behind cannot blur over something sharper in front.
         float c = cs.y > c0.y ? min(cs.x, c0.x) : cs.x;
-        float w = clamp((c * 0.5 - r) / u_px.x + 1.0, 0.0, 1.0);
-        sum += dec(texture(u_src, uv).rgb) * w;
+        float w = clamp((c * 0.5 - r) / u_px.x + 1.0, 0.0, 1.0) * open;
+        vec3 col = dec(texture(u_src, uv).rgb);
+        if (u_ab > 0.0 && w > 0.0) {
+            vec2 off = uv - v_uv;
+            col.r = dec(texture(u_src, v_uv + off * (1.0 + u_ab * 0.2)).rgb).r;
+            col.b = dec(texture(u_src, v_uv + off * (1.0 - u_ab * 0.2)).rgb).b;
+        }
+        w *= boost(col);
+        sum += col * w;
         wsum += w;
         if (cs.y < c0.y) near += w;
     }
     float mixf = max(smoothstep(1.0, 3.0, c0.x / u_px.x), clamp(near / (float(u_n) * 0.25), 0.0, 1.0));
     o_color = vec4(enc(sum / wsum), mixf);
+}
+"#;
+
+const CAVITY_FS: &str = r#"
+uniform sampler2D u_src;
+uniform highp sampler2D u_depth;
+uniform mat4 u_inv_proj;
+uniform vec2 u_px;
+uniform float u_rad; // pixels
+uniform vec2 u_k;    // cavity, edge strength
+vec3 position(vec2 uv) {
+    vec4 p = u_inv_proj * vec4(uv * 2.0 - 1.0, texture(u_depth, uv).r * 2.0 - 1.0, 1.0);
+    return p.xyz / p.w;
+}
+// Sine of the angle between the surface and the neighbour: 0 flat,
+// positive when the neighbour sits in front of it (a crease).
+float bend(vec3 p, vec3 n, vec2 uv, float step_len) {
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return 0.0;
+    vec3 q = position(uv) - p;
+    float d = length(q);
+    if (abs(dot(q, vec3(0.0, 0.0, 1.0))) > 3.0 * step_len || d < 1e-5) return 0.0; // silhouette
+    return clamp(dot(n, q) / d, -1.0, 1.0);
+}
+void main() {
+    vec4 s = texture(u_src, v_uv);
+    if (texture(u_depth, v_uv).r >= 0.999999) { o_color = s; return; }
+    vec3 p = position(v_uv);
+    vec3 dx = position(v_uv + vec2(u_px.x, 0.0)) - p;
+    vec3 dy = position(v_uv + vec2(0.0, u_px.y)) - p;
+    vec3 n = normalize(cross(dx, dy));
+    if (dot(n, -p) < 0.0) n = -n;
+    float step_len = max(length(dx), length(dy)) * u_rad;
+    vec2 o = u_px * u_rad;
+    float c = bend(p, n, v_uv + vec2(o.x, 0.0), step_len) + bend(p, n, v_uv - vec2(o.x, 0.0), step_len)
+            + bend(p, n, v_uv + vec2(0.0, o.y), step_len) + bend(p, n, v_uv - vec2(0.0, o.y), step_len);
+    c *= 0.25;
+    float cav = clamp(c * 3.0, 0.0, 1.0);
+    float edge = clamp(-c * 3.0, 0.0, 1.0);
+    float k = clamp(1.0 - u_k.x * cav + u_k.y * 0.7 * edge, 0.0, 2.0);
+    o_color = vec4(enc(dec(s.rgb) * k), s.a);
+}
+"#;
+
+const VEL_CAM_FS: &str = r#"
+uniform highp sampler2D u_depth;
+uniform mat4 u_inv_vp;
+uniform mat4 u_prev_vp;
+void main() {
+    float d = texture(u_depth, v_uv).r;
+    vec4 wp = u_inv_vp * vec4(v_uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+    wp /= wp.w;
+    vec4 pc = u_prev_vp * wp;
+    vec2 v = vec2(0.0);
+    if (pc.w > 1e-5) v = v_uv - (pc.xy / pc.w * 0.5 + 0.5);
+    o_color = vec4(v, 0.0, 1.0);
+}
+"#;
+
+pub const VEL_VS: &str = r#"
+layout(location=0) in vec3 a_pos;
+uniform mat4 u_mvp;
+uniform mat4 u_prev_mvp;
+out vec4 v_cur;
+out vec4 v_prev;
+void main() {
+    v_cur = u_mvp * vec4(a_pos, 1.0);
+    v_prev = u_prev_mvp * vec4(a_pos, 1.0);
+    gl_Position = v_cur;
+    gl_Position.z -= 1e-4 * gl_Position.w;
+}
+"#;
+pub const VEL_FS: &str = r#"
+in vec4 v_cur;
+in vec4 v_prev;
+out vec4 o_color;
+void main() {
+    vec2 v = vec2(0.0);
+    if (v_prev.w > 1e-5 && v_cur.w > 1e-5) v = (v_cur.xy / v_cur.w - v_prev.xy / v_prev.w) * 0.5;
+    o_color = vec4(v, 0.0, 1.0);
+}
+"#;
+
+const MOTION_FS: &str = r#"
+uniform sampler2D u_src;
+uniform sampler2D u_vel;
+uniform float u_shutter; // fraction of the frame the shutter is open
+uniform float u_maxlen;  // longest streak (fraction of the image)
+uniform int u_n;
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+void main() {
+    vec2 v = texture(u_vel, v_uv).xy * u_shutter;
+    float len = length(v);
+    if (len > u_maxlen) { v *= u_maxlen / len; len = u_maxlen; }
+    vec4 s0 = texture(u_src, v_uv);
+    if (len < 0.0005) { o_color = s0; return; }
+    float j = ign(gl_FragCoord.xy);
+    vec4 sum = vec4(dec(s0.rgb), s0.a);
+    float wsum = 1.0;
+    for (int i = 0; i < 24; i++) {
+        if (i >= u_n) break;
+        float t = (float(i) + j) / float(u_n) - 0.5;
+        vec2 uv = clamp(v_uv + v * t, vec2(0.0), vec2(1.0));
+        // Things that hardly move do not smear over the moving surface.
+        float sl = length(texture(u_vel, uv).xy * u_shutter);
+        float w = clamp(sl / len * 1.5, 0.0, 1.0) + 0.05;
+        vec4 c = texture(u_src, uv);
+        sum += vec4(dec(c.rgb), c.a) * w;
+        wsum += w;
+    }
+    sum /= wsum;
+    o_color = vec4(enc(sum.rgb), sum.a);
+}
+"#;
+
+const GLARE_PRE_FS: &str = r#"
+uniform sampler2D u_src;
+uniform vec2 u_step; // spacing of the 4x4 taps (uv)
+uniform float u_thr;
+void main() {
+    vec3 acc = vec3(0.0);
+    for (int y = 0; y < 4; y++) for (int x = 0; x < 4; x++) {
+        vec3 c = min(dec(texture(u_src, v_uv + (vec2(x, y) - 1.5) * u_step).rgb), vec3(80.0));
+        float m = max(c.r, max(c.g, c.b));
+        acc += c * (max(m - u_thr, 0.0) / max(m, 1e-4));
+    }
+    o_color = vec4(enc(acc / 16.0), 1.0);
+}
+"#;
+
+const GLARE_FS: &str = r#"
+uniform sampler2D u_src; // thresholded bright lights, quarter resolution
+uniform vec3 u_k;        // star, ghosts, haze strength (already times intensity)
+uniform int u_lines;     // star spike lines (each reaches both ways)
+uniform int u_taps;
+uniform int u_ghosts;
+uniform float u_len;     // spike length (fraction of the width)
+uniform float u_aspect;
+vec3 srcl(vec2 uv, float lod) {
+    if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) return vec3(0.0);
+    return dec(textureLod(u_src, uv, lod).rgb);
+}
+vec3 src(vec2 uv) { return srcl(uv, 0.7); }
+void main() {
+    vec3 total = vec3(0.0);
+    if (u_k.x > 0.0) {
+        vec3 star = vec3(0.0);
+        for (int l = 0; l < 4; l++) {
+            if (l >= u_lines) break;
+            float a = (float(l) + 0.5) * 3.14159265 / float(u_lines) + 0.3927;
+            vec2 dir = vec2(cos(a), sin(a) * u_aspect);
+            for (int i = 1; i <= 18; i++) {
+                if (i > u_taps) break;
+                float t = float(i) / float(u_taps);
+                float w = exp(-3.2 * t) * (1.0 - t);
+                vec2 o = dir * t * u_len;
+                star += (src(v_uv + o) + src(v_uv - o)) * w;
+            }
+        }
+        total += star * (u_k.x * 2.2 / float(u_taps));
+    }
+    if (u_k.y > 0.0 && u_ghosts > 0) {
+        vec3 gh = vec3(0.0);
+        for (int i = 0; i < 4; i++) {
+            if (i >= u_ghosts) break;
+            float k = 0.5 + 0.55 * float(i);
+            vec2 g = vec2(0.5) - (v_uv - vec2(0.5)) * k;
+            float win = 1.0 - smoothstep(0.35, 0.75, length((g - vec2(0.5)) * vec2(u_aspect, 1.0)));
+            vec3 tint = i == 0 ? vec3(1.0, 0.55, 0.3) : i == 1 ? vec3(0.35, 0.65, 1.0) : i == 2 ? vec3(0.8, 0.35, 1.0) : vec3(0.4, 1.0, 0.6);
+            vec3 c = src(g) * 0.5;
+            for (int j = 0; j < 4; j++) {
+                float aj = 1.5708 * float(j) + 0.7;
+                c += src(g + vec2(cos(aj), sin(aj) * u_aspect) * 0.008) * 0.125;
+            }
+            gh += c * tint * win / float(i + 1);
+        }
+        total += gh * u_k.y;
+    }
+    if (u_k.z > 0.0) {
+        vec3 hz = vec3(0.0);
+        float ws = 0.0;
+        float spin = 0.0;
+        for (int i = 0; i < 20; i++) {
+            float fi = float(i) + 0.5;
+            float a = fi * 2.39996 + spin;
+            float t = sqrt(fi / 20.0);
+            float w = exp(-3.0 * t * t);
+            hz += srcl(v_uv + vec2(cos(a), sin(a) * u_aspect) * (t * 0.16), 2.5) * w;
+            ws += w;
+        }
+        total += hz / ws * u_k.z;
+    }
+    o_color = vec4(enc(total), 1.0);
 }
 "#;
 
@@ -597,7 +854,10 @@ uniform sampler2D u_src;
 uniform sampler2D u_dof;
 uniform sampler2D u_bloom;
 uniform sampler2D u_dirt;
-uniform int u_flags; // 1 dof, 2 bloom, 4 dirt, 8 rain, 16 grain, 32 chroma, 64 vignette
+uniform sampler2D u_glare;
+uniform int u_flags; // 1 dof, 2 bloom, 4 dirt, 8 rain, 16 grain, 32 chroma, 64 vignette, 128 glare
+uniform float u_glare_k;
+uniform vec2 u_look; // contrast look: power, saturation
 uniform int u_tm;
 uniform float u_expo;
 uniform vec3 u_wb;
@@ -613,11 +873,34 @@ uniform float u_time;
 uniform float u_aspect;
 uniform float u_px_scale;
 
+// AgX (matrices written column by column).
+const mat3 AGX_IN = mat3(0.842479062, 0.042328242, 0.042375654,
+                         0.0784336, 0.87846864, 0.0784336,
+                         0.079223745, 0.079166126, 0.87914297);
+const mat3 AGX_OUT = mat3(1.196879, -0.05289685, -0.052971635,
+                          -0.09802088, 1.1519031, -0.09804345,
+                          -0.09902974, -0.09896118, 1.1510737);
+vec3 agx(vec3 c) {
+    vec3 v = AGX_IN * max(c, vec3(0.0));
+    v = clamp(log2(max(v, vec3(1e-10))), vec3(-12.47393), vec3(4.026069));
+    v = clamp((v + 12.47393) / 16.499999, 0.0, 1.0);
+    vec3 v2 = v * v;
+    vec3 v4 = v2 * v2;
+    v = 15.5 * v4 * v2 - 40.14 * v4 * v + 31.96 * v4 - 6.868 * v2 * v + 0.4298 * v2 + 0.1191 * v - 0.00232;
+    v = AGX_OUT * v;
+    return pow(clamp(max(v, vec3(0.0)), 0.0, 1.0), vec3(2.2));
+}
 vec3 tonemap(vec3 x) {
     x = max(x, vec3(0.0));
-    if (u_tm == 0) return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
-    if (u_tm == 1) return x / (vec3(1.0) + x);
-    return min(x, vec3(1.0));
+    vec3 y;
+    if (u_tm == 3) y = agx(x);
+    else if (u_tm == 0) y = clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
+    else if (u_tm == 1) return x / (vec3(1.0) + x);
+    else return min(x, vec3(1.0));
+    // Contrast look (AgX and Filmic only).
+    y = pow(y, vec3(u_look.x));
+    float l = dot(y, vec3(0.2126, 0.7152, 0.0722));
+    return clamp(vec3(l) + (y - vec3(l)) * u_look.y, 0.0, 1.0);
 }
 
 // Water on the lens: beads that come and go, and drops sliding down with
@@ -693,6 +976,11 @@ void main() {
         c += b;
         if ((u_flags & 4) != 0) c += b * texture(u_dirt, v_uv).rgb * u_dirt_k * 4.0;
     }
+    vec3 glare_add = vec3(0.0);
+    if ((u_flags & 128) != 0) {
+        glare_add = dec(texture(u_glare, uv).rgb) * u_glare_k;
+        c += glare_add;
+    }
     c *= 1.0 + wet * 0.12;
     c = tonemap(c * u_expo * u_wb);
     float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -711,6 +999,7 @@ void main() {
     }
     float a = s.a;
     if ((u_flags & 2) != 0) a = max(a, clamp(dot(b, vec3(0.333)), 0.0, 1.0));
+    if ((u_flags & 128) != 0) a = max(a, clamp(dot(glare_add, vec3(0.333)), 0.0, 1.0));
     o_color = vec4(c, a);
 }
 "#;
@@ -722,7 +1011,7 @@ void main() { o_color = texture(u_src, v_uv); }
 
 /// Every post shader (name, fragment source), for the compile test.
 #[cfg(test)]
-pub const SHADERS: [(&str, &str); 15] = [
+pub const SHADERS: [(&str, &str); 20] = [
     ("ssr",SSR_FS),
     ("contact",CONTACT_FS),
     ("gi",GI_FS),
@@ -738,6 +1027,11 @@ pub const SHADERS: [(&str, &str); 15] = [
     ("bloom_up", BLOOM_UP_FS),
     ("final", FINAL_FS),
     ("blit", BLIT_FS),
+    ("cavity", CAVITY_FS),
+    ("vel_cam", VEL_CAM_FS),
+    ("motion", MOTION_FS),
+    ("glare_pre", GLARE_PRE_FS),
+    ("glare", GLARE_FS),
 ];
 
 pub fn fragment_source(fs: &str, encoded: bool) -> String {
@@ -779,6 +1073,11 @@ struct Targets {
     ldr: Tex,
     ldr_depth_fb: glow::Framebuffer,
     last_used: u64,
+    /// Velocity image (motion blur), made on first use: image + the same
+    /// with the scene depth attached for the moving objects.
+    vel: Option<(Tex, glow::Framebuffer)>,
+    /// Glare: thresholded lights and the finished glare (quarter size).
+    glare: Option<[Tex; 2]>,
 }
 
 #[derive(Clone, Copy)]
@@ -848,7 +1147,7 @@ impl Targets {
             }
             (down, up)
         };
-        Ok(Targets { key, w, h, samples, depth, hdr, scene_fb, ms, ms_ldr, ao, dof, down, up, ldr, ldr_depth_fb, last_used: 0 })
+        Ok(Targets { key, w, h, samples, depth, hdr, scene_fb, ms, ms_ldr, ao, dof, down, up, ldr, ldr_depth_fb, last_used: 0, vel: None, glare: None })
     }
 
     #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -952,7 +1251,55 @@ impl Targets {
         Ok((depth, scene_fb, ms, ms_ldr, ldr_depth_fb))
     }
 
+    /// Velocity image (RG, half float). `None` on GPUs without float targets.
+    unsafe fn ensure_vel(&mut self, gl: &glow::Context, fmt: Fmt) -> bool {
+        if self.vel.is_some() {
+            return true;
+        }
+        if fmt.encoded {
+            return false;
+        }
+        let Ok(t) = color_tex(gl, self.w, self.h, fmt.internal, fmt.ty) else { return false };
+        let Ok(fb) = gl.create_framebuffer() else {
+            free_tex(gl, &t);
+            return false;
+        };
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(t.tex), 0);
+        gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::DEPTH_STENCIL_ATTACHMENT, glow::TEXTURE_2D, Some(self.depth), 0);
+        if gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE {
+            gl.delete_framebuffer(fb);
+            free_tex(gl, &t);
+            return false;
+        }
+        self.vel = Some((t, fb));
+        true
+    }
+
+    unsafe fn ensure_glare(&mut self, gl: &glow::Context, fmt: Fmt, scale: f32) -> bool {
+        if self.glare.is_some() {
+            return true;
+        }
+        let (gw, gh) = (((self.w as f32 * scale / 4.0) as i32).max(32), ((self.h as f32 * scale / 4.0) as i32).max(32));
+        let Ok(a) = color_tex(gl, gw, gh, fmt.internal, fmt.ty) else { return false };
+        let Ok(b) = color_tex(gl, gw, gh, fmt.internal, fmt.ty) else {
+            free_tex(gl, &a);
+            return false;
+        };
+        self.glare = Some([a, b]);
+        true
+    }
+
     unsafe fn free(self, gl: &glow::Context) {
+        if let Some((t, fb)) = &self.vel {
+            gl.delete_framebuffer(*fb);
+            free_tex(gl, t);
+        }
+        if let Some(g) = &self.glare {
+            for t in g {
+                free_tex(gl, t);
+            }
+        }
         for t in self.hdr.iter().chain([&self.dof, &self.ldr, &self.ao]).chain(self.down.iter()).chain(self.up.iter()) {
             free_tex(gl, t);
         }
@@ -987,6 +1334,12 @@ struct Progs {
     up: glow::Program,
     fin: glow::Program,
     blit: glow::Program,
+    cavity: glow::Program,
+    vel_cam: glow::Program,
+    vel_obj: glow::Program,
+    motion: glow::Program,
+    glare_pre: glow::Program,
+    glare: glow::Program,
 }
 
 /// Which cached target set: the viewport or the final render.
@@ -1046,6 +1399,12 @@ impl PostFx {
                 up: mk(BLOOM_UP_FS)?,
                 fin: mk(FINAL_FS)?,
                 blit: mk(BLIT_FS)?,
+                cavity: mk(CAVITY_FS)?,
+                vel_cam: mk(VEL_CAM_FS)?,
+                vel_obj: compile(gl, embedded, VEL_VS, VEL_FS)?,
+                motion: mk(MOTION_FS)?,
+                glare_pre: mk(GLARE_PRE_FS)?,
+                glare: mk(GLARE_FS)?,
             };
             let vao = gl.create_vertex_array()?;
             let size = 256;
@@ -1067,7 +1426,7 @@ impl PostFx {
                 t.free(gl);
             }
             let p = &self.progs;
-            for prog in [p.ssr, p.contact, p.gi, p.gi_mix, p.volume, p.ao, p.ao_mix, p.shafts, p.fog, p.dof, p.pre, p.down, p.up, p.fin, p.blit] {
+            for prog in [p.ssr, p.contact, p.gi, p.gi_mix, p.volume, p.ao, p.ao_mix, p.shafts, p.fog, p.dof, p.pre, p.down, p.up, p.fin, p.blit, p.cavity, p.vel_cam, p.vel_obj, p.motion, p.glare_pre, p.glare] {
                 gl.delete_program(prog);
             }
             gl.delete_vertex_array(self.vao);
@@ -1150,7 +1509,7 @@ impl PostFx {
             gl.depth_mask(true);
             gl.stencil_mask(0xff);
             gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
-            r.set_hdr(if self.fmt.encoded { 2 } else { 1 }, look.tonemap.id(), look.exposure_gain());
+            r.set_hdr(if self.fmt.encoded { 2 } else { 1 }, look.tonemap.scene_id(), look.exposure_gain());
             r.draw_scene(gl, d, [tw as f32, th as f32], true, false);
             r.set_hdr(0, 0, 1.0);
             r.restore(gl);
@@ -1172,6 +1531,9 @@ impl PostFx {
             let aspect = tw as f32 / th.max(1) as f32;
             let mut have_dof = false;
             let mut have_bloom = false;
+            let mut glare_tex = None;
+            let budget = atlas_core::lens::budget(p.quality);
+            let lens = &look.lens;
             for st in &stages {
                 match st {
                     Stage::Ao => {
@@ -1271,6 +1633,92 @@ impl PostFx {
                         gl.uniform_1_i32(uloc(gl, pr, "u_steps").as_ref(), d.lighting.lighting_quality.volumetric_steps());
                         self.draw_to(gl, hdr[1 - cur].1, tw, th); cur = 1 - cur;
                     }
+                    Stage::Cavity => {
+                        let pr = self.progs.cavity;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl, pr, 0, "u_src", hdr[cur].0);
+                        bind_tex(gl, pr, 1, "u_depth", depth);
+                        gl.uniform_matrix_4_f32_slice(uloc(gl, pr, "u_inv_proj").as_ref(), false, &d.proj.inverse().to_cols_array());
+                        gl.uniform_2_f32(uloc(gl, pr, "u_px").as_ref(), 1.0 / tw as f32, 1.0 / th as f32);
+                        // Same look at any resolution: the radius is relative to a 720p image.
+                        gl.uniform_1_f32(uloc(gl, pr, "u_rad").as_ref(), (lens.cavity_radius.clamp(0.5, 8.0) * th as f32 / 720.0).max(1.0));
+                        gl.uniform_2_f32(uloc(gl, pr, "u_k").as_ref(), lens.cavity_strength.clamp(0.0, 1.5), lens.edge_strength.clamp(0.0, 1.5));
+                        self.draw_to(gl, hdr[1 - cur].1, tw, th);
+                        cur = 1 - cur;
+                    }
+                    Stage::Motion => {
+                        let Some(m) = &p.motion else { continue };
+                        let t = self.targets[slot as usize].as_mut().unwrap();
+                        if !t.ensure_vel(gl, self.fmt) {
+                            continue;
+                        }
+                        let (vel_tex, vel_fb, vel_depth_fb) = {
+                            let v = t.vel.as_ref().unwrap();
+                            (v.0.tex, v.0.fb, v.1)
+                        };
+                        // Camera motion for every pixel…
+                        let pr = self.progs.vel_cam;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl, pr, 0, "u_depth", depth);
+                        gl.uniform_matrix_4_f32_slice(uloc(gl, pr, "u_inv_vp").as_ref(), false, &inv_vp.to_cols_array());
+                        gl.uniform_matrix_4_f32_slice(uloc(gl, pr, "u_prev_vp").as_ref(), false, &m.prev_vp.to_cols_array());
+                        self.draw_to(gl, vel_fb, tw, th);
+                        // …then the objects that moved, drawn over it where they are visible.
+                        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(vel_depth_fb));
+                        gl.viewport(0, 0, tw, th);
+                        gl.enable(glow::DEPTH_TEST);
+                        gl.depth_func(glow::LEQUAL);
+                        gl.depth_mask(false);
+                        r.draw_velocity(gl, self.progs.vel_obj, &d.items, &m.prev_models, d.proj * d.view, m.prev_vp);
+                        gl.disable(glow::DEPTH_TEST);
+                        gl.disable(glow::CULL_FACE);
+                        let pr = self.progs.motion;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl, pr, 0, "u_src", hdr[cur].0);
+                        bind_tex(gl, pr, 1, "u_vel", vel_tex);
+                        gl.uniform_1_f32(uloc(gl, pr, "u_shutter").as_ref(), lens.shutter());
+                        gl.uniform_1_f32(uloc(gl, pr, "u_maxlen").as_ref(), 0.12);
+                        gl.uniform_1_i32(uloc(gl, pr, "u_n").as_ref(), budget.taps.clamp(4, 24));
+                        self.draw_to(gl, hdr[1 - cur].1, tw, th);
+                        cur = 1 - cur;
+                    }
+                    Stage::Glare => {
+                        let t = self.targets[slot as usize].as_mut().unwrap();
+                        if !t.ensure_glare(gl, self.fmt, p.post_scale.clamp(0.25, 1.0)) {
+                            continue;
+                        }
+                        let g = t.glare.as_ref().unwrap();
+                        let (a, b) = ((g[0].tex, g[0].fb), (g[1].tex, g[1].fb));
+                        let (gw, gh) = (g[0].w, g[0].h);
+                        let pr = self.progs.glare_pre;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl, pr, 0, "u_src", hdr[cur].0);
+                        let f = (tw as f32 / gw as f32) / 4.0;
+                        gl.uniform_2_f32(uloc(gl, pr, "u_step").as_ref(), f / tw as f32, f / th as f32);
+                        gl.uniform_1_f32(uloc(gl, pr, "u_thr").as_ref(), lens.glare_threshold.max(0.1));
+                        self.draw_to(gl, a.1, gw, gh);
+                        // Mip levels give the haze and ghosts a soft source.
+                        gl.bind_texture(glow::TEXTURE_2D, Some(a.0));
+                        gl.generate_mipmap(glow::TEXTURE_2D);
+                        gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+                        let pr = self.progs.glare;
+                        gl.use_program(Some(pr));
+                        bind_tex(gl, pr, 0, "u_src", a.0);
+                        let k = lens.glare_intensity.clamp(0.0, 4.0);
+                        gl.uniform_3_f32(
+                            uloc(gl, pr, "u_k").as_ref(),
+                            if lens.star { k } else { 0.0 },
+                            if lens.ghosts { k * lens.ghost_strength.clamp(0.0, 2.0) } else { 0.0 },
+                            if lens.haze { k * lens.haze_strength.clamp(0.0, 2.0) } else { 0.0 },
+                        );
+                        gl.uniform_1_i32(uloc(gl, pr, "u_lines").as_ref(), lens.star_lines());
+                        gl.uniform_1_i32(uloc(gl, pr, "u_taps").as_ref(), budget.taps.clamp(4, 18));
+                        gl.uniform_1_i32(uloc(gl, pr, "u_ghosts").as_ref(), budget.ghosts);
+                        gl.uniform_1_f32(uloc(gl, pr, "u_len").as_ref(), lens.star_length.clamp(0.01, 0.4));
+                        gl.uniform_1_f32(uloc(gl, pr, "u_aspect").as_ref(), aspect);
+                        self.draw_to(gl, b.1, gw, gh);
+                        glare_tex = Some(b.0);
+                    }
                     Stage::Shafts => {
                         let Some(l)=d.shadow_light.and_then(|i| d.lights.get(i)) else {continue};
                         let point=if l.pos[3]<0.5 { d.cam_pos+atlas_core::glam::Vec3::new(l.pos[0],l.pos[1],l.pos[2])*1000.0 }
@@ -1313,6 +1761,11 @@ impl PostFx {
                         gl.uniform_2_f32(uloc(gl, pr, "u_px").as_ref(), 1.0 / dw as f32, 1.0 / dh as f32);
                         gl.uniform_1_f32(uloc(gl, pr, "u_aspect").as_ref(), aspect);
                         gl.uniform_1_i32(uloc(gl, pr, "u_n").as_ref(), p.quality.dof_samples());
+                        gl.uniform_1_i32(uloc(gl, pr, "u_blades").as_ref(), lens.blade_count());
+                        gl.uniform_1_f32(uloc(gl, pr, "u_rot").as_ref(), lens.bokeh_rotation.to_radians());
+                        gl.uniform_1_f32(uloc(gl, pr, "u_cat").as_ref(), if lens.bokeh { lens.cat_eye.clamp(0.0, 1.0) } else { 0.0 });
+                        gl.uniform_1_f32(uloc(gl, pr, "u_ab").as_ref(), if lens.bokeh && budget.aberration { lens.aberration.clamp(0.0, 1.0) } else { 0.0 });
+                        gl.uniform_1_f32(uloc(gl, pr, "u_hl").as_ref(), if lens.bokeh { lens.highlights.clamp(0.0, 4.0) } else { 0.0 });
                         self.draw_to(gl, dof_fb, dw, dh);
                         have_dof = true;
                     }
@@ -1360,6 +1813,7 @@ impl PostFx {
             bind_tex(gl, pr, 1, "u_dof", dof_tex);
             bind_tex(gl, pr, 2, "u_bloom", bloom_tex);
             bind_tex(gl, pr, 3, "u_dirt", self.dirt);
+            bind_tex(gl, pr, 4, "u_glare", glare_tex.unwrap_or(ldr_tex));
             let mut flags = 0;
             for (on, bit) in [
                 (have_dof, 1),
@@ -1369,6 +1823,7 @@ impl PostFx {
                 (look.grain, 16),
                 (look.chroma, 32),
                 (look.vignette, 64),
+                (glare_tex.is_some(), 128),
             ] {
                 if on {
                     flags |= bit;
@@ -1376,6 +1831,9 @@ impl PostFx {
             }
             gl.uniform_1_i32(uloc(gl, pr, "u_flags").as_ref(), flags);
             gl.uniform_1_i32(uloc(gl, pr, "u_tm").as_ref(), look.tonemap.id());
+            let (lp, ls) = look.tone_look.params();
+            gl.uniform_2_f32(uloc(gl, pr, "u_look").as_ref(), lp, ls);
+            gl.uniform_1_f32(uloc(gl, pr, "u_glare_k").as_ref(), 1.0);
             gl.uniform_1_f32(uloc(gl, pr, "u_expo").as_ref(), look.exposure_gain());
             gl.uniform_3_f32_slice(uloc(gl, pr, "u_wb").as_ref(), &look.warmth_gain());
             gl.uniform_1_f32(uloc(gl, pr, "u_sat").as_ref(), look.saturation.max(0.0));
@@ -1463,6 +1921,8 @@ mod tests {
             }
         }
         list.push(("full".into(), FULL_VS.to_string(), "vert"));
+        list.push(("vel_vs".into(), VEL_VS.to_string(), "vert"));
+        list.push(("vel_fs".into(), VEL_FS.to_string(), "frag"));
         for (name, vs, fs) in crate::render::SCENE_SHADERS {
             list.push((format!("{name}_vs"), vs.to_string(), "vert"));
             list.push((format!("{name}_fs"), fs.to_string(), "frag"));
@@ -1494,6 +1954,7 @@ mod tests {
             time: 0.0,
             dof: Some(DofDesc { focus: 5.0, coc: 0.005 }),
             px_scale: 1.0,
+            motion: None,
         };
         assert_eq!(stack(&p), vec![Stage::Fog, Stage::Dof, Stage::Bloom]);
         let mut q = p.clone();
