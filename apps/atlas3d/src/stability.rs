@@ -7,7 +7,7 @@
 
 use crate::app::App;
 use crate::tr;
-use atlas_core::perf::{self, AutoRes, Profile};
+use atlas_core::perf::{self, AutoProfile, AutoRes, Profile};
 use atlas_core::report::{self, DeviceInfo, Report};
 use atlas_core::stability::{self, LowMemoryWatch};
 use atlas_core::stats::{self, FrameMeter};
@@ -15,6 +15,8 @@ use eframe::egui::{self, Color32, RichText};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+
+use atlas_core::glam as glam_view;
 
 // ------------------------------------------------------------------ startup
 
@@ -76,7 +78,6 @@ fn scrub(text: &str) -> String {
 /// What the last frame drew (set by the viewport).
 #[derive(Default, Clone, Copy)]
 pub struct Drawn {
-    pub items: usize,
     pub triangles: usize,
     pub particles: usize,
 }
@@ -123,13 +124,26 @@ impl Default for BugForm {
 pub struct Health {
     meter: FrameMeter,
     auto: AutoRes,
+    /// Steps the profile down by itself in automatic mode.
+    auto_profile: AutoProfile,
+    /// The profile was chosen for this computer once its graphics chip was known.
+    detected: bool,
+    /// The view matrix of the last frame and when it last changed.
+    last_view: glam_view::Mat4,
+    moved_at: f64,
     watch: LowMemoryWatch,
     frame_started: Option<Instant>,
+    /// When the previous frame ended (for the frame rate limit).
+    frame_ended_at: Option<Instant>,
     work: f32,
     pub drawn: Drawn,
     /// The renderer frees its unused GPU memory on its next paint.
     pub trim_gpu: Arc<std::sync::atomic::AtomicBool>,
     pub gpu: Arc<Mutex<String>>,
+    /// Milliseconds the app spent preparing the scene for drawing (smoothed).
+    pub prep_ms: f32,
+    /// What the renderer says the last frame drew and how long it took.
+    pub render_stats: Arc<Mutex<crate::render::RenderStats>>,
     render_started: Option<Instant>,
     last_render_secs: Option<f32>,
     mem_read_at: f64,
@@ -143,12 +157,19 @@ impl Default for Health {
         Self {
             meter: FrameMeter::new(),
             auto: AutoRes::new(),
+            auto_profile: AutoProfile::new(),
+            detected: false,
+            last_view: glam_view::Mat4::ZERO,
+            moved_at: f64::NEG_INFINITY,
             watch: LowMemoryWatch::new(),
             frame_started: None,
+            frame_ended_at: None,
             work: 0.0,
             drawn: Drawn::default(),
             trim_gpu: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             gpu: Arc::new(Mutex::new(String::new())),
+            prep_ms: 0.0,
+            render_stats: Arc::new(Mutex::new(Default::default())),
             render_started: None,
             last_render_secs: None,
             mem_read_at: f64::NEG_INFINITY,
@@ -159,10 +180,44 @@ impl Default for Health {
     }
 }
 
-/// Fraction of the view's pixels to draw this frame.
+/// Fraction of the view's pixels to draw this frame. It is smaller while the
+/// camera moves (the view comes back to full sharpness right after).
 pub fn view_scale(app: &App) -> f32 {
     let auto = if app.prefs.auto_res { app.health.auto.scale() } else { 1.0 };
-    perf::view_scale(app.prefs.view_res, auto)
+    let moving = if app.camera_moving() { app.perf().moving_scale } else { 1.0 };
+    perf::view_scale(app.prefs.view_res * moving, auto)
+}
+
+impl App {
+    /// The cost limits of the quality profile in use. Everything the view
+    /// does that costs time reads them from here (renders never do).
+    pub fn perf(&self) -> perf::ProfileSettings {
+        self.prefs.quality.unwrap_or(Profile::Balanced).settings()
+    }
+
+    /// The camera changed in the last moments.
+    pub fn camera_moving(&self) -> bool {
+        self.time - self.health.moved_at < 0.25
+    }
+
+    /// Called every frame with the view's matrix: notes when the camera
+    /// moves and makes sure there is a last frame once it stops.
+    pub fn note_view(&mut self, ctx: &egui::Context, view: glam_view::Mat4) {
+        if view != self.health.last_view {
+            if self.health.last_view != glam_view::Mat4::ZERO {
+                self.health.moved_at = self.time;
+            }
+            self.health.last_view = view;
+        }
+        if self.camera_moving() && (self.perf().moving_scale < 1.0 || self.perf().moving_tris > 0) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(280));
+        }
+    }
+
+    /// The camera moved this frame (for tests and benchmarks that turn it).
+    pub fn mark_camera_moved(&mut self) {
+        self.health.moved_at = self.time;
+    }
 }
 
 // ------------------------------------------------------------------ per frame
@@ -190,6 +245,46 @@ pub fn frame_begin(app: &mut App, ctx: &egui::Context) {
     }
     low_memory_check(app, ctx, now);
     poll_screenshot(app, ctx, now);
+    auto_quality(app, dt);
+}
+
+/// Automatic quality: once the graphics chip is known, picks the profile
+/// that suits this computer; later steps down by itself when the view stays
+/// slow. Does nothing when the user picked a profile by hand.
+fn auto_quality(app: &mut App, dt: f32) {
+    if !app.prefs.quality_auto {
+        app.health.auto_profile.reset();
+        return;
+    }
+    if !app.health.detected {
+        let gpu = app.health.gpu.lock().map(|g| g.clone()).unwrap_or_default();
+        if gpu.is_empty() {
+            return;
+        }
+        app.health.detected = true;
+        let ram_mb = stability::system_memory().map(|m| m.total_kb / 1024);
+        let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+        let p = Profile::detect_pc(ram_mb, cores, &gpu);
+        // Someone who chose Advanced before the automatic mode existed keeps it.
+        if app.prefs.quality == Some(Profile::Advanced) && app.prefs.first_run_done {
+            app.prefs.quality_auto = false;
+            return;
+        }
+        if app.prefs.quality != Some(p) {
+            apply_profile(app, p);
+            if p != Profile::Balanced && p != Profile::Advanced {
+                app.toast(format!("{}: {}", tr("Quality chosen for this computer"), tr(p.name())));
+            }
+        }
+        return;
+    }
+    let at_floor = !app.prefs.auto_res || app.health.auto.scale() <= perf::MIN_AUTO_SCALE + 0.01;
+    if app.health.auto_profile.feed(dt, at_floor) {
+        if let Some(lighter) = app.prefs.quality.unwrap_or(Profile::Balanced).lighter() {
+            apply_profile(app, lighter);
+            app.toast(format!("{}: {}", tr("It was running slowly, so the quality was lowered to"), tr(lighter.name())));
+        }
+    }
 }
 
 /// End of every frame.
@@ -197,10 +292,29 @@ pub fn frame_end(app: &mut App, ctx: &egui::Context) {
     if let Some(t) = app.health.frame_started.take() {
         app.health.work = t.elapsed().as_secs_f32();
     }
+    limit_fps(app);
     // The numbers on screen stay fresh even when nothing else changes.
     if app.prefs.show_stats {
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
     }
+}
+
+/// Waits out the rest of the frame when it was faster than the limit asks
+/// (only while frames follow each other: a single redraw is never delayed).
+fn limit_fps(app: &mut App) {
+    let cap = app.prefs.fps_cap;
+    let now = Instant::now();
+    let prev = app.health.frame_ended_at;
+    if cap > 0 && std::env::var_os("ATLAS_BENCH").is_none() {
+        if let Some(prev) = prev {
+            let step = std::time::Duration::from_secs_f64(1.0 / cap as f64);
+            let since = now.duration_since(prev);
+            if since < step * 2 {
+                std::thread::sleep(step.saturating_sub(since));
+            }
+        }
+    }
+    app.health.frame_ended_at = Some(Instant::now());
 }
 
 fn low_memory_check(app: &mut App, ctx: &egui::Context, now: f64) {
@@ -270,7 +384,12 @@ pub fn stats_overlay(app: &mut App, painter: &egui::Painter, rect: egui::Rect, v
     if let Some((r, _)) = app.health.meter.report(now) {
         l.push(format!("{}: {:.1} ms", tr("App work per frame"), r.work_ms));
     }
-    l.push(tr("GPU time and draw calls: not measured").to_string());
+    let rs = app.health.render_stats.lock().map(|s| *s).unwrap_or_default();
+    l.push(format!("{}: {:.1} ms · {}: {:.1} ms", tr("Scene preparation"), app.health.prep_ms, tr("sending to the graphics chip"), rs.cpu_ms));
+    l.push(match rs.gpu_ms {
+        Some(ms) => format!("{}: {:.1} ms", tr("Graphics chip time per frame"), ms),
+        None => tr("Graphics chip time: not available on this system").to_string(),
+    });
     l.push(match app.health.rss_kb {
         Some(kb) => format!("{}: {}", tr("Memory used by ATLAS"), stats::kb_text(kb)),
         None => format!("{}: {}", tr("Memory used by ATLAS"), tr("not available on this system")),
@@ -281,7 +400,8 @@ pub fn stats_overlay(app: &mut App, painter: &egui::Painter, rect: egui::Rect, v
     });
     let lights = app.scene.objects.iter().filter(|o| matches!(o.kind, atlas_core::scene::ObjKind::Light(_))).count();
     l.push(format!("{} {} · {} {}", tr("Objects"), app.scene.objects.len(), tr("lights"), lights));
-    l.push(format!("{} {} · {} {}", tr("Triangles drawn"), stats::thousands(app.health.drawn.triangles as u64), tr("meshes"), app.health.drawn.items));
+    l.push(format!("{} {} / {}", tr("Triangles drawn"), stats::thousands(rs.tris as u64), stats::thousands(rs.scene_tris as u64)));
+    l.push(format!("{} {} · {} {} · {} {}", tr("meshes"), rs.drawn, tr("hidden"), rs.culled, tr("boxes"), rs.boxed));
     l.push(format!("{} {}", tr("Particles"), stats::thousands(app.health.drawn.particles as u64)));
     let s = view_scale(app);
     l.push(format!("{} {}×{} ({:.0}%)", tr("View resolution"), (view_px[0] * s) as u32, (view_px[1] * s) as u32, s * 100.0));
@@ -302,9 +422,12 @@ pub fn apply_profile(app: &mut App, p: Profile) {
     app.prefs.quality = Some(p);
     app.prefs.view_res = s.view_res;
     app.prefs.view_effects = s.view_effects;
-    app.prefs.auto_res = s.auto_res && crate::platform::is_mobile();
+    app.prefs.auto_res = s.auto_res;
     app.prefs.save_battery = s.save_battery;
+    app.prefs.fps_cap = s.fps_cap;
     app.health.auto.reset();
+    app.health.auto_profile.reset();
+    crate::platform::save_window_msaa(s.window_msaa);
 }
 
 /// First run on this device (or old preferences without a profile): pick
@@ -327,18 +450,34 @@ pub fn choose_first_profile(app: &mut App) {
 /// The «Performance» part of the preferences window.
 pub fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
     ui.separator();
-    ui.label(RichText::new(tr("Performance")).strong());
+    let heading = ui.label(RichText::new(tr("Performance")).strong());
+    if crate::selftest::SCROLL_TO_PERFORMANCE.load(std::sync::atomic::Ordering::Relaxed) {
+        heading.scroll_to_me(Some(egui::Align::TOP));
+    }
     let touch_h = if app.prefs.touch { app.prefs.touch_button_size } else { 0.0 };
     ui.label(tr("Quality profile"));
     ui.horizontal_wrapped(|ui| {
+        let auto = app.prefs.quality_auto;
+        if ui.add(egui::Button::selectable(auto, tr("Automatic")).min_size(egui::vec2(0.0, touch_h))).on_hover_text(tr("Picks the quality that suits this computer and lowers it if it runs slowly")).clicked() {
+            app.prefs.quality_auto = true;
+            app.health.detected = false;
+        }
         for p in Profile::ALL {
-            let on = app.prefs.quality == Some(p);
+            let on = !auto && app.prefs.quality == Some(p);
             if ui.add(egui::Button::selectable(on, tr(p.name())).min_size(egui::vec2(0.0, touch_h))).clicked() {
+                app.prefs.quality_auto = false;
                 apply_profile(app, p);
             }
         }
     });
-    ui.label(RichText::new(tr("Toaster: very simple phones (small view, no effects). Lightweight: smaller view. Balanced: everything. Advanced: no automatic limits. Renders always come out at full quality.")).weak().size(12.0));
+    let now = app.prefs.quality.unwrap_or(Profile::Balanced);
+    if app.prefs.quality_auto {
+        ui.label(RichText::new(format!("{}: {}", tr("Now using"), tr(now.name()))).size(12.0));
+    }
+    ui.label(RichText::new(tr("Toaster: very simple computers and phones (small view, no shadows or effects). Lightweight: smaller view and simple shadows. Balanced: everything. Advanced: no automatic limits. Renders always come out at full quality.")).weak().size(12.0));
+    if now.settings().window_msaa != crate::platform::startup_window_msaa() {
+        ui.label(RichText::new(tr("The smoothing of the window edges changes the next time ATLAS 3D starts.")).weak().size(12.0));
+    }
     egui::Grid::new("perf_prefs").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label(tr("View resolution"));
         ui.add(egui::Slider::new(&mut app.prefs.view_res, 0.5..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|s| s.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)));
@@ -348,6 +487,15 @@ pub fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
         ui.end_row();
         ui.label(tr("Save battery"));
         ui.checkbox(&mut app.prefs.save_battery, tr("Redraw only as often as the animation needs"));
+        ui.end_row();
+        ui.label(tr("Frame rate limit"));
+        ui.horizontal(|ui| {
+            for (cap, label) in [(0u32, tr("No limit").to_string()), (30, "30 FPS".to_string()), (60, "60 FPS".to_string())] {
+                if ui.add(egui::Button::selectable(app.prefs.fps_cap == cap, label).min_size(egui::vec2(0.0, touch_h))).clicked() {
+                    app.prefs.fps_cap = cap;
+                }
+            }
+        });
         ui.end_row();
         ui.label(tr("Effects in the view"));
         ui.checkbox(&mut app.prefs.view_effects, tr("Show particles while editing (renders always show them)"));

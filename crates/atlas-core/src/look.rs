@@ -472,10 +472,12 @@ pub enum LookPreset {
     Rainy,
     Misty,
     RealCamera,
+    Realistic,
 }
 
 impl LookPreset {
-    pub const ALL: [LookPreset; 9] = [
+    pub const ALL: [LookPreset; 10] = [
+        LookPreset::Realistic,
         LookPreset::Natural,
         LookPreset::Cinematic,
         LookPreset::Dream,
@@ -498,6 +500,7 @@ impl LookPreset {
             LookPreset::Rainy => "Rainy",
             LookPreset::Misty => "Misty",
             LookPreset::RealCamera => "Real Camera",
+            LookPreset::Realistic => "Realistic",
         }
     }
 
@@ -511,6 +514,7 @@ impl LookPreset {
             LookPreset::Comic => "Punchy colors and strong contrast",
             LookPreset::Rainy => "Rain drops on the lens, cold mist",
             LookPreset::Misty => "Low fog that hugs the ground",
+            LookPreset::Realistic => "Physical sky, soft shadows, AgX colors and occlusion: a believable image in one click",
             LookPreset::RealCamera => "Like a real camera: AgX colors, motion blur, bokeh, lens flares and edge detail",
         }
     }
@@ -518,6 +522,7 @@ impl LookPreset {
     pub fn look(self) -> Look {
         let base = Look::default();
         match self {
+            LookPreset::Realistic => crate::realism::realistic_preset(),
             LookPreset::Natural => base,
             LookPreset::Cinematic => Look {
                 contrast: 1.12,

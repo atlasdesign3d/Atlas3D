@@ -1657,7 +1657,7 @@ mod scene_exchange {
                 }
             }
             let weights = node.get("weights").unwrap_or(&mesh_doc["weights"]);
-            objects[oi].shape_keys.basis = objects[oi].mesh().map(|m| m.verts.clone()).unwrap_or_default();
+            objects[oi].shape_keys.basis = objects[oi].mesh().map(|m| m.verts.clone()).unwrap_or_default().into();
             for (k, delta) in deltas.into_iter().enumerate() {
                 let name = mesh_doc["extras"]["targetNames"][k].as_str().map(str::to_owned).unwrap_or_else(|| format!("Target {k}"));
                 objects[oi].shape_keys.keys.push(ShapeKey { name, delta, value: weights[k].as_f64().unwrap_or(0.) as f32 });
@@ -1704,7 +1704,7 @@ mod scene_exchange {
             let mut inverse_bind = vec![Mat4::IDENTITY; source.len()];
             for (j, &slot) in joint_slots.iter().enumerate() { inverse_bind[slot] = yz * Mat4::from_cols_slice(&raw_bind[j * 16..j * 16 + 16]) * zy; }
             let ai = objects.len();
-            objects[oi].skin = Some(Skin { armature: ai as ObjId, weights, inverse_bind });
+            objects[oi].skin = Some(Skin { armature: ai as ObjId, weights: weights.into(), inverse_bind });
             objects.push(Object::new(0, format!("{} Rig", objects[oi].name), ObjKind::Armature(arm)));
             rig_maps.push((ai, source));
         }
@@ -1778,9 +1778,9 @@ mod scene_exchange {
             let n = mesh.verts.len();
             let mut object = Object::new(0, "ShapeSkin", ObjKind::Mesh(MeshRef::new(mesh.clone())));
             object.location = Vec3::new(1., 2., 0.);
-            object.shape_keys.basis = mesh.verts.clone();
+            object.shape_keys.basis = mesh.verts.clone().into();
             object.shape_keys.keys.push(ShapeKey { name: "Smile".into(), delta: vec![Vec3::Z * 0.3; n], value: -0.5 });
-            object.skin = Some(Skin { armature: rig_id, weights: BTreeMap::from([("Oriented".into(), vec![1.; n])]), inverse_bind: vec![(scene.world_matrix(rig_id) * scene.get(rig_id).unwrap().armature().unwrap().rest_global(0)).inverse() * object.local_matrix()] });
+            object.skin = Some(Skin { armature: rig_id, weights: BTreeMap::from([("Oriented".into(), vec![1.; n])]).into(), inverse_bind: vec![(scene.world_matrix(rig_id) * scene.get(rig_id).unwrap().armature().unwrap().rest_global(0)).inverse() * object.local_matrix()] });
             let mesh_id = scene.add(object);
             for (id, path) in [(rig_id, "bone.0.rotation.1"), (mesh_id, "shape.0"), (mesh_id, "location.0")] {
                 let mut animation = crate::anim::Action::default();
@@ -1831,6 +1831,26 @@ mod scene_exchange {
             println!("shape+skin: frames=6 split_vertices={count} joints=1 max_world_error={max_error:e}");
             assert!(max_error < 2e-4, "world error {max_error}");
             assert_eq!(scene.to_json(), original);
+            }
+        }
+
+        #[test]
+        fn posing_a_bone_of_an_imported_skin_moves_the_mesh() {
+            let (scene, mesh) = fixture();
+            let bytes = try_export_scene(&scene, &[mesh], 1., &GlbOptions::for_scene(&scene), &|_| None).unwrap();
+            let imported = read_exchange(&bytes, None, AnimTiming { fps: scene.fps as f32, frame_start: 1. }).unwrap();
+            let mut back = Scene::default();
+            let ids = imported.append(&mut back, Vec3::ZERO);
+            let target = ids.iter().copied().find(|&id| back.get(id).unwrap().name == "ShapeSkin").unwrap();
+            let arm = back.get(target).unwrap().skin.as_ref().unwrap().armature;
+            // Both the imported-bind path and the FBX-style path (no inverse binds).
+            for legacy in [false, true] {
+                if legacy { back.get_mut(target).unwrap().skin.as_mut().unwrap().inverse_bind.clear(); }
+                back.get_mut(arm).unwrap().armature_mut().unwrap().bones[0].clear_pose();
+                let before = back.evaluated(target, 1.).unwrap().verts;
+                back.get_mut(arm).unwrap().armature_mut().unwrap().bones[0].rot = Vec3::new(0., 0., 60.);
+                let after = back.evaluated(target, 1.).unwrap().verts;
+                assert!(before.iter().zip(&after).any(|(a, b)| a.distance(*b) > 0.05), "mesh did not follow the bone (legacy={legacy})");
             }
         }
 

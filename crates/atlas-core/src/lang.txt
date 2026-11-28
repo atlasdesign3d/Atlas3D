@@ -1230,7 +1230,6 @@ last FPS§últimos FPS
 Resting: it only redraws when something changes§En reposo: solo se redibuja cuando algo cambia
 Measuring…§Midiendo…
 App work per frame§Trabajo de la app por fotograma
-GPU time and draw calls: not measured§Tiempo de GPU y llamadas de dibujo: no se miden
 Memory used by ATLAS§Memoria usada por ATLAS
 not available on this system§no disponible en este sistema
 Free memory§Memoria libre
@@ -1246,7 +1245,6 @@ Toaster§Tostadora
 Lightweight§Ligero
 Balanced§Equilibrado
 Advanced§Avanzado
-Toaster: very simple phones (small view, no effects). Lightweight: smaller view. Balanced: everything. Advanced: no automatic limits. Renders always come out at full quality.§Tostadora: móviles muy sencillos (visor pequeño, sin efectos). Ligero: visor más pequeño. Equilibrado: todo. Avanzado: sin límites automáticos. Los renders siempre salen a plena calidad.
 Automatic resolution§Resolución automática
 Smaller view if it runs under 24 FPS§Visor más pequeño si va a menos de 24 FPS
 Save battery§Ahorrar batería
@@ -2125,6 +2123,21 @@ Pick with the system picker§Elegir con el selector del sistema
 Save with the system picker§Guardar con el selector del sistema
 System picker is not available§El selector del sistema no está disponible
 Could not read the chosen files§No se pudieron leer los archivos elegidos
+Toaster: very simple computers and phones (small view, no shadows or effects). Lightweight: smaller view and simple shadows. Balanced: everything. Advanced: no automatic limits. Renders always come out at full quality.§Tostadora: equipos y móviles muy sencillos (visor pequeño, sin sombras ni efectos). Ligero: visor más pequeño y sombras simples. Equilibrado: todo. Avanzado: sin límites automáticos. Los renders siempre salen a plena calidad.
+Automatic§Automático
+Picks the quality that suits this computer and lowers it if it runs slowly§Elige la calidad que va bien con este equipo y la baja si va lento
+Now using§Ahora usa
+The smoothing of the window edges changes the next time ATLAS 3D starts.§El suavizado de los bordes de la ventana cambia la próxima vez que se abra ATLAS 3D.
+Frame rate limit§Límite de fotogramas
+No limit§Sin límite
+Quality chosen for this computer§Calidad elegida para este equipo
+It was running slowly, so the quality was lowered to§Iba lento, así que se bajó la calidad a
+Graphics chip time per frame§Tiempo de la gráfica por fotograma
+Graphics chip time: not available on this system§Tiempo de la gráfica: no disponible en este equipo
+hidden§ocultas
+boxes§cajas
+Scene preparation§Preparación de la escena
+sending to the graphics chip§envío a la gráfica
 Home§Inicio
 Multi§Varios
 Focus§Enfocar
@@ -2144,3 +2157,24 @@ PAINT§PINTAR
 Clearcoat§Barniz
 Tap to place · drag the object to move it§Toca para colocar · arrastra el objeto
 Place§Colocar
+Realistic§Realista
+Look: Realistic§Look: Realista
+Physical sky, soft shadows, AgX colors and occlusion: a believable image in one click§Cielo físico, sombras suaves, colores AgX y oclusión: una imagen creíble con un clic
+Make Scene More Realistic§Hacer la escena más realista
+Realism check§Revisión de realismo
+Nothing looks artificial.§Nada se ve artificial.
+Fix§Corregir
+Nothing to fix: the scene already looks realistic§Nada que corregir: la escena ya se ve realista
+Scene made more realistic§Escena más realista
+Colors clip to flat white: use the AgX film curve§Los colores se queman a blanco plano: usa la curva de cine AgX
+Flat background: light the scene with a physical sky§Fondo plano: ilumina la escena con un cielo físico
+No shadows: objects look pasted on§Sin sombras: los objetos parecen pegados
+Shadows are razor sharp: real light has soft edges§Sombras afiladas como una cuchilla: la luz real tiene bordes suaves
+No ambient occlusion: corners and contacts are too bright§Sin oclusión ambiental: las esquinas y los contactos están demasiado claros
+Glow is exaggerated: cameras only bloom very bright lights§Brillo exagerado: las cámaras solo desenfocan luces muy intensas
+Colors are over-saturated§Colores sobresaturados
+Vignette, grain or color fringes are too strong§Viñeta, grano o bordes de color demasiado fuertes
+Pure white or pure black surfaces (real ones are never 100 % / 0 %)§Superficies blanco o negro puros (las reales nunca son 100 % / 0 %)
+Half-metal materials: a surface is metal or it is not§Materiales semimetálicos: una superficie es metal o no lo es
+Perfect mirrors (roughness 0): nothing is that smooth§Espejos perfectos (rugosidad 0): nada es tan liso
+Realism§Realismo

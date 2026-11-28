@@ -21,16 +21,21 @@ impl App {
         if !look.enabled || (!for_render && self.shading != Shading::Material) {
             return None;
         }
-        let quality = if for_render { Quality::High } else { self.prefs.render_quality };
+        let perf = self.perf();
+        let quality = if for_render { Quality::High } else { perf.view_quality(self.prefs.render_quality) };
+        let mut look = look.clone();
+        if !for_render {
+            perf.limit_look(&mut look);
+        }
         Some(PostDesc {
-            look: look.clone(),
+            look: look.budgeted(!for_render && quality == Quality::Low),
             quality,
             msaa: quality.msaa(),
-            post_scale: if for_render { 1.0 } else { self.prefs.post_scale },
+            post_scale: if for_render { 1.0 } else { perf.view_post_scale(self.prefs.post_scale) },
             world: self.scene.world.color,
             transparent: for_render && self.scene.render.transparent,
             time: (self.frame - 1.0) / self.scene.fps.max(1) as f32,
-            dof: self.dof_desc(eye, for_render),
+            dof: self.dof_desc(eye, for_render).filter(|_| for_render || perf.realistic_fx),
             px_scale: 1.0,
             motion: None,
         })
@@ -42,7 +47,7 @@ impl App {
     /// nothing to blur).
     pub fn motion_desc(&self, eye: &crate::camera::Eye, for_render: bool, items: &[crate::render::DrawItem], owners: &[ObjId]) -> Option<crate::postfx::MotionDesc> {
         let look = &self.scene.look;
-        if !look.enabled || !look.lens.motion_blur || look.lens.shutter() <= 0.0 {
+        if !look.enabled || !look.lens.motion_blur || look.lens.shutter() <= 0.0 || (!for_render && !self.perf().realistic_fx) {
             return None;
         }
         if !for_render && !(self.playing || self.camera_view) {
@@ -111,8 +116,40 @@ impl App {
         })
     }
 
+    /// Sun height (degrees) of the first sun light, or 40° without one.
+    pub fn sun_elevation(&self) -> f32 {
+        use atlas_core::scene::LightKind;
+        self.scene
+            .objects
+            .iter()
+            .find(|o| matches!(&o.kind, ObjKind::Light(l) if l.kind == LightKind::Sun))
+            .map(|o| self.scene.world_matrix(o.id).z_axis.truncate().normalize_or_zero().z.clamp(-1.0, 1.0).asin().to_degrees())
+            .unwrap_or(40.0)
+    }
+
+    /// Realism audit: fix one finding, or all of them (`None`).
+    pub fn fix_realism(&mut self, only: Option<atlas_core::realism::Issue>) {
+        let el = self.sun_elevation();
+        let n = match only {
+            Some(i) => atlas_core::realism::fix(&mut self.scene, i, el),
+            None => atlas_core::realism::fix_all(&mut self.scene, el),
+        };
+        if n == 0 {
+            self.toast(tr("Nothing to fix: the scene already looks realistic"));
+            return;
+        }
+        self.label("Realism");
+        self.commit();
+        self.show_look_in_viewport();
+        self.toast(format!("{} {}", ICON, tr("Scene made more realistic")));
+    }
+
     pub fn apply_look(&mut self, p: LookPreset) {
         self.scene.look = p.look();
+        if p == LookPreset::Realistic {
+            let el = self.sun_elevation();
+            self.scene.look = Look::realistic(el);
+        }
         self.label("Look");
         self.commit();
         self.show_look_in_viewport();
@@ -264,6 +301,40 @@ pub fn looks_button(app: &mut App, ui: &mut egui::Ui) {
     r.response.on_hover_text(tr("Look: one-click post-processing (bloom, fog, grain…)"));
 }
 
+/// Self-check only: scroll the Render tab to the realism check once.
+static SCROLL_TO_CHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// "Realism check": what still looks artificial, with a fix for each.
+pub fn realism_check(app: &mut App, ui: &mut egui::Ui) {
+    if SCROLL_TO_CHECK.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        ui.scroll_to_cursor(Some(egui::Align::TOP));
+    }
+    let issues = atlas_core::realism::audit(&app.scene);
+    let h = big(app);
+    egui::CollapsingHeader::new(RichText::new(format!("🔍 {}", tr("Realism check"))).strong())
+        .id_salt("realism_check_v2")
+        .default_open(true)
+        .show(ui, |ui| {
+            if issues.is_empty() {
+                ui.label(RichText::new(format!("✔ {}", tr("Nothing looks artificial."))).weak());
+                return;
+            }
+            let mut one = None;
+            for i in &issues {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.add(egui::Button::new(tr("Fix")).min_size(egui::vec2(h * 1.4, h))).clicked() {
+                        one = Some(*i);
+                    }
+                    ui.label(tr(i.text()));
+                });
+            }
+            if let Some(i) = one {
+                app.fix_realism(Some(i));
+            }
+            crate::panels::act_button(ui, app, crate::actions::Act::FixRealism, false);
+        });
+}
+
 /// Open the Render tab with the Look settings.
 pub fn open_settings(app: &mut App) {
     app.ui_state.props_tab = PropsTab::Render;
@@ -304,6 +375,7 @@ pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
         });
     }
     looks_grid(app, ui);
+    realism_check(app, ui);
     ui.horizontal(|ui| {
         crate::panels::act_button(ui, app, crate::actions::Act::SaveLook, false);
     });
@@ -568,6 +640,10 @@ pub fn selftest(app: &mut App, part: &str) {
             app.scene.look.enabled = false;
         }
         "panel" => open_settings(app),
+        "check" => {
+            open_settings(app);
+            SCROLL_TO_CHECK.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
         "scene" => {
             use atlas_core::primitives::Primitive;
             app.shading = Shading::Material;
@@ -621,13 +697,21 @@ pub fn bench_step(app: &mut App, ctx: &egui::Context, frame: u64) -> bool {
     }
     let id = egui::Id::unique("bench_start");
     ctx.request_repaint();
+    if std::env::var("ATLAS_SETUP").is_ok_and(|s| s.split(',').any(|p| p == "orbit")) {
+        app.view.yaw += 1.5;
+        app.mark_camera_moved();
+    }
     if frame == 15 {
         ctx.data_mut(|d| d.insert_temp(id, std::time::Instant::now()));
     } else if frame == 15 + n {
         let t0 = ctx.data(|d| d.get_temp::<std::time::Instant>(id)).unwrap();
         let ms = t0.elapsed().as_secs_f64() * 1000.0 / n as f64;
         let setup = std::env::var("ATLAS_SETUP").unwrap_or_default();
-        eprintln!("BENCH setup={setup} quality={:?} frames={n} avg_frame_ms={ms:.3} fps={:.1}", app.prefs.render_quality, 1000.0 / ms);
+        let rs = app.health.render_stats.lock().map(|s| *s).unwrap_or_default();
+        eprintln!(
+            "BENCH setup={setup} profile={:?} quality={:?} frames={n} avg_frame_ms={ms:.3} fps={:.1} tris={}/{} boxed={} culled={} shadow_maps={} prep_ms={:.2} paint_cpu_ms={:.2}",
+            app.prefs.quality, app.prefs.render_quality, 1000.0 / ms, rs.tris, rs.scene_tris, rs.boxed, rs.culled, rs.shadow_draws, app.health.prep_ms, rs.cpu_ms
+        );
         app.saved_marker();
         app.ui_state.allow_close = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);

@@ -74,13 +74,13 @@ pub(crate) fn native_options() -> eframe::NativeOptions {
         viewport = viewport.with_icon(i);
     }
     // Some mobile GPUs have no multisampled EGL configs; without this the
-    // app would fail to start there. (Desktop keeps 4x MSAA.)
-    let multisampling = if cfg!(target_os = "android") { 0 } else { 4 };
+    // app would fail to start there. (Desktop: the quality profile decides, see `perf::Profile`.)
+    let multisampling = platform::startup_window_msaa();
     eframe::NativeOptions {
         viewport,
         depth_buffer: 24,
         stencil_buffer: 8,
-        multisampling,
+        multisampling: multisampling.into(),
         renderer: eframe::Renderer::Glow,
         // `ATLAS_BENCH` measures frame time: no waiting for the display.
         glow_options: eframe::egui_glow::GlowConfiguration {
@@ -88,7 +88,7 @@ pub(crate) fn native_options() -> eframe::NativeOptions {
             ..Default::default()
         },
         // Self-check runs keep their settings away from the user's.
-        persistence_path: std::env::var_os("ATLAS_SHOT").map(|_| std::env::temp_dir().join("atlas3d-selftest.ron")),
+        persistence_path: (std::env::var_os("ATLAS_SHOT").or_else(|| std::env::var_os("ATLAS_BENCH"))).map(|_| std::env::temp_dir().join("atlas3d-selftest.ron")),
         ..Default::default()
     }
 }
@@ -208,6 +208,7 @@ mod tests {
         keys.extend(atlas_core::physics::BodyKind::ALL.iter().map(|b| b.name().to_string()));
         keys.extend(atlas_core::particles::ParticleTex::ALL.iter().map(|t| t.name().to_string()));
         keys.extend(atlas_core::look::LookPreset::ALL.iter().flat_map(|p| [p.name().to_string(), p.tip().to_string()]));
+        keys.extend(atlas_core::realism::Issue::ALL.iter().map(|i| i.text().to_string()));
         keys.extend(atlas_core::look::Tonemap::ALL.iter().map(|t| t.name().to_string()));
         keys.extend(atlas_core::lens::ToneLook::ALL.iter().map(|t| t.name().to_string()));
         keys.extend(atlas_core::look::Quality::ALL.iter().map(|q| q.name().to_string()));
