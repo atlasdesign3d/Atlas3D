@@ -178,6 +178,7 @@ fn controls(app: &mut App, ui: &mut egui::Ui, id: ObjId, m: &mut Material) {
     opacity_ui(app, ui, id);
     ui.checkbox(&mut m.pure_emission, tr("Pure emission"));
     ui.add(egui::Slider::new(&mut m.bump, 0.0..=3.0).text(tr("Bump strength")));
+    crate::ui_surface::controls(app, ui, m);
     ui.separator();
     ui.label(tr("Texture coordinates"));
     for (i, label) in [
@@ -205,6 +206,7 @@ fn controls(app: &mut App, ui: &mut egui::Ui, id: ObjId, m: &mut Material) {
         });
     }
     crate::ui_uv::material_textures_ui(app, ui, m);
+    crate::ui_surface::pbr_maps(app, ui, m);
     if ui.button(tr("Flip normal green channel")).clicked() {
         let base = app.file.as_ref().and_then(|p| p.parent());
         if let Some(im) = app.tex_cache.get_normal(&m.normal_tex, base) {
@@ -287,6 +289,10 @@ fn controls(app: &mut App, ui: &mut egui::Ui, id: ObjId, m: &mut Material) {
                 &mut saved.base_tex,
                 &mut saved.normal_tex,
                 &mut saved.emit_tex,
+                &mut saved.rough_tex,
+                &mut saved.metal_tex,
+                &mut saved.ao_tex,
+                &mut saved.height_tex,
             ] {
                 if !slot.empty() {
                     if let Some((b, mime)) = crate::textures::TextureCache::raw_bytes(slot, base) {
@@ -397,6 +403,7 @@ fn preview(app: &mut App, ui: &mut egui::Ui, m: &Material) {
             base_tex: app.tex_cache.get(&m.base_tex, base),
             norm_tex: app.tex_cache.get_normal(&m.normal_tex, base),
             emit_tex: app.tex_cache.get(&m.emit_tex, base),
+            surface: SurfaceDraw::of(m, &mut app.tex_cache, base, true),
             selected: 0,
             wire: None,
         }],

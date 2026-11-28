@@ -249,6 +249,20 @@ impl ProfileSettings {
             look.lens_dirt = false;
             look.grain = false;
             look.chroma = false;
+            // The realistic effects: reflections, contact shadows, bounced
+            // light, light in the air, soft penumbra and the camera lens.
+            look.ssr = false;
+            look.contact_shadows = false;
+            look.ssgi = false;
+            look.volumetric = false;
+            look.shadow_softness = 0.0;
+            look.lens.motion_blur = false;
+            look.lens.bokeh = false;
+            look.lens.glare = false;
+            look.lens.star = false;
+            look.lens.ghosts = false;
+            look.lens.haze = false;
+            look.lens.cavity = false;
         }
     }
 
@@ -491,9 +505,13 @@ mod tests {
 
     #[test]
     fn the_lightest_profile_turns_the_expensive_effects_off() {
-        let mut look = Look { shadows: true, ao: true, shafts: true, rain: true, grain: true, bloom: true, lighting_quality: Quality::High, shadow_distance: 100.0, ..Look::default() };
+        let mut look = Look { shadows: true, ao: true, shafts: true, rain: true, grain: true, bloom: true, ssr: true, ssgi: true, volumetric: true, contact_shadows: true, lighting_quality: Quality::High, shadow_distance: 100.0, ..Look::default() };
+        look.lens.motion_blur = true;
+        look.lens.bokeh = true;
         Profile::Toaster.settings().limit_look(&mut look);
         assert!(!look.shadows && !look.ao && !look.shafts && !look.rain && !look.grain);
+        assert!(!look.ssr && !look.ssgi && !look.volumetric && !look.contact_shadows);
+        assert!(!look.lens.motion_blur && !look.lens.bokeh);
         assert!(look.bloom, "cheap effects stay");
         assert_eq!(look.lighting_quality, Quality::Low);
         assert_eq!(look.shadow_distance, 10.0);

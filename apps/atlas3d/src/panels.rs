@@ -44,7 +44,7 @@ pub fn act_button(ui: &mut egui::Ui, app: &mut App, a: Act, menu: bool) -> bool 
     false
 }
 
-fn menu_acts(ui: &mut egui::Ui, app: &mut App, acts: &[Act]) {
+pub(crate) fn menu_acts(ui: &mut egui::Ui, app: &mut App, acts: &[Act]) {
     for a in acts {
         act_button(ui, app, *a, true);
     }
@@ -52,8 +52,8 @@ fn menu_acts(ui: &mut egui::Ui, app: &mut App, acts: &[Act]) {
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
-    if compact_layout(app, &ctx) {
-        mobile_layout(app, ui);
+    if crate::ui_mobile::active(app, &ctx) {
+        crate::ui_mobile::layout(app, ui);
         windows(app, &ctx);
         return;
     }
@@ -72,149 +72,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     windows(app, &ctx);
 }
 
-fn compact_layout(app: &App, ctx: &egui::Context) -> bool {
-    let rect = ctx.content_rect();
-    cfg!(target_os = "android")
-        || (app.prefs.touch && (rect.width() <= 1100.0 || rect.height() <= 550.0))
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MobilePanel {
-    Objects,
-    Properties,
-    Timeline,
-}
-
-fn mobile_layout(app: &mut App, ui: &mut egui::Ui) {
-    let ctx = ui.ctx().clone();
-    let panel_id = egui::Id::unique("mobile_panel");
-    let mut panel = ctx.data(|data| data.get_temp::<MobilePanel>(panel_id));
-    match app.ui_state.ux.panel_hint.take() {
-        Some(crate::ux::PanelHint::Close) => panel = None,
-        Some(crate::ux::PanelHint::Timeline) => panel = Some(MobilePanel::Timeline),
-        Some(crate::ux::PanelHint::Properties) => panel = Some(MobilePanel::Properties),
-        None => {}
-    }
-    egui::Panel::top("mobile_top").show(ui, |ui| {
-        ui.spacing_mut().interact_size.y = app.prefs.touch_button_size;
-        egui::ScrollArea::horizontal().auto_shrink([false, true]).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.menu_button(RichText::new("ATLAS 3D").strong().color(ACCENT), |ui| {
-                    menu_acts(ui, app, &[Act::Home, Act::New, Act::Open, Act::Versions, Act::Library, Act::SaveToLibrary, Act::Downloads, Act::ExportBackup, Act::ImportBackup, Act::Save, Act::SaveAs, Act::Import,
-                        Act::Undo, Act::Redo, Act::Preferences, Act::RenderImage, Act::ToggleStats, Act::ReportBug]);
-                });
-                ui.menu_button(format!("{} {}", app.prefs.workspace.icon(), tr(app.prefs.workspace.name())), |ui| {
-                    for ws in atlas_core::ux::Workspace::ALL {
-                        if ui.add(egui::Button::selectable(app.prefs.workspace == ws, format!("{} {}", ws.icon(), tr(ws.name())))).on_hover_text(tr(ws.tip())).clicked() {
-                            crate::ux::apply_workspace(app, ws);
-                            ui.close();
-                        }
-                    }
-                });
-                ui.menu_button(tr("Scripting"), |ui| crate::ui_script::menu_items(ui, app));
-                ui.menu_button(tr(match app.mode {
-                    Mode::Object => "Object Mode",
-                    Mode::Edit => "Edit Mode",
-                    Mode::Sculpt => "Sculpt Mode",
-                    Mode::Pose => "Pose Mode",
-                    Mode::Paint if app.paint.target == crate::paint_tool::PaintTarget::Vertex => "Vertex Paint Mode",
-                    Mode::Paint => "Texture Paint Mode",
-                }), |ui| menu_acts(ui, app, &[Act::ToggleEdit, Act::TogglePose, Act::ToggleSculpt, Act::TogglePaintTexture, Act::TogglePaintVertex]));
-                for (choice, label) in [
-                    (MobilePanel::Objects, tr("Scene Objects")),
-                    (MobilePanel::Properties, tr("Properties")),
-                    (MobilePanel::Timeline, tr("Timeline")),
-                ] {
-                    if ui.add(egui::Button::selectable(panel == Some(choice), label)).clicked() {
-                        panel = (panel != Some(choice)).then_some(choice);
-                    }
-                }
-                if app.mode == Mode::Edit {
-                    if ui.selectable_label(app.sel_mode == EditSelMode::Vertex, format!("• {}", tr("Vertex"))).clicked() {
-                        app.set_edit_sel_mode(EditSelMode::Vertex);
-                    }
-                    if ui.selectable_label(app.sel_mode == EditSelMode::Edge, format!("╱ {}", tr("Edge"))).clicked() {
-                        app.set_edit_sel_mode(EditSelMode::Edge);
-                    }
-                    if ui.selectable_label(app.sel_mode == EditSelMode::Face, format!("◼ {}", tr("Face"))).clicked() {
-                        app.set_edit_sel_mode(EditSelMode::Face);
-                    }
-                }
-                let snap_label = if app.snap { format!("🧲 {}", tr("Snap On")) } else { format!("🧲 {}", tr("Snap")) };
-                if ui.selectable_label(app.snap, snap_label).clicked() {
-                    app.toggle_snap();
-                }
-                let multi_label = if app.multi_select { format!("☑ {}", tr("Multi-Select On")) } else { format!("☐ {}", tr("Multi-Select")) };
-                if ui.selectable_label(app.multi_select, multi_label).clicked() {
-                    app.toggle_multi_select();
-                }
-                if ui.button(tr("Search")).clicked() {
-                    Act::Search.run(app, &ctx);
-                }
-                crate::ui_look::looks_button(app, ui);
-                if ui.button("◔").on_hover_text(tr("Quick Menu (Pie)")).clicked() {
-                    Act::PieMain.run(app, &ctx);
-                }
-                if ui.button("★").on_hover_text(tr("Favorites")).clicked() {
-                    Act::Favorites.run(app, &ctx);
-                }
-                ui.menu_button("👁", |ui| {
-                    menu_acts(ui, app, &[Act::ToggleStats, Act::ToggleFaceOrientation, Act::ToggleWireOnTop, Act::CycleMatcap, Act::ToolRuler, Act::ToolAnnotate, Act::ClearAnnotations]);
-                });
-            });
-        });
-    });
-    if panel == Some(MobilePanel::Timeline) {
-        let h = ctx.content_rect().height();
-        let height = if app.graph.open || app.dope.open { (h * 0.55).clamp(160.0, 420.0) } else { (h * 0.36).clamp(88.0, 156.0) };
-        egui::Panel::bottom(if app.graph.open { "mobile_graph" } else if app.dope.open { "mobile_dope" } else { "mobile_timeline" }).resizable(false).exact_size(height).show(ui, |ui| {
-            ui.spacing_mut().interact_size.y = app.prefs.touch_button_size.min(40.0);
-            timeline_contents(app, ui, true);
-        });
-    } else if app.prefs.show_toolbar {
-        touch_toolbar(app, ui);
-    }
-    egui::CentralPanel::no_frame().show(ui, |ui| crate::viewport::show(app, ui));
-
-    if let Some(current @ (MobilePanel::Objects | MobilePanel::Properties)) = panel {
-        let rect = ctx.content_rect();
-        let title = match current {
-            MobilePanel::Objects => tr("Scene Objects"),
-            MobilePanel::Properties => tr("Properties"),
-            MobilePanel::Timeline => tr("Timeline"),
-        };
-        let mut open = true;
-        let width = rect.width() * 0.46;
-        egui::Window::new(title)
-            .id(egui::Id::unique("mobile_panel_window"))
-            .open(&mut open)
-            .resizable(false)
-            .anchor(egui::Align2::RIGHT_CENTER, egui::vec2(-8.0, 0.0))
-            .fixed_size(egui::vec2(width.max(160.0), (rect.height() * 0.58).max(90.0)))
-            .show(&ctx, |ui| match current {
-                MobilePanel::Objects => {
-                    ui.menu_button(tr("Add"), |ui| add_menu_items(ui, app));
-                    egui::ScrollArea::vertical().show(ui, |ui| outliner(app, ui));
-                }
-                MobilePanel::Properties => properties(app, ui),
-                MobilePanel::Timeline => unreachable!(),
-            });
-        if !open {
-            panel = None;
-        }
-    }
-    ctx.data_mut(|data| {
-        if let Some(panel) = panel {
-            data.insert_temp(panel_id, panel);
-        } else {
-            data.remove::<MobilePanel>(panel_id);
-        }
-    });
-}
-
 // ------------------------------------------------------------------ top bar
 
-fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
+pub(crate) fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
     if app.mode == Mode::Edit && app.active_object().is_some_and(|o| o.armature().is_some()) {
         ui.label(RichText::new(tr("Bone")).weak());
         menu_acts(ui, app, &[Act::AddBone, Act::ExtrudeBone, Act::ParentBone]);
@@ -670,7 +530,7 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// A labeled action strip leaves the width of a landscape phone for the scene.
-fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
+pub(crate) fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::bottom("touch_toolbar").resizable(false).show(ui, |ui| {
         let button_size = app.prefs.touch_button_size;
         ui.spacing_mut().interact_size.y = button_size;
@@ -770,7 +630,7 @@ fn sidebar(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
-fn outliner(app: &mut App, ui: &mut egui::Ui) {
+pub(crate) fn outliner(app: &mut App, ui: &mut egui::Ui) {
     crate::ui_outliner::outliner(app, ui);
 }
 
@@ -802,7 +662,7 @@ pub(crate) fn vec3_row(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f32,
     changed
 }
 
-fn properties(app: &mut App, ui: &mut egui::Ui) {
+pub(crate) fn properties(app: &mut App, ui: &mut egui::Ui) {
     let data_icon = match app.active_object().map(|o| &o.kind) {
         Some(ObjKind::Light(_)) => "💡",
         Some(ObjKind::Camera(_)) => "🎥",
@@ -1655,7 +1515,7 @@ fn bottom_tabs(app: &mut App, ui: &mut egui::Ui) {
     ui.separator();
 }
 
-fn timeline_contents(app: &mut App, ui: &mut egui::Ui, scroll: bool) {
+pub(crate) fn timeline_contents(app: &mut App, ui: &mut egui::Ui, scroll: bool) {
     ui.add_space(2.0);
     let mut controls = |ui: &mut egui::Ui| {
         ui.horizontal(|ui| {
@@ -2268,6 +2128,9 @@ fn prefs_grid(app: &mut App, ui: &mut egui::Ui) {
             ui.selectable_value(&mut app.prefs.dark, true, format!("☾ {}", tr("Dark")));
             ui.selectable_value(&mut app.prefs.dark, false, format!("☀ {}", tr("Light")));
         });
+        ui.end_row();
+        ui.label(tr("Interface style"));
+        crate::ui_mobile::style_picker(app, ui);
         ui.end_row();
         ui.label(tr("Touch mode"));
         ui.checkbox(&mut app.prefs.touch, tr("Bigger handles, one-finger drag orbits"));

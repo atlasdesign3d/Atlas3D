@@ -72,6 +72,8 @@ pub struct Prefs {
     pub autosave_min: u32,
     /// Touch-friendly: bigger buttons, one-finger drag orbits the view.
     pub touch: bool,
+    /// Mobile or desktop layout (automatic by default).
+    pub ui_style: crate::ui_mobile::UiStyle,
     pub show_toolbar: bool,
     pub show_sidebar: bool,
     pub show_timeline: bool,
@@ -136,6 +138,7 @@ impl Default for Prefs {
             undo_steps: 64,
             autosave_min: 2,
             touch: crate::platform::default_touch(),
+            ui_style: Default::default(),
             show_toolbar: true,
             show_sidebar: true,
             show_timeline: true,
@@ -843,7 +846,15 @@ impl App {
         let base = self.file.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
         let mut touched = false;
         for o in &mut self.scene.objects {
-            for slot in [&mut o.material.base_tex, &mut o.material.normal_tex, &mut o.material.emit_tex] {
+            for slot in [
+                &mut o.material.base_tex,
+                &mut o.material.normal_tex,
+                &mut o.material.emit_tex,
+                &mut o.material.rough_tex,
+                &mut o.material.metal_tex,
+                &mut o.material.ao_tex,
+                &mut o.material.height_tex,
+            ] {
                 if slot.embedded.is_some() || slot.path.is_empty() {
                     continue;
                 }

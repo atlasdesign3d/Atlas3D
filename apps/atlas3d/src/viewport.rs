@@ -902,7 +902,12 @@ impl App {
         let mut quads = Vec::new();
         let mut extras = Batch::lines();
         let mut particles = Vec::new();
+        let mut owners: Vec<ObjId> = Vec::new();
+        let mut owner = 0;
         for id in ids {
+            // Items pushed so far belong to the previous object (motion blur).
+            owners.resize(items.len(), owner);
+            owner = id;
             let w = self.scene.world_matrix(id);
             let selected = if for_render {
                 0
@@ -970,6 +975,7 @@ impl App {
                         base_tex: bt,
                         norm_tex: nt,
                         emit_tex: et,
+                        surface: crate::render::SurfaceDraw::of(&o.material, &mut self.tex_cache, base_dir.as_deref(), textured),
                         selected: if edit { 0 } else { selected },
                         wire: None,
                     });
@@ -1090,6 +1096,7 @@ impl App {
                             base_tex: bt,
                             norm_tex: nt,
                             emit_tex: et,
+                            surface: crate::render::SurfaceDraw::of(&mo.material, &mut self.tex_cache, base_dir.as_deref(), textured),
                             selected,
                             wire: None,
                         });
@@ -1117,6 +1124,11 @@ impl App {
                     );
                 }
             }
+        }
+        owners.resize(items.len(), owner);
+        let mut post = self.post_desc(eye, for_render);
+        if let Some(p) = post.as_mut() {
+            p.motion = self.motion_desc(eye, for_render, &items, &owners);
         }
         let world = self.scene.world.clone();
         let mut lighting = self.scene.look.clone();
@@ -1200,7 +1212,7 @@ impl App {
             face_orient: !for_render && self.prefs.overlays.face_orientation,
             matcap: if for_render { 0 } else { self.prefs.overlays.matcap },
             grid_scale: 10.0_f32.powf(((self.view.target.length() + self.view.dist) / 30.0).max(1.0).log10().ceil()),
-            post: self.post_desc(eye, for_render),
+            post,
             cull: !for_render,
             lod_budget,
         }
@@ -1886,7 +1898,9 @@ fn leave_camera_view(app: &mut App) {
 fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactive: bool) {
     let scale = if app.prefs.touch { 1.35 } else { 1.0 };
     let r = 42.0 * scale;
-    let center = Pos2::new(rect.max.x - r - 14.0, rect.min.y + r + 14.0);
+    // The mobile floating bar sits at the top right: the gizmo goes under it.
+    let inset = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("mobile_top_inset"))).unwrap_or(0.0);
+    let center = Pos2::new(rect.max.x - r - 14.0, rect.min.y + r + 14.0 + inset);
     let ball = Rect::from_center_size(center, egui::vec2(r * 2.0, r * 2.0));
     let resp = ui.interact(ball, ui.scope_id().with("navball"), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
