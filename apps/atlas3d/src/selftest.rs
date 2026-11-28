@@ -7,6 +7,9 @@ use eframe::egui;
 
 /// `ATLAS_SIZE=900x412` pretends the screen is that big (a landscape phone),
 /// whatever the window manager does with the real window.
+/// `ATLAS_SETUP=prefsperf`: the preferences window opens scrolled to «Performance».
+pub static SCROLL_TO_PERFORMANCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn forced_screen() -> Option<egui::Vec2> {
     std::env::var("ATLAS_SHOT").ok()?;
     let v = std::env::var("ATLAS_SIZE").ok()?;
@@ -770,8 +773,9 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.undo();
                     app.ui_state.ux.history_open = true;
                 }
-                "prefs" | "prefsfav" | "prefskeys" => {
+                "prefs" | "prefsfav" | "prefskeys" | "prefsperf" => {
                     app.ui_state.prefs_open = true;
+                    SCROLL_TO_PERFORMANCE.store(part == "prefsperf", std::sync::atomic::Ordering::Relaxed);
                     app.prefs.addons_on.push("row_of_cubes".into());
                     if let Some(d) = crate::ui_script::addons_dir() {
                         let _ = std::fs::create_dir_all(&d);

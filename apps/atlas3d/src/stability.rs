@@ -450,7 +450,10 @@ pub fn choose_first_profile(app: &mut App) {
 /// The «Performance» part of the preferences window.
 pub fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
     ui.separator();
-    ui.label(RichText::new(tr("Performance")).strong());
+    let heading = ui.label(RichText::new(tr("Performance")).strong());
+    if crate::selftest::SCROLL_TO_PERFORMANCE.load(std::sync::atomic::Ordering::Relaxed) {
+        heading.scroll_to_me(Some(egui::Align::TOP));
+    }
     let touch_h = if app.prefs.touch { app.prefs.touch_button_size } else { 0.0 };
     ui.label(tr("Quality profile"));
     ui.horizontal_wrapped(|ui| {
