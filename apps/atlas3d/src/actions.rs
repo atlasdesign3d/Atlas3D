@@ -324,6 +324,7 @@ pub enum Act {
     LoadPanorama,
     SaveLook,
     LookSettings,
+    FixRealism,
     FocusOnSelected,
     Shortcuts,
     About,
@@ -423,7 +424,7 @@ impl Act {
         ]);
         v.extend(Ws::ALL.iter().map(|w| Workspace(*w)));
         v.extend(LookPreset::ALL.iter().map(|p| ApplyLook(*p)));
-        v.extend([LoadPanorama, ToggleLook, SaveLook, LookSettings, FocusOnSelected]);
+        v.extend([LoadPanorama, ToggleLook, SaveLook, LookSettings, FixRealism, FocusOnSelected]);
         v.extend(Interp::ALL.iter().map(|i| GraphInterp(*i)));
         v
     }
@@ -793,11 +794,13 @@ impl Act {
                 LookPreset::Rainy => "Look: Rainy",
                 LookPreset::Misty => "Look: Misty",
                 LookPreset::RealCamera => "Look: Real Camera",
+                LookPreset::Realistic => "Look: Realistic",
             },
             ToggleLook => "Look Effects On/Off",
             LoadPanorama => "Load panorama…",
             SaveLook => "Save Look…",
             LookSettings => "Look Settings",
+            FixRealism => "Make Scene More Realistic",
             FocusOnSelected => "Camera Focus on Selected",
             Shortcuts => "Keyboard Shortcuts",
             About => "About ATLAS 3D",
@@ -966,7 +969,7 @@ impl Act {
             RenderGif => "🎞",
             RenderMp4 => "🎥",
             RenderQueue => "📷",
-            ApplyLook(_) | ToggleLook | LoadPanorama | SaveLook | LookSettings => crate::ui_look::ICON,
+            ApplyLook(_) | ToggleLook | LoadPanorama | SaveLook | LookSettings | FixRealism => crate::ui_look::ICON,
             FocusOnSelected => "◎",
             Shortcuts | About | Welcome => "❓",
             ToggleLanguage => "🌐",
@@ -1771,6 +1774,7 @@ impl Act {
             LoadPanorama => crate::file_dialog::request_panorama(app),
             SaveLook => crate::ui_look::ask_save(app, ctx),
             LookSettings => crate::ui_look::open_settings(app),
+            FixRealism => app.fix_realism(None),
             FocusOnSelected => app.focus_on_selected(),
             Shortcuts => app.ui_state.help_open = true,
             About => app.ui_state.about_open = true,

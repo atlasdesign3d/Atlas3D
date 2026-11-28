@@ -145,7 +145,7 @@ fn act_rail(ui: &mut egui::Ui, app: &mut App, w: f32, h: f32, a: Act, label: &st
 /// The vertical bar of tools. Bone, edit and sculpt modes only show when the
 /// active object supports them.
 fn rail(app: &mut App, ui: &mut egui::Ui, w: f32) {
-    let h = (app.prefs.touch_button_size + 14.0).clamp(56.0, 78.0);
+    let h = atlas_core::touch::metrics(ui.ctx().content_rect().height(), app.prefs.touch_button_size).rail_button;
     egui::ScrollArea::vertical().id_salt("mobile_rail").auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.add_space(2.0);
@@ -169,8 +169,12 @@ fn rail(app: &mut App, ui: &mut egui::Ui, w: f32) {
         if rail_button(ui, w, h, "🧲", tr("Snap"), app.snap, true).clicked() {
             app.toggle_snap();
         }
-        let add = rail_button(ui, w, h, "➕", tr("Add"), false, true);
-        egui::Popup::menu(&add).show(|ui| panels::add_menu_items(ui, app));
+        let add = rail_button(ui, w, h, "➕", tr("Add"), app.place_on_tap, true);
+        egui::Popup::menu(&add).show(|ui| {
+            let before = app.scene.objects.len();
+            panels::add_menu_items(ui, app);
+            start_placing(app, before);
+        });
         act_rail(ui, app, w, h, Act::Duplicate, "Duplicate", false);
         act_rail(ui, app, w, h, Act::Delete, "Delete", false);
         act_rail(ui, app, w, h, Act::SelectNone, "Deselect", false);
@@ -212,12 +216,36 @@ fn mode_text(app: &App) -> String {
     format!("{tool} · {what}")
 }
 
+/// After adding an object, switch to the simple placing flow: tap the ground
+/// to put it there, drag it to slide it.
+fn start_placing(app: &mut App, before: usize) {
+    if app.scene.objects.len() > before && app.mode == Mode::Object {
+        app.place_on_tap = true;
+    }
+}
+
+/// Hint with a Done button while the placing flow is on.
+fn place_hint(app: &mut App, ctx: &egui::Context, left: f32, top: f32, max_w: f32, b: f32) {
+    let frame = egui::Frame::popup(&ctx.global_style()).fill(panel_fill(ctx).gamma_multiply(0.92)).corner_radius(20.0).inner_margin(egui::Margin::symmetric(8, 4));
+    egui::Area::new(egui::Id::unique("mobile_place_hint")).fixed_pos(egui::pos2(left, top)).order(egui::Order::Foreground).show(ctx, |ui| {
+        frame.show(ui, |ui| {
+            ui.set_max_width(max_w);
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(RichText::new(tr("Tap to place · drag the object to move it")).size(13.0)).truncate());
+                if ui.add(egui::Button::new(RichText::new(format!("✔ {}", tr("Done"))).strong()).fill(ACCENT).min_size(egui::vec2(0.0, b))).clicked() {
+                    app.place_on_tap = false;
+                }
+            });
+        });
+    });
+}
+
 fn floating_bar(app: &mut App, ctx: &egui::Context, left: f32, top: f32, st: &mut State) -> egui::Rect {
-    let b = app.prefs.touch_button_size.clamp(40.0, 56.0);
-    let avail = (ctx.content_rect().right() - left - 8.0).max(120.0);
+    let b = atlas_core::touch::metrics(ctx.content_rect().height(), app.prefs.touch_button_size).bar_button;
+    let avail = (ctx.content_rect().right() - left - 8.0 - atlas_core::touch::EDGE_SAFE).max(120.0);
     let frame = egui::Frame::popup(&ctx.global_style()).fill(panel_fill(ctx).gamma_multiply(0.94)).corner_radius(12.0).inner_margin(4.0);
     let resp = egui::Area::new(egui::Id::unique("mobile_float_bar"))
-        .anchor(Align2::RIGHT_TOP, egui::vec2(-8.0, top))
+        .anchor(Align2::RIGHT_TOP, egui::vec2(-atlas_core::touch::EDGE_SAFE, top))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             frame.show(ui, |ui| {
@@ -311,15 +339,18 @@ fn mode_pill(app: &App, ctx: &egui::Context, left: f32, top: f32, max_w: f32) {
 /// Outliner / Properties sliding over the viewport.
 fn side_panel(app: &mut App, ctx: &egui::Context, view: egui::Rect, st: &mut State, top: f32, bottom: f32) {
     let Some(cur) = st.side else { return };
-    let w = (view.width() * 0.42).clamp(280.0, 460.0).min(view.width() - 16.0);
-    let h = (bottom - top).max(120.0);
+    // Smaller and movable: it floats over the view, drag it by its title bar
+    // (or anywhere that is not a control) and close it with the ✕.
+    let w = (view.width() * 0.34).clamp(240.0, 400.0).min(view.width() - 16.0);
+    let h = ((bottom - top) * 0.82).clamp(120.0, 420.0).min((bottom - top).max(120.0));
     let frame = egui::Frame::popup(&ctx.global_style()).fill(panel_fill(ctx)).corner_radius(12.0).inner_margin(6.0);
-    egui::Area::new(egui::Id::unique("mobile_side_panel")).fixed_pos(egui::pos2(view.right() - w - 8.0, top)).order(egui::Order::Foreground).show(ctx, |ui| {
+    egui::Area::new(egui::Id::unique("mobile_side_panel")).default_pos(egui::pos2(view.right() - w - atlas_core::touch::EDGE_SAFE, top)).constrain_to(view).movable(true).order(egui::Order::Foreground).show(ctx, |ui| {
         frame.show(ui, |ui| {
             ui.set_width(w - 12.0);
             ui.set_height(h - 12.0);
             ui.horizontal(|ui| {
-                let b = app.prefs.touch_button_size.min(48.0);
+                let b = atlas_core::touch::metrics(ctx.content_rect().height(), app.prefs.touch_button_size).bar_button;
+                ui.label(RichText::new("⠿").weak());
                 for (side, name) in [(Side::Objects, "Scene Objects"), (Side::Properties, "Properties")] {
                     if ui.add(egui::Button::selectable(cur == side, tr(name)).min_size(egui::vec2(0.0, b))).clicked() {
                         st.side = Some(side);
@@ -334,7 +365,11 @@ fn side_panel(app: &mut App, ctx: &egui::Context, view: egui::Rect, st: &mut Sta
             ui.separator();
             match cur {
                 Side::Objects => {
-                    ui.menu_button(format!("➕  {}", tr("Add")), |ui| panels::add_menu_items(ui, app));
+                    ui.menu_button(format!("➕  {}", tr("Add")), |ui| {
+                        let before = app.scene.objects.len();
+                        panels::add_menu_items(ui, app);
+                        start_placing(app, before);
+                    });
                     egui::ScrollArea::vertical().id_salt("mobile_outliner").show(ui, |ui| panels::outliner(app, ui));
                 }
                 Side::Properties => panels::properties(app, ui),
@@ -368,7 +403,7 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
         None => {}
     }
     paint_safe_area(&ctx);
-    let rail_w = (app.prefs.touch_button_size + 28.0).clamp(68.0, 92.0);
+    let rail_w = (atlas_core::touch::metrics(ctx.content_rect().height(), app.prefs.touch_button_size).rail_button + 22.0).clamp(58.0, 84.0);
     egui::Panel::left("mobile_rail_panel").resizable(false).exact_size(rail_w).show(ui, |ui| rail(app, ui, rail_w - 12.0));
 
     if st.timeline {
@@ -399,8 +434,16 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
     if !covered {
         mode_pill(app, &ctx, view.left() + 8.0, pill_top, pill_w.min(420.0));
     }
+    let mut hint_y = pill_top + 44.0;
+    if !covered && app.place_on_tap && app.mode == Mode::Object && app.active().is_some() {
+        let bb = atlas_core::touch::metrics(ctx.content_rect().height(), app.prefs.touch_button_size).bar_button;
+        place_hint(app, &ctx, view.left() + 8.0, hint_y, (view.width() - 90.0).clamp(200.0, 380.0), bb.min(40.0));
+        hint_y += 48.0;
+    } else if app.mode != Mode::Object || app.active().is_none() {
+        app.place_on_tap = false;
+    }
     if !covered && app.mode == Mode::Edit && app.active_armature_id().is_none() {
-        edit_select_modes(app, &ctx, view.left() + 8.0, pill_top + 44.0);
+        edit_select_modes(app, &ctx, view.left() + 8.0, hint_y);
     }
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("mobile_top_inset"), (bar.bottom() - view.top()).max(0.0)));
     let side_top = bar.bottom() + 6.0;
@@ -410,7 +453,7 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
 
 /// Vertex / edge / face switch under the mode pill while editing a mesh.
 fn edit_select_modes(app: &mut App, ctx: &egui::Context, left: f32, top: f32) {
-    let b = app.prefs.touch_button_size.clamp(40.0, 52.0);
+    let b = atlas_core::touch::metrics(ctx.content_rect().height(), app.prefs.touch_button_size).bar_button;
     let frame = egui::Frame::popup(&ctx.global_style()).fill(panel_fill(ctx).gamma_multiply(0.92)).corner_radius(12.0).inner_margin(3.0);
     egui::Area::new(egui::Id::unique("mobile_edit_modes")).fixed_pos(egui::pos2(left, top)).order(egui::Order::Foreground).show(ctx, |ui| {
         frame.show(ui, |ui| {

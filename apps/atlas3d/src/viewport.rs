@@ -1131,6 +1131,13 @@ impl App {
             p.motion = self.motion_desc(eye, for_render, &items, &owners);
         }
         let world = self.scene.world.clone();
+        let mut lighting = self.scene.look.clone();
+        let perf = self.perf();
+        if !for_render {
+            // The view never pays for more than the quality profile allows.
+            perf.limit_look(&mut lighting);
+        }
+        let lod_budget = if !for_render && self.mode == Mode::Object && self.camera_moving() { perf.moving_tris } else { 0 };
         let mut tint = Vec::new();
         if !for_render && self.mode == Mode::Edit {
             if let Some((e, p, t)) = self.edit_overlay() {
@@ -1189,7 +1196,7 @@ impl App {
             particles,
             lights,
             panorama: self.tex_cache.get(&self.scene.look.panorama, base_dir.as_deref()),
-            lighting: self.scene.look.clone(),
+            lighting,
             shadow_light,
             ambient: [
                 world.color[0] + world.ambient * 0.15,
@@ -1206,6 +1213,8 @@ impl App {
             matcap: if for_render { 0 } else { self.prefs.overlays.matcap },
             grid_scale: 10.0_f32.powf(((self.view.target.length() + self.view.dist) / 30.0).max(1.0).log10().ceil()),
             post,
+            cull: !for_render,
+            lod_budget,
         }
     }
 }
@@ -1247,10 +1256,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     } else {
         app.view.eye(rmin, size)
     };
+    app.note_view(&ctx, eye.view);
     app.last_eye = Some(eye);
     app.ui_state.ux.viewport = Some(rect);
 
     let (mods, pointer, primary_down) = ctx.input(|i| (i.modifiers, i.pointer.latest_pos(), i.pointer.primary_down()));
+    // A finger that just lifted has no pointer position any more: keep the
+    // place where it pressed so the tap can still pick what is under it.
+    let pointer = pointer.or_else(|| resp.interact_pointer_pos());
     let hovered = resp.hovered() || resp.dragged();
     let (pinch, touches_active) = ctx.input(|i| (i.multi_touch(), i.any_touches()));
     let pinch_id = ui.scope_id().with("pinch_owns_touch");
@@ -1407,10 +1420,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 if let Some(x) = app.xform.as_mut() {
                     x.mouse = mouse.unwrap_or(start);
                 }
-            } else if !app.prefs.touch || app.tool == Tool::Select {
+            } else if !app.prefs.touch || (app.tool == Tool::Select && app.multi_select) {
+                // Touch: dragging on empty space orbits; the box only comes
+                // with multi-select on.
                 app.box_sel = Some(p2(start));
             }
         }
+        let placing_drag = app.place_on_tap && app.mode == Mode::Object && app.xform.is_none() && !pinch_owns_touch && !knife_owns_pointer && place_drag(app, &ctx, &resp, &eye, pointer);
         if app.xform.is_none() && !knife_owns_pointer {
             // ------------------------------------------------------ navigation
             let drag = resp.drag_delta();
@@ -1428,7 +1444,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 } else if resp.dragged_by(egui::PointerButton::Secondary) {
                     leave_camera_view(app);
                     app.view.pan(d, size.y);
-                } else if !pinch_owns_touch && resp.dragged_by(egui::PointerButton::Primary) && (mods.alt || app.prefs.touch) && app.box_sel.is_none() {
+                } else if !pinch_owns_touch && resp.dragged_by(egui::PointerButton::Primary) && (mods.alt || app.prefs.touch) && app.box_sel.is_none() && !placing_drag {
                     leave_camera_view(app);
                     app.view.orbit(d);
                 }
@@ -1449,7 +1465,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if let Some(start) = app.box_sel {
             if let Some(m) = pointer {
                 let r = Rect::from_two_pos(start, m);
-                ui.painter().rect(r, 0.0, Color32::from_white_alpha(12), Stroke::new(1.0, Color32::WHITE), egui::StrokeKind::Inside);
                 if !primary_down {
                     let mode = if mods.ctrl || mods.command { -1 } else if mods.shift || app.multi_select { 1 } else { 0 };
                     app.box_select(&eye, r, mode);
@@ -1461,7 +1476,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         if !pinch_owns_touch && !knife_owns_pointer && resp.clicked() && !mods.alt {
             if let Some(m) = mouse {
-                if app.mode == Mode::Pose {
+                if app.place_on_tap && app.mode == Mode::Object {
+                    place_at(app, &eye, m, true);
+                } else if app.mode == Mode::Pose {
                     match app.active_armature_id().and_then(|aid| app.pick_bone(&eye, m, aid, false)) {
                         Some(b) => {
                             if mods.shift {
@@ -1649,18 +1666,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     // ---------------------------------------------------------- paint
+    let prep_start = std::time::Instant::now();
     let mut desc = app.build_desc(&eye, false);
+    let prep = prep_start.elapsed().as_secs_f32() * 1000.0;
+    app.health.prep_ms = if app.health.prep_ms == 0.0 { prep } else { app.health.prep_ms * 0.8 + prep * 0.2 };
     if !app.prefs.view_effects {
         desc.particles.clear();
     }
     app.health.drawn = crate::stability::Drawn {
-        items: desc.items.len(),
         triangles: desc.items.iter().map(|i| i.mesh.tris.len() / 33).sum(),
         particles: desc.particles.iter().map(|p| p.data.len() / 60).sum(),
     };
     let scale = crate::stability::view_scale(app);
     let trim = app.health.trim_gpu.clone();
     let gpu_name = app.health.gpu.clone();
+    let stats_slot = app.health.render_stats.clone();
+    let measure = app.prefs.show_stats;
     let renderer = app.renderer.clone();
     let slot = app.render_slot.clone();
     let cb = egui_glow::CallbackFn::new(move |info, painter| {
@@ -1690,13 +1711,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             scale,
             dest: [vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px],
             trim: trim.swap(false, std::sync::atomic::Ordering::Relaxed),
+            measure,
         };
         r.paint(gl, &desc, [vp.width_px as f32, vp.height_px as f32], opts);
+        if let Ok(mut s) = stats_slot.try_lock() {
+            *s = r.stats;
+        }
     });
     ui.painter().add(egui::PaintCallback { rect, callback: Arc::new(cb) });
 
     // ---------------------------------------------------------- 2D overlays
     let painter = ui.painter_at(rect);
+    // Box-select rectangle: drawn here, after the 3D callback, so the scene
+    // never covers it (mouse and touch).
+    if let (Some(start), Some(m)) = (app.box_sel, pointer) {
+        let r = Rect::from_two_pos(start, m);
+        painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(90, 160, 255, 48), Stroke::new(1.5, Color32::from_rgb(140, 190, 255)), egui::StrokeKind::Inside);
+    }
     if let Some(fr) = frame_rect {
         let dim = Color32::from_black_alpha(110);
         for r in [
@@ -1875,14 +1906,55 @@ fn leave_camera_view(app: &mut App) {
     }
 }
 
+/// Put the active object on the ground under the point `m` of the screen.
+fn place_at(app: &mut App, eye: &Eye, m: Vec2, commit: bool) {
+    let Some(id) = app.active() else { return };
+    let (o, d) = eye.ray(m);
+    let reach = (app.view.dist * 6.0).max(10.0);
+    let Some(p) = atlas_core::touch::ground_point(o, d, 0.0, reach) else { return };
+    let p = if app.snap { (p * 2.0).round() / 2.0 } else { p };
+    if let Some(ob) = app.scene.get_mut(id) {
+        ob.location = p;
+    }
+    app.scene.cursor = p;
+    if commit {
+        app.label("Place");
+    }
+}
+
+/// Place mode: dragging the active object slides it over the ground. Returns
+/// true while that drag owns the finger (so the view does not orbit).
+fn place_drag(app: &mut App, ctx: &egui::Context, resp: &egui::Response, eye: &Eye, pointer: Option<Pos2>) -> bool {
+    let id = resp.id.with("place_drag");
+    let mut on = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    if resp.drag_started_by(egui::PointerButton::Primary) {
+        let start = ctx.input(|i| i.pointer.press_origin());
+        on = start.is_some_and(|s| app.pick_object(eye, v2(s)).is_some() && app.pick_object(eye, v2(s)) == app.active());
+    }
+    if on {
+        if resp.dragged() {
+            if let Some(p) = pointer {
+                place_at(app, eye, v2(p), false);
+            }
+        } else {
+            on = false;
+            app.label("Place");
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(id, on));
+    on
+}
+
 /// Navigation gizmo (top-right): click an axis to look along it, drag the
 /// ball to orbit, and big buttons for zoom / pan / camera / perspective.
 fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactive: bool) {
-    let scale = if app.prefs.touch { 1.35 } else { 1.0 };
+    let scale = if app.prefs.touch { atlas_core::touch::metrics(rect.height(), app.prefs.touch_button_size).gizmo_scale } else { 1.0 };
     let r = 42.0 * scale;
+    // Touch: keep clear of the edge where the system "back" swipe starts.
+    let edge = if app.prefs.touch { atlas_core::touch::EDGE_SAFE } else { 14.0 };
     // The mobile floating bar sits at the top right: the gizmo goes under it.
     let inset = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("mobile_top_inset"))).unwrap_or(0.0);
-    let center = Pos2::new(rect.max.x - r - 14.0, rect.min.y + r + 14.0 + inset);
+    let center = Pos2::new(rect.max.x - r - edge, rect.min.y + r + 14.0 + inset);
     let ball = Rect::from_center_size(center, egui::vec2(r * 2.0, r * 2.0));
     let resp = ui.interact(ball, ui.scope_id().with("navball"), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
@@ -1936,7 +2008,7 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactiv
     let bs = 30.0 * scale;
     let mut y = center.y + r + 10.0;
     let horizontal = app.prefs.touch && y + 5.0 * (bs + 6.0) > rect.max.y;
-    let mut x = if horizontal { (rect.max.x - 5.0 * (bs + 6.0) - 12.0).max(rect.min.x) } else { center.x - bs / 2.0 };
+    let mut x = if horizontal { (rect.max.x - 5.0 * (bs + 6.0) - edge).max(rect.min.x) } else { center.x - bs / 2.0 };
     let mut button = |ui: &mut egui::Ui, icon: &str, tip: &str, sense: Sense, on: bool| -> egui::Response {
         let br = Rect::from_min_size(Pos2::new(x, y), egui::vec2(bs, bs));
         if horizontal {

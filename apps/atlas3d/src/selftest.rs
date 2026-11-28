@@ -7,6 +7,9 @@ use eframe::egui;
 
 /// `ATLAS_SIZE=900x412` pretends the screen is that big (a landscape phone),
 /// whatever the window manager does with the real window.
+/// `ATLAS_SETUP=prefsperf`: the preferences window opens scrolled to «Performance».
+pub static SCROLL_TO_PERFORMANCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn forced_screen() -> Option<egui::Vec2> {
     std::env::var("ATLAS_SHOT").ok()?;
     let v = std::env::var("ATLAS_SIZE").ok()?;
@@ -728,6 +731,14 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     let size = if part == "mobile" { egui::vec2(1000.0, 520.0) } else { egui::vec2(460.0, 900.0) };
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
                 }
+                "phone" => {
+                    app.prefs.ui_style = crate::ui_mobile::UiStyle::Mobile;
+                    app.prefs.touch = true;
+                }
+                "placing" => {
+                    app.add_primitive(atlas_core::primitives::Primitive::Cube);
+                    app.place_on_tap = true;
+                }
                 "mobileprops" => app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Properties),
                 "mobiletl" => app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Timeline),
                 "desktop" => app.prefs.touch = false,
@@ -770,8 +781,9 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.undo();
                     app.ui_state.ux.history_open = true;
                 }
-                "prefs" | "prefsfav" | "prefskeys" => {
+                "prefs" | "prefsfav" | "prefskeys" | "prefsperf" => {
                     app.ui_state.prefs_open = true;
+                    SCROLL_TO_PERFORMANCE.store(part == "prefsperf", std::sync::atomic::Ordering::Relaxed);
                     app.prefs.addons_on.push("row_of_cubes".into());
                     if let Some(d) = crate::ui_script::addons_dir() {
                         let _ = std::fs::create_dir_all(&d);
@@ -980,6 +992,34 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.shading = crate::render::Shading::Material;
                 }
                 p if p.starts_with("look-") => crate::ui_look::selftest(app, p),
+                // Benchmark scenes: `heavy` = about 600k triangles in 12 spheres
+                // (made here, no user files); `orbit` turns the camera every frame.
+                "heavy" => {
+                    for i in 0..12 {
+                        let mesh = atlas_core::primitives::uv_sphere(200, 125, 0.9);
+                        let mut o = atlas_core::scene::Object::new(0, format!("Heavy {i}"), atlas_core::scene::ObjKind::Mesh(atlas_core::mesh::MeshRef::new(mesh)));
+                        o.location = atlas_core::glam::Vec3::new((i % 4) as f32 * 2.2 - 3.3, (i / 4) as f32 * 2.2 - 2.2, 0.9);
+                        app.scene.add(o);
+                    }
+                    app.view.dist = 12.0;
+                }
+                // 3000 small objects: what costs the processor, not the graphics chip.
+                "many" => {
+                    for i in 0..3000 {
+                        let mesh = atlas_core::primitives::uv_sphere(8, 6, 0.12);
+                        let mut o = atlas_core::scene::Object::new(0, format!("Many {i}"), atlas_core::scene::ObjKind::Mesh(atlas_core::mesh::MeshRef::new(mesh)));
+                        o.location = atlas_core::glam::Vec3::new((i % 55) as f32 * 0.4 - 11.0, (i / 55) as f32 * 0.4 - 11.0, 0.2 + (i % 7) as f32 * 0.1);
+                        app.scene.add(o);
+                    }
+                    app.view.dist = 25.0;
+                }
+                p if p.starts_with("profile-") => {
+                    let name = &p["profile-".len()..];
+                    if let Some(prof) = atlas_core::perf::Profile::ALL.into_iter().find(|q| q.name().to_ascii_lowercase().starts_with(name)) {
+                        app.prefs.quality_auto = false;
+                        crate::stability::apply_profile(app, prof);
+                    }
+                }
                 "low" => app.prefs.render_quality = atlas_core::look::Quality::Low,
                 "medium" => app.prefs.render_quality = atlas_core::look::Quality::Medium,
                 _ => {}

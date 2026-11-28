@@ -154,7 +154,7 @@ mod tests {
                 delta: vec![],
                 value: 0.,
             },
-        ];
+        ].into();
         assert!(scene.apply_expression(target, expression).is_empty());
         assert_eq!(scene.get(target).unwrap().shape_keys.keys[1].value, 0.7);
         assert_eq!(scene.get(target).unwrap().shape_keys.keys[0].value, 0.1);
