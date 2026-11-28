@@ -1900,6 +1900,66 @@ Hand Pose§Pose de mano
 Pose Slider§Slider de pose
 Remove Pose Slider§Quitar slider de pose
 Save Pose Slider§Guardar slider de pose
+Realistic surface§Superficie realista
+One-click looks§Aspectos con un clic
+Layers cost nothing until you use them. Best seen in Material Preview.§Las capas no cuestan nada hasta que las usas. Se ven mejor en Vista de material.
+Clear glass: see-through with reflections§Vidrio claro: transparente con reflejos
+Water: bluish, see-through§Agua: azulada y transparente
+Skin: soft light bleeding into the shadows§Piel: la luz se filtra suavemente hacia las sombras
+Wax: warm, translucent§Cera: cálida y translúcida
+Jade: green stone with a polished layer§Jade: piedra verde con una capa pulida
+Brushed metal: highlights stretched in one direction§Metal cepillado: reflejos alargados en una dirección
+Car paint: colored base with a glossy varnish§Pintura de coche: base de color con barniz brillante
+Velvet: fuzzy light on the edges§Terciopelo: luz difusa en los bordes
+Brushed metal§Metal cepillado
+Car paint§Barniz de coche
+Wax§Cera
+Velvet§Terciopelo
+Tip: turn on Sky lighting in Render → Look for richer reflections§Consejo: activa la iluminación del cielo en Render → Aspecto para reflejos más ricos
+Transmission§Transmisión
+How see-through the surface is§Qué tan transparente es la superficie
+IOR§IOR
+Index of refraction: water 1.33, glass 1.5, diamond 2.4§Índice de refracción: agua 1,33, vidrio 1,5, diamante 2,4
+Glass tint§Tinte del vidrio
+Color of the glass§Color del vidrio
+Roughness above frosts the glass.§La rugosidad empaña el vidrio.
+Subsurface§Dispersión interna
+Light scattering inside skin, wax or jade§Dispersión de la luz dentro de piel, cera o jade
+Scatter radius§Radio de dispersión
+How far light bleeds into the shadow side§Cuánto se filtra la luz hacia el lado de sombra
+Scatter color§Color de dispersión
+Color of the light that bleeds through§Color de la luz que se filtra
+Clear coat§Barniz
+Glossy varnish layer on top (car paint)§Capa de barniz brillante encima (pintura de coche)
+Coat roughness§Rugosidad del barniz
+0 = mirror varnish§0 = barniz de espejo
+Sheen§Brillo de tela
+Fuzzy light on the edges of cloth and velvet§Luz difusa en los bordes de tela y terciopelo
+Sheen tint§Tinte del brillo de tela
+0 = white sheen, 1 = base color§0 = brillo blanco, 1 = color base
+Specular§Especular
+Specular level§Nivel de especular
+Strength of highlights on non-metals (0.5 is neutral)§Fuerza de los reflejos en no metales (0,5 es neutro)
+Specular tint§Tinte del especular
+0 = white highlights, 1 = base color§0 = reflejos blancos, 1 = color base
+Anisotropy§Anisotropía
+Stretches highlights along the surface (brushed metal)§Alarga los reflejos sobre la superficie (metal cepillado)
+Direction§Dirección
+Turns the brush direction (one full turn = 1)§Gira la dirección del cepillado (una vuelta completa = 1)
+Reset realistic surface§Restablecer superficie realista
+PBR maps§Mapas PBR
+Grayscale images: white = full value.§Imágenes en grises: blanco = valor completo.
+Roughness map§Mapa de rugosidad
+Multiplies the roughness§Multiplica la rugosidad
+Metal map§Mapa de metal
+Multiplies the metallic value§Multiplica el valor metálico
+Occlusion map§Mapa de oclusión
+Darkens crevices in ambient light§Oscurece las grietas con la luz ambiente
+Height map§Mapa de altura
+Shifts the texture with the view angle (simple parallax)§Desplaza la textura según el ángulo de vista (paralaje simple)
+Height strength§Fuerza de la altura
+How strongly the height map shifts the surface§Cuánto desplaza la superficie el mapa de altura
+How much the occlusion map darkens ambient light§Cuánto oscurece la luz ambiente el mapa de oclusión
 Light size (soft penumbra)§Tamaño de luz (penumbra suave)
 Contact shadows§Sombras de contacto
 Short rays toward the light so objects sit on the floor§Rayos cortos hacia la luz para que los objetos se apoyen en el suelo
@@ -2051,3 +2111,4 @@ Pick with the system picker§Elegir con el selector del sistema
 Save with the system picker§Guardar con el selector del sistema
 System picker is not available§El selector del sistema no está disponible
 Could not read the chosen files§No se pudieron leer los archivos elegidos
+Clearcoat§Barniz

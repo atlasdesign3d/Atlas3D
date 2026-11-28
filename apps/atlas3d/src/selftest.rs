@@ -333,6 +333,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                         app.scene.get_mut(id).unwrap().material.base_tex.embed_force(&atlas_core::pattern::encode_png_rgba(256,256,&rgba),"image/png");
                     }
                 }
+                "realistic" | "realistic-before" => crate::ui_surface::demo_scene(app, part == "realistic"),
                 "material" => app.shading = crate::render::Shading::Material,
                 "export" => app.ui_state.export_for = Some("fbx"),
                 "mods" => {
