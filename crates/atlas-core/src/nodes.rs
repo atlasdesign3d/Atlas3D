@@ -190,6 +190,13 @@ impl NodeKind {
                 sd("Roughness", Float, [0.5, 0.0, 0.0, 1.0]),
                 sd("Emission", Color, G),
                 sd("Emission Strength", Float, [1.0, 0.0, 0.0, 1.0]),
+                // Added later: files saved before have no values for these (defaults apply).
+                sd("Transmission", Float, G),
+                sd("IOR", Float, [1.5, 0.0, 0.0, 1.0]),
+                sd("Subsurface", Float, G),
+                sd("Clearcoat", Float, G),
+                sd("Sheen", Float, G),
+                sd("Specular", Float, [0.5, 0.0, 0.0, 1.0]),
             ],
             NodeKind::MaterialOutput => vec![sd("Surface", Shader, G)],
             NodeKind::GroupOutput => vec![sd("Geometry", Geometry, G)],
@@ -273,6 +280,8 @@ pub struct MatSample {
     pub roughness: f32,
     pub emission: [f32; 3],
     pub emission_strength: f32,
+    /// Principled layers: transmission, IOR, subsurface, clear coat, sheen, specular.
+    pub layers: [f32; 6],
 }
 
 type Val = [f32; 4];
@@ -602,6 +611,7 @@ impl NodeGraph {
             roughness: inp(2)[0].clamp(0.0, 1.0),
             emission: [e[0], e[1], e[2]],
             emission_strength: inp(4)[0].max(0.0),
+            layers: [inp(5)[0].clamp(0.0, 1.0), inp(6)[0].clamp(1.0, 3.0), inp(7)[0].clamp(0.0, 1.0), inp(8)[0].clamp(0.0, 1.0), inp(9)[0].clamp(0.0, 1.0), inp(10)[0].clamp(0.0, 1.0)],
         })
     }
 
@@ -621,6 +631,7 @@ impl NodeGraph {
         let n = (size * size) as usize;
         let (mut base, mut emit) = (Vec::with_capacity(n * 4), Vec::with_capacity(n * 4));
         let (mut met, mut rough, mut stren) = (0.0, 0.0, 0.0);
+        let mut layers = [0.0f32; 6];
         let mut any_emit = false;
         let b8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
         for y in 0..size {
@@ -632,6 +643,9 @@ impl NodeGraph {
                 met += s.metallic;
                 rough += s.roughness;
                 stren += s.emission_strength;
+                for (a, v) in layers.iter_mut().zip(s.layers) {
+                    *a += v;
+                }
             }
         }
         let k = n as f32;
@@ -642,6 +656,7 @@ impl NodeGraph {
             metallic: met / k,
             roughness: rough / k,
             emission_strength: if any_emit { stren / k } else { 0.0 },
+            layers: layers.map(|v| v / k),
         })
     }
 
@@ -744,6 +759,8 @@ pub struct Baked {
     pub metallic: f32,
     pub roughness: f32,
     pub emission_strength: f32,
+    /// Average transmission, IOR, subsurface, clear coat, sheen, specular.
+    pub layers: [f32; 6],
 }
 
 /// Most points / faces the geometry nodes produce (keeps phones responsive).

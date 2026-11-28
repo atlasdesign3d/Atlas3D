@@ -201,6 +201,10 @@ impl BrowserKind {
                     let slot = match *tag {
                         "base" => &mut object.material.base_tex,
                         "normal" => &mut object.material.normal_tex,
+                        "rough" => &mut object.material.rough_tex,
+                        "metal" => &mut object.material.metal_tex,
+                        "ao" => &mut object.material.ao_tex,
+                        "height" => &mut object.material.height_tex,
                         _ => &mut object.material.emit_tex,
                     };
                     if crate::textures::TextureCache::load_slot(slot, &path).is_some() {

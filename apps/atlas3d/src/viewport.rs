@@ -902,7 +902,12 @@ impl App {
         let mut quads = Vec::new();
         let mut extras = Batch::lines();
         let mut particles = Vec::new();
+        let mut owners: Vec<ObjId> = Vec::new();
+        let mut owner = 0;
         for id in ids {
+            // Items pushed so far belong to the previous object (motion blur).
+            owners.resize(items.len(), owner);
+            owner = id;
             let w = self.scene.world_matrix(id);
             let selected = if for_render {
                 0
@@ -970,6 +975,7 @@ impl App {
                         base_tex: bt,
                         norm_tex: nt,
                         emit_tex: et,
+                        surface: crate::render::SurfaceDraw::of(&o.material, &mut self.tex_cache, base_dir.as_deref(), textured),
                         selected: if edit { 0 } else { selected },
                         wire: None,
                     });
@@ -1090,6 +1096,7 @@ impl App {
                             base_tex: bt,
                             norm_tex: nt,
                             emit_tex: et,
+                            surface: crate::render::SurfaceDraw::of(&mo.material, &mut self.tex_cache, base_dir.as_deref(), textured),
                             selected,
                             wire: None,
                         });
@@ -1117,6 +1124,11 @@ impl App {
                     );
                 }
             }
+        }
+        owners.resize(items.len(), owner);
+        let mut post = self.post_desc(eye, for_render);
+        if let Some(p) = post.as_mut() {
+            p.motion = self.motion_desc(eye, for_render, &items, &owners);
         }
         let world = self.scene.world.clone();
         let mut tint = Vec::new();
@@ -1193,7 +1205,7 @@ impl App {
             face_orient: !for_render && self.prefs.overlays.face_orientation,
             matcap: if for_render { 0 } else { self.prefs.overlays.matcap },
             grid_scale: 10.0_f32.powf(((self.view.target.length() + self.view.dist) / 30.0).max(1.0).log10().ceil()),
-            post: self.post_desc(eye, for_render),
+            post,
         }
     }
 }
