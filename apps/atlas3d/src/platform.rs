@@ -6,7 +6,7 @@ use std::path::PathBuf;
 /// `eframe::storage_dir` returns `None` on Android, so there we use the
 /// app-private files directory captured at startup (see `android.rs`).
 pub fn storage_dir() -> Option<PathBuf> {
-    if std::env::var_os("ATLAS_SHOT").is_some() {
+    if std::env::var_os("ATLAS_SHOT").is_some() || std::env::var_os("ATLAS_BENCH").is_some() {
         return Some(std::env::temp_dir().join("atlas3d-projects-selftest"));
     }
     #[cfg(target_os = "android")]
@@ -17,6 +17,44 @@ pub fn storage_dir() -> Option<PathBuf> {
     {
         eframe::storage_dir(crate::app::APP_NAME)
     }
+}
+
+/// Samples of the window's anti-aliasing for this run. The window picks them
+/// when it opens, so the profile chosen last time (saved in a small file) or,
+/// the very first time, a guess from the memory and cores decide. `ATLAS_MSAA`
+/// overrides it for tests.
+pub fn startup_window_msaa() -> u8 {
+    static CHOSEN: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *CHOSEN.get_or_init(|| {
+        if let Some(n) = std::env::var("ATLAS_MSAA").ok().and_then(|v| v.trim().parse::<u8>().ok()) {
+            return n;
+        }
+        if cfg!(target_os = "android") {
+            return 0;
+        }
+        let saved = window_msaa_file().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|t| t.trim().parse::<u8>().ok());
+        saved.unwrap_or_else(|| {
+            let ram = atlas_core::stability::system_memory().map(|m| m.total_kb / 1024);
+            let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2);
+            atlas_core::perf::Profile::detect_pc(ram, cores, "").settings().window_msaa
+        })
+    })
+}
+
+fn window_msaa_file() -> Option<PathBuf> {
+    storage_dir().map(|d| d.join("window-msaa.txt"))
+}
+
+/// Remembers the window anti-aliasing for the next start. Returns `true`
+/// when it differs from the one this run is using (a restart is needed).
+pub fn save_window_msaa(samples: u8) -> bool {
+    if let Some(f) = window_msaa_file() {
+        if let Some(d) = f.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(f, samples.to_string());
+    }
+    samples != startup_window_msaa()
 }
 
 /// Phones and tablets.
