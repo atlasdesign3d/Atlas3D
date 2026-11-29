@@ -2319,3 +2319,6 @@ Instagram square§Instagram cuadrado
 Cinema 2.39:1§Cine 2,39:1
 
 Dock panels on the left§Acoplar paneles a la izquierda
+Play Start-up Animation§Reproducir animación de inicio
+Start-up animation§Animación de inicio
+Show the logo animation when the app starts§Mostrar la animación del logo al iniciar la app
