@@ -52,7 +52,7 @@ fn realistic_camera_gpu_proof() {
     }
 }
 
-fn changed(a: &[u8], b: &[u8]) -> usize {
+pub(crate) fn changed(a: &[u8], b: &[u8]) -> usize {
     a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0).filter(|(x, y)| x != y).count()
 }
 
@@ -98,6 +98,7 @@ unsafe fn proof(es: bool) {
         wire: None,
         cast_shadow: true,
         receive_shadow: true,
+        surface: Default::default(),
     };
     // A night street: a sharp cube in front, glowing lamps far behind it.
     let mut items = vec![item(primitives::plane(60.0), Mat4::IDENTITY, [0.16, 0.16, 0.18, 1.0], 0.0, 0.0)];
@@ -122,7 +123,7 @@ unsafe fn proof(es: bool) {
         tint: vec![],
         batches: vec![],
         particles: vec![],
-        lights: vec![GpuLight { pos: [-0.4, -0.5, 0.8, 0.0], color: [1.1, 1.0, 1.0, 0.0], dir: [0.0; 3] }],
+        lights: vec![GpuLight { pos: [-0.4, -0.5, 0.8, 0.0], color: [1.1, 1.0, 1.0, 0.0], dir: [0.0; 3], ..Default::default() }],
         ambient: [0.05; 3],
         background: [0.02, 0.025, 0.04, 1.0],
         shading: Shading::Material,
@@ -134,6 +135,8 @@ unsafe fn proof(es: bool) {
         wire_on_top: false,
         face_orient: false,
         matcap: 0,
+        cull: false,
+        lod_budget: 0,
         lighting: Look::default(),
         shadow_light: Some(0),
         panorama: None,
@@ -145,7 +148,7 @@ unsafe fn proof(es: bool) {
     let motion = crate::postfx::MotionDesc { prev_vp: proj * prev_view, prev_models };
     let fov = 46.0;
     let dof = atlas_core::look::Dof { enabled: true, focus_distance: 6.9, f_stop: 1.8, focus_object: None };
-    let dof_desc = crate::postfx::DofDesc { focus: 6.9, coc: dof.coc_factor(fov, 6.9) };
+    let dof_desc = crate::postfx::DofDesc { focus: 6.9, coc: dof.coc_factor(fov, 6.9), bg_only: false };
 
     let base = Look { exposure: 0.1, ..Look::default() };
     let real = atlas_core::look::LookPreset::RealCamera.look();

@@ -255,6 +255,7 @@ impl ProfileSettings {
             look.contact_shadows = false;
             look.ssgi = false;
             look.volumetric = false;
+            look.bg_blur.enabled = false;
             look.shadow_softness = 0.0;
             look.lens.motion_blur = false;
             look.lens.bokeh = false;
@@ -508,7 +509,11 @@ mod tests {
         let mut look = Look { shadows: true, ao: true, shafts: true, rain: true, grain: true, bloom: true, ssr: true, ssgi: true, volumetric: true, contact_shadows: true, lighting_quality: Quality::High, shadow_distance: 100.0, ..Look::default() };
         look.lens.motion_blur = true;
         look.lens.bokeh = true;
+        look.bg_blur.enabled = true;
+        look.screen.kind = crate::screen_fx::FilterKind::Sepia;
         Profile::Toaster.settings().limit_look(&mut look);
+        assert!(!look.bg_blur.enabled, "background blur is a heavy blur pass");
+        assert!(look.screen.is_on(), "a color filter costs nothing and stays");
         assert!(!look.shadows && !look.ao && !look.shafts && !look.rain && !look.grain);
         assert!(!look.ssr && !look.ssgi && !look.volumetric && !look.contact_shadows);
         assert!(!look.lens.motion_blur && !look.lens.bokeh);

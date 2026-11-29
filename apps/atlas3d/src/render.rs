@@ -2363,7 +2363,11 @@ impl Renderer {
     /// With a Look (`d.post`) it goes through the same post pipeline as the
     /// viewport; without one (or if this GPU cannot) it draws directly.
     pub fn render_image(&mut self, gl: &glow::Context, d: &FrameDesc, w: u32, h: u32, samples: u32) -> Result<Vec<u8>, String> {
-        let s = samples.clamp(1, 4);
+        // A transparent background needs at least 2x2 supersampling: with
+        // multisampling alone the edge pixels would blend the object with the
+        // (invisible) background color and show a halo in the PNG.
+        let transparent = d.post.as_ref().map_or(d.background[3] < 1.0, |p| p.transparent);
+        let s = if transparent { samples.clamp(2, 4) } else { samples.clamp(1, 4) };
         let (rw, rh) = ((w * s) as i32, (h * s) as i32);
         unsafe {
             let max = gl.get_parameter_i32(glow::MAX_RENDERBUFFER_SIZE).min(gl.get_parameter_i32(glow::MAX_TEXTURE_SIZE));
@@ -2430,34 +2434,7 @@ impl Renderer {
             if !ok {
                 return Err("could not create the render target".into());
             }
-            Ok(downsample(&px, w, h, s))
+            Ok(atlas_core::cinema::downsample_rgba(&px, w, h, s))
         }
     }
-}
-
-/// Box-filter a `w*s`×`h*s` image (rows bottom-first) down to `w`×`h`
-/// (rows top-first).
-fn downsample(px: &[u8], w: u32, h: u32, s: u32) -> Vec<u8> {
-    let rw = w * s;
-    let mut out = vec![0u8; (w * h * 4) as usize];
-    let n = s * s;
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = [0u32; 4];
-            for sy in 0..s {
-                for sx in 0..s {
-                    let gy = (h - 1 - y) * s + sy;
-                    let i = ((gy * rw + x * s + sx) * 4) as usize;
-                    for c in 0..4 {
-                        acc[c] += px[i + c] as u32;
-                    }
-                }
-            }
-            let o = ((y * w + x) * 4) as usize;
-            for c in 0..4 {
-                out[o + c] = (acc[c] / n) as u8;
-            }
-        }
-    }
-    out
 }

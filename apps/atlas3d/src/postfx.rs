@@ -33,6 +33,8 @@ pub struct DofDesc {
     pub focus: f32,
     /// Blur size factor (fraction of the target width; see `Dof::coc_factor`).
     pub coc: f32,
+    /// Background blur only: nothing in front of the focus plane blurs.
+    pub bg_only: bool,
 }
 
 /// What the post pipeline needs besides the scene itself.
@@ -546,11 +548,13 @@ uniform float u_rot;
 uniform float u_cat;
 uniform float u_ab;
 uniform float u_hl;
+uniform float u_bg; // 1 = background blur: only what is behind the focus plane
 vec2 coc_z(vec2 uv) {
     float d = texture(u_depth, uv).r;
     vec4 v = u_inv_proj * vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
     float z = max(-v.z / v.w, 1e-3);
-    return vec2(min(u_dof.y * abs(z - u_dof.x) / z, u_dof.z), z);
+    float dz = u_bg > 0.5 ? max(z - u_dof.x, 0.0) : abs(z - u_dof.x);
+    return vec2(min(u_dof.y * dz / z, u_dof.z), z);
 }
 // Radius of the aperture polygon at an angle (circumradius 1).
 float poly(float a) {
@@ -872,6 +876,11 @@ uniform float u_rain;
 uniform float u_time;
 uniform float u_aspect;
 uniform float u_px_scale;
+// Screen filter: kind (see FilterKind::id), amount, size; duotone colors.
+uniform int u_sfx;
+uniform vec2 u_sfx_a;
+uniform vec3 u_sfx_c0;
+uniform vec3 u_sfx_c1;
 
 // AgX (matrices written column by column).
 const mat3 AGX_IN = mat3(0.842479062, 0.042328242, 0.042375654,
@@ -953,6 +962,14 @@ vec3 rain_fx(vec2 uv) {
 
 void main() {
     vec2 uv = v_uv;
+    if (u_sfx == 6 && u_sfx_a.x > 0.0) {
+        // Pixelate: sample at the centre of a square cell.
+        float nx = max(floor(u_sfx_a.y + 0.5), 1.0);
+        float ny = max(floor(nx / u_aspect + 0.5), 1.0);
+        vec2 n = vec2(nx, ny);
+        vec2 q = (min(floor(uv * n), n - 1.0) + 0.5) / n;
+        uv = mix(uv, q, clamp(u_sfx_a.x, 0.0, 1.0));
+    }
     float wet = 0.0;
     if ((u_flags & 8) != 0) {
         vec3 r = rain_fx(v_uv);
@@ -996,6 +1013,17 @@ void main() {
         float n = hash12(cell + fract(u_time * 7.31) * 913.0) - 0.5;
         float g = dot(c, vec3(0.333));
         c = clamp(c + n * u_grain * (0.4 + 2.4 * g * (1.0 - g)), 0.0, 1.0);
+    }
+    if (u_sfx > 0 && u_sfx != 6 && u_sfx_a.x > 0.0) {
+        float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        vec3 f = c;
+        if (u_sfx == 1) f = vec3(l);
+        else if (u_sfx == 2) f = min(vec3(l * 1.07, l * 0.74, l * 0.43), 1.0);
+        else if (u_sfx == 3) f = 1.0 - c;
+        else if (u_sfx == 4) { float n = max(floor(u_sfx_a.y + 0.5), 2.0) - 1.0; f = floor(c * n + 0.5) / n; }
+        else if (u_sfx == 5) f = u_sfx_c0 + (u_sfx_c1 - u_sfx_c0) * l;
+        else if (u_sfx == 7) f = c * (0.45 + 0.55 * (0.5 + 0.5 * cos((1.0 - v_uv.y) * u_sfx_a.y * 6.2831853)));
+        c = mix(c, f, clamp(u_sfx_a.x, 0.0, 1.0));
     }
     float a = s.a;
     if ((u_flags & 2) != 0) a = max(a, clamp(dot(b, vec3(0.333)), 0.0, 1.0));
@@ -1766,6 +1794,7 @@ impl PostFx {
                         gl.uniform_1_f32(uloc(gl, pr, "u_cat").as_ref(), if lens.bokeh { lens.cat_eye.clamp(0.0, 1.0) } else { 0.0 });
                         gl.uniform_1_f32(uloc(gl, pr, "u_ab").as_ref(), if lens.bokeh && budget.aberration { lens.aberration.clamp(0.0, 1.0) } else { 0.0 });
                         gl.uniform_1_f32(uloc(gl, pr, "u_hl").as_ref(), if lens.bokeh { lens.highlights.clamp(0.0, 4.0) } else { 0.0 });
+                        gl.uniform_1_f32(uloc(gl, pr, "u_bg").as_ref(), if dd.bg_only { 1.0 } else { 0.0 });
                         self.draw_to(gl, dof_fb, dw, dh);
                         have_dof = true;
                     }
@@ -1847,6 +1876,11 @@ impl PostFx {
             gl.uniform_1_f32(uloc(gl, pr, "u_time").as_ref(), p.time);
             gl.uniform_1_f32(uloc(gl, pr, "u_aspect").as_ref(), aspect);
             gl.uniform_1_f32(uloc(gl, pr, "u_px_scale").as_ref(), p.px_scale.max(1.0));
+            let sf = &look.screen;
+            gl.uniform_1_i32(uloc(gl, pr, "u_sfx").as_ref(), if sf.is_on() { sf.kind.id() } else { 0 });
+            gl.uniform_2_f32(uloc(gl, pr, "u_sfx_a").as_ref(), sf.amount.clamp(0.0, 1.0), sf.size_value());
+            gl.uniform_3_f32_slice(uloc(gl, pr, "u_sfx_c0").as_ref(), &sf.shadow);
+            gl.uniform_3_f32_slice(uloc(gl, pr, "u_sfx_c1").as_ref(), &sf.highlight);
             let out_fb = match (overlays, ms_ldr) {
                 (true, Some((fb, _))) => fb,
                 (true, None) => ldr_depth_fb,
@@ -1952,7 +1986,7 @@ mod tests {
             world: [0.0; 3],
             transparent: false,
             time: 0.0,
-            dof: Some(DofDesc { focus: 5.0, coc: 0.005 }),
+            dof: Some(DofDesc { focus: 5.0, coc: 0.005, bg_only: false }),
             px_scale: 1.0,
             motion: None,
         };

@@ -1845,7 +1845,7 @@ mod tests {
     fn cinema_extras_survive_save_and_old_files_still_open() {
         let mut s = Scene::startup();
         s.progressive.passes = 12;
-        s.render_queue.add(crate::cinema::QueueJob { name: "A".into(), width: 320, height: 180, samples: 1, passes: 4, frame_start: 1, frame_end: 5, format: crate::cinema::JobFormat::Gif, status: crate::cinema::JobStatus::Running, note: String::new() });
+        s.render_queue.add(crate::cinema::QueueJob { name: "A".into(), width: 320, height: 180, samples: 1, passes: 4, frame_start: 1, frame_end: 5, format: crate::cinema::JobFormat::Gif, status: crate::cinema::JobStatus::Running, transparent: false, note: String::new() });
         s.objects[0].light_fx.flicker.on = true;
         let back = Scene::from_json(&s.to_json()).unwrap();
         assert_eq!(back.progressive.passes, 12);

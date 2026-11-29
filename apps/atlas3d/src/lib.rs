@@ -267,3 +267,6 @@ mod lighting_proof;
 
 #[cfg(all(test, target_os = "linux", feature = "gpu-proof"))]
 mod lens_proof;
+
+#[cfg(all(test, target_os = "linux", feature = "gpu-proof"))]
+mod render_proof;

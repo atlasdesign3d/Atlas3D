@@ -2183,3 +2183,37 @@ Pure white or pure black surfaces (real ones are never 100 % / 0 %)§Superficies
 Half-metal materials: a surface is metal or it is not§Materiales semimetálicos: una superficie es metal o no lo es
 Perfect mirrors (roughness 0): nothing is that smooth§Espejos perfectos (rugosidad 0): nada es tan liso
 Realism§Realismo
+No filter§Sin filtro
+Black and white§Blanco y negro
+Sepia§Sepia
+Invert colors§Invertir colores
+Posterize§Posterizar
+Duotone§Dos tonos
+Pixelate§Pixelar
+Scanlines§Líneas de escaneo
+The image as it is.§La imagen tal cual.
+Removes all color.§Quita todo el color.
+Warm brown tones, like an old photo.§Tonos marrones cálidos, como una foto antigua.
+Swaps light and dark, and every color for its opposite.§Cambia luz por oscuridad y cada color por su opuesto.
+Only a few tones per color: poster or comic style.§Pocos tonos por color: estilo cartel o cómic.
+Dark parts in one color, bright parts in another.§Las partes oscuras de un color y las claras de otro.
+Large square pixels, like an old game.§Píxeles cuadrados grandes, como un juego antiguo.
+Thin dark lines, like an old TV.§Líneas oscuras finas, como una tele antigua.
+Screen filter§Filtro de pantalla
+Tones§Tonos
+Pixels across§Píxeles de ancho
+Lines§Líneas
+Shadows§Sombras
+Highlights§Luces
+Blur background§Desenfocar el fondo
+Blurs everything behind the subject, like a portrait photo (the camera focus marks the subject)§Desenfoca todo lo que está detrás del sujeto, como en una foto de retrato (el enfoque de la cámara marca el sujeto)
+The camera depth of field is on and takes priority.§La profundidad de campo de la cámara está activada y tiene prioridad.
+Sharp at the camera focus (Data tab of the camera). Seen in camera view and renders.§Nítido en el enfoque de la cámara (pestaña Datos de la cámara). Se ve en la vista de cámara y en los renders.
+Render Animation as WebM (transparent)…§Renderizar animación como WebM (transparente)…
+Install ffmpeg to export WebM (ffmpeg.org)§Instala ffmpeg para exportar WebM (ffmpeg.org)
+Use the Render Queue to export WebM§Usa la cola de render para exportar WebM
+Tip: turn on “Transparent background” in Render properties to make the video see-through.§Consejo: activa «Fondo transparente» en las propiedades de render para que el vídeo sea transparente.
+MP4 cannot be transparent: the background becomes black. Use WebM or PNG images to keep it.§El MP4 no puede ser transparente: el fondo se vuelve negro. Usa WebM o imágenes PNG para conservarlo.
+The sky is left out: PNG, GIF and WebM keep it see-through. MP4 cannot.§El fondo se omite: PNG, GIF y WebM lo mantienen transparente. El MP4 no puede.
+transparent§transparente
+WebM§WebM

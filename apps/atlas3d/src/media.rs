@@ -351,11 +351,17 @@ pub struct MuxJob<'a> {
     pub frame_count: i32,
 }
 
+/// WebM output keeps transparency (MP4 cannot).
+pub fn is_webm(out: &Path) -> bool {
+    out.extension().is_some_and(|e| e.eq_ignore_ascii_case("webm"))
+}
+
 /// Command line that joins rendered PNGs and the timeline sounds into an
 /// MP4 (port of Unity's `FfmpegArgs`): every sound delayed to its frame,
 /// mixed, and cut to the rendered stretch.
 pub fn ffmpeg_args(job: &MuxJob, codec: &str) -> Vec<String> {
     let fps = job.fps.max(1);
+    let webm = is_webm(job.out);
     let mut a = vec!["-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into()];
     a.extend(["-framerate".into(), fps.to_string(), "-i".into(), job.frames_pattern.display().to_string()]);
     for au in job.audios {
@@ -379,7 +385,15 @@ pub fn ffmpeg_args(job: &MuxJob, codec: &str) -> Vec<String> {
             job.range_start.max(0) as f32 / fps as f32,
             job.frame_count.max(1) as f32 / fps as f32
         );
-        a.extend(["-filter_complex".into(), f, "-map".into(), "0:v".into(), "-map".into(), "[aout]".into(), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
+        let audio_codec = if webm { "libopus" } else { "aac" };
+        a.extend(["-filter_complex".into(), f, "-map".into(), "0:v".into(), "-map".into(), "[aout]".into(), "-c:a".into(), audio_codec.into(), "-b:a".into(), "192k".into()]);
+    }
+    if webm {
+        // VP9 with an alpha channel: the see-through background survives.
+        a.extend(["-vf".into(), "scale=trunc(iw/2)*2:trunc(ih/2)*2".into()]);
+        a.extend(["-c:v".into(), "libvpx-vp9".into(), "-pix_fmt".into(), "yuva420p".into(), "-b:v".into(), "0".into(), "-crf".into(), "28".into(), "-auto-alt-ref".into(), "0".into()]);
+        a.push(job.out.display().to_string());
+        return a;
     }
     let bitrate = ((job.w as u64 * job.h as u64 * fps as u64) as f64 * 0.2).round() as u64;
     let bitrate = bitrate.clamp(3_000_000, 40_000_000);
@@ -395,7 +409,8 @@ pub fn ffmpeg_args(job: &MuxJob, codec: &str) -> Vec<String> {
 /// call it on a background thread.
 pub fn ffmpeg_mux(ffmpeg: &Path, job: &MuxJob) -> Result<(), String> {
     let mut err = String::from("ffmpeg failed");
-    for codec in ["libx264", "mpeg4"] {
+    let codecs: &[&str] = if is_webm(job.out) { &["libvpx-vp9"] } else { &["libx264", "mpeg4"] };
+    for codec in codecs.iter().copied() {
         let args = ffmpeg_args(job, codec);
         let log = std::process::Command::new(ffmpeg)
             .args(&args)
@@ -673,7 +688,7 @@ impl App {
             }
         };
         let gif = match GifWriter::new(std::io::BufWriter::new(file), w, h, fps) {
-            Ok(g) => g,
+            Ok(g) => g.with_alpha(self.scene.render.transparent),
             Err(e) => {
                 self.toast(format!("{}: {e}", tr("Could not save")));
                 return;
@@ -703,9 +718,34 @@ impl App {
         crate::file_dialog::request_media(self, crate::file_dialog::MediaFile::Mp4);
     }
 
+    /// Animation with a see-through background: WebM (VP9 with alpha).
+    #[cfg(not(target_os = "android"))]
+    pub fn start_render_webm(&mut self) {
+        if find_ffmpeg().is_none() {
+            self.toast(tr("Install ffmpeg to export WebM (ffmpeg.org)"));
+            return;
+        }
+        let stem = render_stem(self);
+        let Some(path) = rfd::FileDialog::new().add_filter("WebM", &["webm"]).set_file_name(format!("{stem}.webm")).save_file() else { return };
+        if !self.scene.render.transparent {
+            self.toast(tr("Tip: turn on “Transparent background” in Render properties to make the video see-through."));
+        }
+        self.render_mp4_to(path);
+    }
+
+    /// Android has no save dialog here: WebM goes through the Render Queue.
+    #[cfg(target_os = "android")]
+    pub fn start_render_webm(&mut self) {
+        self.toast(tr("Use the Render Queue to export WebM"));
+        self.rq.open = true;
+    }
+
     pub(crate) fn render_mp4_to(&mut self, mut path: PathBuf) {
         if path.extension().is_none() {
             path.set_extension("mp4");
+        }
+        if self.scene.render.transparent && !is_webm(&path) {
+            self.toast(tr("MP4 cannot be transparent: the background becomes black. Use WebM or PNG images to keep it."));
         }
         let tmp = std::env::temp_dir().join(format!("atlas3d-mp4-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
         if let Err(e) = std::fs::create_dir_all(&tmp) {
@@ -867,6 +907,49 @@ mod tests {
         let s = ffmpeg_args(&job, "mpeg4").join(" ");
         assert!(!s.contains("amix"), "{s}");
         assert!(s.contains("-q:v 2"), "{s}");
+    }
+
+    #[test]
+    fn webm_keeps_alpha_and_mp4_does_not() {
+        let job = |out: &'static str| MuxJob { frames_pattern: Path::new("/t/f_%05d.png"), audios: &[], fps: 24, w: 64, h: 48, out: Path::new(out), range_start: 1, frame_count: 5 };
+        let w = ffmpeg_args(&job("/o/v.webm"), "libvpx-vp9").join(" ");
+        assert!(w.contains("-c:v libvpx-vp9 -pix_fmt yuva420p"), "{w}");
+        assert!(w.ends_with("/o/v.webm") && !w.contains("faststart"), "{w}");
+        let m = ffmpeg_args(&job("/o/v.mp4"), "libx264").join(" ");
+        assert!(m.contains("-pix_fmt yuv420p ") && !m.contains("yuva"), "{m}");
+        assert!(is_webm(Path::new("A.WEBM")) && !is_webm(Path::new("a.mp4")));
+    }
+
+    /// Real ffmpeg run (skipped without ffmpeg or its VP9 encoder): the
+    /// muxed WebM must carry the alpha flag.
+    #[test]
+    fn webm_export_with_real_ffmpeg_has_alpha() {
+        let Some(ff) = find_ffmpeg() else {
+            eprintln!("SKIPPED: no ffmpeg");
+            return;
+        };
+        let dir = tmp("webm");
+        for i in 1..=3 {
+            let mut px = vec![0u8; 32 * 32 * 4];
+            for y in 8..24 {
+                for x in 8..24 {
+                    px[(y * 32 + x) * 4..(y * 32 + x) * 4 + 4].copy_from_slice(&[220, 40, 40, 255]);
+                }
+            }
+            image::save_buffer(dir.join(format!("f_{i:05}.png")), &px, 32, 32, image::ExtendedColorType::Rgba8).unwrap();
+        }
+        let out = dir.join("v.webm");
+        let pattern = dir.join("f_%05d.png");
+        let job = MuxJob { frames_pattern: &pattern, audios: &[], fps: 24, w: 32, h: 32, out: &out, range_start: 1, frame_count: 3 };
+        if let Err(e) = ffmpeg_mux(&ff, &job) {
+            eprintln!("SKIPPED: this ffmpeg cannot encode VP9 ({e})");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let info = std::process::Command::new(&ff).args(["-hide_banner", "-i"]).arg(&out).output().unwrap();
+        let text = String::from_utf8_lossy(&info.stderr);
+        assert!(text.contains("alpha_mode") && text.contains("Video: vp9"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
