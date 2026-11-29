@@ -91,7 +91,13 @@ banco geométrico. Acumula una muestra por despacho, 640×480 y 256 spp. No tien
 NEE/MIS, denoiser ni materiales de producción. Z arriba. `cornell.ppm` es salida
 local ignorada por Git con visualización sqrt/recorte; no se suben archivos del
 dueño. La referencia CPU es propia: al consultar `spike/hito0-cpu`, la rama
-existía sin archivos del spike disponibles. Compara 1000 píxeles distribuidos,
+existía sin archivos del spike disponibles al iniciar la comparación. Al revisar
+al final apareció el commit `3c4ad10c473153ed178f614a783a83211948f0f5`: su
+Cornell contiene dos bloques, usa Y arriba y otra cámara, albedos y luz
+(`scenes.rs:86`). Comparar directamente esas imágenes mediría escenas distintas.
+No se ha adaptado/intercambiado una escena común entre ambos spikes: la
+paridad con ese renderer queda **no medida**. La referencia propia compara
+1000 píxeles distribuidos,
 mismos seeds y 256 spp, MSE en RGB lineal con umbral 0.001; **no mide SSIM ni
 paridad de la imagen completa**. No se infiere aceleración contra CPU de ocho
 núcleos a partir de esta referencia secuencial parcial.
@@ -145,3 +151,101 @@ calor/batería y throttling no evaluados, copia GPU→CPU→GL y latencia de pas
 El spike no implementa gestión de memoria ni recuperación de dispositivo
 perdido durante un trabajo. Hace falta particionar escenas que excedan los
 límites del adaptador antes de un backend de producción.
+
+## Resultados medidos de ejecución (RTX 3060 / Vulkan)
+
+| Triángulos | Nodos | BVH CPU (s) | Mrayos/s frío | Mrayos/s calientes (tres repeticiones) | Error máximo absoluto |
+|---:|---:|---:|---:|---|---:|
+| 100000 | 65535 | 0.062946459 | 2.592314824483958 | 6.17470061144008, 6.311666258319118, 6.709859201074625 | 0.0000019073486 |
+| 1000000 | 524287 | 0.893585419 | 0.5557671493039409 | 0.3034089806391589, 0.32558143231983927, 0.33385392048913515 | 0.00000047683716 |
+
+Hit/miss: cero discrepancias en cada conjunto de 1000 rayos. La primera
+pasada de 1 M supera las calientes; se conservan todas las medidas, sin
+seleccionar la más favorable. No se ha identificado la causa ni controlado
+los relojes de GPU. El lote pequeño de 4096 rayos no satura necesariamente
+la GPU y estos resultados no estiman un path tracer de producción.
+
+| Cornell analítica, una ejecución | Medida |
+|---|---:|
+| 256 spp, 640×480, tiempo de pasos (s) | 0.090640969 |
+| Muestras de píxel/s | 867634148.9685531 |
+| Paso máximo (ms) | 0.715658 |
+| Readback, 4915200 bytes (ms) | 1.9053609999999999 |
+| MSE CPU/GPU, 1000 píxeles | 0 |
+| Error absoluto RGB máximo, 1000 píxeles | 0 |
+| Cancelación tras petición a 10 ms: spp completadas | 27 |
+| Petición→observación de cancelación (ms) | 0.0047929999999999995 |
+
+Tiempo de pasos excluye instancia/dispositivo, compilación del pipeline,
+readback final, comparación CPU y escritura del PPM. MSE=0 es lo observado
+en esta muestra finita; no impone igualdad exacta como requisito. Progreso
+registrado a 32, 64, 96, 128, 160, 192, 224 y 256 spp. La cancelación se
+verificó durante un trabajo activo; una ejecución.
+
+| Glow, una sesión | Frames | Media ms | FPS | p95 ms |
+|---|---:|---:|---:|---:|
+| Base | 182 | 16.536365653846154 | 60.47277986789149 | 16.840933999999997 |
+| Diez trabajos GPU/CPU | 179 | 16.668110173184353 | 59.994803826578945 | 16.948135 |
+| Textura final | 180 | 16.667314394444436 | 59.997668270619585 | 16.846483 |
+
+Diferencia p95 observada: 0.636550206%. Preparar/encolar textura
+en CPU: 0.8420390000000001 ms. Se toma la primera tabla completa: la petición de cierre
+asíncrona de eframe provoca un segundo resumen del último frame en el log.
+No se extrapola esta diferencia al viewport de ATLAS; vsync limita el ensayo.
+
+## Tamaño y compilación fría medidos (Linux x86_64)
+
+| Variante | Bytes release | Incremento sobre baseline (bytes) | Tiempo frío (s) |
+|---|---:|---:|---:|
+| baseline | 288400 | 0 | 2.418774 |
+| full | 3460192 | 3171792 | 41.937381 |
+| reduced | 3460176 | 3171776 | 40.716985 |
+
+Ambas variantes quedan por debajo de +8 000 000 bytes en este par de apps
+consola. Reducir defaults ahorra únicamente 16 bytes aquí: no es una solución
+demostrada al coste de backends en móvil ni una medida del binario final ATLAS.
+
+## Compilaciones y verificación
+
+| Destino | Comando/método | Resultado |
+|---|---|---|
+| Linux x86_64 | build release, defaults y reduced | Compila y ejecuta Vulkan |
+| aarch64-linux-android | NDK clang API 26, release | Compila; no ejecutado |
+| armv7-linux-androideabi | NDK clang API 26, release | Compila; no ejecutado |
+| x86_64-pc-windows-msvc | cargo xwin build --release | Compila; no ejecutado |
+
+Tests del workspace: **623 unitarios + 31 de integración, todos pasan**;
+binario y doctests sin fallos. `cargo clippy --workspace`: termina correctamente.
+Salidas completas en `workspace-test.txt` y `workspace-clippy.txt`. Los spikes
+no son miembros del workspace principal; sus comprobaciones ejecutables son
+los bancos/paridad y sus builds separados.
+
+## Decisión recomendada
+
+**NO-GO para dar por cerrada la validación GPU del hito 0 o integrar un backend
+de producción. GO limitado para continuar la experimentación Vulkan aislada.**
+La decisión de producto corresponde al dueño.
+
+| Estado | Criterio / evidencia |
+|---|---|
+| Cumplido en el alcance medido | Compute Vulkan RTX, sondeo software y reserva CPU forzada |
+| Cumplido | 1000 rayos por escena dentro de tolerancia; cero diferencias hit/miss |
+| Cumplido para este BVH/escena | 1 M triángulos construido en 0.893585419 s, un hilo CPU |
+| Cumplido | Hello-compute/spike compila en los cuatro destinos solicitados |
+| Cumplido para estas apps consola | Incremento Linux ≤8 MB, ambos conjuntos de features |
+| Cumplido en una prueba | Progreso y cancelación efectiva <200 ms entre pasos |
+| Cumplido como demostración | Instancia wgpu en hilo separado junto a eframe/glow; textura egui |
+| No cumplido en esta configuración | Crear dispositivo wgpu GL: Parent device is lost |
+| No medido | SSIM ≥0.97 e imagen común contra spike/hito0-cpu |
+| No medido | Aceleración GPU ≥3× contra renderer CPU de ocho núcleos |
+| No medido | Regresión p95 ≤5% del viewport 3D real; upload GL con query GPU |
+| No medido | Rendimiento CPU ≥20 Mrayos/s en ocho núcleos físicos (esta máquina tiene cuatro) |
+| No medido por este spike | Denoiser PSNR +6 dB y coste de AOV del plan global |
+| No medido | Ejecución Android/Windows, límites/temperatura/batería en móvil |
+
+Para cerrar la validación: acordar e intercambiar una escena/cámara/materiales
+y un contrato de muestreo/color con el spike CPU; medir imagen completa y
+SSIM; repetir coexistencia en el viewport real sin que vsync oculte la carga;
+resolver el fallo GL o restringir explícitamente GPU a Vulkan donde proceda;
+validar en dispositivos Android reales mediante testers. No hay autorización
+implícita para trasladar estas dependencias a producción ni fusionar este PR.

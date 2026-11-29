@@ -1,0 +1,4 @@
+   Compiling atlas-no-gpu-baseline v0.1.0 (/home/skyyuno/.t3/worktrees/atlas3d-rust/spike-hito0-gpu-e32769ecad39f660/spikes/pt-gpu/baseline)
+    Finished `release` profile [optimized] target(s) in 2.40s
+BUILD elapsed_seconds=2.418774 maxrss_KiB=211736
+BINARY bytes=288400

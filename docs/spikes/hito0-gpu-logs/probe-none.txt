@@ -1,0 +1,1 @@
+sin GPU compute → usar CPU
