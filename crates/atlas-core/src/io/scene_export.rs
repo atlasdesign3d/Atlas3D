@@ -221,7 +221,7 @@ pub fn build(
         let local = local_in(&current, id, parent);
         let kind = match &o.kind {
             ObjKind::Mesh(m) => {
-                let mesh = if opts.apply_modifiers { o.evaluated_mesh(frame).unwrap_or_else(|| m.get().clone()) } else { m.get().clone() };
+                let mesh = if opts.apply_modifiers { o.evaluated_mesh_q(frame, crate::modifiers::SubdivQuality::RENDER).unwrap_or_else(|| m.get().clone()) } else { m.get().clone() };
                 let mat = &o.material;
                 materials.push(ExMaterial {
                     name: if o.name.is_empty() { "Material".into() } else { format!("{}_mat", o.name) },

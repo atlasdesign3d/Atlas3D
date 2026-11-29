@@ -230,7 +230,7 @@ pub fn move_favorite(list: &mut [String], index: usize, delta: i32) {
 // ------------------------------------------------------------- viewport overlays
 
 /// Extra things drawn over (or into) the 3D view. Saved with the app settings.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Overlays {
     /// Counts of objects, vertices, faces and triangles in the corner.
@@ -241,18 +241,45 @@ pub struct Overlays {
     pub wire_on_top: bool,
     /// Index into `MATCAPS` (0 = normal studio light).
     pub matcap: u8,
+    /// Selection outline thickness in tenths of a pixel (0 = no outline).
+    #[serde(default = "default_outline")]
+    pub outline_tenths: u8,
 }
+
+fn default_outline() -> u8 {
+    16
+}
+
+/// Outline thickness limits (tenths of a pixel).
+pub const OUTLINE_MAX: u8 = 60;
 
 /// Lit-sphere looks for Solid shading (English names; 0 is the normal light).
 pub const MATCAPS: [&str; 5] = ["Studio Light", "Clay", "Chrome", "Jade", "Red Wax"];
 
+impl Default for Overlays {
+    fn default() -> Self {
+        Overlays { stats: false, face_orientation: false, wire_on_top: false, matcap: 0, outline_tenths: default_outline() }
+    }
+}
+
 impl Overlays {
+    /// Outline width handed to the renderer (0 = skip the outline pass).
+    pub fn outline_width(&self) -> f32 {
+        self.outline_tenths.min(OUTLINE_MAX) as f32 / 10.0
+    }
     pub fn next_matcap(&mut self) {
         self.matcap = (self.matcap + 1) % MATCAPS.len() as u8;
     }
     pub fn matcap_name(&self) -> &'static str {
         MATCAPS[(self.matcap as usize).min(MATCAPS.len() - 1)]
     }
+}
+
+/// Menus the simple interface hides (English names as used in the menu bar).
+pub const SIMPLE_HIDDEN_MENUS: [&str; 2] = ["Animation", "Scripting"];
+
+pub fn simple_hides_menu(name: &str) -> bool {
+    SIMPLE_HIDDEN_MENUS.contains(&name)
 }
 
 // ------------------------------------------------------------- measuring
@@ -305,6 +332,26 @@ pub fn pie_dir(slot: usize) -> (f32, f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn outline_defaults_and_old_files() {
+        assert_eq!(Overlays::default().outline_width(), 1.6);
+        // A settings file written before the outline existed keeps the default.
+        let o: Overlays = serde_json::from_str(r#"{"stats":true}"#).unwrap();
+        assert!(o.stats);
+        assert_eq!(o.outline_tenths, 16);
+        let off = Overlays { outline_tenths: 0, ..Overlays::default() };
+        assert_eq!(off.outline_width(), 0.0);
+        let big = Overlays { outline_tenths: 255, ..Overlays::default() };
+        assert_eq!(big.outline_width(), 6.0);
+    }
+
+    #[test]
+    fn simple_interface_hides_only_advanced_menus() {
+        assert!(simple_hides_menu("Scripting"));
+        assert!(!simple_hides_menu("File"));
+        assert!(!simple_hides_menu("Help"));
+    }
+
     use super::*;
 
     #[test]

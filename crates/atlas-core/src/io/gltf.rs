@@ -290,6 +290,10 @@ fn read_material(doc: &Value, buffers: &[Vec<u8>], dir: Option<&Path>, mi: usize
     read_surface_extensions(&mdoc["extensions"], &mut mat.surface);
     mat.base_tex = read_texture(doc, buffers, dir, &pbr["baseColorTexture"]["index"]);
     mat.normal_tex = read_texture(doc, buffers, dir, &mdoc["normalTexture"]["index"]);
+    // Normal map intensity (`normalTexture.scale`, 1 when missing).
+    if !mat.normal_tex.empty() {
+        mat.bump = mdoc["normalTexture"]["scale"].as_f64().map_or(1.0, |v| (v as f32).clamp(0.0, 8.0));
+    }
     mat.emit_tex = read_texture(doc, buffers, dir, &mdoc["emissiveTexture"]["index"]);
     (Some(mat.base_color), Some(mat))
 }
@@ -647,6 +651,9 @@ impl GlbBuilder {
         }
         if let Some(t) = tn {
             mat_j["normalTexture"] = json!({"index": self.push_image(t)});
+            if (mat.bump - 1.0).abs() > 1e-4 {
+                mat_j["normalTexture"]["scale"] = json!(mat.bump);
+            }
         }
         if let Some(t) = te {
             mat_j["emissiveTexture"] = json!({"index": self.push_image(t)});
@@ -826,6 +833,35 @@ mod tests {
     }
 
     #[test]
+    fn normal_map_strength_roundtrips_as_normal_texture_scale() {
+        let png = vec![137u8, 80, 78, 71, 13, 10, 26, 10, 0, 1, 2, 3];
+        let mut mat = Material { bump: 0.4, ..Material::default() };
+        let make = |mat: &Material| {
+            let obj = ExportObject {
+                name: "Cube",
+                mesh: crate::primitives::cube(2.0),
+                world: Mat4::IDENTITY,
+                material: mat,
+                tex_base: None,
+                tex_normal: Some(ExportTex { bytes: &png, mime: "image/png" }),
+                tex_emit: None,
+            };
+            read(&write_glb(&[obj]), None).unwrap()
+        };
+        let back = make(&mat);
+        let m = back[0].material.as_ref().unwrap();
+        assert!((m.bump - 0.4).abs() < 1e-5, "strength was {}", m.bump);
+        // Full strength writes no `scale` (the glTF default) and reads back as 1.
+        mat.bump = 1.0;
+        assert!((make(&mat)[0].material.as_ref().unwrap().bump - 1.0).abs() < 1e-6);
+        // The raw JSON carries the standard key.
+        mat.bump = 2.5;
+        let obj = ExportObject { name: "C", mesh: crate::primitives::cube(2.0), world: Mat4::IDENTITY, material: &mat, tex_base: None, tex_normal: Some(ExportTex { bytes: &png, mime: "image/png" }), tex_emit: None };
+        let glb = write_glb(&[obj]);
+        assert!(String::from_utf8_lossy(&glb).contains("\"scale\":2.5"));
+    }
+
+    #[test]
     fn base64() {
         assert_eq!(base64_decode("SGVsbG8=").unwrap(), b"Hello");
     }
@@ -996,7 +1032,7 @@ mod scene_exchange {
             match &o.kind {
                 ObjKind::Mesh(_) | ObjKind::Curve(_) | ObjKind::Text(_) => {
                     let live = o.skin.is_some() || !o.shape_keys.is_empty();
-                    let mesh = if opts.apply_modifiers && !live { o.evaluated_mesh(frame) } else { o.mesh().cloned().or_else(|| o.generated_mesh()) };
+                    let mesh = if opts.apply_modifiers && !live { o.evaluated_mesh_q(frame, crate::modifiers::SubdivQuality::RENDER) } else { o.mesh().cloned().or_else(|| o.generated_mesh()) };
                     let slots = [&o.material.base_tex, &o.material.normal_tex, &o.material.emit_tex];
                     let raw: Vec<Option<(Vec<u8>, String)>> = slots.iter().map(|s| tex(s)).collect();
                     let et = |k: usize| raw[k].as_ref().map(|(b, m)| ExportTex { bytes: b, mime: m });

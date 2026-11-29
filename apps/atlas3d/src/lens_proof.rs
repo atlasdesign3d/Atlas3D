@@ -129,6 +129,7 @@ unsafe fn proof(es: bool) {
         xray: false,
         grid: false,
         outline: false,
+        outline_width: 1.6,
         grid_scale: 1.0,
         post: None,
         wire_on_top: false,
