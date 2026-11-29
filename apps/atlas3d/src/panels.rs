@@ -207,7 +207,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                     menu_acts(ui, app, &[Act::Rename, Act::MoveToCollection, Act::NewCollection]);
                     ui.separator();
                     ui.menu_button(format!("⟲  {}", tr("Clear")), |ui| menu_acts(ui, app, &[Act::ClearLocation, Act::ClearRotation, Act::ClearScale]));
-                    menu_acts(ui, app, &[Act::ApplyTransform, Act::OriginToGeometry, Act::ApplyModifiers, Act::ConvertToMesh, Act::ReducePolygons]);
+                    menu_acts(ui, app, &[Act::ApplyTransform, Act::OriginToGeometry, Act::ApplyModifiers, Act::ConvertToMesh, Act::ReducePolygons, Act::SubdivLevelDown, Act::SubdivLevelUp]);
                     ui.menu_button(tr("Add Modifier"), |ui| { for i in 0..ModKind::TEMPLATES.len() { menu_acts(ui, app, &[Act::AddModifier(i)]); } });
                     menu_acts(ui, app, &atlas_core::csg::BooleanOp::ALL.map(Act::Boolean));
                     ui.separator();
@@ -262,6 +262,8 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                         Act::BridgeEdgeLoops,
                         Act::Subdivide,
                         Act::SubdivideSmooth,
+                        Act::SubdivLevelDown,
+                        Act::SubdivLevelUp,
                         Act::Duplicate,
                     ]);
                     ui.separator();
@@ -517,6 +519,8 @@ fn toolbar(app: &mut App, ui: &mut egui::Ui) {
                     Act::SelectEdgeRing,
                     Act::Subdivide,
                     Act::SubdivideSmooth,
+                    Act::SubdivLevelDown,
+                    Act::SubdivLevelUp,
                     Act::MergeCenter,
                     Act::FlipNormals,
                     Act::Delete,
@@ -604,6 +608,8 @@ pub(crate) fn touch_toolbar(app: &mut App, ui: &mut egui::Ui) {
                         Act::SelectEdgeRing,
                         Act::Subdivide,
                         Act::SubdivideSmooth,
+                        Act::SubdivLevelDown,
+                        Act::SubdivLevelUp,
                         Act::MergeCenter,
                         Act::FlipNormals,
                         Act::Rip,
@@ -894,6 +900,7 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     // Curves and text keep their stack live; only meshes bake one modifier.
     let can_apply = o.mesh().is_some();
     let mut mods = o.modifiers.clone();
+    let base_corners: usize = o.mesh().map_or(0, |m| m.faces.iter().map(Vec::len).sum());
     let mut reduction = o.reduction * 100.0;
     let original_tris = o.mesh().unwrap().tri_count();
     ui.label(format!("{}: {}", tr("Original triangles"), original_tris));
@@ -960,8 +967,25 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 });
             });
             match &mut m.kind {
-                ModKind::Subdivision { levels } => {
-                    ui.add(egui::Slider::new(levels, 0..=4).text(tr("Levels")));
+                ModKind::Subdivision { levels, render_levels } => {
+                    use atlas_core::modifiers::MAX_SUBDIV_LEVEL;
+                    ui.add(egui::Slider::new(levels, 0..=MAX_SUBDIV_LEVEL).text(tr("Levels (view)")))
+                        .on_hover_text(tr("Subdivision level shown while you work"));
+                    let mut separate = render_levels.is_some();
+                    if ui.checkbox(&mut separate, tr("Different level for renders")).on_hover_text(tr("Use more levels for final renders and exports than in the view")).changed() {
+                        *render_levels = separate.then_some((*levels + 1).min(MAX_SUBDIV_LEVEL));
+                    }
+                    if let Some(r) = render_levels {
+                        ui.add(egui::Slider::new(r, 0..=MAX_SUBDIV_LEVEL).text(tr("Levels (render)")));
+                    }
+                    {
+                        let limit = app.perf().subdiv_faces;
+                        let shown = atlas_core::modifiers::limited_levels_for(base_corners, *levels, limit);
+                        if shown < *levels {
+                            ui.label(RichText::new(format!("⚠ {} {shown} ({} {limit})", tr("The view shows level"), tr("face limit"))).small().color(egui::Color32::from_rgb(220, 160, 40)))
+                                .on_hover_text(tr("Renders and Apply use the full level; the view is limited to keep Atlas fast"));
+                        }
+                    }
                 }
                 ModKind::Mirror { axis, merge } => {
                     ui.horizontal(|ui| {
