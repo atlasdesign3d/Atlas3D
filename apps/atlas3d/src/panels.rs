@@ -353,7 +353,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
             if !(simple && atlas_core::ux::simple_hides_menu("Scripting")) {
                 ui.menu_button(tr("Scripting"), |ui| crate::ui_script::menu_items(ui, app));
             }
-            ui.menu_button(tr("Help"), |ui| menu_acts(ui, app, &[Act::Help, Act::Shortcuts, Act::ToggleSimpleUi, Act::Welcome, Act::ReportBug, Act::About]));
+            ui.menu_button(tr("Help"), |ui| menu_acts(ui, app, &[Act::Help, Act::Shortcuts, Act::ToggleSimpleUi, Act::Welcome, Act::PlayIntro, Act::ReportBug, Act::About]));
 
         });
     });
@@ -2157,6 +2157,9 @@ fn prefs_grid(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
         });
+        ui.end_row();
+        ui.label(tr("Start-up animation"));
+        ui.checkbox(&mut app.prefs.show_intro, tr("Show the logo animation when the app starts"));
         ui.end_row();
         ui.label(tr("Theme"));
         ui.horizontal(|ui| {

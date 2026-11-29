@@ -2263,3 +2263,6 @@ Normal map strength§Intensidad del mapa de normales
 0 = flat, 1 = as painted, more = stronger relief. Needs a normal map.§0 = plano, 1 = como se pintó, más = relieve más fuerte. Necesita un mapa de normales.
 Reset to 1§Restablecer a 1
 Subdivision Level§Nivel de subdivisión
+Play Start-up Animation§Reproducir animación de inicio
+Start-up animation§Animación de inicio
+Show the logo animation when the app starts§Mostrar la animación del logo al iniciar la app

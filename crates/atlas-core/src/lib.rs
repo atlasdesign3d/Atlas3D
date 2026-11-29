@@ -18,6 +18,7 @@ pub mod fluid;
 pub mod forces;
 pub mod history;
 pub mod incoming;
+pub mod intro;
 pub mod text3d;
 pub mod help;
 pub mod i18n;

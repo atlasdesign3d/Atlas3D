@@ -1,0 +1,4 @@
+// Windows resources of atlas3d.exe: the icon shown by Explorer, the taskbar,
+// Alt+Tab and the title bar.
+// Resource ID 1 is the lowest, so Windows picks it as the application icon.
+1 ICON "atlas3d.ico"

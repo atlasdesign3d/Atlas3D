@@ -112,6 +112,8 @@ pub struct Prefs {
     /// Particles are drawn in the view (renders always draw them).
     pub view_effects: bool,
     pub show_stats: bool,
+    /// Logo animation when the app starts (`intro.rs`).
+    pub show_intro: bool,
     /// Desktop: bring in models the web browser downloads (off by default).
     pub catch_downloads: bool,
     /// Commands on the Q popup, by `Act::id`.
@@ -165,6 +167,7 @@ impl Default for Prefs {
             save_battery: true,
             view_effects: true,
             show_stats: false,
+            show_intro: true,
             catch_downloads: false,
             favorites: Vec::new(),
             keymap: Default::default(),
@@ -288,6 +291,8 @@ pub struct EvalEntry {
 
 pub struct App {
     pub scene: Scene,
+    /// Start-up animation (drawn over everything until it ends).
+    pub intro: crate::intro::Runner,
     pub history: History,
     pub script: crate::ui_script::State,
     last_snapshot: Scene,
@@ -397,6 +402,7 @@ impl App {
         let scene = Scene::startup();
         let welcome = true;
         let mut app = App {
+            intro: crate::intro::Runner::new(&prefs),
             last_snapshot: scene.clone(),
             saved_scene: scene.clone(),
             scene,
@@ -2792,6 +2798,7 @@ impl eframe::App for App {
         self.poll_projects(&ctx);
         crate::panels::show(self, ui);
         crate::ui_projects::show(self, &ctx);
+        crate::intro::show(self, &ctx);
 
         // Android: in-app file browser on top of everything else.
         #[cfg(target_os = "android")]
