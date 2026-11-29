@@ -75,6 +75,8 @@ pub struct Prefs {
     /// Mobile or desktop layout (automatic by default).
     pub ui_style: crate::ui_mobile::UiStyle,
     pub show_toolbar: bool,
+    /// Hides the advanced menus and the workspace row.
+    pub simple_ui: bool,
     pub show_sidebar: bool,
     pub show_timeline: bool,
     /// Bottom hint bar.
@@ -142,6 +144,7 @@ impl Default for Prefs {
             touch: crate::platform::default_touch(),
             ui_style: Default::default(),
             show_toolbar: true,
+            simple_ui: false,
             show_sidebar: true,
             show_timeline: true,
             show_status: true,
@@ -236,6 +239,10 @@ pub struct UiState {
     pub confirm: Option<Confirm>,
     pub render_view: bool,
     pub help_filter: String,
+    /// 0 = manual, 1 = shortcut list.
+    pub help_tab: u8,
+    /// Topic id open in the manual.
+    pub help_topic: String,
     pub allow_close: bool,
     pub sounds_open: bool,
     /// GLB export options window (open while `Some`).
@@ -464,6 +471,8 @@ impl App {
                 confirm: None,
                 render_view: false,
                 help_filter: String::new(),
+                help_tab: 0,
+                help_topic: String::new(),
                 allow_close: false,
                 sounds_open: false,
                 glb_dialog: None,
@@ -1350,14 +1359,8 @@ impl App {
             self.toast(tr("Select two or more objects to group them"));
             return;
         }
-        let mut number = 1u64;
-        while self.scene.objects.iter().any(|o| o.group == number.to_string()) { number += 1; }
-        let gid = number.to_string();
-        for &id in &self.selection {
-            if let Some(o) = self.scene.get_mut(id) {
-                o.group = gid.clone();
-            }
-        }
+        let ids = self.selection.clone();
+        self.scene.group_objects(&ids);
         self.label("Group Objects");
         self.toast(format!("{} {}: {}", tr("Grouped"), self.selection.len(), tr("touching one selects all")));
     }

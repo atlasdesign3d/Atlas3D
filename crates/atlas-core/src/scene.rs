@@ -940,6 +940,27 @@ impl Default for Scene {
 }
 
 impl Scene {
+    /// Put `ids` in one new group without asking anything. Whole groups that
+    /// any of them already belonged to join too, so no object is left in a
+    /// half-broken group. Returns the group name, or `None` for fewer than two.
+    pub fn group_objects(&mut self, ids: &[ObjId]) -> Option<String> {
+        if ids.len() < 2 {
+            return None;
+        }
+        let mut number = 1u64;
+        while self.objects.iter().any(|o| o.group == number.to_string()) {
+            number += 1;
+        }
+        let gid = number.to_string();
+        let old: Vec<String> = self.objects.iter().filter(|o| ids.contains(&o.id) && !o.group.is_empty()).map(|o| o.group.clone()).collect();
+        for o in &mut self.objects {
+            if ids.contains(&o.id) || (!o.group.is_empty() && old.contains(&o.group)) {
+                o.group = gid.clone();
+            }
+        }
+        Some(gid)
+    }
+
     /// Resolve targets in the owner's local space, including their stack.
     /// Cycles and excessively deep dependency chains leave that modifier inert.
     pub fn modifier_target(&self, owner: ObjId, target: ObjId, frame: f32) -> Option<Mesh> {
@@ -1870,6 +1891,23 @@ mod tests {
         let old = Scene::from_json(&v.to_string()).unwrap();
         assert_eq!(old.progressive.passes, 1);
         assert!(old.render_queue.jobs.is_empty());
+    }
+
+    #[test]
+    fn grouping_needs_two_and_merges_old_groups() {
+        let mut s = Scene::startup();
+        let mk = |s: &mut Scene| s.add(Object::new(0, "x", ObjKind::Empty));
+        let (a, b, c, d) = (mk(&mut s), mk(&mut s), mk(&mut s), mk(&mut s));
+        assert!(s.group_objects(&[a]).is_none());
+        let g1 = s.group_objects(&[a, b]).unwrap();
+        assert_eq!(s.get(a).unwrap().group, g1);
+        // Grouping c with a drags b along: the old group joins the new one.
+        let g2 = s.group_objects(&[c, a]).unwrap();
+        assert_ne!(g1, g2);
+        for id in [a, b, c] {
+            assert_eq!(s.get(id).unwrap().group, g2);
+        }
+        assert!(s.get(d).unwrap().group.is_empty());
     }
 
     #[test]
