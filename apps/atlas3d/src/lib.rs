@@ -53,6 +53,7 @@ mod ui_material;
 mod ui_surface;
 mod ui_world;
 mod intro;
+mod logo_mesh;
 mod ux;
 mod viewport;
 

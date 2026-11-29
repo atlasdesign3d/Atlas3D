@@ -1,6 +1,7 @@
-//! Start-up animation: the real ATLAS 3D logo (`docs/logo.png`) is revealed
-//! with a wipe, scale and fade, the name slides in and the editor fades in
-//! underneath. Painted with egui's painter (no video); the timeline is `atlas_core::intro`, a pure function of
+//! Start-up animation: the real ATLAS 3D logo, as vectors (`docs/logo.svg`
+//! turned into triangle meshes by `scripts/gen-logo-mesh.py`): the ring and
+//! the shapes inside pop in one by one over a violet face, the name slides in
+//! and the editor fades in underneath. Painted with egui's painter (no video); the timeline is `atlas_core::intro`, a pure function of
 //! the time. The editor is already built and drawn under it, so the intro
 //! delays nothing. Click, tap or any key skips it.
 //!
@@ -10,9 +11,14 @@
 
 use crate::app::{App, Prefs};
 use atlas_core::intro::{self, Intro, Mode, Pose};
-use eframe::egui::{self, Color32, FontId, Pos2};
+use crate::logo_mesh::{INDICES, PIECES, VERTS};
+use eframe::egui::{self, Color32, FontId, Pos2, Shape};
 
 const BACKDROP: [u8; 3] = [13, 7, 19];
+const INK: Color32 = Color32::from_rgb(8, 4, 14);
+const GLOW: Color32 = Color32::from_rgb(170, 70, 255);
+const FACE_TOP: Color32 = Color32::from_rgb(214, 110, 255);
+const FACE_BOTTOM: Color32 = Color32::from_rgb(150, 62, 240);
 const NAME: Color32 = Color32::from_rgb(236, 220, 252);
 
 /// Where the animation is: planned, running, or done.
@@ -22,8 +28,6 @@ pub struct Runner {
     /// Frozen instant for self-checks.
     frozen: Option<f32>,
     slow_frames: u8,
-    /// The logo as a texture (decoded the first time it is drawn).
-    logo: Option<egui::TextureHandle>,
     frames: u32,
     paint_secs: f64,
     worst_secs: f64,
@@ -32,7 +36,7 @@ pub struct Runner {
 impl Runner {
     pub fn new(prefs: &Prefs) -> Self {
         let toaster = prefs.quality == Some(atlas_core::perf::Profile::Toaster);
-        let mut r = Runner { plan: intro::plan(prefs.show_intro, toaster), run: None, frozen: None, logo: None, slow_frames: 0, frames: 0, paint_secs: 0.0, worst_secs: 0.0 };
+        let mut r = Runner { plan: intro::plan(prefs.show_intro, toaster), run: None, frozen: None, slow_frames: 0, frames: 0, paint_secs: 0.0, worst_secs: 0.0 };
         if std::env::var_os("ATLAS_SHOT").is_some() || std::env::var_os("ATLAS_BENCH").is_some() {
             // `ATLAS_INTRO_T=<s>` freezes the intro; any other value (`live`) runs it for real.
             let asked = std::env::var("ATLAS_INTRO_T").ok();
@@ -102,8 +106,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     // instead of reaching the tools underneath.
     egui::Area::new(egui::Id::unique("atlas_intro")).order(egui::Order::Tooltip).fixed_pos(rect.min).interactable(true).show(ctx, |ui| {
         ui.allocate_rect(rect, egui::Sense::click_and_drag());
-        let logo = app_logo(ctx, &mut app.intro.logo);
-        paint(ui.painter(), rect, &pose, logo.as_ref());
+        paint(ui.painter(), rect, &pose);
     });
     if app.intro.frozen.is_none() {
         ctx.request_repaint();
@@ -125,44 +128,57 @@ fn report(app: &mut App) {
     r.worst_secs = 0.0;
 }
 
-/// The real logo, embedded in the binary (it is also the window icon's source).
-fn app_logo(ctx: &egui::Context, slot: &mut Option<egui::TextureHandle>) -> Option<egui::TextureHandle> {
-    if slot.is_none() {
-        let mut img = image::load_from_memory_with_format(include_bytes!("../../../docs/logo.png"), image::ImageFormat::Png).ok()?.to_rgba8();
-        // The glow of the PNG is cut square at its borders; fade it out in a
-        // circle so no rectangle shows over the backdrop.
-        let (w, h) = (img.width() as f32, img.height() as f32);
-        for (x, y, px) in img.enumerate_pixels_mut() {
-            let d = ((x as f32 + 0.5 - w / 2.0).hypot(y as f32 + 0.5 - h / 2.0)) / w;
-            let k = ((0.5 - d) / 0.2).clamp(0.0, 1.0);
-            px.0[3] = (f32::from(px.0[3]) * k * k * (3.0 - 2.0 * k)).round() as u8;
-        }
-        let size = [img.width() as usize, img.height() as usize];
-        *slot = Some(ctx.load_texture("atlas_logo", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR));
+/// One piece of the logo mesh, scaled about its centroid, as an egui mesh.
+fn piece(k: usize, scale: f32, center: Pos2, half: f32, color: impl Fn(Pos2) -> Color32) -> Shape {
+    let (first, count, mx, my) = PIECES[k];
+    let at = |v: [f32; 2]| Pos2::new(center.x + (mx + (v[0] - mx) * scale) * half, center.y + (my + (v[1] - my) * scale) * half);
+    let mut mesh = egui::Mesh::default();
+    for &i in &INDICES[first as usize..(first + count) as usize] {
+        let p = at(VERTS[i as usize]);
+        mesh.colored_vertex(p, color(p));
     }
-    slot.clone()
+    // Vertices are repeated per triangle corner; indices are just 0, 1, 2…
+    mesh.indices = (0..mesh.vertices.len() as u32).collect();
+    Shape::mesh(mesh)
 }
 
-fn paint(p: &egui::Painter, rect: egui::Rect, pose: &Pose, logo: Option<&egui::TextureHandle>) {
+fn paint(p: &egui::Painter, rect: egui::Rect, pose: &Pose) {
     let alpha = |c: Color32, a: f32| c.gamma_multiply(a.clamp(0.0, 1.0));
     let [br, bg, bb] = BACKDROP;
     p.rect_filled(rect, 0.0, Color32::from_rgb(br, bg, bb).gamma_multiply(pose.backdrop));
 
     let size = rect.width().min(rect.height());
-    let r0 = (size * 0.2).clamp(36.0, 100.0);
+    let r0 = (size * 0.2).clamp(36.0, 150.0);
     let a = pose.content;
-    // The logo image has a margin around the hexagon; 2.9 r0 makes the
-    // hexagon about 2 r0 tall.
-    let side = r0 * 2.9 * pose.scale;
+    let half = r0 * pose.scale; // half the hexagon's height
     let center = Pos2::new(rect.center().x, rect.center().y - 0.45 * r0 * pose.lift);
-    let full = egui::Rect::from_center_size(center, egui::vec2(side, side));
-    if let Some(tex) = logo {
-        // Revealed from the top down while it fades in.
-        let wipe = pose.outline;
-        if wipe > 0.0 {
-            let shown = egui::Rect::from_min_max(full.min, Pos2::new(full.max.x, full.min.y + side * wipe));
-            let uv = egui::Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, wipe));
-            p.image(tex.id(), shown, uv, alpha(Color32::WHITE, pose.edges * a));
+
+    // Soft violet glow: a disc that fades to nothing at its edge.
+    if pose.fill > 0.0 {
+        let mut glow = egui::Mesh::default();
+        let n = 48;
+        glow.colored_vertex(center, alpha(GLOW, 0.55 * pose.fill * a));
+        for i in 0..=n {
+            let t = i as f32 / n as f32 * std::f32::consts::TAU;
+            glow.colored_vertex(center + egui::vec2(t.cos(), t.sin()) * half * 1.7, Color32::TRANSPARENT);
+        }
+        for i in 1..=n {
+            glow.add_triangle(0, i, i + 1);
+        }
+        p.add(Shape::mesh(glow));
+        // The black base of the logo (the gaps between the violet shapes).
+        p.add(piece(0, 0.9 + 0.1 * pose.fill, center, half, |_| alpha(INK, pose.fill * a)));
+    }
+    // The violet ring, then the shapes inside popping in one after another;
+    // all share a vertical gradient (lighter on top), as in the logo.
+    let (top, bottom) = (center.y - half, center.y + half);
+    let violet = |k: f32| move |q: Pos2| alpha(mix(FACE_TOP, FACE_BOTTOM, (q.y - top) / (bottom - top)), k);
+    if pose.ring > 0.0 {
+        p.add(piece(1, 0.94 + 0.06 * pose.ring, center, half, violet(pose.ring * a)));
+    }
+    for (k, &part) in pose.parts.iter().enumerate() {
+        if part > 0.0 {
+            p.add(piece(2 + k, 0.6 + 0.4 * part, center, half, violet(part * a)));
         }
     }
 
@@ -183,4 +199,10 @@ fn paint(p: &egui::Painter, rect: egui::Rect, pose: &Pose, logo: Option<&egui::T
             x += g.size().x + track;
         }
     }
+}
+
+fn mix(a: Color32, b: Color32, k: f32) -> Color32 {
+    let k = k.clamp(0.0, 1.0);
+    let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * k).round() as u8;
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
 }

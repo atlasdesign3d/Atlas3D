@@ -26,11 +26,11 @@ pub const SKIP_FADE: f32 = 0.25;
 /// Everything the painter needs for one instant. All values are 0–1 unless noted.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pose {
-    /// The logo is wiped in from the top down.
-    pub outline: f32,
-    /// Opacity of the logo while it appears.
-    pub edges: f32,
-    /// The logo has landed (settles after the wipe).
+    /// The violet ring of the logo appears.
+    pub ring: f32,
+    /// The six violet shapes inside pop in one after another.
+    pub parts: [f32; PARTS],
+    /// The black base and the glow fade in.
     pub fill: f32,
     /// Logo scale (1 = nominal size).
     pub scale: f32,
@@ -43,6 +43,9 @@ pub struct Pose {
     /// Opacity of the logo and name (1 until the closing fade).
     pub content: f32,
 }
+
+/// Number of shapes inside the ring (see `logo_mesh.rs`).
+pub const PARTS: usize = 6;
 
 /// Easing curves (input and output clamped to 0–1).
 pub mod ease {
@@ -66,7 +69,7 @@ fn window(t: f32, start: f32, end: f32) -> f32 {
 }
 
 /// The pose at `t` seconds. Timeline of the full intro (seconds):
-/// 0–0.9 wipe, 0.25–0.85 fade-in, 0.5–1.1 settle and scale,
+/// 0–0.8 ring, 0.3–1.15 inner shapes one by one, 0.5–1.1 violet face and scale,
 /// 0.9–1.5 name, 1.6–2.2 fade into the editor. The short mode plays the same
 /// timeline compressed to its duration.
 pub fn pose(t: f32, mode: Mode) -> Pose {
@@ -75,8 +78,8 @@ pub fn pose(t: f32, mode: Mode) -> Pose {
     let fill = ease::in_out_cubic(window(t, 0.5, 1.1));
     let close = ease::in_out_cubic(window(t, 1.6, full));
     Pose {
-        outline: ease::in_out_cubic(window(t, 0.0, 0.9)),
-        edges: ease::out_cubic(window(t, 0.25, 0.85)),
+        ring: ease::out_cubic(window(t, 0.0, 0.8)),
+        parts: std::array::from_fn(|k| ease::out_cubic(window(t, 0.3 + 0.07 * k as f32, 0.8 + 0.07 * k as f32))),
         fill,
         scale: (0.86 + 0.14 * ease::out_cubic(window(t, 0.0, 1.1))) * (1.0 + 0.05 * close),
         lift: ease::out_cubic(window(t, 0.9, 1.4)),
@@ -157,11 +160,12 @@ mod tests {
     fn starts_hidden_and_ends_in_the_editor() {
         for mode in [Mode::Full, Mode::Short] {
             let a = pose(0.0, mode);
-            assert_eq!((a.outline, a.edges, a.fill, a.text), (0.0, 0.0, 0.0, 0.0));
+            assert_eq!((a.ring, a.fill, a.text), (0.0, 0.0, 0.0));
             assert_eq!(a.backdrop, 1.0);
             let z = pose(duration(mode), mode);
             assert_eq!((z.backdrop, z.content), (0.0, 0.0));
-            assert_eq!((z.outline, z.fill, z.text), (1.0, 1.0, 1.0));
+            assert_eq!((z.ring, z.fill, z.text), (1.0, 1.0, 1.0));
+            assert_eq!(z.parts, [1.0; PARTS]);
         }
     }
 
@@ -171,7 +175,7 @@ mod tests {
             let s = samples(mode);
             for w in s.windows(2) {
                 let (a, b) = (w[0].1, w[1].1);
-                assert!(b.outline >= a.outline && b.edges >= a.edges && b.fill >= a.fill && b.text >= a.text && b.lift >= a.lift);
+                assert!(b.ring >= a.ring && b.parts.iter().zip(a.parts).all(|(x, y)| *x >= y) && b.fill >= a.fill && b.text >= a.text && b.lift >= a.lift);
                 assert!(b.backdrop <= a.backdrop && b.content <= a.content, "the fade only fades out");
                 assert!(b.scale >= a.scale, "the logo only grows");
             }
@@ -181,7 +185,7 @@ mod tests {
     #[test]
     fn values_stay_in_range() {
         for (_, p) in samples(Mode::Full) {
-            for v in [p.outline, p.edges, p.fill, p.text, p.lift, p.backdrop, p.content] {
+            for v in [p.ring, p.fill, p.text, p.lift, p.backdrop, p.content] {
                 assert!((0.0..=1.0).contains(&v));
             }
             assert!((0.8..=1.1).contains(&p.scale));
@@ -200,6 +204,15 @@ mod tests {
         let s = duration(Mode::Short);
         assert!(s < 1.0 && f > 2.0 && f < 2.5);
         assert_eq!(pose(s * 0.5, Mode::Short), pose(f * 0.5, Mode::Full));
+    }
+
+    #[test]
+    fn inner_shapes_pop_in_one_after_another() {
+        let p = pose(0.8, Mode::Full);
+        for k in 1..PARTS {
+            assert!(p.parts[k] <= p.parts[k - 1], "{:?}", p.parts);
+        }
+        assert!(p.parts[0] > 0.9 && p.parts[PARTS - 1] < 0.9);
     }
 
     #[test]
