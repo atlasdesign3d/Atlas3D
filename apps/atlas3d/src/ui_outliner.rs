@@ -244,6 +244,7 @@ pub fn outliner(app: &mut App, ui: &mut egui::Ui) {
     if touch {
         ui.spacing_mut().interact_size.y = 32.0;
     }
+    let timer = std::time::Instant::now(); // includes building the row list
     let rows = build_rows(app);
     let users: HashMap<usize, usize> = {
         let mut m = HashMap::new();
@@ -260,7 +261,6 @@ pub fn outliner(app: &mut App, ui: &mut egui::Ui) {
     let clip = ui.clip_rect();
     let virtualise = std::env::var_os("ATLAS_OUTLINER_FULL").is_none();
     let mut heights: [Option<f32>; 3] = [None; 3];
-    let timer = std::time::Instant::now();
     let mut drawn = 0usize;
     for row in rows {
         let kind = match row {
