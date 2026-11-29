@@ -214,6 +214,8 @@ mod tests {
         keys.extend(atlas_core::lens::ToneLook::ALL.iter().map(|t| t.name().to_string()));
         keys.extend(atlas_core::look::Quality::ALL.iter().map(|q| q.name().to_string()));
         keys.extend(atlas_core::world::WaterPreset::ALL.iter().map(|p| p.name().to_string()));
+        keys.extend(atlas_core::quick_anim::QuickAnim::ALL.iter().map(|p| p.name().to_string()));
+        keys.extend(atlas_core::quick_anim::PhysicsPreset::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::world::TerrainPreset::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::shapegen::ShapeKind::ALL.iter().map(|k| k.name().to_string()));
         keys.extend(atlas_core::mesh_ops::PropFalloff::ALL.iter().map(|f| f.name().to_string()));

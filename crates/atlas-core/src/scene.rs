@@ -265,6 +265,9 @@ pub struct Object {
     pub bounciness: f32,
     #[serde(default = "default_friction")]
     pub friction: f32,
+    /// Frames where keys hand over to physics and back (active bodies).
+    #[serde(default)]
+    pub handoff: crate::physics::Handoff,
     /// Procedural shake added when the scene is evaluated (never stored in keys).
     #[serde(default)]
     pub shake: crate::camera_fx::Shake,
@@ -356,6 +359,7 @@ impl Object {
             mass: 1.0,
             bounciness: 0.4,
             friction: 0.5,
+            handoff: Default::default(),
             shake: Default::default(),
             light_fx: Default::default(),
             look_at: None,
@@ -1394,6 +1398,28 @@ impl Scene {
         true
     }
 
+    /// Move strip `from` to position `to` (drag-to-reorder). Later strips
+    /// are layered over earlier ones, so the order changes the result.
+    pub fn move_strip(&mut self, id: ObjId, from: usize, to: usize) -> bool {
+        let Some(o) = self.get_mut(id) else { return false };
+        if from >= o.strips.len() || to >= o.strips.len() || from == to {
+            return false;
+        }
+        let strip = o.strips.remove(from);
+        o.strips.insert(to, strip);
+        true
+    }
+
+    /// Move action `from` to position `to` in the project action list.
+    pub fn move_action(&mut self, from: usize, to: usize) -> bool {
+        if from >= self.actions.len() || to >= self.actions.len() || from == to {
+            return false;
+        }
+        let a = self.actions.remove(from);
+        self.actions.insert(to, a);
+        true
+    }
+
     pub fn add_strip(&mut self, id: ObjId, index: usize, start: f32) -> bool {
         let Some(action) = self.actions.get(index).cloned() else { return false };
         let Some(object) = self.get_mut(id) else { return false };
@@ -2375,6 +2401,32 @@ mod nla_tests {
             assert!((scene.get(target).unwrap().location.x - expected).abs() < 1e-4);
         }
         assert_eq!(scene.get(source).unwrap().action.curves["location.0"].keys[0].frame, 10.);
+    }
+    #[test]
+    fn reordering_strips_changes_which_one_wins() {
+        let (mut scene, _) = animated();
+        let id = scene.add(Object::new(0, "Target", ObjKind::Empty));
+        scene.add_strip(id, 0, 1.);
+        scene.add_strip(id, 0, 6.);
+        scene.apply_animation(10.);
+        let top_wins = scene.get(id).unwrap().location.x;
+        assert!((top_wins - 4.).abs() < 1e-4, "{top_wins}");
+        assert!(scene.move_strip(id, 1, 0));
+        assert_eq!(scene.get(id).unwrap().strips[0].start, 6.);
+        scene.apply_animation(10.);
+        let swapped = scene.get(id).unwrap().location.x;
+        assert!((swapped - 9.).abs() < 1e-4, "{swapped}");
+        assert!(!scene.move_strip(id, 0, 5));
+        assert!(!scene.move_strip(id, 1, 1));
+    }
+    #[test]
+    fn actions_reorder_keeping_names() {
+        let (mut scene, id) = animated();
+        scene.save_action(id);
+        let names: Vec<_> = scene.actions.iter().map(|a| a.name.clone()).collect();
+        assert!(scene.move_action(1, 0));
+        assert_eq!(scene.actions[0].name, names[1]);
+        assert_eq!(scene.actions[1].name, names[0]);
     }
     #[test]
     fn fades_additive_baking_and_roundtrip() {

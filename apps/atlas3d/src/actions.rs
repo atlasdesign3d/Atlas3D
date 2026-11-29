@@ -232,6 +232,8 @@ pub enum Act {
     ConvertMetaball,
     AddEffect(FxPreset),
     AddWater(WaterPreset),
+    QuickAnimate(atlas_core::quick_anim::QuickAnim),
+    PhysicsPreset(atlas_core::quick_anim::PhysicsPreset),
     AddTerrain(TerrainPreset),
     Geometry,
     AddJoint(JointKind),
@@ -408,6 +410,8 @@ impl Act {
         v.extend(ShakeStyle::ALL.iter().map(|s| CameraShake(*s)));
         v.extend([ShakeOff, LookAtSelected, FollowSelected, ClearLookFollow]);
         v.extend(WaterPreset::ALL.iter().map(|p| AddWater(*p)));
+        v.extend(atlas_core::quick_anim::QuickAnim::ALL.iter().map(|a| QuickAnimate(*a)));
+        v.extend(atlas_core::quick_anim::PhysicsPreset::ALL.iter().map(|a| PhysicsPreset(*a)));
         v.extend(TerrainPreset::ALL.iter().map(|p| AddTerrain(*p)));
         v.push(Geometry);
         v.extend(JointKind::ALL.iter().map(|k| AddJoint(*k)));
@@ -681,6 +685,8 @@ impl Act {
             AddMetaball => "Metaball",
             ConvertMetaball => "Convert Metaball to Mesh",
             AddEffect(p) => p.name(),
+            QuickAnimate(a) => a.name(),
+            PhysicsPreset(p) => p.name(),
             AddWater(WaterPreset::Sea) => "Water: Sea",
             AddWater(WaterPreset::Lake) => "Water: Lake",
             AddWater(WaterPreset::Pool) => "Water: Pool",
@@ -951,6 +957,8 @@ impl Act {
             AddMetaball | ConvertMetaball => "◍",
             AddEffect(_) => "◎",
             AddWater(_) => "🌊",
+            QuickAnimate(_) => "✨",
+            PhysicsPreset(_) => "↓",
             AddTerrain(_) => "▲",
             Geometry => "⚙",
             BakePhysics => "↓",
@@ -1345,6 +1353,7 @@ impl Act {
             AddPrim(_) | AddCurve(_) | AddText | AddLight(_) | AddCamera | AddEmpty | AddArmature | AddMenu | AddLattice | AddMetaball => true,
             ConvertMetaball => !edit && app.active_object().is_some_and(|o| matches!(o.kind, atlas_core::scene::ObjKind::Meta(_))),
             AddEffect(_) | AddWater(_) | AddTerrain(_) => !edit,
+            QuickAnimate(_) | PhysicsPreset(_) => !edit && !app.selection.is_empty(),
             AddJoint(_) | AddForceField(_) => !edit,
             Geometry => !edit && crate::ui_world::has_settings(app),
             RecordVoice => !app.recorder.busy(),
@@ -1683,6 +1692,8 @@ impl Act {
             AddMetaball => app.add_metaball(),
             ConvertMetaball => app.convert_metaball(),
             AddEffect(p) => app.add_effect(p),
+            QuickAnimate(a) => app.quick_animate(a),
+            PhysicsPreset(p) => app.physics_preset(p),
             AddJoint(k) => app.add_joint(k),
             AddForceField(k) => app.add_force_field(k),
             AddWater(p) => app.add_water(p),
