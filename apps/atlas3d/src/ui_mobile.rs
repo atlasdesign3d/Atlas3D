@@ -396,7 +396,7 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
     // Floating widgets over the viewport.
     let narrow = view.width() < 760.0;
     let bar = floating_bar(app, &ctx, view.left(), view.right(), view.top() + 8.0, docked, &mut st);
-    let pill_top = if narrow || bar.left() < view.left() + 260.0 { bar.bottom() + 6.0 } else { view.top() + 8.0 };
+    let pill_top = if narrow || bar.left() < view.left() + 260.0 { bar.bottom() + 6.0 } else { view.top() + 48.0 };
     let pill_w = if narrow { view.width() - 16.0 } else { (bar.left() - view.left() - 20.0).max(160.0) };
     // On narrow screens an open panel takes the whole width: the pill makes room.
     let covered = narrow && st.side.is_some();
