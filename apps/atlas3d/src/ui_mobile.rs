@@ -348,7 +348,10 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     let size = ctx.content_rect().size();
-    let class = atlas_core::touch::LayoutClass::classify(size.x, size.y, app.prefs.touch || ctx.input(|i| i.any_touches()));
+    let touch_id = egui::Id::unique("adaptive_touch_seen");
+    if ctx.input(|i| i.any_touches()) { ctx.data_mut(|d| d.insert_temp(touch_id, true)); }
+    let touch = app.prefs.touch || ctx.data(|d| d.get_temp::<bool>(touch_id)).unwrap_or(false);
+    let class = atlas_core::touch::LayoutClass::classify(size.x, size.y, touch);
     let docked = class != atlas_core::touch::LayoutClass::Compact;
     paint_safe_area(&ctx);
     if docked && app.prefs.show_status { panels::status_bar(app, ui); }
@@ -360,7 +363,7 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
     if docked && app.prefs.show_sidebar {
         let panel = if app.prefs.panels_left { egui::Panel::left("adaptive_sidebar_left") } else { egui::Panel::right("adaptive_sidebar_right") };
         let response = panel.resizable(true).default_size(app.prefs.panel_width).size_range(240.0..=size.x * 0.4).show(ui, |ui| {
-            st.side = Side::from_u8(crate::ui_adaptive::inspector(app, ui, Side::to_u8(st.side), false));
+            st.side = Side::from_u8(crate::ui_adaptive::inspector(app, ui, Side::to_u8(st.side), false, class == atlas_core::touch::LayoutClass::Wide));
         });
         app.prefs.panel_width = response.response.rect.width();
     }
@@ -380,7 +383,7 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
     if !docked && st.side.is_some() {
         egui::Panel::bottom("adaptive_sheet").resizable(false).exact_size(size.y * 0.45).show(ui, |ui| {
             ui.spacing_mut().interact_size.y = 44.0;
-            st.side = Side::from_u8(crate::ui_adaptive::inspector(app, ui, Side::to_u8(st.side), true));
+            st.side = Side::from_u8(crate::ui_adaptive::inspector(app, ui, Side::to_u8(st.side), true, false));
         });
     }
 

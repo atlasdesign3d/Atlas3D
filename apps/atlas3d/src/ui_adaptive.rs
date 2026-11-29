@@ -3,9 +3,9 @@ use crate::{app::App, panels, tr};
 use eframe::egui;
 
 /// Returns the selected tab, or zero after closing the sheet.
-pub(crate) fn inspector(app: &mut App, ui: &mut egui::Ui, selected: u8, closable: bool) -> u8 {
+pub(crate) fn inspector(app: &mut App, ui: &mut egui::Ui, selected: u8, closable: bool, wide: bool) -> u8 {
     let size = ui.ctx().content_rect().size();
-    if !closable && atlas_core::touch::LayoutClass::classify(size.x, size.y, app.prefs.touch) == atlas_core::touch::LayoutClass::Wide {
+    if wide {
         egui::Panel::top("adaptive_objects").resizable(true).default_size(size.y * 0.35).size_range(96.0..=size.y * 0.6).show(ui, |ui| {
             ui.label(tr("Scene Objects"));
             egui::ScrollArea::vertical().id_salt("adaptive_objects_scroll").show(ui, |ui| panels::outliner(app, ui));
