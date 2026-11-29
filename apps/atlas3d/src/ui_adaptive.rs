@@ -20,7 +20,7 @@ pub(crate) fn inspector(app: &mut App, ui: &mut egui::Ui, selected: u8, closable
                 tab = value;
             }
         }
-        if closable && ui.button("✕").on_hover_text(tr("Close")).clicked() {
+        if closable && ui.add(egui::Button::new("✕").min_size(egui::vec2(44.0, 44.0))).on_hover_text(tr("Close")).clicked() {
             tab = 0;
         }
     });

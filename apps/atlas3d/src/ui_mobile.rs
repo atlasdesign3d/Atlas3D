@@ -55,10 +55,6 @@ struct State {
     timeline: bool,
 }
 
-fn state_id() -> egui::Id {
-    egui::Id::unique("atlas_mobile_state")
-}
-
 impl Side {
     fn from_u8(v: u8) -> Option<Side> {
         match v {
@@ -74,14 +70,6 @@ impl Side {
             Some(Side::Properties) => 2,
         }
     }
-}
-
-fn load(ctx: &egui::Context) -> State {
-    ctx.data(|d| d.get_temp::<(u8, bool)>(state_id())).map(|(s, t)| State { side: Side::from_u8(s), timeline: t }).unwrap_or_default()
-}
-
-fn store(ctx: &egui::Context, st: State) {
-    ctx.data_mut(|d| d.insert_temp(state_id(), (Side::to_u8(st.side), st.timeline)));
 }
 
 fn panel_fill(ctx: &egui::Context) -> Color32 {
@@ -228,7 +216,7 @@ fn place_hint(app: &mut App, ctx: &egui::Context, left: f32, top: f32, max_w: f3
     });
 }
 
-fn floating_bar(app: &mut App, ctx: &egui::Context, left: f32, right: f32, top: f32, st: &mut State) -> egui::Rect {
+fn floating_bar(app: &mut App, ctx: &egui::Context, left: f32, right: f32, top: f32, docked: bool, st: &mut State) -> egui::Rect {
     let b = atlas_core::touch::metrics(ctx.content_rect().height(), app.prefs.touch_button_size).bar_button;
     let avail = (right - left - 8.0 - atlas_core::touch::EDGE_SAFE).max(120.0);
     let frame = egui::Frame::popup(&ctx.global_style()).fill(panel_fill(ctx).gamma_multiply(0.94)).corner_radius(12.0).inner_margin(4.0);
@@ -238,7 +226,7 @@ fn floating_bar(app: &mut App, ctx: &egui::Context, left: f32, right: f32, top: 
         .show(ctx, |ui| {
             frame.show(ui, |ui| {
                 ui.set_max_width(avail);
-                ui.spacing_mut().interact_size.y = b;
+                ui.spacing_mut().interact_size = egui::vec2(b, b);
                 ui.spacing_mut().button_padding = egui::vec2(8.0, 4.0);
                 ui.horizontal_wrapped(|ui| {
                     let sq = egui::vec2(b, b);
@@ -258,8 +246,13 @@ fn floating_bar(app: &mut App, ctx: &egui::Context, left: f32, right: f32, top: 
                     if ui.add(egui::Button::selectable(st.timeline, lbl("▶", "Animate")).min_size(egui::vec2(0.0, b))).clicked() {
                         st.timeline = !st.timeline;
                     }
-                    if ui.add(egui::Button::selectable(st.side == Some(Side::Properties), lbl("⚙", "Properties")).min_size(egui::vec2(0.0, b))).clicked() {
-                        st.side = (st.side != Some(Side::Properties)).then_some(Side::Properties);
+                    if ui.add(egui::Button::selectable(if docked { app.prefs.show_sidebar } else { st.side == Some(Side::Properties) }, lbl("⚙", "Properties")).min_size(egui::vec2(0.0, b))).clicked() {
+                        if docked {
+                            app.prefs.show_sidebar = !app.prefs.show_sidebar;
+                            st.side = Some(Side::Properties);
+                        } else {
+                            st.side = (st.side != Some(Side::Properties)).then_some(Side::Properties);
+                        }
                     }
                     if ui.add(egui::Button::new(lbl("🎬", "Render")).min_size(egui::vec2(0.0, b))).clicked() {
                         Act::RenderImage.run(app, ui.ctx());
@@ -279,6 +272,7 @@ fn main_menu(app: &mut App, ui: &mut egui::Ui, st: &mut State) {
     egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 120.0).max(160.0)).show(ui, |ui| {
         if ui.button(format!("☰  {}", tr("Scene Objects"))).clicked() {
             st.side = Some(Side::Objects);
+            app.prefs.show_sidebar = true;
             ui.close();
         }
         if ui.button(format!("🔎  {}", tr("Search Commands…"))).clicked() {
@@ -289,7 +283,7 @@ fn main_menu(app: &mut App, ui: &mut egui::Ui, st: &mut State) {
         panels::menu_acts(ui, app, &[Act::Home, Act::New, Act::Open, Act::Save, Act::SaveAs, Act::Import, Act::Versions, Act::Library, Act::SaveToLibrary, Act::Downloads, Act::ExportBackup, Act::ImportBackup]);
         ui.separator();
         ui.menu_button(format!("👁  {}", tr("View")), |ui| {
-            panels::menu_acts(ui, app, &[Act::ToggleStats, Act::ToggleFaceOrientation, Act::ToggleWireOnTop, Act::CycleMatcap, Act::ToolRuler, Act::ToolAnnotate, Act::ClearAnnotations]);
+            panels::menu_acts(ui, app, &[Act::CleanView, Act::ShowAllPanels, Act::ToggleTimeline, Act::ToggleStats, Act::ToggleFaceOrientation, Act::ToggleWireOnTop, Act::CycleMatcap, Act::ToolRuler, Act::ToolAnnotate, Act::ClearAnnotations]);
         });
         ui.menu_button(format!("🧭  {}", tr("Workspace")), |ui| {
             for ws in atlas_core::ux::Workspace::ALL {
@@ -341,7 +335,7 @@ fn paint_safe_area(ctx: &egui::Context) {
 
 pub fn layout(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
-    let mut st = if ctx.data(|d| d.get_temp::<(u8, bool)>(state_id())).is_some() { load(&ctx) } else { State { side: Side::from_u8(app.prefs.adaptive_side), timeline: app.prefs.adaptive_timeline } };
+    let mut st = State { side: Side::from_u8(app.prefs.adaptive_side), timeline: app.prefs.adaptive_timeline };
     match app.ui_state.ux.panel_hint.take() {
         Some(crate::ux::PanelHint::Close) => st = State::default(),
         Some(crate::ux::PanelHint::Timeline) => st.timeline = true,
@@ -397,7 +391,7 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
 
     // Floating widgets over the viewport.
     let narrow = view.width() < 760.0;
-    let bar = floating_bar(app, &ctx, view.left(), view.right(), view.top() + 8.0, &mut st);
+    let bar = floating_bar(app, &ctx, view.left(), view.right(), view.top() + 8.0, docked, &mut st);
     let pill_top = if narrow || bar.left() < view.left() + 260.0 { bar.bottom() + 6.0 } else { view.top() + 8.0 };
     let pill_w = if narrow { view.width() - 16.0 } else { (bar.left() - view.left() - 20.0).max(160.0) };
     // On narrow screens an open panel takes the whole width: the pill makes room.
@@ -419,7 +413,7 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("mobile_top_inset"), (bar.bottom() - view.top()).max(0.0)));
     app.prefs.adaptive_side = Side::to_u8(st.side);
     app.prefs.adaptive_timeline = st.timeline;
-    store(&ctx, st);
+
 }
 
 /// Vertex / edge / face switch under the mode pill while editing a mesh.

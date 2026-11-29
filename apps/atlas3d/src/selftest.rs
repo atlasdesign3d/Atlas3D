@@ -750,6 +750,12 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     let size = if part == "mobile" { egui::vec2(1000.0, 520.0) } else { egui::vec2(460.0, 900.0) };
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
                 }
+                "adaptive-properties" => {
+                    app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Properties);
+                }
+                "adaptive-timeline" => {
+                    app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Timeline);
+                }
                 "phone" => {
                     app.prefs.ui_style = crate::ui_mobile::UiStyle::Mobile;
                     app.prefs.touch = true;
@@ -1349,16 +1355,6 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
             let px: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
             let _ = image::save_buffer(&p, &px, w as u32, h as u32, image::ExtendedColorType::Rgba8);
         });
-    }
-    if frame == 30 {
-        // Bench runs own their lifecycle (they quit after their frames).
-        if let Some(p) = shot.clone() {
-            ctx.request_screenshot(move |img| {
-                let [w, h] = img.size;
-                let px: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-                let _ = image::save_buffer(&p, &px, w as u32, h as u32, image::ExtendedColorType::Rgba8);
-            });
-        }
     }
     if frame == 40 && !bench {
         app.saved_marker();
