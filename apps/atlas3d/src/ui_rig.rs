@@ -473,12 +473,7 @@ impl App {
         let arm_world = self.scene.world_matrix(arm);
         let Some(a) = self.scene.get(arm).and_then(|o| o.armature()).cloned() else { return };
         let globals = a.pose_globals();
-        let parent_world = |b: usize| -> Mat4 {
-            match a.bones.get(b).and_then(|bone| bone.parent) {
-                Some(p) => arm_world * globals[p],
-                None => arm_world,
-            }
-        };
+        let pose_frame = |b: usize| arm_world * a.pose_frame(b, &globals);
         let bones = bones.to_vec();
         let start = start.to_vec();
         let Some(am) = self.scene.get_mut(arm).and_then(|o| o.armature_mut()) else { return };
@@ -487,11 +482,11 @@ impl App {
             let (ls, qs, ss) = start[n];
             match kind {
                 XKind::Move => {
-                    bone.loc = ls + parent_world(b).inverse().transform_vector3(d.w_axis.truncate());
+                    bone.loc = ls + pose_frame(b).inverse().transform_vector3(d.w_axis.truncate());
                 }
                 XKind::Rotate => {
                     let (_, qd, _) = d.to_scale_rotation_translation();
-                    let (_, qp, _) = parent_world(b).to_scale_rotation_translation();
+                    let (_, qp, _) = pose_frame(b).to_scale_rotation_translation();
                     bone.set_quat(qp.inverse() * qd * qp * qs);
                 }
                 XKind::Scale => {
