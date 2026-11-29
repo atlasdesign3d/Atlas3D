@@ -2183,3 +2183,10 @@ Pure white or pure black surfaces (real ones are never 100 % / 0 %)§Superficies
 Half-metal materials: a surface is metal or it is not§Materiales semimetálicos: una superficie es metal o no lo es
 Perfect mirrors (roughness 0): nothing is that smooth§Espejos perfectos (rugosidad 0): nada es tan liso
 Realism§Realismo
+Help and Manual§Ayuda y manual
+Simple Interface§Interfaz simple
+Selection outline§Contorno de selección
+Manual§Manual
+Search the help§Buscar en la ayuda
+No help topic matches. Try another word, or search commands with F3.§Ningún tema de ayuda coincide. Prueba otra palabra o busca órdenes con F3.
+Shortcuts§Atajos

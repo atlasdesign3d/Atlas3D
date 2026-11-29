@@ -1290,6 +1290,15 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         app.prefs.show_sidebar = true;
         app.prefs.show_timeline = false;
     }
+    if frame == 10 && setup.contains("helpdoc") {
+        app.ui_state.help_open = true;
+        app.ui_state.help_filter = "agrupar".into();
+        app.prefs.simple_ui = setup.contains("simple");
+        let ids: Vec<_> = app.scene.objects.iter().map(|o| o.id).collect();
+        app.selection = ids.iter().take(2).copied().collect();
+        app.group_selection();
+        eprintln!("SELFTEST helpdoc: groups={:?}", app.scene.objects.iter().map(|o| o.group.clone()).collect::<Vec<_>>());
+    }
     if frame == 10 && setup.contains("selection") {
         let ids: Vec<_> = app.scene.objects.iter().map(|o| o.id).collect();
         app.selection = ids.iter().take(2).copied().collect();

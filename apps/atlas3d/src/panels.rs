@@ -316,7 +316,8 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.menu_button(format!("◐  {}", tr("Onion Skin")), |ui| crate::onion::settings_ui(app, ui));
                 ui.checkbox(&mut app.prefs.show_stats, tr("Show Statistics"));
             });
-            ui.menu_button(tr("Animation"), |ui| {
+            let simple = app.prefs.simple_ui;
+            if !(simple && atlas_core::ux::simple_hides_menu("Animation")) { ui.menu_button(tr("Animation"), |ui| {
                 menu_acts(ui, app, &[Act::InsertKey, Act::DeleteKey, Act::ClearAnimation, Act::SaveAction, Act::AddAction, Act::BakeActions]);
                 ui.separator();
                 menu_acts(ui, app, &[Act::DopeSheet, Act::GraphEditor, Act::ToggleOnion, Act::ToggleMotionPaths]);
@@ -329,7 +330,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 menu_acts(ui, app, &[Act::PlayPause, Act::JumpStart, Act::JumpEnd, Act::PrevKey, Act::NextKey]);
                 ui.separator();
                 ui.checkbox(&mut app.auto_key, format!("⏺ {}", tr("Auto Keying")));
-            });
+            }); }
             ui.menu_button(tr("Render"), |ui| {
                 menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation, Act::RenderGif, Act::RenderMp4, Act::RenderQueue, Act::BakeTextures]);
                 ui.separator();
@@ -339,12 +340,16 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 });
                 menu_acts(ui, app, &[Act::ToggleLook, Act::SaveLook, Act::LookSettings, Act::FocusOnSelected]);
             });
-            ui.menu_button(tr("Scripting"), |ui| crate::ui_script::menu_items(ui, app));
-            ui.menu_button(tr("Help"), |ui| menu_acts(ui, app, &[Act::Shortcuts, Act::Welcome, Act::ReportBug, Act::About]));
+            if !(simple && atlas_core::ux::simple_hides_menu("Scripting")) {
+                ui.menu_button(tr("Scripting"), |ui| crate::ui_script::menu_items(ui, app));
+            }
+            ui.menu_button(tr("Help"), |ui| menu_acts(ui, app, &[Act::Help, Act::Shortcuts, Act::ToggleSimpleUi, Act::Welcome, Act::ReportBug, Act::About]));
 
         });
     });
-    egui::Panel::top("workspaces").show(ui, |ui| crate::ux::workspace_tabs(app, ui));
+    if !app.prefs.simple_ui {
+        egui::Panel::top("workspaces").show(ui, |ui| crate::ux::workspace_tabs(app, ui));
+    }
     egui::Panel::top("header").show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             // Mode switch: always visible.
@@ -1910,41 +1915,8 @@ fn windows(app: &mut App, ctx: &egui::Context) {
 
     if app.ui_state.help_open {
         let mut open = true;
-        egui::Window::new(format!("⌨ {}", tr("Keyboard Shortcuts"))).open(&mut open).default_size([420.0, 520.0]).show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label("🔍");
-                ui.text_edit_singleline(&mut app.ui_state.help_filter);
-            });
-            ui.separator();
-            let filter = app.ui_state.help_filter.to_lowercase();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("keys").striped(true).num_columns(2).show(ui, |ui| {
-                    for a in Act::all() {
-                        let sc = a.shortcut_text();
-                        let label = tr(a.label());
-                        if sc.is_empty() || !(label.to_lowercase().contains(&filter) || a.label().to_lowercase().contains(&filter)) {
-                            continue;
-                        }
-                        ui.label(RichText::new(sc).monospace().strong());
-                        ui.label(format!("{} {label}", a.icon()));
-                        ui.end_row();
-                    }
-                    for (k, d) in [
-                        ("Middle drag", "Orbit the view"),
-                        ("Shift + Middle drag", "Pan the view"),
-                        ("Alt + Left drag", "Orbit (no middle button)"),
-                        ("Right drag", "Pan the view"),
-                        ("Wheel / pinch", "Zoom"),
-                        ("Double-click", "Edit the object under the mouse"),
-                        ("Ctrl (while moving)", "Snap to steps"),
-                    ] {
-                        ui.label(RichText::new(tr(k)).monospace().strong());
-                        ui.label(tr(d));
-                        ui.end_row();
-                    }
-                });
-            });
-        });
+        let size = ctx.content_rect().size();
+        egui::Window::new(format!("❓ {}", tr("Help and Manual"))).open(&mut open).default_size([(size.x - 40.0).clamp(280.0, 640.0), (size.y - 80.0).clamp(220.0, 520.0)]).show(ctx, |ui| help_ui(app, ui));
         app.ui_state.help_open = open;
     }
 
@@ -2140,6 +2112,20 @@ fn prefs_grid(app: &mut App, ui: &mut egui::Ui) {
             ui.add(egui::Slider::new(&mut app.prefs.touch_button_size, 40.0..=64.0).suffix(" pt"));
             ui.end_row();
         }
+        ui.label(tr("Selection outline"));
+        ui.horizontal(|ui| {
+            let mut on = app.prefs.overlays.outline_tenths > 0;
+            if ui.checkbox(&mut on, tr("Show")).changed() {
+                app.prefs.overlays.outline_tenths = if on { 16 } else { 0 };
+            }
+            if on {
+                let mut t = app.prefs.overlays.outline_tenths as f32 / 10.0;
+                if ui.add(egui::Slider::new(&mut t, 0.5..=atlas_core::ux::OUTLINE_MAX as f32 / 10.0).step_by(0.1).suffix(" px")).changed() {
+                    app.prefs.overlays.outline_tenths = (t * 10.0).round() as u8;
+                }
+            }
+        });
+        ui.end_row();
         ui.label(tr("Theme"));
         ui.horizontal(|ui| {
             ui.selectable_value(&mut app.prefs.dark, true, format!("☾ {}", tr("Dark")));
@@ -2342,4 +2328,104 @@ fn glb_export_window(app: &mut App, ctx: &egui::Context) {
     } else if open && !cancel {
         app.ui_state.glb_dialog = Some(o);
     }
+}
+
+/// The manual (searchable topics) and the shortcut list.
+fn help_ui(app: &mut App, ui: &mut egui::Ui) {
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut app.ui_state.help_tab, 0, format!("📖 {}", tr("Manual")));
+        ui.selectable_value(&mut app.ui_state.help_tab, 1, format!("⌨ {}", tr("Shortcuts")));
+        ui.label("🔍");
+        ui.add(egui::TextEdit::singleline(&mut app.ui_state.help_filter).hint_text(tr("Search the help")).desired_width(200.0));
+        if !app.ui_state.help_filter.is_empty() && ui.button("✖").on_hover_text(tr("Clear filter")).clicked() {
+            app.ui_state.help_filter.clear();
+        }
+    });
+    ui.separator();
+    if app.ui_state.help_tab == 1 {
+        shortcut_list(app, ui);
+        return;
+    }
+    let lang = app.prefs.lang;
+    let hits = atlas_core::help::search(&app.ui_state.help_filter, lang);
+    if hits.is_empty() {
+        ui.label(tr("No help topic matches. Try another word, or search commands with F3."));
+        return;
+    }
+    if !hits.iter().any(|(t, _)| t.id == app.ui_state.help_topic) {
+        app.ui_state.help_topic = hits[0].0.id.to_string();
+    }
+    let narrow = ui.available_width() < 460.0;
+    let mut pick: Option<&'static str> = None;
+    let list = |ui: &mut egui::Ui, current: &str, pick: &mut Option<&'static str>| {
+        for (t, _) in &hits {
+            if ui.selectable_label(current == t.id, t.title(lang)).clicked() {
+                *pick = Some(t.id);
+            }
+        }
+    };
+    let current = app.ui_state.help_topic.clone();
+    if narrow {
+        egui::ComboBox::from_id_salt("help_topic").width(ui.available_width() - 8.0).selected_text(atlas_core::help::topic(&current).map(|t| t.title(lang)).unwrap_or("")).show_ui(ui, |ui| list(ui, &current, &mut pick));
+        ui.separator();
+        help_body(ui, &current, lang);
+    } else {
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(160.0);
+                egui::ScrollArea::vertical().id_salt("help_list").show(ui, |ui| list(ui, &current, &mut pick));
+            });
+            ui.separator();
+            ui.vertical(|ui| help_body(ui, &current, lang));
+        });
+    }
+    if let Some(p) = pick {
+        app.ui_state.help_topic = p.to_string();
+    }
+}
+
+fn help_body(ui: &mut egui::Ui, id: &str, lang: Lang) {
+    let Some(t) = atlas_core::help::topic(id) else { return };
+    egui::ScrollArea::vertical().id_salt("help_body").show(ui, |ui| {
+        ui.heading(RichText::new(t.title(lang)).color(ACCENT));
+        for line in t.body(lang).lines() {
+            if let Some(h) = line.strip_prefix("# ") {
+                ui.add_space(4.0);
+                ui.label(RichText::new(h).strong());
+            } else {
+                ui.add(egui::Label::new(line).wrap());
+            }
+        }
+    });
+}
+
+fn shortcut_list(app: &mut App, ui: &mut egui::Ui) {
+    let filter = app.ui_state.help_filter.to_lowercase();
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::Grid::new("keys").striped(true).num_columns(2).show(ui, |ui| {
+            for a in Act::all() {
+                let sc = a.shortcut_text();
+                let label = tr(a.label());
+                if sc.is_empty() || !(label.to_lowercase().contains(&filter) || a.label().to_lowercase().contains(&filter)) {
+                    continue;
+                }
+                ui.label(RichText::new(sc).monospace().strong());
+                ui.label(format!("{} {label}", a.icon()));
+                ui.end_row();
+            }
+            for (k, d) in [
+                ("Middle drag", "Orbit the view"),
+                ("Shift + Middle drag", "Pan the view"),
+                ("Alt + Left drag", "Orbit (no middle button)"),
+                ("Right drag", "Pan the view"),
+                ("Wheel / pinch", "Zoom"),
+                ("Double-click", "Edit the object under the mouse"),
+                ("Ctrl (while moving)", "Snap to steps"),
+            ] {
+                ui.label(RichText::new(tr(k)).monospace().strong());
+                ui.label(tr(d));
+                ui.end_row();
+            }
+        });
+    });
 }

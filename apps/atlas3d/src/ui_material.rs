@@ -426,6 +426,7 @@ fn preview(app: &mut App, ui: &mut egui::Ui, m: &Material) {
         xray: false,
         grid: false,
         outline: false,
+        outline_width: 1.6,
         grid_scale: 1.,
         post: None,
         wire_on_top: false,

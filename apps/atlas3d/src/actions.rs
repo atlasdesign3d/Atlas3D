@@ -327,6 +327,8 @@ pub enum Act {
     FixRealism,
     FocusOnSelected,
     Shortcuts,
+    Help,
+    ToggleSimpleUi,
     About,
     Welcome,
     ToggleLanguage,
@@ -414,7 +416,7 @@ impl Act {
             ToggleSidebar, ToggleTimeline, ToggleStatusBar, CleanView, ShowAllPanels, SaveAction, AddAction, BakeActions, AttachHere, ReleaseHere, BakeAttachments, GenerateLipSync, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, RecordVoice, StopRecording, Sounds, AddVideoPlane, RenderImage,
             BakeTextures,
-            RenderAnimation, RenderGif, RenderMp4, RenderQueue, Shortcuts, About, Welcome, ToggleLanguage, ObjectMode,
+            RenderAnimation, RenderGif, RenderMp4, RenderQueue, Shortcuts, Help, ToggleSimpleUi, About, Welcome, ToggleLanguage, ObjectMode,
             ToggleOnion, GraphEditor, GraphFrameAll, GraphFrameSelected, GraphSelectAll, GraphDeleteKeys, GraphAutoHandles,
             DopeSheet, DopeFrameAll, DopeSelectAll, DopeGrab, DopeScale, DopeDuplicate, AddMarker, DeleteMarker, RenameMarker, BindCameraToMarker, UnbindCameraFromMarker, PrevMarker, NextMarker, TogglePreviewRange, ToggleMotionPaths,
             ReportBug, ToggleStats, FreeMemory,
@@ -803,6 +805,8 @@ impl Act {
             FixRealism => "Make Scene More Realistic",
             FocusOnSelected => "Camera Focus on Selected",
             Shortcuts => "Keyboard Shortcuts",
+            Help => "Help and Manual",
+            ToggleSimpleUi => "Simple Interface",
             About => "About ATLAS 3D",
             Welcome => "Welcome Screen",
             ToggleLanguage => "Language: English / Español",
@@ -971,7 +975,8 @@ impl Act {
             RenderQueue => "📷",
             ApplyLook(_) | ToggleLook | LoadPanorama | SaveLook | LookSettings | FixRealism => crate::ui_look::ICON,
             FocusOnSelected => "◎",
-            Shortcuts | About | Welcome => "❓",
+            Shortcuts | Help | About | Welcome => "❓",
+            ToggleSimpleUi => "◧",
             ToggleLanguage => "🌐",
             ReportBug => "🐞",
             ToggleStats => "📊",
@@ -1136,7 +1141,8 @@ impl Act {
             RenderImage => sc(NONE, Key::F12),
             RenderAnimation => sc(CTRL, Key::F12),
             BakeTextures => sc(CTRL_SHIFT, Key::B),
-            Shortcuts => sc(NONE, Key::F1),
+            Help => sc(NONE, Key::F1),
+            Shortcuts => sc(SHIFT, Key::F1),
             _ => None,
         }
     }
@@ -1776,7 +1782,15 @@ impl Act {
             LookSettings => crate::ui_look::open_settings(app),
             FixRealism => app.fix_realism(None),
             FocusOnSelected => app.focus_on_selected(),
-            Shortcuts => app.ui_state.help_open = true,
+            Shortcuts => {
+                app.ui_state.help_open = true;
+                app.ui_state.help_tab = 1;
+            }
+            Help => {
+                app.ui_state.help_open = true;
+                app.ui_state.help_tab = 0;
+            }
+            ToggleSimpleUi => app.prefs.simple_ui = !app.prefs.simple_ui,
             About => app.ui_state.about_open = true,
             Welcome => Act::Home.run(app, ctx),
             ScriptEditor => crate::ui_script::open_editor(app, false),
