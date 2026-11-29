@@ -31,6 +31,7 @@ mod ui_cinema;
 mod render_queue;
 mod ui_constraints;
 mod ui_mobile;
+mod ui_adaptive;
 mod ui_nla;
 mod ui_lens;
 mod ui_nodes;
@@ -160,6 +161,8 @@ mod tests {
             include_str!("app.rs"),
             include_str!("file_dialog.rs"),
             include_str!("panels.rs"),
+            include_str!("ui_mobile.rs"),
+            include_str!("ui_adaptive.rs"),
             include_str!("viewport.rs"),
             include_str!("ui_uv.rs"),
             include_str!("ui_projects.rs"),

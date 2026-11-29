@@ -324,48 +324,6 @@ fn mode_pill(app: &App, ctx: &egui::Context, left: f32, top: f32, max_w: f32) {
     });
 }
 
-/// Outliner / Properties sliding over the viewport.
-fn side_panel(app: &mut App, ctx: &egui::Context, view: egui::Rect, st: &mut State, top: f32, bottom: f32) {
-    let Some(cur) = st.side else { return };
-    // Smaller and movable: it floats over the view, drag it by its title bar
-    // (or anywhere that is not a control) and close it with the ✕.
-    let w = (view.width() * 0.34).clamp(240.0, 400.0).min(view.width() - 16.0);
-    let h = ((bottom - top) * 0.82).clamp(120.0, 420.0).min((bottom - top).max(120.0));
-    let frame = egui::Frame::popup(&ctx.global_style()).fill(panel_fill(ctx)).corner_radius(12.0).inner_margin(6.0);
-    egui::Area::new(egui::Id::unique("mobile_side_panel")).default_pos(egui::pos2(view.right() - w - atlas_core::touch::EDGE_SAFE, top)).constrain_to(view).movable(true).order(egui::Order::Foreground).show(ctx, |ui| {
-        frame.show(ui, |ui| {
-            ui.set_width(w - 12.0);
-            ui.set_height(h - 12.0);
-            ui.horizontal(|ui| {
-                let b = atlas_core::touch::metrics(ctx.content_rect().height(), app.prefs.touch_button_size).bar_button;
-                ui.label(RichText::new("⠿").weak());
-                for (side, name) in [(Side::Objects, "Scene Objects"), (Side::Properties, "Properties")] {
-                    if ui.add(egui::Button::selectable(cur == side, tr(name)).min_size(egui::vec2(0.0, b))).clicked() {
-                        st.side = Some(side);
-                    }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new("✕").min_size(egui::vec2(b, b))).clicked() {
-                        st.side = None;
-                    }
-                });
-            });
-            ui.separator();
-            match cur {
-                Side::Objects => {
-                    ui.menu_button(format!("➕  {}", tr("Add")), |ui| {
-                        let before = app.scene.objects.len();
-                        panels::add_menu_items(ui, app);
-                        start_placing(app, before);
-                    });
-                    egui::ScrollArea::vertical().id_salt("mobile_outliner").show(ui, |ui| panels::outliner(app, ui));
-                }
-                Side::Properties => panels::properties(app, ui),
-            }
-        });
-    });
-}
-
 /// Fill the unsafe margins (notch, rounded corners) with the bar colour.
 fn paint_safe_area(ctx: &egui::Context) {
     let full = ctx.input(|i| i.viewport_rect());
@@ -407,28 +365,28 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
     if docked && app.prefs.show_sidebar {
         let panel = if app.prefs.panels_left { egui::Panel::left("adaptive_sidebar_left") } else { egui::Panel::right("adaptive_sidebar_right") };
         let response = panel.resizable(true).default_size(app.prefs.panel_width).size_range(240.0..=size.x * 0.4).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                for (side, name) in [(Side::Objects, "Scene Objects"), (Side::Properties, "Properties")] {
-                    if ui.selectable_label(st.side.unwrap_or(Side::Objects) == side, tr(name)).clicked() { st.side = Some(side); }
-                }
-            });
-            ui.separator();
-            if st.side == Some(Side::Properties) { panels::properties(app, ui); }
-            else { egui::ScrollArea::vertical().show(ui, |ui| panels::outliner(app, ui)); }
+            st.side = Side::from_u8(crate::ui_adaptive::inspector(app, ui, Side::to_u8(st.side), false));
         });
         app.prefs.panel_width = response.response.rect.width();
     }
-    if st.timeline {
+    if st.timeline && (docked || st.side.is_none()) {
         let h = ctx.content_rect().height();
         let height = if app.graph.open || app.dope.open { (h * 0.55).clamp(160.0, 420.0) } else { (h * 0.36).clamp(96.0, 170.0) };
         egui::Panel::bottom(if app.graph.open { "mobile_graph" } else if app.dope.open { "mobile_dope" } else { "mobile_timeline" }).resizable(docked).default_size(if docked { app.prefs.timeline_height } else { height }).size_range(96.0..=h * 0.55).show(ui, |ui| {
-            ui.spacing_mut().interact_size.y = app.prefs.touch_button_size.min(44.0);
+            ui.spacing_mut().interact_size.y = app.prefs.touch_button_size.max(44.0);
             if docked { app.prefs.timeline_height = ui.max_rect().height(); }
             panels::timeline_contents(app, ui, true);
         });
     } else if app.mode != Mode::Object {
         // Brush / mesh / pose commands of the current mode.
         panels::touch_toolbar(app, ui);
+    }
+
+    if !docked && st.side.is_some() {
+        egui::Panel::bottom("adaptive_sheet").resizable(false).exact_size(size.y * 0.45).show(ui, |ui| {
+            ui.spacing_mut().interact_size.y = 44.0;
+            st.side = Side::from_u8(crate::ui_adaptive::inspector(app, ui, Side::to_u8(st.side), true));
+        });
     }
 
     let mut view = egui::Rect::NOTHING;
@@ -450,7 +408,7 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
     let mut hint_y = pill_top + 44.0;
     if !covered && app.place_on_tap && app.mode == Mode::Object && app.active().is_some() {
         let bb = atlas_core::touch::metrics(ctx.content_rect().height(), app.prefs.touch_button_size).bar_button;
-        place_hint(app, &ctx, view.left() + 8.0, hint_y, (view.width() - 90.0).clamp(200.0, 380.0), bb.min(40.0));
+        place_hint(app, &ctx, view.left() + 8.0, hint_y, (view.width() - 90.0).clamp(200.0, 380.0), bb.max(44.0));
         hint_y += 48.0;
     } else if app.mode != Mode::Object || app.active().is_none() {
         app.place_on_tap = false;
@@ -459,8 +417,6 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
         edit_select_modes(app, &ctx, view.left() + 8.0, hint_y);
     }
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("mobile_top_inset"), (bar.bottom() - view.top()).max(0.0)));
-    let side_top = bar.bottom() + 6.0;
-    if !docked { side_panel(app, &ctx, view, &mut st, side_top, view.bottom() - 8.0); }
     app.prefs.adaptive_side = Side::to_u8(st.side);
     app.prefs.adaptive_timeline = st.timeline;
     store(&ctx, st);
@@ -502,7 +458,7 @@ mod tests {
 
     #[test]
     fn adaptive_preferences_migrate_and_round_trip() {
-        let mut prefs: crate::app::Prefs = serde_json::from_str("{}").unwrap();
+        let mut prefs: crate::app::Prefs = serde_json::from_value(serde_json::json!({})).unwrap();
         assert_eq!(prefs.panel_width, 320.0);
         assert!(!prefs.adaptive_timeline);
         prefs.panel_width = 280.0;
