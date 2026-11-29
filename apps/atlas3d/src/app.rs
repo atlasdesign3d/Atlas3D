@@ -543,7 +543,7 @@ impl App {
             app.selection = vec![first.id];
         }
         crate::stability::choose_first_profile(&mut app);
-        crate::theme::install_fonts(&cc.egui_ctx);
+        crate::theme::sync_fonts(&cc.egui_ctx, app.prefs.lang);
         crate::theme::apply(&cc.egui_ctx, &app.prefs);
         // Open a file given on the command line.
         if let Some(p) = std::env::args().nth(1) {
@@ -2722,6 +2722,7 @@ impl eframe::App for App {
         self.time = ctx.input(|i| i.time);
         self.toasts.retain(|(_, t)| *t > self.time);
         self.frames += 1;
+        crate::theme::sync_fonts(&ctx, self.prefs.lang);
         crate::stability::frame_begin(self, &ctx);
         crate::selftest::step(self, &ctx, self.frames);
 

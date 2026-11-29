@@ -129,14 +129,15 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                 if ui.button(format!("✕  {}", tr("Close"))).clicked() {
                     close = true;
                 }
-                if ui.button(format!("🌐  {}", tr("Language"))).clicked() {
-                    let next = match app.prefs.lang {
-                        atlas_core::i18n::Lang::En => atlas_core::i18n::Lang::Es,
-                        atlas_core::i18n::Lang::Es => atlas_core::i18n::Lang::En,
-                    };
-                    app.prefs.lang = next;
-                    atlas_core::i18n::set_lang(next);
-                }
+                ui.menu_button(format!("🌐  {}", tr("Language")), |ui| {
+                    for l in atlas_core::i18n::Lang::ALL {
+                        if ui.selectable_label(app.prefs.lang == l, l.native_name()).clicked() {
+                            app.prefs.lang = l;
+                            atlas_core::i18n::set_lang(l);
+                            ui.close();
+                        }
+                    }
+                });
             });
         });
 

@@ -1,0 +1,135 @@
+# Türkçe — `English§Türkçe`. Partial: missing lines fall back to English. Keys must exist in lang.txt.
+File§Dosya
+Edit§Düzenle
+View§Görünüm
+Add§Ekle
+Help§Yardım
+Object§Nesne
+Render§Render
+Undo§Geri al
+Redo§Yinele
+Open§Aç
+Open…§Aç…
+Save§Kaydet
+Save As…§Farklı kaydet…
+Quit§Çık
+Close§Kapat
+Cancel§İptal
+Delete§Sil
+Duplicate§Çoğalt
+Apply§Uygula
+Rename§Yeniden adlandır
+Search§Ara
+Preferences§Tercihler
+Language§Dil
+Move§Taşı
+Rotate§Döndür
+Scale§Ölçekle
+Camera§Kamera
+Mesh§Ağ
+Material§Malzeme
+Animation§Animasyon
+Scene§Sahne
+Timeline§Zaman çizelgesi
+Properties§Özellikler
+Cube§Küp
+Plane§Düzlem
+Cylinder§Silindir
+Cone§Koni
+Torus§Simit
+Name§Ad
+Size§Boyut
+Location§Konum
+Rotation§Dönme
+Color§Renk
+Select All§Tümünü seç
+Select None§Seçimi kaldır
+Frame§Kare
+Start§Başlangıç
+End§Bitiş
+Play / Pause§Oynat / Duraklat
+Export§Dışa aktar
+Import§İçe aktar
+Modifiers§Değiştiriciler
+Solid§Katı
+Wireframe§Tel kafes
+Edit Mode§Düzenleme kipi
+Object Mode§Nesne kipi
+Sculpt Mode§Heykel kipi
+Visible§Görünür
+Show§Göster
+Reset§Sıfırla
+Remove§Kaldır
+Width§Genişlik
+Height§Yükseklik
+Radius§Yarıçap
+Strength§Güç
+Speed§Hız
+Resolution§Çözünürlük
+Texture§Doku
+Physics§Fizik
+Pose§Poz
+Bone§Kemik
+Tools§Araçlar
+Layout§Düzen
+Shading§Gölgeleme
+Modeling§Modelleme
+Sculpting§Heykel
+About§Hakkında
+New Scene§Yeni sahne
+Open Recent§Son açılanlar
+Render Image§Görüntü render et
+Theme§Tema
+Dark§Koyu
+Opacity§Opaklık
+Roughness§Pürüzlülük
+Metallic§Metalik
+Base Color§Temel renk
+Emission§Emisyon
+Weight§Ağırlık
+Gravity§Yerçekimi
+Wind§Rüzgâr
+Fire§Ateş
+Smoke§Duman
+Water§Su
+Terrain§Arazi
+Group§Grup
+Collection§Koleksiyon
+Parent§Ebeveyn
+Clear Parent§Ebeveyni temizle
+Frame All§Tümünü sığdır
+Front View§Ön görünüm
+Top View§Üst görünüm
+Right View§Sağ görünüm
+Left View§Sol görünüm
+Bottom View§Alt görünüm
+Back View§Arka görünüm
+Show Grid§Izgarayı göster
+Subdivide§Alt bölümlere ayır
+Extrude§Çıkart
+Mirror§Ayna
+Join Objects§Nesneleri birleştir
+Shade Smooth§Düzgün gölgele
+Shade Flat§Düz gölgele
+Undo steps§Geri alma adımı
+Interface size§Arayüz boyutu
+Touch mode§Dokunmatik kip
+Report a bug§Hata bildir
+Statistics§İstatistikler
+Performance§Performans
+Memory§Bellek
+Error§Hata
+Home§Ana sayfa
+New Project§Yeni proje
+Project§Proje
+Animate§Canlandır
+Select§Seç
+Stop§Durdur
+Done§Bitti
+Paused§Duraklatıldı
+Failed§Başarısız
+Saved§Kaydedildi
+Opened§Açıldı
+Exported§Dışa aktarıldı
+Imported§İçe aktarıldı
+Deleted§Silindi
