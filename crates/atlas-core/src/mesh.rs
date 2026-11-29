@@ -424,19 +424,15 @@ impl Mesh {
         let mut edge_idx: HashMap<(u32, u32), usize> = HashMap::new();
         let mut edge_faces: Vec<Vec<usize>> = Vec::new();
         let mut edge_verts: Vec<(u32, u32)> = Vec::new();
-        // Per edge: (face, corner of a, corner of b) for UV interpolation.
-        let mut edge_corners: Vec<Vec<(usize, usize, usize)>> = Vec::new();
         for (fi, f) in self.faces.iter().enumerate() {
             for i in 0..f.len() {
                 let k = ekey(f[i], f[(i + 1) % f.len()]);
                 let id = *edge_idx.entry(k).or_insert_with(|| {
                     edge_faces.push(Vec::new());
-                    edge_corners.push(Vec::new());
                     edge_verts.push(k);
                     edge_verts.len() - 1
                 });
                 edge_faces[id].push(fi);
-                edge_corners[id].push((fi, i, (i + 1) % f.len()));
             }
         }
         let edge_pts: Vec<Vec3> = edge_verts
@@ -444,7 +440,7 @@ impl Mesh {
             .enumerate()
             .map(|(i, &(a, b))| {
                 let mid = (self.verts[a as usize] + self.verts[b as usize]) * 0.5;
-                if smooth && edge_faces[i].len() == 2 {
+                if smooth && edge_faces[i].len() == 2 && !self.sharp_edges.contains(&(a, b)) {
                     (mid * 2.0 + face_pts[edge_faces[i][0]] + face_pts[edge_faces[i][1]]) * 0.25
                 } else {
                     mid
@@ -466,9 +462,14 @@ impl Mesh {
             }
             for v in 0..nv {
                 let p = self.verts[v];
-                let boundary: Vec<usize> =
-                    v_edges[v].iter().copied().filter(|&e| edge_faces[e].len() == 1).collect();
-                if !boundary.is_empty() {
+                // Border edges and marked (sharp) edges are creases: the
+                // surface keeps a crisp line along them.
+                let boundary: Vec<usize> = v_edges[v]
+                    .iter()
+                    .copied()
+                    .filter(|&e| edge_faces[e].len() == 1 || self.sharp_edges.contains(&edge_verts[e]))
+                    .collect();
+                if !boundary.is_empty() && (boundary.len() >= 2 || edge_faces[boundary[0]].len() == 1) {
                     if boundary.len() == 2 {
                         let other = |e: usize| {
                             let (a, b) = edge_verts[e];
@@ -510,7 +511,7 @@ impl Mesh {
                 ]);
             }
         }
-        let uvs = self.subdiv_uvs(&edge_idx, &edge_corners);
+        let uvs = self.subdiv_uvs();
         // Original verts keep their mask; new edge/face points start at 0.
         let sculpt_mask = if self.sculpt_mask.len() == nv {
             let mut m = vec![0.0; verts.len()];
@@ -538,7 +539,52 @@ impl Mesh {
         } else {
             Vec::new()
         };
-        Mesh { verts, faces, smooth: self.smooth, uvs, sculpt_mask, vcolors, ..Default::default() }
+        // Marked edges, UV seams and vertex groups survive: each marked edge
+        // becomes two marked half edges; new points average their parents.
+        let split = |set: &BTreeSet<(u32, u32)>| {
+            let mut out = BTreeSet::new();
+            for &(a, b) in set {
+                if let Some(&e) = edge_idx.get(&(a, b)) {
+                    let m = e_base + e as u32;
+                    out.insert(ekey(a, m));
+                    out.insert(ekey(m, b));
+                }
+            }
+            out
+        };
+        let vertex_groups = self
+            .vertex_groups
+            .iter()
+            .map(|g| {
+                let mut ng = VertexGroup::new(g.name.clone());
+                ng.weights = g.weights.clone();
+                let w = |v: u32| g.weights.get(&v).copied().unwrap_or(0.0);
+                for (e, &(a, b)) in edge_verts.iter().enumerate() {
+                    let x = (w(a) + w(b)) * 0.5;
+                    if x > 0.0 {
+                        ng.weights.insert(e_base + e as u32, x);
+                    }
+                }
+                for (fi, f) in self.faces.iter().enumerate() {
+                    let x = f.iter().map(|&v| w(v)).sum::<f32>() / f.len().max(1) as f32;
+                    if x > 0.0 {
+                        ng.weights.insert(f_base + fi as u32, x);
+                    }
+                }
+                ng
+            })
+            .collect();
+        Mesh {
+            verts,
+            faces,
+            smooth: self.smooth,
+            uvs,
+            sculpt_mask,
+            vcolors,
+            seams: split(&self.seams),
+            sharp_edges: split(&self.sharp_edges),
+            vertex_groups,
+        }
     }
 
     /// Ray hit against all triangles. Returns (distance, face index).

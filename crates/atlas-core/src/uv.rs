@@ -213,44 +213,21 @@ impl Mesh {
         map.values().copied().collect()
     }
 
-    /// Interpolated UVs for `subdivide`: corners keep theirs, edge points get
-    /// the midpoint of their edge corners, face points the face average.
-    pub(crate) fn subdiv_uvs(
-        &self,
-        edge_idx: &HashMap<(u32, u32), usize>,
-        edge_corners: &[Vec<(usize, usize, usize)>],
-    ) -> Vec<Vec<Vec2>> {
+    /// Interpolated UVs for `subdivide`. Every face works from its own corner
+    /// UVs, so a UV seam (the same edge with different UVs on each side)
+    /// stays a clean seam instead of being averaged away.
+    pub(crate) fn subdiv_uvs(&self) -> Vec<Vec<Vec2>> {
         if self.uvs.is_empty() {
             return Vec::new();
         }
-        let edge_uv: Vec<Vec2> = edge_corners
-            .iter()
-            .map(|list| {
-                if list.is_empty() {
-                    return Vec2::ZERO;
-                }
-                let s: Vec2 = list.iter().map(|&(fi, a, b)| (self.uv_corner(fi, a) + self.uv_corner(fi, b)) * 0.5).sum();
-                s / list.len() as f32
-            })
-            .collect();
-        let face_uv: Vec<Vec2> = (0..self.faces.len())
-            .map(|fi| {
-                let u = self.face_uvs(fi);
-                if u.is_empty() {
-                    Vec2::ZERO
-                } else {
-                    u.iter().sum::<Vec2>() / u.len() as f32
-                }
-            })
-            .collect();
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(self.faces.len() * 4);
         for (fi, f) in self.faces.iter().enumerate() {
             let n = f.len();
+            let u = self.face_uvs(fi);
+            let centre = if u.is_empty() { Vec2::ZERO } else { u.iter().sum::<Vec2>() / u.len() as f32 };
             for i in 0..n {
-                let (cur, next, prev) = (f[i], f[(i + 1) % n], f[(i + n - 1) % n]);
-                let e1 = edge_idx.get(&crate::mesh::ekey(cur, next)).copied().unwrap_or(0);
-                let e0 = edge_idx.get(&crate::mesh::ekey(prev, cur)).copied().unwrap_or(0);
-                out.push(vec![self.uv_corner(fi, i), edge_uv.get(e1).copied().unwrap_or(Vec2::ZERO), face_uv[fi], edge_uv.get(e0).copied().unwrap_or(Vec2::ZERO)]);
+                let (c, nx, pv) = (u[i], u[(i + 1) % n], u[(i + n - 1) % n]);
+                out.push(vec![c, (c + nx) * 0.5, centre, (c + pv) * 0.5]);
             }
         }
         out
