@@ -1,0 +1,135 @@
+# Português — `English§Português`. Partial: missing lines fall back to English. Keys must exist in lang.txt.
+File§Arquivo
+Edit§Editar
+View§Visualizar
+Add§Adicionar
+Help§Ajuda
+Object§Objeto
+Render§Renderizar
+Undo§Desfazer
+Redo§Refazer
+Open§Abrir
+Open…§Abrir…
+Save§Salvar
+Save As…§Salvar como…
+Quit§Sair
+Close§Fechar
+Cancel§Cancelar
+Delete§Excluir
+Duplicate§Duplicar
+Apply§Aplicar
+Rename§Renomear
+Search§Pesquisar
+Preferences§Preferências
+Language§Idioma
+Move§Mover
+Rotate§Girar
+Scale§Escalar
+Camera§Câmera
+Mesh§Malha
+Material§Material
+Animation§Animação
+Scene§Cena
+Timeline§Linha do tempo
+Properties§Propriedades
+Cube§Cubo
+Plane§Plano
+Cylinder§Cilindro
+Cone§Cone
+Torus§Toro
+Name§Nome
+Size§Tamanho
+Location§Posição
+Rotation§Rotação
+Color§Cor
+Select All§Selecionar tudo
+Select None§Desmarcar tudo
+Frame§Quadro
+Start§Início
+End§Fim
+Play / Pause§Reproduzir / Pausar
+Export§Exportar
+Import§Importar
+Modifiers§Modificadores
+Solid§Sólido
+Wireframe§Wireframe
+Edit Mode§Modo de edição
+Object Mode§Modo objeto
+Sculpt Mode§Modo de escultura
+Visible§Visível
+Show§Mostrar
+Reset§Redefinir
+Remove§Remover
+Width§Largura
+Height§Altura
+Radius§Raio
+Strength§Força
+Speed§Velocidade
+Resolution§Resolução
+Texture§Textura
+Physics§Física
+Pose§Pose
+Bone§Osso
+Tools§Ferramentas
+Layout§Layout
+Shading§Sombreamento
+Modeling§Modelagem
+Sculpting§Escultura
+About§Sobre
+New Scene§Nova cena
+Open Recent§Abrir recente
+Render Image§Renderizar imagem
+Theme§Tema
+Dark§Escuro
+Opacity§Opacidade
+Roughness§Rugosidade
+Metallic§Metálico
+Base Color§Cor base
+Emission§Emissão
+Weight§Peso
+Gravity§Gravidade
+Wind§Vento
+Fire§Fogo
+Smoke§Fumaça
+Water§Água
+Terrain§Terreno
+Group§Grupo
+Collection§Coleção
+Parent§Pai
+Clear Parent§Limpar pai
+Frame All§Enquadrar tudo
+Front View§Vista frontal
+Top View§Vista superior
+Right View§Vista direita
+Left View§Vista esquerda
+Bottom View§Vista inferior
+Back View§Vista traseira
+Show Grid§Mostrar grade
+Subdivide§Subdividir
+Extrude§Extrudir
+Mirror§Espelhar
+Join Objects§Juntar objetos
+Shade Smooth§Sombreamento suave
+Shade Flat§Sombreamento plano
+Undo steps§Passos de desfazer
+Interface size§Tamanho da interface
+Touch mode§Modo toque
+Report a bug§Relatar um erro
+Statistics§Estatísticas
+Performance§Desempenho
+Memory§Memória
+Error§Erro
+Home§Início
+New Project§Novo projeto
+Project§Projeto
+Animate§Animar
+Select§Selecionar
+Stop§Parar
+Done§Concluído
+Paused§Pausado
+Failed§Falhou
+Saved§Salvo
+Opened§Aberto
+Exported§Exportado
+Imported§Importado
+Deleted§Excluído

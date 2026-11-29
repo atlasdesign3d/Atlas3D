@@ -1,7 +1,7 @@
 # ATLAS 3D (Rust)
 
 Lightweight 3D modeling and animation app, rewritten in Rust from the Unity
-version. English and Spanish. Workflow inspired by Blender, with every command
+version. Eleven UI languages (English and Spanish complete; the rest partial, falling back to English). Workflow inspired by Blender, with every command
 reachable from a visible button, a menu, the search box (**F3**) and a shortcut.
 
 > ATLAS 3D is not affiliated with the Blender Foundation. No Blender code is used.
@@ -57,7 +57,7 @@ is needed.
 | Path | What |
 |---|---|
 | `crates/atlas-core` | Scene, mesh, modifiers, animation, undo, file formats, translations. No GUI; unit-tested. |
-| `crates/atlas-core/src/lang.txt` | `English§Español` per line. New UI text goes here. |
+| `crates/atlas-core/src/lang.txt`, `lang/<code>.txt` | `lang.txt` is `English§Español` (master list; new UI text goes here). Other languages: `lang/<code>.txt`, same format, partial is fine. |
 | `apps/atlas3d` | The app: `actions.rs` (all commands), `viewport.rs`, `render.rs` (OpenGL), `panels.rs` (UI) |
 | `.agents/skills`, `.claude/skills` | Agent skills from [t3dotgg/tstack](https://github.com/t3dotgg/tstack) (MIT) |
 | `.github/workflows/ci.yml` | Tests + Linux / Windows / macOS builds |

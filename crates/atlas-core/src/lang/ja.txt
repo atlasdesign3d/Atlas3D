@@ -1,0 +1,135 @@
+# 日本語 — `English§日本語`. Partial: missing lines fall back to English. Keys must exist in lang.txt.
+File§ファイル
+Edit§編集
+View§表示
+Add§追加
+Help§ヘルプ
+Object§オブジェクト
+Render§レンダー
+Undo§元に戻す
+Redo§やり直し
+Open§開く
+Open…§開く…
+Save§保存
+Save As…§名前を付けて保存…
+Quit§終了
+Close§閉じる
+Cancel§キャンセル
+Delete§削除
+Duplicate§複製
+Apply§適用
+Rename§名前を変更
+Search§検索
+Preferences§環境設定
+Language§言語
+Move§移動
+Rotate§回転
+Scale§スケール
+Camera§カメラ
+Mesh§メッシュ
+Material§マテリアル
+Animation§アニメーション
+Scene§シーン
+Timeline§タイムライン
+Properties§プロパティ
+Cube§立方体
+Plane§平面
+Cylinder§円柱
+Cone§円錐
+Torus§トーラス
+Name§名前
+Size§サイズ
+Location§位置
+Rotation§回転
+Color§色
+Select All§すべて選択
+Select None§選択解除
+Frame§フレーム
+Start§開始
+End§終了
+Play / Pause§再生 / 一時停止
+Export§エクスポート
+Import§インポート
+Modifiers§モディファイア
+Solid§ソリッド
+Wireframe§ワイヤーフレーム
+Edit Mode§編集モード
+Object Mode§オブジェクトモード
+Sculpt Mode§スカルプトモード
+Visible§表示
+Show§表示
+Reset§リセット
+Remove§削除
+Width§幅
+Height§高さ
+Radius§半径
+Strength§強さ
+Speed§速度
+Resolution§解像度
+Texture§テクスチャ
+Physics§物理
+Pose§ポーズ
+Bone§ボーン
+Tools§ツール
+Layout§レイアウト
+Shading§シェーディング
+Modeling§モデリング
+Sculpting§スカルプト
+About§情報
+New Scene§新規シーン
+Open Recent§最近使ったファイル
+Render Image§画像をレンダー
+Theme§テーマ
+Dark§ダーク
+Opacity§不透明度
+Roughness§粗さ
+Metallic§メタリック
+Base Color§ベースカラー
+Emission§放射
+Weight§ウェイト
+Gravity§重力
+Wind§風
+Fire§炎
+Smoke§煙
+Water§水
+Terrain§地形
+Group§グループ
+Collection§コレクション
+Parent§親
+Clear Parent§親を解除
+Frame All§すべてをフレームに入れる
+Front View§前面
+Top View§上面
+Right View§右面
+Left View§左面
+Bottom View§下面
+Back View§背面
+Show Grid§グリッドを表示
+Subdivide§細分化
+Extrude§押し出し
+Mirror§ミラー
+Join Objects§オブジェクトを統合
+Shade Smooth§スムーズシェード
+Shade Flat§フラットシェード
+Undo steps§取り消し回数
+Interface size§インターフェースのサイズ
+Touch mode§タッチモード
+Report a bug§不具合を報告
+Statistics§統計
+Performance§パフォーマンス
+Memory§メモリ
+Error§エラー
+Home§ホーム
+New Project§新規プロジェクト
+Project§プロジェクト
+Animate§アニメート
+Select§選択
+Stop§停止
+Done§完了
+Paused§一時停止中
+Failed§失敗
+Saved§保存しました
+Opened§開きました
+Exported§エクスポートしました
+Imported§インポートしました
+Deleted§削除しました

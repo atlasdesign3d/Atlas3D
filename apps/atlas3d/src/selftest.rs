@@ -179,7 +179,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
     }
     if frame == 3 {
         if let Ok(l) = std::env::var("ATLAS_LANG") {
-            app.prefs.lang = if l == "es" { atlas_core::i18n::Lang::Es } else { atlas_core::i18n::Lang::En };
+            app.prefs.lang = atlas_core::i18n::Lang::from_code(&l).unwrap_or_default();
             atlas_core::i18n::set_lang(app.prefs.lang);
         }
         if let Some(z) = std::env::var("ATLAS_ZOOM").ok().and_then(|z| z.parse::<f32>().ok()) {

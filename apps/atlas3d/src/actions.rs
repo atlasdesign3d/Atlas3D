@@ -1788,10 +1788,7 @@ impl Act {
                 app.toast(format!("{} {}", app.script.addons.len(), crate::tr("add-ons found")));
             }
             ToggleLanguage => {
-                let next = match app.prefs.lang {
-                    atlas_core::i18n::Lang::En => atlas_core::i18n::Lang::Es,
-                    atlas_core::i18n::Lang::Es => atlas_core::i18n::Lang::En,
-                };
+                let next = app.prefs.lang.next();
                 app.prefs.lang = next;
                 atlas_core::i18n::set_lang(next);
             }

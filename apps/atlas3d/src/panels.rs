@@ -413,13 +413,17 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
 
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let lang = match app.prefs.lang {
-                    Lang::En => "🌐 EN",
-                    Lang::Es => "🌐 ES",
-                };
-                if ui.button(lang).on_hover_text(tr("Change language")).clicked() {
-                    Act::ToggleLanguage.run(app, ui.ctx());
-                }
+                ui.menu_button(format!("🌐 {}", app.prefs.lang.code().to_uppercase()), |ui| {
+                    for l in Lang::ALL {
+                        if ui.selectable_label(app.prefs.lang == l, l.native_name()).clicked() {
+                            app.prefs.lang = l;
+                            atlas_core::i18n::set_lang(l);
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(tr("Change language"));
                 ui.separator();
                 crate::ui_look::looks_button(app, ui);
                 ui.menu_button(format!("👁 {}", tr("Overlays")), |ui| {
@@ -2120,7 +2124,7 @@ fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
 fn prefs_grid(app: &mut App, ui: &mut egui::Ui) {
     egui::Grid::new("prefs").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label(tr("Language"));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for l in Lang::ALL {
                 if ui.selectable_label(app.prefs.lang == l, l.native_name()).clicked() {
                     app.prefs.lang = l;

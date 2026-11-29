@@ -1,5 +1,6 @@
 //! Logo-inspired violet on charcoal, with larger targets in touch mode.
 
+use atlas_core::i18n::Lang;
 use crate::app::Prefs;
 use eframe::egui::{self, Color32, CornerRadius, Stroke};
 
@@ -47,9 +48,63 @@ pub fn apply(ctx: &egui::Context, prefs: &Prefs) {
     });
 }
 
-/// Add the bundled icon fonts after egui's own fonts (as fallbacks).
-pub fn install_fonts(ctx: &egui::Context) {
+/// Candidate system fonts with CJK glyphs: (path, collection index).
+/// Noto CJK `.ttc` order is JP, KR, SC, TC. Nothing is bundled: these fonts
+/// are read from the system only when Chinese or Japanese is selected.
+fn cjk_candidates(lang: Lang) -> Vec<(&'static str, u32)> {
+    let ja = lang == Lang::Ja;
+    let idx = if ja { 0 } else { 2 };
+    vec![
+        ("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", idx),
+        ("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", idx),
+        ("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc", idx),
+        ("/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc", idx),
+        ("/system/fonts/NotoSansCJK-Regular.ttc", idx),
+        ("/system/fonts/NotoSansCJKjp-Regular.otf", 0),
+        ("/system/fonts/NotoSansCJKsc-Regular.otf", 0),
+        ("/system/fonts/DroidSansFallback.ttf", 0),
+        ("/usr/share/fonts/truetype/wqy/wqy-microhei.ttc", 0),
+        ("/usr/share/fonts/wenquanyi/wqy-microhei/wqy-microhei.ttc", 0),
+        ("C:\\Windows\\Fonts\\YuGothR.ttc", 0),
+        ("C:\\Windows\\Fonts\\msyh.ttc", 0),
+        ("/System/Library/Fonts/Hiragino Sans GB.ttc", 0),
+        ("/System/Library/Fonts/PingFang.ttc", 0),
+    ]
+}
+
+static FONTS_FOR: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+
+/// Reinstall the fonts when the language changes between "needs a CJK font"
+/// and "does not" (or between Chinese and Japanese). Cheap when nothing changed.
+pub fn sync_fonts(ctx: &egui::Context, lang: Lang) {
+    use std::sync::atomic::Ordering;
+    let want = if lang.needs_cjk_font() { lang as u8 } else { 0 };
+    if FONTS_FOR.swap(want, Ordering::Relaxed) != want {
+        install_fonts(ctx, lang);
+    }
+}
+
+/// Add the bundled icon fonts after egui's own fonts (as fallbacks), plus a
+/// system CJK font for Chinese / Japanese when one is found.
+pub fn install_fonts(ctx: &egui::Context, lang: Lang) {
     let mut fonts = egui::FontDefinitions::default();
+    if lang.needs_cjk_font() {
+        let found = cjk_candidates(lang).into_iter().find_map(|(p, i)| {
+            let bytes = std::fs::read(p).ok()?;
+            let mut data = egui::FontData::from_owned(bytes);
+            data.index = i;
+            Some(data)
+        });
+        match found {
+            Some(data) => {
+                fonts.font_data.insert("atlas-cjk".into(), std::sync::Arc::new(data));
+                for fam in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                    fonts.families.entry(fam).or_default().push("atlas-cjk".into());
+                }
+            }
+            None => eprintln!("atlas3d: no system CJK font found; {} text may show as boxes", lang.code()),
+        }
+    }
     for (name, data) in [
         ("atlas-dejavu", &include_bytes!("../assets/symbols-dejavu.ttf")[..]),
         ("atlas-noto", &include_bytes!("../assets/symbols-noto.ttf")[..]),

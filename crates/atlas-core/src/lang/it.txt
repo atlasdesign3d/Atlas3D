@@ -1,0 +1,135 @@
+# Italiano — `English§Italiano`. Partial: missing lines fall back to English. Keys must exist in lang.txt.
+File§File
+Edit§Modifica
+View§Vista
+Add§Aggiungi
+Help§Aiuto
+Object§Oggetto
+Render§Render
+Undo§Annulla
+Redo§Ripeti
+Open§Apri
+Open…§Apri…
+Save§Salva
+Save As…§Salva come…
+Quit§Esci
+Close§Chiudi
+Cancel§Annulla
+Delete§Elimina
+Duplicate§Duplica
+Apply§Applica
+Rename§Rinomina
+Search§Cerca
+Preferences§Preferenze
+Language§Lingua
+Move§Sposta
+Rotate§Ruota
+Scale§Scala
+Camera§Fotocamera
+Mesh§Mesh
+Material§Materiale
+Animation§Animazione
+Scene§Scena
+Timeline§Timeline
+Properties§Proprietà
+Cube§Cubo
+Plane§Piano
+Cylinder§Cilindro
+Cone§Cono
+Torus§Toro
+Name§Nome
+Size§Dimensione
+Location§Posizione
+Rotation§Rotazione
+Color§Colore
+Select All§Seleziona tutto
+Select None§Deseleziona tutto
+Frame§Fotogramma
+Start§Inizio
+End§Fine
+Play / Pause§Riproduci / Pausa
+Export§Esporta
+Import§Importa
+Modifiers§Modificatori
+Solid§Solido
+Wireframe§Wireframe
+Edit Mode§Modalità modifica
+Object Mode§Modalità oggetto
+Sculpt Mode§Modalità scultura
+Visible§Visibile
+Show§Mostra
+Reset§Ripristina
+Remove§Rimuovi
+Width§Larghezza
+Height§Altezza
+Radius§Raggio
+Strength§Forza
+Speed§Velocità
+Resolution§Risoluzione
+Texture§Texture
+Physics§Fisica
+Pose§Posa
+Bone§Osso
+Tools§Strumenti
+Layout§Layout
+Shading§Shading
+Modeling§Modellazione
+Sculpting§Scultura
+About§Informazioni
+New Scene§Nuova scena
+Open Recent§Apri recente
+Render Image§Renderizza immagine
+Theme§Tema
+Dark§Scuro
+Opacity§Opacità
+Roughness§Ruvidità
+Metallic§Metallico
+Base Color§Colore base
+Emission§Emissione
+Weight§Peso
+Gravity§Gravità
+Wind§Vento
+Fire§Fuoco
+Smoke§Fumo
+Water§Acqua
+Terrain§Terreno
+Group§Gruppo
+Collection§Collezione
+Parent§Genitore
+Clear Parent§Rimuovi genitore
+Frame All§Inquadra tutto
+Front View§Vista frontale
+Top View§Vista dall'alto
+Right View§Vista destra
+Left View§Vista sinistra
+Bottom View§Vista dal basso
+Back View§Vista posteriore
+Show Grid§Mostra griglia
+Subdivide§Suddividi
+Extrude§Estrudi
+Mirror§Specchia
+Join Objects§Unisci oggetti
+Shade Smooth§Ombreggiatura liscia
+Shade Flat§Ombreggiatura piatta
+Undo steps§Passi di annullamento
+Interface size§Dimensione interfaccia
+Touch mode§Modalità touch
+Report a bug§Segnala un bug
+Statistics§Statistiche
+Performance§Prestazioni
+Memory§Memoria
+Error§Errore
+Home§Home
+New Project§Nuovo progetto
+Project§Progetto
+Animate§Anima
+Select§Seleziona
+Stop§Stop
+Done§Fatto
+Paused§In pausa
+Failed§Non riuscito
+Saved§Salvato
+Opened§Aperto
+Exported§Esportato
+Imported§Importato
+Deleted§Eliminato
