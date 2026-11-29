@@ -502,29 +502,10 @@ impl Skin {
         }
         for (v, p) in mesh.verts.iter().enumerate() {
             let pa = mesh_to_arm.transform_point3(*p);
-            let mut ws: Vec<(usize, f32)> = Vec::with_capacity(arm.bones.len());
-            let mut nearest = (0, f32::MAX);
-            for (i, b) in arm.bones.iter().enumerate() {
-                let d = dist_to_segment(pa, b.head, b.tail);
-                if d < nearest.1 {
-                    nearest = (i, d);
+            for (i, w) in auto_row(arm, pa) {
+                if let Some(col) = out.get_mut(&arm.bones[i].name) {
+                    col[v] = w;
                 }
-                // Influence radius grows with the bone so big rigs work.
-                let r = (b.len() * 2.0 + 0.5).max(0.5);
-                let w = if d < r { let t = 1.0 - d / r; t * t } else { 0.0 };
-                ws.push((i, w));
-            }
-            ws.sort_by(|a, b| b.1.total_cmp(&a.1));
-            ws.truncate(4);
-            let sum: f32 = ws.iter().map(|w| w.1).sum();
-            if sum > 1e-6 {
-                for (i, w) in ws {
-                    if let Some(col) = out.get_mut(&arm.bones[i].name) {
-                        col[v] = w / sum;
-                    }
-                }
-            } else if let Some(col) = out.get_mut(&arm.bones[nearest.0].name) {
-                col[v] = 1.0;
             }
         }
         out
@@ -557,6 +538,33 @@ impl Skin {
     }
 }
 
+/// Automatic weight row of one point (armature space): the 4 strongest bones
+/// by distance, normalised; the nearest bone alone when none is in range.
+fn auto_row(arm: &Armature, pa: Vec3) -> Vec<(usize, f32)> {
+    let mut ws: Vec<(usize, f32)> = Vec::with_capacity(arm.bones.len());
+    let mut nearest = (0, f32::MAX);
+    for (i, b) in arm.bones.iter().enumerate() {
+        let d = dist_to_segment(pa, b.head, b.tail);
+        if d < nearest.1 {
+            nearest = (i, d);
+        }
+        // Influence radius grows with the bone so big rigs work.
+        let r = (b.len() * 2.0 + 0.5).max(0.5);
+        let w = if d < r { let t = 1.0 - d / r; t * t } else { 0.0 };
+        ws.push((i, w));
+    }
+    ws.sort_by(|a, b| b.1.total_cmp(&a.1));
+    ws.truncate(4);
+    let sum: f32 = ws.iter().map(|w| w.1).sum();
+    if sum > 1e-6 {
+        ws.into_iter().map(|(i, w)| (i, w / sum)).collect()
+    } else if arm.bones.is_empty() {
+        Vec::new()
+    } else {
+        vec![(nearest.0, 1.0)]
+    }
+}
+
 fn dist_to_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {
     let ab = b - a;
     let t = ((p - a).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0);
@@ -586,7 +594,16 @@ pub fn skinning(mesh: &Mesh, skin: &Skin, arm: &Armature, mesh_world: Mat4, arm_
                     sum += wv;
                 }
             }
-            if sum > 1e-6 { to_mesh.transform_point3(acc / sum) } else { *p }
+            if sum > 1e-6 {
+                to_mesh.transform_point3(acc / sum)
+            } else if skin.inverse_bind.is_empty() && !arm.bones.is_empty() {
+                // A vertex with no weights (added after the weights were made, or
+                // a short weight table): follow the nearest bones like automatic
+                // weights would, instead of staying behind while the body moves.
+                let row = auto_row(arm, pa);
+                let acc: Vec3 = row.iter().map(|(i, w)| mats[*i].transform_point3(pa) * *w).sum();
+                to_mesh.transform_point3(acc)
+            } else { *p }
         })
         .collect()
 }
