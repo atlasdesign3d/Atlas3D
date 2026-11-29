@@ -345,7 +345,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     let o = app.scene.get_mut(id).unwrap();
                     o.location = atlas_core::glam::Vec3::new(3.0, 0.0, 0.0);
                     o.material.base_color = [0.9, 0.3, 0.1, 1.0];
-                    o.modifiers.push(atlas_core::modifiers::Modifier { kind: atlas_core::modifiers::ModKind::Subdivision { levels: 2 }, enabled: true });
+                    o.modifiers.push(atlas_core::modifiers::Modifier { kind: atlas_core::modifiers::ModKind::Subdivision { levels: 2, render_levels: None }, enabled: true });
                     app.ui_state.props_tab = crate::app::PropsTab::Modifiers;
                 }
                 "boolean" => {

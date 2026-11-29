@@ -7,7 +7,7 @@ use crate::audio::AudioClip;
 use crate::constraints::{Constraint, ConstraintState, Driver};
 use crate::mesh::{Mesh, MeshRef};
 use crate::video::VideoSource;
-use crate::modifiers::{self, EvalCtx, Modifier, Target};
+use crate::modifiers::{self, EvalCtx, Modifier, SubdivQuality, Target};
 use crate::rig::{Armature, ShapeKeyData, Skin};
 use crate::text3d::TextData;
 use crate::deform::Lattice;
@@ -490,12 +490,18 @@ impl Object {
     /// mesh from parameters first; procedural world pieces like water
     /// evaluate from their settings and animate with the frame).
     pub fn evaluated_mesh(&self, frame: f32) -> Option<Mesh> {
+        self.evaluated_mesh_q(frame, SubdivQuality::VIEW)
+    }
+
+    /// Same, choosing the subdivision levels (view, render or export).
+    pub fn evaluated_mesh_q(&self, frame: f32, quality: SubdivQuality) -> Option<Mesh> {
+        let ev = |base: &Mesh| modifiers::evaluate_with(base, &self.modifiers, frame, &|_| None, &|_| None, &EvalCtx { quality, ..EvalCtx::none() });
         if let Some(crate::world::WorldPiece::Water(w)) = &self.world {
             let base = w.evaluate_mesh(frame, 24.0);
             return Some(if self.modifiers.is_empty() {
                 base
             } else {
-                modifiers::evaluate(&base, &self.modifiers, frame)
+                ev(&base)
             });
         }
         let mut base = match &self.kind {
@@ -512,7 +518,7 @@ impl Object {
         // scenes evaluate exactly as before), then the modifier stack.
         let keep = 1.0 - self.reduction.clamp(0.0, 0.95);
         let base = if keep < 1.0 { crate::decimate::decimate(&base, keep) } else { base };
-        Some(modifiers::evaluate(&base, &self.modifiers, frame))
+        Some(ev(&base))
     }
 
     /// Points editable in Edit Mode: mesh verts or curve control points
@@ -937,20 +943,20 @@ impl Scene {
     /// Resolve targets in the owner's local space, including their stack.
     /// Cycles and excessively deep dependency chains leave that modifier inert.
     pub fn modifier_target(&self, owner: ObjId, target: ObjId, frame: f32) -> Option<Mesh> {
-        self.resolve_modifier_target(owner, target, frame, &[owner])
+        self.resolve_modifier_target(owner, target, frame, &[owner], SubdivQuality::VIEW)
     }
 
-    fn resolve_modifier_target(&self, owner: ObjId, target: ObjId, frame: f32, path: &[ObjId]) -> Option<Mesh> {
+    fn resolve_modifier_target(&self, owner: ObjId, target: ObjId, frame: f32, path: &[ObjId], quality: SubdivQuality) -> Option<Mesh> {
         if path.contains(&target) || path.len() >= 32 { return None; }
         let inv = self.world_matrix(owner).inverse();
         if !inv.is_finite() { return None; }
         let o = self.get(target)?;
-        let mut m = self.evaluate_stack(target, &o.modifiers, frame, path)?;
+        let mut m = self.evaluate_stack(target, &o.modifiers, frame, path, quality)?;
         m.transform(inv * self.world_matrix(target));
         Some(m)
     }
 
-    fn evaluate_stack(&self, id: ObjId, mods: &[Modifier], frame: f32, path: &[ObjId]) -> Option<Mesh> {
+    fn evaluate_stack(&self, id: ObjId, mods: &[Modifier], frame: f32, path: &[ObjId], quality: SubdivQuality) -> Option<Mesh> {
         let o = self.get(id)?;
         let mut base = o.mesh()?.clone();
         if o.sim.cloth.is_some() {if let Ok(verts)=crate::secondary::cloth_vertices(self,id,frame){base.verts=verts;}}
@@ -963,13 +969,14 @@ impl Scene {
         path.push(id);
         let t = |target| if target == id || path.contains(&target) { None } else { self.target_data(target) };
         Some(modifiers::evaluate_with(&base, mods, frame,
-            &|target| self.resolve_modifier_target(id, target, frame, &path),
-            &|target| self.resolve_modifier_target(id, target, frame, &path).map(|m| m.verts),
-            &EvalCtx { world: self.world_matrix(id), target: &t }))
+            &|target| self.resolve_modifier_target(id, target, frame, &path, quality),
+            &|target| self.resolve_modifier_target(id, target, frame, &path, quality).map(|m| m.verts),
+            &EvalCtx { world: self.world_matrix(id), target: &t, quality }))
     }
 
+    /// Evaluate part of a stack for making it permanent (view levels, big limit).
     pub fn evaluate_modifiers(&self, id: ObjId, mods: &[Modifier], frame: f32) -> Option<Mesh> {
-        self.evaluate_stack(id, mods, frame, &[])
+        self.evaluate_stack(id, mods, frame, &[], SubdivQuality::APPLY)
     }
 
     pub fn evaluated_mesh(&self, id: ObjId, frame: f32) -> Option<Mesh> {
@@ -1422,18 +1429,23 @@ impl Scene {
     /// Full mesh evaluation: shape keys, then CPU skinning, then the
     /// modifier stack. Bone, shape and IK values come from `apply_animation`.
     pub fn evaluated(&self, id: ObjId, frame: f32) -> Option<Mesh> {
+        self.evaluated_q(id, frame, SubdivQuality::VIEW)
+    }
+
+    /// Same as `evaluated`, choosing the subdivision levels and face limit.
+    pub fn evaluated_q(&self, id: ObjId, frame: f32, quality: SubdivQuality) -> Option<Mesh> {
         let o = self.get(id)?;
         // Procedural water animates with the frame: evaluate it directly
         // (it has no skinned base mesh to start from).
         if matches!(o.world, Some(crate::world::WorldPiece::Water(_))) {
-            return o.evaluated_mesh(frame);
+            return o.evaluated_mesh_q(frame, quality);
         }
         if matches!(o.kind, ObjKind::Meta(_)) {
             return Some(self.metaball_mesh(id));
         }
         let Some(mut m) = o.shaped_mesh() else {
             // Curves and text: generated mesh with modifiers.
-            return o.evaluated_mesh(frame);
+            return o.evaluated_mesh_q(frame, quality);
         };
         if o.sim.cloth.is_some() {
             if let Ok(verts) = crate::secondary::cloth_vertices(self, id, frame) { m.verts = verts; }
@@ -1460,9 +1472,9 @@ impl Scene {
             let path = vec![id];
             let t = |target| if target == id { None } else { self.target_data(target) };
             modifiers::evaluate_with(&m, &o.modifiers, frame,
-                &|target| self.resolve_modifier_target(id, target, frame, &path),
-                &|target| self.resolve_modifier_target(id, target, frame, &path).map(|m| m.verts),
-                &EvalCtx { world: self.world_matrix(id), target: &t })
+                &|target| self.resolve_modifier_target(id, target, frame, &path, quality),
+                &|target| self.resolve_modifier_target(id, target, frame, &path, quality).map(|m| m.verts),
+                &EvalCtx { world: self.world_matrix(id), target: &t, quality })
         })
     }
 

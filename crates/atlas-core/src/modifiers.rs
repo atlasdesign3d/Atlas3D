@@ -26,11 +26,57 @@ pub struct EvalCtx<'a> {
     /// World matrix of the object being evaluated.
     pub world: Mat4,
     pub target: &'a dyn Fn(ObjId) -> Option<Target>,
+    /// Which subdivision levels to use and how many faces they may reach.
+    pub quality: SubdivQuality,
+}
+
+/// Which levels of Subdivision Surface are evaluated: the view's own, or
+/// the render's, and a face budget so a modest computer never freezes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SubdivQuality {
+    /// Use each modifier's render level instead of its view level.
+    pub render: bool,
+    /// The result never goes above about this many faces.
+    pub max_faces: usize,
+}
+
+impl SubdivQuality {
+    /// The editing view without a profile budget.
+    pub const VIEW: Self = Self { render: false, max_faces: 400_000 };
+    /// Renders and exports: render levels, a very high limit.
+    pub const RENDER: Self = Self { render: true, max_faces: 4_000_000 };
+    /// Making a modifier permanent: what the view shows, up to a big limit.
+    pub const APPLY: Self = Self { render: false, max_faces: 2_000_000 };
+}
+
+/// Highest subdivision level.
+pub const MAX_SUBDIV_LEVEL: u32 = 6;
+
+/// How many levels of `levels` fit in `max_faces`: after the first level
+/// every face is a quad, so each next level has four times as many.
+pub fn limited_levels(m: &Mesh, levels: u32, max_faces: usize) -> u32 {
+    limited_levels_for(m.faces.iter().map(Vec::len).sum(), levels, max_faces)
+}
+
+/// `limited_levels` from the number of face corners (the sum of the face
+/// sizes), when the mesh itself is not at hand.
+pub fn limited_levels_for(corners: usize, levels: u32, max_faces: usize) -> u32 {
+    // Level 1 has one quad per face corner; each next level has four times more.
+    let (mut faces, mut done) = (corners, 0);
+    while done < levels.min(MAX_SUBDIV_LEVEL) {
+        let next = if done == 0 { corners } else { faces.saturating_mul(4) };
+        if next > max_faces {
+            break;
+        }
+        faces = next;
+        done += 1;
+    }
+    done
 }
 
 impl EvalCtx<'_> {
     pub fn none() -> EvalCtx<'static> {
-        EvalCtx { world: Mat4::IDENTITY, target: &|_| None }
+        EvalCtx { world: Mat4::IDENTITY, target: &|_| None, quality: SubdivQuality::VIEW }
     }
 }
 
@@ -48,7 +94,11 @@ fn yes() -> bool {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ModKind {
     Subdivision {
+        /// Levels shown in the editing view.
         levels: u32,
+        /// Levels for renders and exports; `None` = same as the view.
+        #[serde(default)]
+        render_levels: Option<u32>,
     },
     Mirror {
         axis: [bool; 3],
@@ -151,7 +201,7 @@ impl ModKind {
     }
 
     pub const TEMPLATES: [ModTemplate; 24] = [
-        ("Subdivision Surface", || ModKind::Subdivision { levels: 1 }),
+        ("Subdivision Surface", || ModKind::Subdivision { levels: 1, render_levels: None }),
         ("Mirror", || ModKind::Mirror { axis: [true, false, false], merge: true }),
         ("Array", || ModKind::Array { count: 3, offset: Vec3::new(2.2, 0.0, 0.0) }),
         ("Solidify", || ModKind::Solidify { thickness: 0.1 }),
@@ -247,13 +297,11 @@ pub fn apply_with(
     ctx: &EvalCtx,
 ) -> Mesh {
     match *kind {
-        ModKind::Subdivision { levels } => {
+        ModKind::Subdivision { levels, render_levels } => {
+            let wanted = if ctx.quality.render { render_levels.unwrap_or(levels) } else { levels };
             let mut out = m.clone();
-            // Cap to keep the app responsive on phones.
-            for _ in 0..levels.min(4) {
-                if out.faces.len() > 400_000 {
-                    break;
-                }
+            // The face budget keeps the app responsive on modest computers.
+            for _ in 0..limited_levels(m, wanted, ctx.quality.max_faces) {
                 out = out.subdivide(true);
             }
             out.smooth = true;
@@ -721,5 +769,132 @@ mod tests {
         let r = apply(&c, &ModKind::Curve { target: None, axis: 0 }, 0.0);
         assert_eq!(r.verts.len(), c.verts.len());
         assert_ne!(r.verts, c.verts);
+    }
+}
+
+#[cfg(test)]
+mod subsurf_tests {
+    use super::*;
+    use crate::primitives;
+
+    fn subdiv(levels: u32, render_levels: Option<u32>) -> ModKind {
+        ModKind::Subdivision { levels, render_levels }
+    }
+
+    #[test]
+    fn view_and_render_levels_differ() {
+        let cube = primitives::cube(2.0);
+        let k = subdiv(1, Some(3));
+        let view = apply_with(&cube, &k, 0.0, &|_| None, &|_| None, &EvalCtx::none());
+        let ctx = EvalCtx { quality: SubdivQuality::RENDER, ..EvalCtx::none() };
+        let render = apply_with(&cube, &k, 0.0, &|_| None, &|_| None, &ctx);
+        assert_eq!(view.faces.len(), 6 * 4);
+        assert_eq!(render.faces.len(), 6 * 4 * 4 * 4);
+        // Without a render level the view's level is used.
+        let same = apply_with(&cube, &subdiv(2, None), 0.0, &|_| None, &|_| None, &ctx);
+        assert_eq!(same.faces.len(), 6 * 16);
+    }
+
+    #[test]
+    fn face_budget_limits_levels() {
+        let cube = primitives::cube(2.0);
+        assert_eq!(limited_levels(&cube, 4, 1_000_000), 4);
+        // 6 * 4^3 = 384 faces fit in 400, level 4 (1536) does not.
+        assert_eq!(limited_levels(&cube, 4, 400), 3);
+        assert_eq!(limited_levels(&cube, 4, 5), 0);
+        let ctx = EvalCtx { quality: SubdivQuality { render: false, max_faces: 100 }, ..EvalCtx::none() };
+        let out = apply_with(&cube, &subdiv(5, None), 0.0, &|_| None, &|_| None, &ctx);
+        assert_eq!(out.faces.len(), 96);
+        assert!(limited_levels(&Mesh::default(), 3, 10) <= MAX_SUBDIV_LEVEL);
+    }
+
+    #[test]
+    fn old_files_without_render_levels_load() {
+        let m: Modifier = serde_json::from_str(r#"{"kind":{"Subdivision":{"levels":2}},"enabled":true}"#).unwrap();
+        assert_eq!(m.kind, subdiv(2, None));
+        let back: Modifier = serde_json::from_str(&serde_json::to_string(&Modifier { kind: subdiv(1, Some(4)), enabled: true }).unwrap()).unwrap();
+        assert_eq!(back.kind, subdiv(1, Some(4)));
+    }
+
+    #[test]
+    fn keeps_uv_seams_marks_groups_and_volume() {
+        let mut cube = primitives::cube(2.0);
+        cube.unwrap_box(None);
+        let had_uvs = cube.has_uvs();
+        assert!(had_uvs);
+        cube.vertex_groups.push(crate::mesh_ops::VertexGroup::new("g"));
+        cube.vertex_groups[0].weights.insert(0, 1.0);
+        let e = (0u32, cube.faces[0].iter().copied().find(|&v| v != 0).unwrap());
+        let key = (e.0.min(e.1), e.0.max(e.1));
+        cube.seams.insert(key);
+        cube.sharp_edges.insert(key);
+        let s = cube.subdivide(true);
+        assert_eq!(s.uvs.len(), s.faces.len());
+        for (f, u) in s.faces.iter().zip(&s.uvs) {
+            assert_eq!(f.len(), u.len());
+        }
+        assert_eq!(s.seams.len(), 2);
+        assert_eq!(s.sharp_edges.len(), 2);
+        assert!(s.seams.iter().all(|&(a, b)| a < s.verts.len() as u32 && b < s.verts.len() as u32));
+        assert_eq!(s.vertex_groups.len(), 1);
+        assert_eq!(s.vertex_groups[0].weights[&0], 1.0);
+        assert!(s.vertex_groups[0].weights.len() > 1, "new points inherit weight");
+        assert!(s.vertex_groups[0].weights.values().all(|w| (0.0..=1.0).contains(w)));
+    }
+
+    #[test]
+    fn uv_seam_edge_points_do_not_blend_across_the_seam() {
+        // Two quads sharing an edge but with disconnected UV islands.
+        let mut m = Mesh {
+            verts: vec![Vec3::ZERO, Vec3::X, Vec3::new(1.0, 1.0, 0.0), Vec3::Y, Vec3::new(2.0, 0.0, 0.0), Vec3::new(2.0, 1.0, 0.0)],
+            faces: vec![vec![0, 1, 2, 3], vec![1, 4, 5, 2]],
+            ..Default::default()
+        };
+        use glam::Vec2;
+        m.uvs = vec![
+            vec![Vec2::new(0.0, 0.0), Vec2::new(0.4, 0.0), Vec2::new(0.4, 1.0), Vec2::new(0.0, 1.0)],
+            vec![Vec2::new(0.6, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.6, 1.0)],
+        ];
+        let s = m.subdivide(true);
+        // Every UV stays inside its own island: x in [0, 0.4] or [0.6, 1].
+        for u in s.uvs.iter().flatten() {
+            assert!(u.x <= 0.4 + 1e-6 || u.x >= 0.6 - 1e-6, "UV {u:?} crossed the seam gap");
+        }
+    }
+
+    #[test]
+    fn sharp_edge_stays_crisp_and_smooth_edge_rounds() {
+        let flat = |sharp: bool| {
+            let mut c = primitives::cube(2.0);
+            if sharp {
+                let es: Vec<(u32, u32)> = c.faces.iter().flat_map(|f| (0..f.len()).map(move |i| (f[i].min(f[(i + 1) % f.len()]), f[i].max(f[(i + 1) % f.len()])))).collect();
+                c.sharp_edges.extend(es);
+            }
+            c.subdivide(true)
+        };
+        let (soft, hard) = (flat(false), flat(true));
+        // All edges sharp: the eight corners do not move at all.
+        assert!(hard.verts[..8].iter().zip(&primitives::cube(2.0).verts).all(|(a, b)| a.distance(*b) < 1e-6));
+        assert!(soft.verts[0].length() < hard.verts[0].length() - 0.1);
+    }
+
+    #[test]
+    fn limit_surface_is_smooth_and_closed() {
+        // Catmull-Clark of a closed manifold stays closed: V - E + F = 2.
+        let mut m = primitives::cube(2.0);
+        for _ in 0..3 {
+            m = m.subdivide(true);
+            let mut edges = std::collections::HashSet::new();
+            for f in &m.faces {
+                for i in 0..f.len() {
+                    edges.insert((f[i].min(f[(i + 1) % f.len()]), f[i].max(f[(i + 1) % f.len()])));
+                }
+            }
+            assert_eq!(m.verts.len() as i64 - edges.len() as i64 + m.faces.len() as i64, 2);
+        }
+        // Converges to the known cube limit radius (about 0.6 of the corner distance... bounded sphere-like).
+        let r: Vec<f32> = m.verts.iter().map(|v| v.length()).collect();
+        let (lo, hi) = (r.iter().cloned().fold(f32::MAX, f32::min), r.iter().cloned().fold(0.0, f32::max));
+        assert!(hi / lo < 1.35, "ratio {}", hi / lo);
     }
 }
