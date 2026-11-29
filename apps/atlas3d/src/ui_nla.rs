@@ -101,7 +101,7 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
 
 /// Grip to drag a row by; works with a finger as well as a mouse.
 fn handle(ui: &mut egui::Ui, payload: (u8, usize)) {
-    let id = ui.id().with(("nla_drag", payload));
+    let id = ui.scope_id().with(("nla_drag", payload));
     ui.dnd_drag_source(id, payload, |ui| {
         ui.label(egui::RichText::new("☰").size(18.0));
     }).response.on_hover_text(tr("Drag to reorder"));
