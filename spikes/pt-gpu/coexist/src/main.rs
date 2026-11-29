@@ -19,7 +19,9 @@ impl eframe::App for App {
             self.rx = Some(rx);
             self.phase = 1;
             std::thread::spawn(move || {
-                pollster::block_on(atlas_pt_gpu_spike::run());
+                for _ in 0..10 {
+                    pollster::block_on(atlas_pt_gpu_spike::run());
+                }
                 tx.send(()).unwrap();
             });
         }
@@ -34,7 +36,6 @@ impl eframe::App for App {
             println!("GLOW_UPLOAD_CPU_ms={}", t.elapsed().as_secs_f64() * 1000.);
         }
         eframe::egui::CentralPanel::default().show(ui, |ui| {
-            ui.label("Independent wgpu compute + glow viewport");
             if let Some(t) = &self.texture {
                 ui.image(t);
             } else {
@@ -69,7 +70,7 @@ impl eframe::App for App {
 }
 fn main() -> eframe::Result {
     eframe::run_native(
-        "GPU/glow spike",
+        "ATLAS GPU/glow",
         eframe::NativeOptions {
             renderer: eframe::Renderer::Glow,
             ..Default::default()

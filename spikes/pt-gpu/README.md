@@ -30,11 +30,11 @@ CPU propia, mismos seeds: compara 1000 píxeles distribuidos, no imagen
 completa ni SSIM. No representa un motor de producción ni la escena CPU
 que está elaborando otro agente.
 
-`SPIKE_CANCEL_MS=100 ... pt`: un hilo pide cancelar después de 100 ms;
+`SPIKE_CANCEL_MS=10 ... pt`: un hilo pide cancelar después de 10 ms;
 comprueba el canal entre despachos y registra tiempo petición→observación.
 No aborta un despacho en vuelo.
 
-Coexistencia: eframe 0.37/glow, tres segundos de base, render en hilo separado,
+Coexistencia: eframe 0.37/glow, tres segundos de base, diez renders consecutivos en hilo separado (incluyen inicialización y referencia CPU),
 lectura final del PPM y textura egui, tres segundos después. Los intervalos
 son entre llamadas a UI (incluyen compositor/vsync y arranque), no queries
 GPU. La carga base son 1000 círculos; no es el viewport 3D de ATLAS. La

@@ -10,6 +10,6 @@ for variant in baseline full reduced; do
  full) manifest=spikes/pt-gpu/Cargo.toml; bin=atlas-pt-gpu-spike ;;
  reduced) manifest=spikes/pt-gpu/Cargo.toml; bin=atlas-pt-gpu-spike; args+=(--no-default-features --features reduced) ;;
  esac
- flock /tmp/atlas3d-heavy.lock /usr/bin/time -f 'BUILD elapsed_seconds=%e maxrss_KiB=%M' nice -n 10 cargo build --manifest-path "$manifest" "${args[@]}" > "docs/spikes/hito0-gpu-logs/size-$variant.txt" 2>&1
+ flock /tmp/atlas3d-heavy.lock python3 spikes/pt-gpu/time-build.py build --manifest-path "$manifest" "${args[@]}" > "docs/spikes/hito0-gpu-logs/size-$variant.txt" 2>&1
  stat -c 'BINARY bytes=%s' "$target/release/$bin" >> "docs/spikes/hito0-gpu-logs/size-$variant.txt"
 done
