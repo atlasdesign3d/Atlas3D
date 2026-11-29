@@ -1815,7 +1815,7 @@ fn track_area(app: &mut App, ui: &mut egui::Ui, compact: bool) {
 
 // ------------------------------------------------------------------ status
 
-fn status_bar(app: &mut App, ui: &mut egui::Ui) {
+pub(crate) fn status_bar(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::bottom("status").exact_size(24.0).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
             let hint = if app.xform.is_some() {

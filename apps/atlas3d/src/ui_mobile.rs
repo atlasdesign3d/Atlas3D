@@ -351,6 +351,7 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
     let class = atlas_core::touch::LayoutClass::classify(size.x, size.y, app.prefs.touch || ctx.input(|i| i.any_touches()));
     let docked = class != atlas_core::touch::LayoutClass::Compact;
     paint_safe_area(&ctx);
+    if docked && app.prefs.show_status { panels::status_bar(app, ui); }
     let rail_w = (atlas_core::touch::metrics(ctx.content_rect().height(), app.prefs.touch_button_size).rail_button + 22.0).clamp(58.0, 84.0);
     if app.prefs.show_toolbar {
         egui::Panel::left("mobile_rail_panel").resizable(false).exact_size(rail_w).show(ui, |ui| rail(app, ui, rail_w - 12.0));
