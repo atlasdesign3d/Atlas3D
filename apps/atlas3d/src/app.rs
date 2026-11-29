@@ -1789,7 +1789,7 @@ impl App {
     }
 
     pub fn add_camera(&mut self) {
-        let o = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 39.6, near: 0.1, far: 100.0, dof: Default::default() }));
+        let o = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 39.6, near: 0.1, far: 100.0, dof: Default::default(), format: None }));
         self.add_object(o, "Add");
         // Place it where the user is looking from.
         if let Some(id) = self.active() {

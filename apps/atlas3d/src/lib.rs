@@ -38,6 +38,8 @@ mod ui_attachments;
 mod ui_curve;
 mod ui_bake;
 mod ui_fx;
+mod selftest_format;
+mod ui_format;
 mod ui_look;
 mod ui_outliner;
 mod ui_projects;

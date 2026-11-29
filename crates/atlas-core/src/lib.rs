@@ -1,6 +1,7 @@
 //! ATLAS 3D core library: everything that is not drawing or windows.
 //! It has no GUI dependencies so it can be tested on its own.
 
+pub mod cam_format;
 pub mod addon;
 pub mod anim;
 pub mod timeline;

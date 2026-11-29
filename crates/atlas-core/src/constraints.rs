@@ -1056,7 +1056,7 @@ mod follow_lookat_tests {
     fn cam_scene() -> (Scene, ObjId, ObjId) {
         let mut s = Scene::default();
         let target = s.add(Object::new(0, "Target", ObjKind::Empty));
-        let cam = s.add(Object::new(0, "Cam", ObjKind::Camera(Camera { fov_deg: 40.0, near: 0.1, far: 100.0, dof: Default::default() })));
+        let cam = s.add(Object::new(0, "Cam", ObjKind::Camera(Camera { fov_deg: 40.0, near: 0.1, far: 100.0, dof: Default::default(), format: None })));
         (s, cam, target)
     }
 

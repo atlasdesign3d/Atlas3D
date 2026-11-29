@@ -169,6 +169,12 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
     }
     let setup = std::env::var("ATLAS_SETUP").unwrap_or_default();
     ctx.request_repaint();
+    if setup.contains("formatedges") {
+        ctx.request_repaint();
+        if crate::selftest_format::step(app, ctx, frame) {
+            return;
+        }
+    }
     if setup.contains("pietest") && frame > 8 {
         if check(app) {
             app.saved_marker();

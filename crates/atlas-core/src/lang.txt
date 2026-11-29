@@ -2263,3 +2263,25 @@ Normal map strength§Intensidad del mapa de normales
 0 = flat, 1 = as painted, more = stronger relief. Needs a normal map.§0 = plano, 1 = como se pintó, más = relieve más fuerte. Necesita un mapa de normales.
 Reset to 1§Restablecer a 1
 Subdivision Level§Nivel de subdivisión
+Platform§Plataforma
+Render from§Renderizar desde
+Own format§Formato propio
+Memory needed§Memoria necesaria
+free§libres
+Thirds Guides§Guías de tercios
+Safe Zone§Zona segura
+Outside mask§Máscara exterior
+Thirds guides§Guías de tercios
+Safe zone§Zona segura
+Field of view spans§El ángulo abarca
+Platform Preset§Preajuste de plataforma
+Camera Format§Formato de cámara
+Frame Guides§Guías del marco
+Render Camera§Cámara de render
+Auto: the longer side. Width or Height: always that side.§Auto: el lado más largo. Ancho o Alto: siempre ese lado.
+Off: this camera uses the size of the Render tab§Desactivado: esta cámara usa el tamaño de la pestaña Render
+This camera has its own format (Camera tab).§Esta cámara tiene su propio formato (pestaña Cámara).
+from the scene§de la escena
+Values reviewed on§Valores revisados el
+Frame in camera view§Marco en la vista de cámara
+This may not fit in memory: lower the size or the smooth edges.§Puede que no quepa en memoria: baja el tamaño o los bordes suaves.

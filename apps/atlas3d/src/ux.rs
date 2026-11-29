@@ -101,6 +101,8 @@ pub fn act_active(app: &App, a: Act) -> bool {
         ToolRuler => app.ui_state.ux.tool == DrawTool::Ruler,
         ToolAnnotate => app.ui_state.ux.tool == DrawTool::Annotate,
         ToggleOrtho => app.view.ortho,
+        ToggleFrameThirds => app.scene.frame_guides.thirds,
+        ToggleSafeZone => app.scene.frame_guides.safe,
         ViewCamera => app.camera_view,
         _ => false,
     }
