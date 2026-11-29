@@ -42,9 +42,9 @@ fn obj_round_trip_keeps_geometry_and_uvs() {
 #[test]
 fn stl_and_ply_round_trip() {
     let m = sample();
-    let s = stl::read(&stl::write(&[m.clone()])).unwrap();
+    let s = stl::read(&stl::write(std::slice::from_ref(&m))).unwrap();
     same_geometry(&Mesh { faces: m.triangles().map(|t| t.to_vec()).collect(), ..m.clone() }, &s, 1e-4);
-    let p = ply::read(&ply::write(&[m.clone()])).unwrap();
+    let p = ply::read(&ply::write(std::slice::from_ref(&m))).unwrap();
     same_geometry(&m, &p, 1e-4);
 }
 
@@ -77,7 +77,7 @@ fn glb_round_trip_keeps_geometry_and_transform() {
     assert!(got.bounds().unwrap().0.distance(want.bounds().unwrap().0) < 1e-3);
     assert!(got.bounds().unwrap().1.distance(want.bounds().unwrap().1) < 1e-3);
     assert!(back[0].mesh.has_uvs());
-    let c = back[0].material.as_ref().map(|m| m.base_color).or(back[0].color.map(|c| c)).expect("colour");
+    let c = back[0].material.as_ref().map(|m| m.base_color).or(back[0].color).expect("colour");
     assert!((c[2] - 0.9).abs() < 1e-3, "material colour survives: {c:?}");
 }
 
@@ -217,8 +217,7 @@ fn armature_survives_save_reopen_with_its_pose_and_ik() {
 
 #[test]
 fn rigid_body_bake_falls_lands_and_is_repeatable() {
-    let mut s = Scene::default();
-    s.physics_ground = true;
+    let mut s = Scene { physics_ground: true, ..Default::default() };
     let mut ball = Object::new(0, "Ball", ObjKind::Mesh(MeshRef::new(primitives::uv_sphere(12, 8, 0.5))));
     ball.location = Vec3::new(0.0, 0.0, 5.0);
     ball.physics = BodyKind::Active;
@@ -238,8 +237,7 @@ fn rigid_body_bake_falls_lands_and_is_repeatable() {
 
 #[test]
 fn passive_objects_do_not_move_when_baking() {
-    let mut s = Scene::default();
-    s.physics_ground = true;
+    let mut s = Scene { physics_ground: true, ..Default::default() };
     let mut floor = Object::new(0, "Floor", ObjKind::Mesh(MeshRef::new(primitives::cube(4.0))));
     floor.physics = BodyKind::Passive;
     let id = s.add(floor);

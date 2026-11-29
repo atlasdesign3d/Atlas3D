@@ -542,7 +542,7 @@ fn skin_makes_volume_around_edges() {
     let edges = Mesh::new(vec![Vec3::ZERO, Vec3::new(0.0, 0.0, 2.0), Vec3::new(1.0, 0.0, 2.0)], vec![vec![0, 1, 2]]);
     let out = eval(&edges, &ModKind::Skin { radius: 0.2 }, 0.0);
     check_valid("Skin", "path", &out);
-    assert!(out.faces.len() > 0);
+    assert!(!out.faces.is_empty());
     let (lo, hi) = out.bounds().unwrap();
     assert!(hi.z - lo.z >= 2.0 - 1e-3);
 }
@@ -650,11 +650,11 @@ fn undo_and_redo_restore_the_modifier_stack_and_the_evaluated_mesh() {
         assert_eq!(scene.evaluated(id, 1.0).unwrap(), states[i].1, "evaluated mesh after undo to step {i}");
     }
     assert!(!history.can_undo());
-    for i in 1..states.len() {
+    for (state, mesh) in states.iter().skip(1) {
         let (next, _) = history.redo(&scene).expect("redo");
         scene = next;
-        assert_eq!(scene, states[i].0);
-        assert_eq!(scene.evaluated(id, 1.0).unwrap(), states[i].1);
+        assert_eq!(&scene, state);
+        assert_eq!(&scene.evaluated(id, 1.0).unwrap(), mesh);
     }
 }
 
