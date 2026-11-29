@@ -248,6 +248,8 @@ pub enum Act {
     ViewBottom,
     ViewCamera,
     ToggleOrtho,
+    ToggleFrameThirds,
+    ToggleSafeZone,
     ToggleXray,
     ShadingWire,
     ShadingSolid,
@@ -420,7 +422,7 @@ impl Act {
         v.extend([EnableCloth, EnableSprings, AddSecondaryCollider, BakeSecondary, ClearSimCache, FluidToMesh, FluidToPoints]);
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
-            ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
+            ToggleOrtho, ToggleFrameThirds, ToggleSafeZone, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
             ToggleSidebar, ToggleTimeline, ToggleStatusBar, CleanView, ShowAllPanels, SaveAction, AddAction, BakeActions, AttachHere, ReleaseHere, BakeAttachments, GenerateLipSync, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, RecordVoice, StopRecording, Sounds, AddVideoPlane, RenderImage,
             BakeTextures,
@@ -712,6 +714,8 @@ impl Act {
             ViewBottom => "Bottom View",
             ViewCamera => "Camera View",
             ToggleOrtho => "Perspective / Orthographic",
+            ToggleFrameThirds => "Thirds Guides",
+            ToggleSafeZone => "Safe Zone",
             ToggleXray => "X-Ray",
             ShadingWire => "Wireframe",
             ShadingSolid => "Solid",
@@ -1715,6 +1719,8 @@ impl Act {
                 app.camera_view = false;
                 app.view.ortho = !app.view.ortho
             }
+            ToggleFrameThirds => app.scene.frame_guides.thirds = !app.scene.frame_guides.thirds,
+            ToggleSafeZone => app.scene.frame_guides.safe = !app.scene.frame_guides.safe,
             ToggleXray => app.xray = !app.xray,
             ShadingWire => app.shading = crate::render::Shading::Wireframe,
             ShadingSolid => app.shading = crate::render::Shading::Solid,

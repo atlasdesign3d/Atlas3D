@@ -1023,7 +1023,7 @@ mod scene_exchange {
         let mut skins = Vec::new();
         let mut joints = HashMap::new();
         let mut legacy_joints: HashMap<ObjId, Vec<usize>> = HashMap::new();
-        let aspect = scene.render.width as f32 / scene.render.height.max(1) as f32;
+        let aspect = scene.render_format().aspect();
         let initial = scene.sample_animation(if opts.animation { opts.frame_start as f32 } else { frame });
         for (i, o) in objs.iter().enumerate() {
             let (s, r, t) = local(&initial, i).to_scale_rotation_translation();
@@ -1778,7 +1778,7 @@ mod scene_exchange {
         let aspect = p["aspectRatio"].as_f64().map(|a| a as f32).unwrap_or(16.0 / 9.0);
         let h = if aspect >= 1.0 { 2.0 * ((yfov * 0.5).tan() * aspect).atan() } else { yfov };
         let near = p["znear"].as_f64().unwrap_or(0.1) as f32;
-        Camera { fov_deg: h.to_degrees().clamp(1.0, 170.0), near, far: p["zfar"].as_f64().map(|f| f as f32).unwrap_or(1000.0).max(near + 0.01), dof: Default::default() }
+        Camera { fov_deg: h.to_degrees().clamp(1.0, 170.0), near, far: p["zfar"].as_f64().map(|f| f as f32).unwrap_or(1000.0).max(near + 0.01), dof: Default::default(), format: None }
     }
 
     fn read_light(l: &Value) -> Light {
@@ -1972,7 +1972,7 @@ mod scene_exchange {
             kid.scale = Vec3::new(2.0, 0.5, 1.0);
             kid.key_props(&KEY_SCALE, 12.0, Interp::Bounce);
             s.add(kid);
-            let mut cam = Object::new(0, "Cam", ObjKind::Camera(Camera { fov_deg: 50.0, near: 0.1, far: 200.0, dof: Default::default() }));
+            let mut cam = Object::new(0, "Cam", ObjKind::Camera(Camera { fov_deg: 50.0, near: 0.1, far: 200.0, dof: Default::default(), format: None }));
             cam.location = Vec3::new(7.0, -6.0, 5.0);
             cam.rotation = Vec3::new(63.0, 0.0, 46.0);
             cam.key_props(&KEY_ROT, 1.0, Interp::EaseOut);
@@ -2025,7 +2025,7 @@ mod scene_exchange {
         #[test]
         fn range_uses_first_sample_even_for_constant_tracks() {
             let mut scene = Scene::default();
-            let mut o = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 50.0, near: 0.1, far: 100.0, dof: Default::default() }));
+            let mut o = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 50.0, near: 0.1, far: 100.0, dof: Default::default(), format: None }));
             o.location = Vec3::X;
             o.key_props(&KEY_LOC, 1.0, Interp::Linear);
             o.location = Vec3::X * 8.0;
@@ -2048,7 +2048,7 @@ mod scene_exchange {
             // Our identity camera looks down -Z (at the floor); in glTF space
             // that is -Y, and glTF cameras look down their own -Z.
             let mut s = Scene::default();
-            let id = s.add(Object::new(0, "Cam", ObjKind::Camera(Camera { fov_deg: 40.0, near: 0.1, far: 100.0, dof: Default::default() })));
+            let id = s.add(Object::new(0, "Cam", ObjKind::Camera(Camera { fov_deg: 40.0, near: 0.1, far: 100.0, dof: Default::default(), format: None })));
             let glb = export_scene(&s, &[id], 1.0, &GlbOptions::for_scene(&s), &no_tex);
             let (doc, _) = gltf::load(&glb, None).unwrap();
             let m = gltf::node_matrix(&doc["nodes"][0]);

@@ -302,7 +302,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 menu_acts(ui, app, &[Act::PieMain, Act::PieMode, Act::PieShading, Act::PieView, Act::Favorites]);
                 ui.separator();
-                menu_acts(ui, app, &[Act::ViewFront, Act::ViewBack, Act::ViewRight, Act::ViewLeft, Act::ViewTop, Act::ViewBottom, Act::ViewCamera, Act::ToggleOrtho]);
+                menu_acts(ui, app, &[Act::ViewFront, Act::ViewBack, Act::ViewRight, Act::ViewLeft, Act::ViewTop, Act::ViewBottom, Act::ViewCamera, Act::ToggleOrtho, Act::ToggleFrameThirds, Act::ToggleSafeZone]);
                 ui.separator();
                 menu_acts(ui, app, &[Act::ToggleStats, Act::ToggleFaceOrientation, Act::ToggleWireOnTop, Act::CycleMatcap]);
                 menu_acts(ui, app, &[Act::ToolRuler, Act::ToolAnnotate, Act::ClearAnnotations]);
@@ -1329,6 +1329,7 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 }
                 app.label("Camera");
             }
+            crate::ui_format::camera_format_props(app, ui, id);
             crate::ui_look::camera_dof_props(app, ui, id);
             let active = app.scene.active_camera == Some(id);
             ui.horizontal(|ui| {
@@ -1495,26 +1496,13 @@ fn scene_props(app: &mut App, ui: &mut egui::Ui) {
 fn render_props(app: &mut App, ui: &mut egui::Ui) {
     let mut r = app.scene.render.clone();
     ui.heading(tr("Render"));
-    ui.label(tr("Size"));
-    ui.horizontal_wrapped(|ui| {
-        for (n, w, h) in [("HD", 1280, 720), ("Full HD", 1920, 1080), ("4K", 3840, 2160), ("1:1", 1080, 1080), ("9:16", 1080, 1920)] {
-            if ui.selectable_label(r.width == w && r.height == h, n).clicked() {
-                r.width = w;
-                r.height = h;
-            }
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.add(egui::DragValue::new(&mut r.width).range(16..=8192).suffix(" px"));
-        ui.label("×");
-        ui.add(egui::DragValue::new(&mut r.height).range(16..=8192).suffix(" px"));
-    });
     ui.add(egui::Slider::new(&mut r.samples, 1..=4).text(tr("Smooth edges")));
     ui.checkbox(&mut r.transparent, tr("Transparent background")).on_hover_text(tr("The sky is left out: PNG, GIF and WebM keep it see-through. MP4 cannot."));
     if r != app.scene.render {
         app.scene.render = r;
         app.label("Render Settings");
     }
+    crate::ui_format::render_format_props(app, ui);
     crate::ui_cinema::progressive_props(app, ui);
     ui.add_space(8.0);
     let busy = app.render_job.is_some();

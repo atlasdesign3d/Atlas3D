@@ -169,6 +169,12 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
     }
     let setup = std::env::var("ATLAS_SETUP").unwrap_or_default();
     ctx.request_repaint();
+    if setup.contains("formatedges") {
+        ctx.request_repaint();
+        if crate::selftest_format::step(app, ctx, frame) {
+            return;
+        }
+    }
     if setup.contains("pietest") && frame > 8 {
         if check(app) {
             app.saved_marker();
@@ -697,6 +703,26 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.scene.render.height = 270;
                     app.ui_state.props_tab = crate::app::PropsTab::Render;
                     app.start_render(false);
+                }
+                "camformat" | "camformat-cam" => {
+                    // Camera view with the frame guides; a second, vertical camera.
+                    use atlas_core::cam_format::{CameraFormat, SensorFit};
+                    app.scene.frame_guides.thirds = true;
+                    app.scene.frame_guides.safe = true;
+                    app.add_camera();
+                    let tall = app.active().unwrap();
+                    if let Some(atlas_core::scene::ObjKind::Camera(c)) = app.scene.get_mut(tall).map(|o| &mut o.kind) {
+                        c.format = Some(CameraFormat::new(1080, 1920, SensorFit::Auto));
+                    }
+                    app.scene.get_mut(tall).unwrap().name = "Vertical camera".into();
+                    if part == "camformat" {
+                        app.scene.active_camera = Some(tall);
+                        app.camera_view = true;
+                        app.ui_state.props_tab = crate::app::PropsTab::Render;
+                    } else {
+                        app.select_only(tall);
+                        app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    }
                 }
                 "render" => app.start_render(false),
                 "reallight" => {

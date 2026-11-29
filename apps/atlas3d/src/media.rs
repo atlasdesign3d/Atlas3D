@@ -678,7 +678,7 @@ impl App {
         if path.extension().is_none() {
             path.set_extension("gif");
         }
-        let (w, h) = (self.scene.render.width.clamp(16, 4096), self.scene.render.height.clamp(16, 4096));
+        let (w, h) = self.scene.render_size();
         let fps = self.scene.fps;
         let file = match std::fs::File::create(&path) {
             Ok(f) => f,
@@ -779,7 +779,7 @@ impl App {
             }
             RenderKind::Mp4 => {
                 let fps = self.scene.fps;
-                let (w, h) = (self.scene.render.width & !1, self.scene.render.height & !1);
+                let (w, h) = { let (w, h) = self.scene.render_size(); (w & !1, h & !1) };
                 let (r_a, count) = (self.scene.frame_start, self.scene.frame_end - self.scene.frame_start + 1);
                 let audios: Vec<FfmpegAudio> = self
                     .scene

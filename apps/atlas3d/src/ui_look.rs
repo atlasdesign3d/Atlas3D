@@ -93,16 +93,16 @@ impl App {
             return None;
         }
         let focus = self.focus_distance(cam_id, c)?;
-        let (rw, rh) = (self.scene.render.width.max(1) as f32, self.scene.render.height.max(1) as f32);
+        let rf = self.scene.render_format();
+        let (rw, rh) = (rf.width.max(1) as f32, rf.height.max(1) as f32);
         let mut k = if bg_only { bg.coc() } else { c.dof.coc_factor(c.fov_deg, focus) };
-        if rh > rw {
-            // Portrait: the camera angle spans the height.
-            k *= rh / rw;
-        }
+        // The camera angle may span the height (portrait or "Height" fit).
+        let (tx, _) = atlas_core::cam_format::half_tans(c.fov_deg, rf.width, rf.height, rf.sensor_fit);
+        k *= (c.fov_deg.to_radians() * 0.5).tan() / tx.max(1e-6);
         if !for_render {
             // In camera view the render frame is 90 % of the viewport (see viewport.rs).
             let (ra, size) = (rw / rh, eye.size);
-            let frame_w = if size.x / size.y.max(1.0) >= ra { size.y * 0.9 * ra } else { size.x * 0.9 };
+            let (frame_w, _) = atlas_core::cam_format::frame_size_in_view(size.x, size.y.max(1.0), ra, 0.9);
             k *= frame_w / size.x.max(1.0);
         }
         Some(DofDesc { focus, coc: k, bg_only })

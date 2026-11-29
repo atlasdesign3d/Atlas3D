@@ -636,7 +636,7 @@ mod tests {
     #[test]
     fn camera_light_animation_and_texture_are_written() {
         let (mut s, a, _) = sample();
-        s.add(Object::new(0, "Cam", ObjKind::Camera(Camera { fov_deg: 40.0, near: 0.1, far: 50.0, dof: Default::default() })));
+        s.add(Object::new(0, "Cam", ObjKind::Camera(Camera { fov_deg: 40.0, near: 0.1, far: 50.0, dof: Default::default(), format: None })));
         s.add(Object::new(0, "Sun", ObjKind::Light(Light { kind: LightKind::Sun, color: [1.0; 3], power: 3.0, spot_angle: 45.0 })));
         let o = s.get_mut(a).unwrap();
         o.location.x = 0.0;

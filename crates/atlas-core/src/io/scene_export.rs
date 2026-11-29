@@ -296,7 +296,7 @@ pub fn build(
         fps: scene.fps.max(1) as f32,
         frame_start: scene.frame_start,
         frame_end: scene.frame_end,
-        aspect: scene.render.width.max(1) as f32 / scene.render.height.max(1) as f32,
+        aspect: scene.render_format().aspect(),
     }
 }
 

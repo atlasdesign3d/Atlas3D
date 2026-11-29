@@ -357,12 +357,9 @@ impl App {
         let ObjKind::Camera(c) = &o.kind else { return None };
         let (_, r, t) = self.scene.world_matrix(cam_id).to_scale_rotation_translation();
         let view = Mat4::from_rotation_translation(r, t).inverse();
-        let render_aspect = self.scene.render.width as f32 / self.scene.render.height.max(1) as f32;
-        // Blender's camera angle is horizontal for landscape renders.
-        let half_h = (c.fov_deg.to_radians() * 0.5).tan();
-        let half_v_render = if render_aspect >= 1.0 { half_h / render_aspect } else { half_h };
-        // Fit the render frame inside a viewport of `aspect` with a margin.
-        let half_v = if aspect >= render_aspect { half_v_render / fit } else { half_v_render * render_aspect / aspect / fit };
+        // One projection for the frame, the camera view and every export.
+        let f = self.scene.camera_format(cam_id);
+        let half_v = atlas_core::cam_format::view_half_tan_y(c.fov_deg, f.width, f.height, f.sensor_fit, aspect, fit);
         let proj = crate::camera::perspective(2.0 * half_v.atan(), aspect, c.near.max(0.001), c.far.max(c.near + 0.01));
         Some((view, proj))
     }
@@ -1025,9 +1022,9 @@ impl App {
                 ObjKind::Camera(c) => {
                     if !for_render {
                         let s = 0.5;
-                        let hw = (c.fov_deg.to_radians() * 0.5).tan() * 2.0 * s;
-                        let ra = self.scene.render.height as f32 / self.scene.render.width.max(1) as f32;
-                        let hh = hw * ra;
+                        let f = self.scene.camera_format(id);
+                        let (tx, ty) = atlas_core::cam_format::half_tans(c.fov_deg, f.width, f.height, f.sensor_fit);
+                        let (hw, hh) = (tx * 2.0 * s, ty * 2.0 * s);
                         let pts = [Vec3::new(-hw, -hh, -2.0 * s), Vec3::new(hw, -hh, -2.0 * s), Vec3::new(hw, hh, -2.0 * s), Vec3::new(-hw, hh, -2.0 * s)];
                         let (_, r, t) = w.to_scale_rotation_translation();
                         let m = Mat4::from_rotation_translation(r, t);
@@ -1244,8 +1241,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let eye = if app.camera_view {
         match app.camera_matrices(size.x / size.y, 0.9) {
             Some((v, p)) => {
-                let ra = app.scene.render.width as f32 / app.scene.render.height.max(1) as f32;
-                let (fw, fh) = if size.x / size.y >= ra { (size.y * 0.9 * ra, size.y * 0.9) } else { (size.x * 0.9, size.x * 0.9 / ra) };
+                let ra = app.scene.render_format().aspect();
+                let (fw, fh) = atlas_core::cam_format::frame_size_in_view(size.x, size.y, ra, 0.9);
                 frame_rect = Some(Rect::from_center_size(rect.center(), egui::vec2(fw, fh)));
                 Eye::from_matrices(v, p, false, rmin, size)
             }
@@ -1637,7 +1634,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             job.waiting = true;
         }
         app.rq.mark_requested(app.frames_seen());
-        let (w, h) = (app.scene.render.width.clamp(16, 8192), app.scene.render.height.clamp(16, 8192));
+        let (w, h) = app.scene.render_size();
         let samples = app.scene.render.samples;
         let aspect = w as f32 / h as f32;
         // Progressive pass: the scene is evaluated inside the shutter time and
@@ -1730,7 +1727,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(90, 160, 255, 48), Stroke::new(1.5, Color32::from_rgb(140, 190, 255)), egui::StrokeKind::Inside);
     }
     if let Some(fr) = frame_rect {
-        let dim = Color32::from_black_alpha(110);
+        let g = app.scene.frame_guides;
+        let dim = Color32::from_black_alpha((g.mask.clamp(0.0, 1.0) * 255.0) as u8);
         for r in [
             Rect::from_min_max(rect.min, Pos2::new(rect.max.x, fr.min.y)),
             Rect::from_min_max(Pos2::new(rect.min.x, fr.max.y), rect.max),
@@ -1740,6 +1738,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             painter.rect_filled(r, 0.0, dim);
         }
         painter.rect_stroke(fr, 0.0, Stroke::new(1.0, Color32::from_gray(200)), egui::StrokeKind::Outside);
+        let guide = Stroke::new(1.0, Color32::from_white_alpha(110));
+        if g.thirds {
+            for k in [1.0 / 3.0, 2.0 / 3.0] {
+                let x = fr.min.x + fr.width() * k;
+                let y = fr.min.y + fr.height() * k;
+                painter.line_segment([Pos2::new(x, fr.min.y), Pos2::new(x, fr.max.y)], guide);
+                painter.line_segment([Pos2::new(fr.min.x, y), Pos2::new(fr.max.x, y)], guide);
+            }
+        }
+        if g.safe {
+            for (k, col) in [(atlas_core::cam_format::ACTION_SAFE, Color32::from_rgba_unmultiplied(255, 220, 90, 150)), (atlas_core::cam_format::TITLE_SAFE, Color32::from_rgba_unmultiplied(120, 220, 255, 150))] {
+                painter.rect_stroke(Rect::from_center_size(fr.center(), fr.size() * k), 0.0, Stroke::new(1.0, col), egui::StrokeKind::Middle);
+            }
+        }
+        let f = app.scene.render_format();
+        painter.text(Pos2::new(fr.min.x + 4.0, fr.max.y - 3.0), egui::Align2::LEFT_BOTTOM, format!("{}×{}  {}", f.width, f.height, if f.preset == atlas_core::cam_format::AspectPreset::Custom { tr("Custom").to_string() } else { f.preset.label().to_string() }), egui::FontId::proportional(11.0), Color32::from_gray(210));
     }
     if !matches!(app.mode, Mode::Sculpt | Mode::Paint) && (app.mode == Mode::Object || app.xform.is_none()) {
         app.draw_gizmo(&painter, &eye);
