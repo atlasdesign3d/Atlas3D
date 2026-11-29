@@ -457,7 +457,7 @@ fn render_project_card(
                             app.ui_state.rename_project_dialog = Some((name.clone(), name.clone()));
                             ui.close();
                         }
-                        if ui.button(format!("⧉  {}", tr("Duplicate"))).clicked() {
+                        if ui.button(format!("❐  {}", tr("Duplicate"))).clicked() {
                             let root = crate::platform::projects_dir();
                             match projects::duplicate_project(&root, &name) {
                                 Ok(copy) => {

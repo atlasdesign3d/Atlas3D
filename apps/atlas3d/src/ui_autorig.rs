@@ -146,7 +146,7 @@ impl App {
 /// Mesh Data tab: the Auto-Rig section.
 pub fn auto_rig_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     ui.separator();
-    ui.label(RichText::new(format!("🧍 {}", tr("Auto-Rig"))).strong());
+    ui.label(RichText::new(format!("👤 {}", tr("Auto-Rig"))).strong());
     let active = app.rig_ui.auto.markers.is_some_and(|(m, _)| m == id);
     if !active {
         act_button(ui, app, Act::AutoRigStart, false);

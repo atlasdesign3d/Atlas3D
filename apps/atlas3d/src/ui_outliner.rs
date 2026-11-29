@@ -210,6 +210,22 @@ fn drag_ghost(app: &App, ui: &egui::Ui) {
     painter.rect_filled(rect.expand(3.0), 4.0, Color32::from_black_alpha(200));
 }
 
+/// Whether a row of height `h` starting at `top` lies completely outside the
+/// visible band (with one row of margin so scrolling never shows a gap).
+fn row_is_hidden(top: f32, h: f32, clip_top: f32, clip_bottom: f32) -> bool {
+    top + h < clip_top - h || top > clip_bottom + h
+}
+
+/// Microseconds spent drawing the list on the last frame (high bits) and how
+/// many rows were really drawn (low 24 bits); read by the developer bench.
+static LAST_DRAW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `(microseconds, rows drawn)` of the last outliner frame.
+pub fn last_draw() -> (u64, usize) {
+    let v = LAST_DRAW.load(std::sync::atomic::Ordering::Relaxed);
+    (v >> 24, (v & 0xff_ffff) as usize)
+}
+
 pub fn outliner(app: &mut App, ui: &mut egui::Ui) {
     let touch = app.prefs.touch;
     // Search + new collection.
@@ -238,13 +254,41 @@ pub fn outliner(app: &mut App, ui: &mut egui::Ui) {
         }
         m
     };
+    // Only the rows inside the visible part are drawn; the others are empty
+    // space of the same height (measured on the first row of each kind), so
+    // thousands of objects cost the same per frame as a few dozen.
+    let clip = ui.clip_rect();
+    let virtualise = std::env::var_os("ATLAS_OUTLINER_FULL").is_none();
+    let mut heights: [Option<f32>; 3] = [None; 3];
+    let timer = std::time::Instant::now();
+    let mut drawn = 0usize;
     for row in rows {
+        let kind = match row {
+            Row::Root => 0,
+            Row::Col(..) => 1,
+            Row::Obj(..) => 2,
+        };
+        let top = ui.cursor().top();
+        if let Some(h) = heights[kind].filter(|_| virtualise) {
+            if row_is_hidden(top, h, clip.top(), clip.bottom()) {
+                ui.add_space(h);
+                continue;
+            }
+        }
         match row {
             Row::Root => root_row(app, ui),
             Row::Col(name, depth) => collection_row(app, ui, &name, depth),
             Row::Obj(id, depth) => object_row(app, ui, id, depth, &users),
         }
+        drawn += 1;
+        if heights[kind].is_none() && virtualise {
+            let h = ui.cursor().top() - top;
+            if h > 1.0 {
+                heights[kind] = Some(h);
+            }
+        }
     }
+    LAST_DRAW.store(((timer.elapsed().as_micros() as u64) << 24) | drawn.min(0xff_ffff) as u64, std::sync::atomic::Ordering::Relaxed);
     drag_ghost(app, ui);
     if app.scene.objects.is_empty() && app.scene.collections.is_empty() {
         ui.label(RichText::new(tr("The scene is empty. Use ➕ Add to create an object.")).weak());
@@ -563,5 +607,23 @@ pub fn col_pick_window(app: &mut App, ctx: &egui::Context) {
     });
     if done || !open || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
         app.ui_state.col_pick = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::row_is_hidden;
+
+    #[test]
+    fn only_rows_near_the_visible_band_are_drawn() {
+        let (h, clip_top, clip_bottom) = (22.0, 100.0, 400.0);
+        let drawn = (0..3000).filter(|i| !row_is_hidden(*i as f32 * h, h, clip_top, clip_bottom)).count();
+        // 300 px of view is about 14 rows, plus one row of margin on each side.
+        assert!((14..=18).contains(&drawn), "{drawn} rows drawn");
+        // The row just above and below stay drawn so scrolling shows no gap.
+        assert!(!row_is_hidden(clip_top - h, h, clip_top, clip_bottom));
+        assert!(!row_is_hidden(clip_bottom + 1.0, h, clip_top, clip_bottom));
+        assert!(row_is_hidden(clip_top - 3.0 * h, h, clip_top, clip_bottom));
+        assert!(row_is_hidden(clip_bottom + 2.0 * h, h, clip_top, clip_bottom));
     }
 }
