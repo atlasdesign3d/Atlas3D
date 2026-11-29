@@ -212,6 +212,7 @@ impl App {
             frame_end: self.scene.frame_end,
             format,
             status: JobStatus::Waiting,
+            transparent: r.transparent,
             note: String::new(),
         };
         self.scene.render_queue.add(job);
@@ -270,6 +271,7 @@ impl App {
         self.scene.render.width = job.width.clamp(16, 8192);
         self.scene.render.height = job.height.clamp(16, 8192);
         self.scene.render.samples = job.samples.clamp(1, 4);
+        self.scene.render.transparent = job.transparent;
         self.scene.progressive.passes = job.passes.clamp(1, Progressive::MAX_PASSES);
         self.scene.frame_start = job.frame_start;
         self.scene.frame_end = job.frame_end.max(job.frame_start);
@@ -299,6 +301,13 @@ impl App {
                     return;
                 }
                 self.render_mp4_to(dir.join(format!("{stem}.mp4")));
+            }
+            JobFormat::Webm => {
+                if crate::media::find_ffmpeg().is_none() {
+                    self.finish_job(i, JobStatus::Failed, tr("Install ffmpeg to export WebM (ffmpeg.org)").to_string());
+                    return;
+                }
+                self.render_mp4_to(dir.join(format!("{stem}.webm")));
             }
         }
         if self.render_job.is_none() {
@@ -341,12 +350,7 @@ impl App {
                     }
                 }
                 (Some(j), None) => {
-                    let ext = match j.format {
-                        JobFormat::Gif => ".gif",
-                        JobFormat::Mp4 => ".mp4",
-                        _ => "",
-                    };
-                    (JobStatus::Done, dir.join(format!("{}{ext}", j.stem())).display().to_string())
+                    (JobStatus::Done, dir.join(format!("{}{}", j.stem(), j.format.extension())).display().to_string())
                 }
                 (None, None) => (JobStatus::Failed, String::new()),
             };
@@ -447,6 +451,9 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     });
                 });
                 let mut summary = format!("{}×{} · {} · {}", job.width, job.height, tr(job.format.name()), if job.passes > 1 { format!("{} {}", job.passes, tr("passes")) } else { tr("1 pass").to_string() });
+                if job.transparent {
+                    summary += &format!(" · {}", tr("transparent"));
+                }
                 if job.format.is_animation() {
                     summary += &format!(" · {} {}–{}", tr("frames"), job.frame_start, job.frame_end);
                 }
@@ -482,6 +489,14 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                             }
                         });
                         ui.end_row();
+                        ui.label("");
+                        changed |= ui.checkbox(&mut job.transparent, tr("Transparent background")).changed();
+                        ui.end_row();
+                        if job.transparent && !job.format.keeps_alpha() {
+                            ui.label("");
+                            ui.label(RichText::new(tr("MP4 cannot be transparent: the background becomes black. Use WebM or PNG images to keep it.")).weak().size(11.0));
+                            ui.end_row();
+                        }
                         if job.format.is_animation() {
                             ui.label(tr("Frames"));
                             ui.horizontal(|ui| {

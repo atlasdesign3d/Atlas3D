@@ -36,7 +36,14 @@ pub struct GifWriter<W: Write> {
     width: u16,
     height: u16,
     delay_cs: u16,
+    alpha: bool,
 }
+
+/// Palette index reserved for transparent pixels (a spare grey the
+/// quantizer never produces).
+pub const TRANSPARENT_INDEX: u8 = 255;
+/// Pixels with less alpha than this become transparent (GIF has 1 bit).
+pub const ALPHA_CUTOFF: u8 = 128;
 
 impl<W: Write> GifWriter<W> {
     pub fn new(mut w: W, width: u32, height: u32, fps: u32) -> std::io::Result<Self> {
@@ -51,7 +58,14 @@ impl<W: Write> GifWriter<W> {
         w.write_all(&[0x21, 0xFF, 0x0B])?;
         w.write_all(b"NETSCAPE2.0")?;
         w.write_all(&[3, 1, 0, 0, 0])?;
-        Ok(Self { w, width, height, delay_cs })
+        Ok(Self { w, width, height, delay_cs, alpha: false })
+    }
+
+    /// Keep see-through pixels: alpha below [`ALPHA_CUTOFF`] is written as
+    /// the transparent colour (GIF has no partial transparency).
+    pub fn with_alpha(mut self, on: bool) -> Self {
+        self.alpha = on;
+        self
     }
 
     /// One frame: RGBA bytes, rows from the top (as `render_image` gives).
@@ -66,13 +80,19 @@ impl<W: Write> GifWriter<W> {
                 let i = (y * w + x) * 4;
                 let d = (BAYER[y & 3][x & 3] as f32 + 0.5) / 16.0 - 0.5;
                 let q = |c: u8, n: f32| ((c as f32 / 255.0 * n + d).round() as i32).clamp(0, n as i32) as usize;
+                if self.alpha && rgba[i + 3] < ALPHA_CUTOFF {
+                    idx[y * w + x] = TRANSPARENT_INDEX;
+                    continue;
+                }
                 idx[y * w + x] = (q(rgba[i], 5.0) * 42 + q(rgba[i + 1], 6.0) * 6 + q(rgba[i + 2], 5.0)) as u8;
             }
         }
-        // Graphic control: delay, no transparency.
-        self.w.write_all(&[0x21, 0xF9, 4, 0])?;
+        // Graphic control: delay; with alpha, "restore to background" (so a
+        // frame never shows through to the previous one) + transparent index.
+        let packed = if self.alpha { 0b0000_1001 } else { 0 };
+        self.w.write_all(&[0x21, 0xF9, 4, packed])?;
         self.w.write_all(&self.delay_cs.to_le_bytes())?;
-        self.w.write_all(&[0, 0])?;
+        self.w.write_all(&[if self.alpha { TRANSPARENT_INDEX } else { 0 }, 0])?;
         // Image descriptor.
         self.w.write_all(&[0x2C])?;
         for v in [0u16, 0, self.width, self.height] {
@@ -305,5 +325,43 @@ mod tests {
         assert_eq!(decoded.len(), 1);
         // All indices equal: one flat colour (+dither may add neighbours).
         assert!(decoded[0].iter().all(|&i| (i as i32 - decoded[0][0] as i32).abs() < 50));
+    }
+
+    #[test]
+    fn transparent_pixels_use_the_reserved_index() {
+        let (mut a, _) = frames();
+        // Left half see-through, right half opaque.
+        for y in 0..8 {
+            for x in 0..4 {
+                a[(y * 8 + x) * 4 + 3] = 0;
+            }
+        }
+        let mut w = GifWriter::new(Vec::new(), 8, 8, 25).unwrap().with_alpha(true);
+        w.add_frame(&a).unwrap();
+        let gif = w.finish().unwrap();
+        // Graphic control extension: transparency flag + index.
+        let gce = gif.windows(3).position(|w| w == [0x21, 0xF9, 4]).unwrap();
+        assert_eq!(gif[gce + 3] & 1, 1, "transparent flag");
+        assert_eq!(gif[gce + 6], TRANSPARENT_INDEX);
+        let (_, _, decoded) = parse(&gif);
+        for y in 0..8 {
+            for x in 0..8 {
+                let t = decoded[0][y * 8 + x] == TRANSPARENT_INDEX;
+                assert_eq!(t, x < 4, "pixel {x},{y}");
+            }
+        }
+    }
+
+    #[test]
+    fn without_alpha_nothing_is_transparent() {
+        let (mut a, _) = frames();
+        a.chunks_mut(4).for_each(|p| p[3] = 0);
+        let mut w = GifWriter::new(Vec::new(), 8, 8, 25).unwrap();
+        w.add_frame(&a).unwrap();
+        let gif = w.finish().unwrap();
+        let gce = gif.windows(3).position(|w| w == [0x21, 0xF9, 4]).unwrap();
+        assert_eq!(gif[gce + 3] & 1, 0);
+        let (_, _, decoded) = parse(&gif);
+        assert!(decoded[0].iter().all(|&i| i != TRANSPARENT_INDEX));
     }
 }

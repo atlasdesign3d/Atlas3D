@@ -296,6 +296,40 @@ impl Accum {
     }
 }
 
+/// Box-filter a `w*s`×`h*s` RGBA8 image (rows bottom-first, as OpenGL reads
+/// it) down to `w`×`h` (rows top-first). The color of each pixel is
+/// weighted by its alpha, so the edge of a transparent render does not get
+/// a dark or colored halo from the see-through background behind it.
+pub fn downsample_rgba(px: &[u8], w: u32, h: u32, s: u32) -> Vec<u8> {
+    let rw = (w * s) as usize;
+    let mut out = vec![0u8; (w * h * 4) as usize];
+    let n = (s * s) as f32;
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0f32; 4];
+            for sy in 0..s {
+                for sx in 0..s {
+                    let gy = ((h - 1 - y) * s + sy) as usize;
+                    let i = (gy * rw + (x * s + sx) as usize) * 4;
+                    let a = px[i + 3] as f32;
+                    for c in 0..3 {
+                        acc[c] += px[i + c] as f32 * a;
+                    }
+                    acc[3] += a;
+                }
+            }
+            let o = ((y * w + x) * 4) as usize;
+            if acc[3] > 0.0 {
+                for c in 0..3 {
+                    out[o + c] = (acc[c] / acc[3]).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+            out[o + 3] = (acc[3] / n).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    out
+}
+
 // ------------------------------------------------------------------ render queue
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -307,10 +341,12 @@ pub enum JobFormat {
     PngSequence,
     Gif,
     Mp4,
+    /// VP9 video with an alpha channel (transparent background).
+    Webm,
 }
 
 impl JobFormat {
-    pub const ALL: [JobFormat; 4] = [JobFormat::Png, JobFormat::PngSequence, JobFormat::Gif, JobFormat::Mp4];
+    pub const ALL: [JobFormat; 5] = [JobFormat::Png, JobFormat::PngSequence, JobFormat::Gif, JobFormat::Mp4, JobFormat::Webm];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -318,11 +354,28 @@ impl JobFormat {
             JobFormat::PngSequence => "PNG images",
             JobFormat::Gif => "GIF",
             JobFormat::Mp4 => "MP4",
+            JobFormat::Webm => "WebM",
         }
     }
 
     pub fn is_animation(self) -> bool {
         self != JobFormat::Png
+    }
+
+    /// Can the file keep a see-through background?
+    pub fn keeps_alpha(self) -> bool {
+        !matches!(self, JobFormat::Mp4)
+    }
+
+    /// File extension (empty for a folder of images).
+    pub fn extension(self) -> &'static str {
+        match self {
+            JobFormat::Png => ".png",
+            JobFormat::PngSequence => "",
+            JobFormat::Gif => ".gif",
+            JobFormat::Mp4 => ".mp4",
+            JobFormat::Webm => ".webm",
+        }
     }
 }
 
@@ -364,6 +417,9 @@ pub struct QueueJob {
     pub format: JobFormat,
     #[serde(default)]
     pub status: JobStatus,
+    /// Transparent background for this job.
+    #[serde(default)]
+    pub transparent: bool,
     /// Last message (error or where it was saved).
     #[serde(default)]
     pub note: String,
@@ -506,7 +562,7 @@ mod tests {
 
     #[test]
     fn queue_names_stay_unique_and_stale_jobs_return_to_waiting() {
-        let job = |n: &str| QueueJob { name: n.into(), width: 640, height: 360, samples: 1, passes: 1, frame_start: 1, frame_end: 24, format: JobFormat::Gif, status: JobStatus::Waiting, note: String::new() };
+        let job = |n: &str| QueueJob { name: n.into(), width: 640, height: 360, samples: 1, passes: 1, frame_start: 1, frame_end: 24, format: JobFormat::Gif, status: JobStatus::Waiting, transparent: false, note: String::new() };
         let mut q = RenderQueue::default();
         q.add(job("Shot"));
         q.add(job("Shot"));
@@ -522,5 +578,52 @@ mod tests {
         assert_eq!(job("x").frames(), 24);
         let json = serde_json::to_string(&q).unwrap();
         assert_eq!(serde_json::from_str::<RenderQueue>(&json).unwrap(), q);
+    }
+
+    #[test]
+    fn downsample_flips_rows_and_keeps_opaque_colors() {
+        // 2x2 output from 4x4 input, bottom row first: bottom half red, top half blue.
+        let mut px = vec![0u8; 4 * 4 * 4];
+        for y in 0..4 {
+            for x in 0..4 {
+                let i = (y * 4 + x) * 4;
+                let c = if y < 2 { [255, 0, 0, 255] } else { [0, 0, 255, 255] };
+                px[i..i + 4].copy_from_slice(&c);
+            }
+        }
+        let out = downsample_rgba(&px, 2, 2, 2);
+        assert_eq!(&out[0..4], &[0, 0, 255, 255], "top row is blue");
+        assert_eq!(&out[8..12], &[255, 0, 0, 255], "bottom row is red");
+    }
+
+    #[test]
+    fn downsample_edge_has_no_halo_from_the_transparent_background() {
+        // One 2x2 block: two opaque white pixels, two transparent BLACK ones
+        // (the cleared background color of a transparent render).
+        let px = [255, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 0];
+        let out = downsample_rgba(&px, 1, 1, 2);
+        assert_eq!(out[3], 128, "half covered");
+        // A plain average would give grey 128: the object is white.
+        assert_eq!(&out[0..3], &[255, 255, 255]);
+        // Fully transparent stays transparent.
+        assert_eq!(downsample_rgba(&[0; 16], 1, 1, 2), vec![0; 4]);
+    }
+
+    #[test]
+    fn only_mp4_loses_the_transparency() {
+        for f in JobFormat::ALL {
+            assert_eq!(f.keeps_alpha(), f != JobFormat::Mp4, "{f:?}");
+        }
+        assert_eq!(JobFormat::Webm.extension(), ".webm");
+        assert_eq!(JobFormat::PngSequence.extension(), "");
+    }
+
+    #[test]
+    fn old_queue_jobs_load_as_opaque() {
+        let j: QueueJob = serde_json::from_str(r#"{"name":"A","width":64,"height":64,"samples":1,"frame_start":1,"frame_end":2,"format":"Gif"}"#).unwrap();
+        assert!(!j.transparent);
+        let t = QueueJob { transparent: true, format: JobFormat::Webm, ..j };
+        let back: QueueJob = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert_eq!(back, t);
     }
 }

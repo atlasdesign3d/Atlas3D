@@ -342,7 +342,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.checkbox(&mut app.auto_key, format!("⏺ {}", tr("Auto Keying")));
             }); }
             ui.menu_button(tr("Render"), |ui| {
-                menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation, Act::RenderGif, Act::RenderMp4, Act::RenderQueue, Act::BakeTextures]);
+                menu_acts(ui, app, &[Act::RenderImage, Act::RenderAnimation, Act::RenderGif, Act::RenderMp4, Act::RenderWebm, Act::RenderQueue, Act::BakeTextures]);
                 ui.separator();
                 ui.menu_button(format!("{}  {}", crate::ui_look::ICON, tr("Looks")), |ui| {
                     let acts: Vec<Act> = atlas_core::look::LookPreset::ALL.iter().map(|p| Act::ApplyLook(*p)).collect();
@@ -1506,7 +1506,7 @@ fn render_props(app: &mut App, ui: &mut egui::Ui) {
         ui.add(egui::DragValue::new(&mut r.height).range(16..=8192).suffix(" px"));
     });
     ui.add(egui::Slider::new(&mut r.samples, 1..=4).text(tr("Smooth edges")));
-    ui.checkbox(&mut r.transparent, tr("Transparent background"));
+    ui.checkbox(&mut r.transparent, tr("Transparent background")).on_hover_text(tr("The sky is left out: PNG, GIF and WebM keep it see-through. MP4 cannot."));
     if r != app.scene.render {
         app.scene.render = r;
         app.label("Render Settings");

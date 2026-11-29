@@ -85,12 +85,16 @@ impl App {
         }
         let cam_id = self.scene.active_camera?;
         let ObjKind::Camera(c) = &self.scene.get(cam_id)?.kind else { return None };
-        if !c.dof.enabled {
+        let bg_only = !c.dof.enabled;
+        // No camera blur: the "Blur background" switch of the Look still
+        // blurs what is behind the subject (the focus point of the camera).
+        let bg = &self.scene.look.bg_blur;
+        if bg_only && !bg.is_on() {
             return None;
         }
         let focus = self.focus_distance(cam_id, c)?;
         let (rw, rh) = (self.scene.render.width.max(1) as f32, self.scene.render.height.max(1) as f32);
-        let mut k = c.dof.coc_factor(c.fov_deg, focus);
+        let mut k = if bg_only { bg.coc() } else { c.dof.coc_factor(c.fov_deg, focus) };
         if rh > rw {
             // Portrait: the camera angle spans the height.
             k *= rh / rw;
@@ -101,7 +105,7 @@ impl App {
             let frame_w = if size.x / size.y.max(1.0) >= ra { size.y * 0.9 * ra } else { size.x * 0.9 };
             k *= frame_w / size.x.max(1.0);
         }
-        Some(DofDesc { focus, coc: k })
+        Some(DofDesc { focus, coc: k, bg_only })
     }
 
     /// Distance from camera `cam_id` to its sharp plane.
@@ -145,11 +149,15 @@ impl App {
     }
 
     pub fn apply_look(&mut self, p: LookPreset) {
+        // A preset changes the mood, not the chosen screen filter or background blur.
+        let (screen, bg_blur) = (self.scene.look.screen.clone(), self.scene.look.bg_blur.clone());
         self.scene.look = p.look();
         if p == LookPreset::Realistic {
             let el = self.sun_elevation();
             self.scene.look = Look::realistic(el);
         }
+        self.scene.look.screen = screen;
+        self.scene.look.bg_blur = bg_blur;
         self.label("Look");
         self.commit();
         self.show_look_in_viewport();
@@ -301,6 +309,9 @@ pub fn looks_button(app: &mut App, ui: &mut egui::Ui) {
     r.response.on_hover_text(tr("Look: one-click post-processing (bloom, fog, grain…)"));
 }
 
+/// Self-check only: scroll the Render tab to the screen filters once.
+static SCROLL_TO_FILTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Self-check only: scroll the Render tab to the realism check once.
 static SCROLL_TO_CHECK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -354,6 +365,51 @@ fn slider(ui: &mut egui::Ui, label: &str, v: &mut f32, r: std::ops::RangeInclusi
     ui.label(tr(label));
     ui.add(egui::Slider::new(v, r));
     ui.end_row();
+}
+
+/// "Screen filter": one button per filter, then its sliders.
+fn screen_filter_ui(ui: &mut egui::Ui, f: &mut atlas_core::screen_fx::ScreenFilter, h: f32) {
+    use atlas_core::screen_fx::{FilterKind, ScreenFilter};
+    ui.add_space(4.0);
+    let head = ui.label(RichText::new(tr("Screen filter")).strong());
+    if SCROLL_TO_FILTER.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        head.scroll_to_me(Some(egui::Align::TOP));
+    }
+    ui.horizontal_wrapped(|ui| {
+        for k in FilterKind::ALL {
+            let b = egui::Button::selectable(f.kind == k, tr(k.name())).min_size(egui::vec2(h * 1.5, h));
+            if ui.add(b).on_hover_text(tr(k.tip())).clicked() && f.kind != k {
+                f.kind = k;
+                if let Some((_, _, def)) = ScreenFilter::size_range(k) {
+                    f.size = def;
+                }
+            }
+        }
+    });
+    if f.kind == FilterKind::None {
+        return;
+    }
+    egui::Grid::new("screen_filter").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+        slider(ui, "Amount", &mut f.amount, 0.0..=1.0);
+        if let Some((lo, hi, _)) = ScreenFilter::size_range(f.kind) {
+            let (label, suffix) = match f.kind {
+                FilterKind::Posterize => ("Tones", ""),
+                FilterKind::Pixelate => ("Pixels across", ""),
+                _ => ("Lines", ""),
+            };
+            ui.label(tr(label));
+            ui.add(egui::Slider::new(&mut f.size, lo..=hi).integer().suffix(suffix));
+            ui.end_row();
+        }
+        if f.kind == FilterKind::Duotone {
+            ui.label(tr("Shadows"));
+            ui.color_edit_button_rgb(&mut f.shadow);
+            ui.end_row();
+            ui.label(tr("Highlights"));
+            ui.color_edit_button_rgb(&mut f.highlight);
+            ui.end_row();
+        }
+    });
 }
 
 /// The "Look" section (Render properties).
@@ -496,6 +552,15 @@ pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
         effect_row(ui, &mut l.chroma, "Color fringes", "Subtle chromatic aberration at the edges", |ui| {
             slider(ui, "Amount", &mut l.chroma_amount, 0.0..=1.0);
         });
+        let cam_dof = app.scene.active_camera.and_then(|c| app.scene.get(c)).is_some_and(|o| matches!(&o.kind, ObjKind::Camera(c) if c.dof.enabled));
+        effect_row(ui, &mut l.bg_blur.enabled, "Blur background", "Blurs everything behind the subject, like a portrait photo (the camera focus marks the subject)", |ui| {
+            slider(ui, "Amount", &mut l.bg_blur.amount, 0.0..=1.0);
+        });
+        if l.bg_blur.enabled {
+            let t = if cam_dof { "The camera depth of field is on and takes priority." } else { "Sharp at the camera focus (Data tab of the camera). Seen in camera view and renders." };
+            ui.label(RichText::new(tr(t)).weak());
+        }
+        screen_filter_ui(ui, &mut l.screen, big(app));
     });
     if l != app.scene.look {
         app.scene.look = l;
@@ -640,6 +705,12 @@ pub fn selftest(app: &mut App, part: &str) {
             app.scene.look.enabled = false;
         }
         "panel" => open_settings(app),
+        "filters-ui" => {
+            open_settings(app);
+            SCROLL_TO_FILTER.store(true, std::sync::atomic::Ordering::Relaxed);
+            app.scene.look.screen.kind = atlas_core::screen_fx::FilterKind::Duotone;
+            app.scene.look.bg_blur.enabled = true;
+        }
         "check" => {
             open_settings(app);
             SCROLL_TO_CHECK.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -670,6 +741,31 @@ pub fn selftest(app: &mut App, part: &str) {
             o.scale = Vec3::new(30.0, 30.0, 1.0);
             o.location = Vec3::new(0.0, 0.0, -1.0);
             app.scene.world.color = [0.25, 0.3, 0.38];
+        }
+        // `look-filter-<kind>` (mono, sepia, invert, posterize, duotone, pixelate, scanlines).
+        k if k.starts_with("filter-") => {
+            use atlas_core::screen_fx::{FilterKind, ScreenFilter};
+            let want = &k["filter-".len()..];
+            if let Some(kind) = FilterKind::ALL.into_iter().find(|f| f.name().to_lowercase().starts_with(want)) {
+                app.scene.look.screen.kind = kind;
+                if let Some((_, _, d)) = ScreenFilter::size_range(kind) {
+                    app.scene.look.screen.size = d;
+                }
+            }
+            app.shading = Shading::Material;
+        }
+        // Blur only what is behind the subject; no camera DoF.
+        "bgblur" => {
+            app.scene.look.bg_blur = atlas_core::screen_fx::BackgroundBlur { enabled: true, amount: 1.0 };
+            if let Some(cam) = app.scene.active_camera {
+                let target = app.scene.objects.iter().find(|o| o.name == "LookTest2").map(|o| o.id);
+                if let Some(ObjKind::Camera(c)) = app.scene.get_mut(cam).map(|o| &mut o.kind) {
+                    c.dof.enabled = false;
+                    c.dof.focus_object = target;
+                }
+                app.camera_view = true;
+                app.shading = Shading::Material;
+            }
         }
         "dof" => {
             if let Some(cam) = app.scene.active_camera {
