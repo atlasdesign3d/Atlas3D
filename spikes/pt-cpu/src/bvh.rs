@@ -215,6 +215,15 @@ fn build_rec(ctx: &Ctx, idx: &mut [u32], base: u32) -> Vec<Node> {
 }
 
 #[inline(always)]
+fn fmin(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b } // plain minss (f32::min adds NaN handling)
+}
+#[inline(always)]
+fn fmax(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+#[inline(always)]
 fn box_t(n: &Node, o: V3, inv: V3, best: f32) -> f32 {
     let t1x = (n.bmin[0] - o.x) * inv.x;
     let t2x = (n.bmax[0] - o.x) * inv.x;
@@ -222,8 +231,8 @@ fn box_t(n: &Node, o: V3, inv: V3, best: f32) -> f32 {
     let t2y = (n.bmax[1] - o.y) * inv.y;
     let t1z = (n.bmin[2] - o.z) * inv.z;
     let t2z = (n.bmax[2] - o.z) * inv.z;
-    let tnear = t1x.min(t2x).max(t1y.min(t2y)).max(t1z.min(t2z)).max(0.0);
-    let tfar = t1x.max(t2x).min(t1y.max(t2y)).min(t1z.max(t2z)).min(best);
+    let tnear = fmax(fmax(fmax(fmin(t1x, t2x), fmin(t1y, t2y)), fmin(t1z, t2z)), 0.0);
+    let tfar = fmin(fmin(fmin(fmax(t1x, t2x), fmax(t1y, t2y)), fmax(t1z, t2z)), best);
     if tnear <= tfar {
         tnear
     } else {
@@ -316,18 +325,18 @@ impl Bvh {
         let mut sp = 0usize;
         let mut node = 0usize;
         loop {
-            let n = &self.nodes[node];
+            let n = unsafe { self.nodes.get_unchecked(node) };
             if n.count > 0 {
                 for s in n.left_first..n.left_first + n.count {
-                    if let Some((t, u, v)) = tri_t(&self.tris[s as usize], o, d, best) {
+                    if let Some((t, u, v)) = tri_t(unsafe { self.tris.get_unchecked(s as usize) }, o, d, best) {
                         best = t;
                         hit = Some(Hit { t, u, v, slot: s });
                     }
                 }
             } else {
                 let l = n.left_first as usize;
-                let tl = box_t(&self.nodes[l], o, inv, best);
-                let tr = box_t(&self.nodes[l + 1], o, inv, best);
+                let tl = box_t(unsafe { self.nodes.get_unchecked(l) }, o, inv, best);
+                let tr = box_t(unsafe { self.nodes.get_unchecked(l + 1) }, o, inv, best);
                 if tl < f32::INFINITY && tr < f32::INFINITY {
                     let (near, far) = if tl <= tr { (l, l + 1) } else { (l + 1, l) };
                     stack[sp] = far as u32;
@@ -360,17 +369,17 @@ impl Bvh {
         let mut sp = 0usize;
         let mut node = 0usize;
         loop {
-            let n = &self.nodes[node];
+            let n = unsafe { self.nodes.get_unchecked(node) };
             if n.count > 0 {
                 for s in n.left_first..n.left_first + n.count {
-                    if tri_t(&self.tris[s as usize], o, d, tmax).is_some() {
+                    if tri_t(unsafe { self.tris.get_unchecked(s as usize) }, o, d, tmax).is_some() {
                         return true;
                     }
                 }
             } else {
                 let l = n.left_first as usize;
-                let tl = box_t(&self.nodes[l], o, inv, tmax);
-                let tr = box_t(&self.nodes[l + 1], o, inv, tmax);
+                let tl = box_t(unsafe { self.nodes.get_unchecked(l) }, o, inv, tmax);
+                let tr = box_t(unsafe { self.nodes.get_unchecked(l + 1) }, o, inv, tmax);
                 if tl < f32::INFINITY && tr < f32::INFINITY {
                     stack[sp] = (l + 1) as u32;
                     sp += 1;
