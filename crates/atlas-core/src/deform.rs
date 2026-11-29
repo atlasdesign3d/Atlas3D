@@ -485,7 +485,8 @@ pub fn bevel(m: &Mesh, width: f32) -> Mesh {
                         let g = &m.faces[gi];
                         let gn = (gk + 1) % g.len();
                         let fn_ = (k + 1) % f.len();
-                        out.faces.push(vec![corner[fi][k], corner[fi][fn_], corner[gi][gk], corner[gi][gn]]);
+                        // Opposite direction to both inset faces' own edges: outward normals, every edge used once each way.
+                        out.faces.push(vec![corner[fi][fn_], corner[fi][k], corner[gi][gn], corner[gi][gk]]);
                     }
                 }
                 None => {

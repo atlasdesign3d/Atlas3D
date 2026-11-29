@@ -287,7 +287,7 @@ pub fn face_quick_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         return;
     }
     ui.separator();
-    ui.label(RichText::new(format!("🙂 {}", tr("Quick Expressions"))).strong());
+    ui.label(RichText::new(format!("☺ {}", tr("Quick Expressions"))).strong());
     ui.horizontal_wrapped(|ui| {
         for f in faces {
             if ui.button(tr(f.name())).clicked() {

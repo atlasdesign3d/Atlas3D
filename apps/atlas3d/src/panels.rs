@@ -416,7 +416,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
             }
             ui.separator();
             let snap_tip = format!("{} (Shift+Tab)", tr("Toggle Snap Magnet"));
-            let snap_label = if app.snap { format!("🧲 {}", tr("Snap On")) } else { format!("🧲 {}", tr("Snap")) };
+            let snap_label = if app.snap { format!("∩ {}", tr("Snap On")) } else { format!("∩ {}", tr("Snap")) };
             if ui.selectable_label(app.snap, snap_label).on_hover_text(snap_tip).clicked() {
                 app.toggle_snap();
             }

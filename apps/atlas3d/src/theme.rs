@@ -116,3 +116,36 @@ pub fn install_fonts(ctx: &egui::Context, lang: Lang) {
     }
     ctx.set_fonts(fonts);
 }
+
+#[cfg(test)]
+mod font_tests {
+    use super::*;
+
+    /// Every symbol used in the interface must exist in the fonts the app
+    /// ships (egui's own plus the two bundled subsets); otherwise it is drawn
+    /// as an empty square. Fix: pick another symbol or run `scripts/fonts.sh`.
+    #[test]
+    fn no_interface_symbol_is_drawn_as_a_square() {
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut missing: std::collections::BTreeMap<char, String> = Default::default();
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            for line in std::fs::read_to_string(&path).unwrap().lines() {
+                for c in line.chars().filter(|c| *c as u32 > 0x7f) {
+                    let ok = ctx.fonts_mut(|f| f.has_glyph(&egui::FontId::proportional(14.0), c));
+                    if !ok {
+                        missing.entry(c).or_insert_with(|| format!("{}", path.file_name().unwrap().to_string_lossy()));
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "symbols without a glyph (drawn as squares): {:?}", missing.iter().map(|(c, f)| format!("{c} U+{:04X} in {f}", *c as u32)).collect::<Vec<_>>());
+    }
+}

@@ -156,6 +156,16 @@ fn check(app: &mut App) -> bool {
     false
 }
 
+/// `ATLAS_SETUP=outliner3000`: from frame 10 on, print how long the Scene list
+/// took to draw (`ATLAS_OUTLINER_FULL=1` draws every row, like before the
+/// list was virtualised, for comparison).
+fn outliner_timing(frame: u64) {
+    if (10..40).contains(&frame) {
+        let (us, rows) = crate::ui_outliner::last_draw();
+        eprintln!("SELFTEST outliner frame={frame} rows_drawn={rows} list_draw_us={us}");
+    }
+}
+
 pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
     // Frame-time bench (`ATLAS_BENCH`) runs without a screenshot: it owns
     // the run and quits by itself, so it goes before the `ATLAS_SHOT` gate.
@@ -174,6 +184,9 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         if crate::selftest_format::step(app, ctx, frame) {
             return;
         }
+    }
+    if setup.contains("outliner3000") {
+        outliner_timing(frame);
     }
     if setup.contains("pietest") && frame > 8 {
         if check(app) {
@@ -588,6 +601,20 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     }
                 }
                 "glb" => app.glb_export_dialog(),
+                "outliner3000" => {
+                    // 3 000 objects (linked cubes) for the outliner timing: see `outliner_timing`.
+                    app.add_primitive(atlas_core::primitives::Primitive::Cube);
+                    let src = app.active().unwrap();
+                    let base = app.scene.get(src).unwrap().clone();
+                    for i in 0..2999 {
+                        let mut o = base.clone();
+                        o.name = format!("Cube {i}");
+                        o.location.x = (i % 50) as f32;
+                        o.location.y = (i / 50) as f32;
+                        app.scene.add(o);
+                    }
+                    app.ui_state.props_tab = crate::app::PropsTab::Object;
+                }
                 "collections" => {
                     // Props collection with a linked pair, an instance and a hidden collection.
                     app.new_collection(Some("Props"), Some(String::new()));

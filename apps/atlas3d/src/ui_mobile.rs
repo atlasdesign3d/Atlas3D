@@ -166,7 +166,7 @@ fn rail(app: &mut App, ui: &mut egui::Ui, w: f32) {
         if has_mesh || app.mode == Mode::Sculpt {
             act_rail(ui, app, w, h, Act::ToggleSculpt, "Sculpt", app.mode == Mode::Sculpt);
         }
-        if rail_button(ui, w, h, "🧲", tr("Snap"), app.snap, true).clicked() {
+        if rail_button(ui, w, h, "∩", tr("Snap"), app.snap, true).clicked() {
             app.toggle_snap();
         }
         let add = rail_button(ui, w, h, "➕", tr("Add"), app.place_on_tap, true);
@@ -303,7 +303,7 @@ fn main_menu(app: &mut App, ui: &mut egui::Ui, st: &mut State) {
         ui.menu_button(format!("👁  {}", tr("View")), |ui| {
             panels::menu_acts(ui, app, &[Act::ToggleStats, Act::ToggleFaceOrientation, Act::ToggleWireOnTop, Act::CycleMatcap, Act::ToolRuler, Act::ToolAnnotate, Act::ClearAnnotations]);
         });
-        ui.menu_button(format!("🧭  {}", tr("Workspace")), |ui| {
+        ui.menu_button(format!("⊞  {}", tr("Workspace")), |ui| {
             for ws in atlas_core::ux::Workspace::ALL {
                 if ui.add(egui::Button::selectable(app.prefs.workspace == ws, format!("{} {}", ws.icon(), tr(ws.name())))).clicked() {
                     crate::ux::apply_workspace(app, ws);
@@ -311,7 +311,7 @@ fn main_menu(app: &mut App, ui: &mut egui::Ui, st: &mut State) {
                 }
             }
         });
-        ui.menu_button(format!("🧩  {}", tr("Scripting")), |ui| crate::ui_script::menu_items(ui, app));
+        ui.menu_button(format!("⚙  {}", tr("Scripting")), |ui| crate::ui_script::menu_items(ui, app));
         ui.menu_button(format!("✏  {}", tr("Modes")), |ui| {
             panels::menu_acts(ui, app, &[Act::ToggleEdit, Act::TogglePose, Act::ToggleSculpt, Act::TogglePaintTexture, Act::TogglePaintVertex]);
         });
