@@ -167,6 +167,8 @@ unsafe fn proof(es: bool) {
         wire_on_top: false,
         face_orient: false,
         matcap: 0,
+        cull: false,
+        lod_budget: 0,
         lighting: Look::default(),
         shadow_light: Some(0),
         panorama: None,

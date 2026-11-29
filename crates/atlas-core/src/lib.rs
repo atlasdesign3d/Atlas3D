@@ -48,6 +48,7 @@ pub mod projects;
 pub mod report;
 pub mod rig;
 pub mod scene;
+pub mod screen_fx;
 pub mod script;
 pub mod sculpt;
 pub mod shapegen;

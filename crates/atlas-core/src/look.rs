@@ -300,6 +300,10 @@ pub struct Look {
     pub temperature: f32,
     /// Real-camera effects: motion blur, bokeh, glare, cavity.
     pub lens: crate::lens::LensFx,
+    /// Whole-image filter (black and white, sepia, pixelate…).
+    pub screen: crate::screen_fx::ScreenFilter,
+    /// Blur of everything behind the subject (no camera DoF needed).
+    pub bg_blur: crate::screen_fx::BackgroundBlur,
 }
 
 impl Default for Look {
@@ -368,6 +372,8 @@ impl Default for Look {
             tone_look: Default::default(),
             temperature: crate::lens::NEUTRAL_KELVIN,
             lens: Default::default(),
+            screen: Default::default(),
+            bg_blur: Default::default(),
         }
     }
 }
@@ -417,7 +423,7 @@ impl Look {
 
     /// Any effect besides the tonemap/grade on? (Cheap path otherwise.)
     pub fn has_effects(&self) -> bool {
-        self.ao || self.shafts || self.bloom || self.vignette || self.fog || self.lens_dirt || self.rain || self.grain || self.chroma || self.lens.any()
+        self.ao || self.shafts || self.bloom || self.vignette || self.fog || self.lens_dirt || self.rain || self.grain || self.chroma || self.lens.any() || self.screen.is_on() || self.bg_blur.is_on()
     }
 }
 
@@ -648,6 +654,9 @@ impl LookPreset {
         LookPreset::ALL.into_iter().find(|p| {
             let mut l = p.look();
             l.enabled = look.enabled;
+            // The filter and the background blur are separate from the preset.
+            l.screen = look.screen.clone();
+            l.bg_blur = look.bg_blur.clone();
             &l == look
         })
     }
