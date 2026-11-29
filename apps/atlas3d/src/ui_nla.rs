@@ -24,21 +24,20 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             if ui.button(tr("Bake Imported Clip to New Copy")).clicked() { Act::BakeImportedClip.run(app, ui.ctx()); }
         }
         let mut remove_action = None;
+        let mut move_action: Option<(usize, usize)> = None;
         for (index, action) in app.scene.actions.clone().iter().enumerate() {
             ui.push_id(("action", index), |ui| {
-                let mut name = action.name.clone();
-                if ui.text_edit_singleline(&mut name).changed() && !name.trim().is_empty()
-                    && !app.scene.actions.iter().any(|other| other.name == name && other.name != action.name) {
-                    app.scene.actions[index].name = name.clone();
-                    for object in &mut app.scene.objects {
-                        for strip in &mut object.strips {
-                            if strip.action == action.name { strip.action = name.clone(); }
-                        }
-                    }
-                    app.commit();
-                }
-                if ui.button(tr("Delete Action")).clicked() { remove_action = Some(index); }
+                let (_, dropped) = ui.dnd_drop_zone::<(u8, usize), _>(egui::Frame::NONE, |ui| {
+                  ui.horizontal(|ui| {
+                    handle(ui, (0, index));
+                    action_row(app, ui, index, action, &mut remove_action);
+                  });
+                });
+                if let Some(from) = dropped { if from.0 == 0 { move_action = Some((from.1, index)); } }
             });
+        }
+        if let Some((from, to)) = move_action {
+            if app.scene.move_action(from, to) { app.commit(); }
         }
         if let Some(index) = remove_action {
             let action = app.scene.actions.remove(index);
@@ -51,10 +50,16 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         let before = strips.clone();
         let mut remove = None;
         let mut duplicate = None;
+        let mut reorder: Option<(usize, usize)> = None;
         for (index, strip) in strips.iter_mut().enumerate() {
             ui.push_id(index, |ui| {
-                ui.group(|ui| {
-                    ui.label(&strip.action);
+                let (_, dropped) = ui.dnd_drop_zone::<(u8, usize), _>(egui::Frame::group(ui.style()), |ui| {
+                    ui.horizontal(|ui| {
+                        handle(ui, (1, index));
+                        ui.label(&strip.action);
+                        if ui.add_enabled(index > 0, egui::Button::new("▲")).on_hover_text(tr("Move Up")).clicked() { reorder = Some((index, index - 1)); }
+                        if ui.add_enabled(index + 1 < before.len(), egui::Button::new("▼")).on_hover_text(tr("Move Down")).clicked() { reorder = Some((index, index + 1)); }
+                    });
                     ui.checkbox(&mut strip.mute, tr("Mute"));
                     ui.checkbox(&mut strip.additive, tr("Additive layer"));
                     for (label, value, range) in [
@@ -69,7 +74,11 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     if ui.button(tr("Duplicate")).clicked() { duplicate = Some(strip.clone()); }
                     if ui.button(tr("Delete")).clicked() { remove = Some(index); }
                 });
+                if let Some(from) = dropped { if from.0 == 1 { reorder = Some((from.1, index)); } }
             });
+        }
+        if let Some((from, to)) = reorder {
+            if from < strips.len() && to < strips.len() && from != to { let s = strips.remove(from); strips.insert(to, s); }
         }
         if let Some(index) = remove { strips.remove(index); }
         if let Some(mut strip) = duplicate {
@@ -88,4 +97,27 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         }
         if ui.button(tr("Bake Actions")).clicked() { Act::BakeActions.run(app, ui.ctx()); }
     });
+}
+
+/// Grip to drag a row by; works with a finger as well as a mouse.
+fn handle(ui: &mut egui::Ui, payload: (u8, usize)) {
+    let id = ui.id().with(("nla_drag", payload));
+    ui.dnd_drag_source(id, payload, |ui| {
+        ui.label(egui::RichText::new("☰").size(18.0));
+    }).response.on_hover_text(tr("Drag to reorder"));
+}
+
+fn action_row(app: &mut App, ui: &mut egui::Ui, index: usize, action: &atlas_core::anim::NamedAction, remove: &mut Option<usize>) {
+    let mut name = action.name.clone();
+    if ui.text_edit_singleline(&mut name).changed() && !name.trim().is_empty()
+        && !app.scene.actions.iter().any(|other| other.name == name && other.name != action.name) {
+        app.scene.actions[index].name = name.clone();
+        for object in &mut app.scene.objects {
+            for strip in &mut object.strips {
+                if strip.action == action.name { strip.action = name.clone(); }
+            }
+        }
+        app.commit();
+    }
+    if ui.button(tr("Delete Action")).clicked() { *remove = Some(index); }
 }

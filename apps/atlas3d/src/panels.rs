@@ -325,6 +325,14 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 menu_acts(ui, app, &[Act::AddSound, Act::RecordVoice, Act::StopRecording, Act::Sounds]);
                 menu_acts(ui, app, &[Act::BakePhysics, Act::ClearSimCache]);
+                ui.menu_button(format!("✨  {}", tr("Quick Animations")), |ui| {
+                    let v: Vec<Act> = atlas_core::quick_anim::QuickAnim::ALL.iter().map(|a| Act::QuickAnimate(*a)).collect();
+                    menu_acts(ui, app, &v);
+                });
+                ui.menu_button(format!("↓  {}", tr("Physics Presets")), |ui| {
+                    let v: Vec<Act> = atlas_core::quick_anim::PhysicsPreset::ALL.iter().map(|a| Act::PhysicsPreset(*a)).collect();
+                    menu_acts(ui, app, &v);
+                });
                 ui.separator();
                 menu_acts(ui, app, &[Act::PlayPause, Act::JumpStart, Act::JumpEnd, Act::PrevKey, Act::NextKey]);
                 ui.separator();

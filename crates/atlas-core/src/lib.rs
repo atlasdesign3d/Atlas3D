@@ -39,6 +39,7 @@ pub mod perf;
 pub mod shared;
 pub mod viewcost;
 pub mod physics;
+pub mod quick_anim;
 pub mod realism;
 pub mod primitives;
 pub mod projects;
