@@ -1,0 +1,7 @@
+# host: Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz | logical CPUs visible: 8 | pid affinity-aware parallelism: 8
+# loadavg: 3.84 7.26 8.03 1/635 190494
+scene=classic tris=36 640x480 spp=256 flags=0 reps=3 (first run discarded as warm-up)
+threads=1 time_s median=64.746 min=64.692 max=64.853 | Msamples(paths)/s=1.215 
+threads=2 time_s median=32.807 min=32.751 max=32.893 | Msamples(paths)/s=2.397 
+threads=4 time_s median=17.026 min=17.023 max=17.225 | Msamples(paths)/s=4.619 
+threads=8 time_s median=12.072 min=12.068 max=12.125 | Msamples(paths)/s=6.514 

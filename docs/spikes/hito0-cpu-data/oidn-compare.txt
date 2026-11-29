@@ -1,0 +1,30 @@
+=== classic 16spp (exposure 1.51953)
+  device=CPU, version=2.5.1, msec=5.8491 Memory usage: 180656672   filter=RT, msec=4.24869   msec=201.451, hash=739ce837   msec=199.556, hash=739ce837   msec=194.766, hash=739ce837   msec=192.426, hash=739ce837   msec=193.135, hash=739ce837 
+OIDN device=cpu: spikes/pt-cpu/out/classic_16spp_oidn_cpu.pfm vs spikes/pt-cpu/out/ref_classic_640x480_4096spp.pfm: PSNR 44.41 dB, SSIM 0.9927
+  device=CUDA, version=2.5.1, msec=941.509 Memory usage: 90328464   filter=RT, msec=7.18772   msec=81.6722, hash=1e603917   msec=77.4033, hash=1e603917   msec=53.9914, hash=1e603917   msec=6.88415, hash=1e603917   msec=6.81408, hash=1e603917 
+OIDN device=0: spikes/pt-cpu/out/classic_16spp_oidn_0.pfm vs spikes/pt-cpu/out/ref_classic_640x480_4096spp.pfm: PSNR 44.39 dB, SSIM 0.9927
+noisy:  spikes/pt-cpu/out/classic_16spp_color.pfm vs spikes/pt-cpu/out/ref_classic_640x480_4096spp.pfm: PSNR 28.49 dB, SSIM 0.6496
+a-trous (own): spikes/pt-cpu/out/classic_16spp_atrous.pfm vs spikes/pt-cpu/out/ref_classic_640x480_4096spp.pfm: PSNR 40.61 dB, SSIM 0.9791
+=== classic 64spp (exposure 1.51953)
+  device=CPU, version=2.5.1, msec=5.53416 Memory usage: 180656672   filter=RT, msec=5.15559   msec=203.124, hash=a87e36a6   msec=192.13, hash=a87e36a6   msec=192.656, hash=a87e36a6   msec=195.308, hash=a87e36a6   msec=193.35, hash=a87e36a6 
+OIDN device=cpu: spikes/pt-cpu/out/classic_64spp_oidn_cpu.pfm vs spikes/pt-cpu/out/ref_classic_640x480_4096spp.pfm: PSNR 46.92 dB, SSIM 0.9938
+  device=CUDA, version=2.5.1, msec=237.875 Memory usage: 90328464   filter=RT, msec=5.95112   msec=30.5793, hash=94930672   msec=28.1348, hash=94930672   msec=28.4923, hash=94930672   msec=28.1317, hash=94930672   msec=11.3985, hash=94930672 
+OIDN device=0: spikes/pt-cpu/out/classic_64spp_oidn_0.pfm vs spikes/pt-cpu/out/ref_classic_640x480_4096spp.pfm: PSNR 46.89 dB, SSIM 0.9938
+noisy:  spikes/pt-cpu/out/classic_64spp_color.pfm vs spikes/pt-cpu/out/ref_classic_640x480_4096spp.pfm: PSNR 34.32 dB, SSIM 0.8205
+a-trous (own): spikes/pt-cpu/out/classic_64spp_atrous.pfm vs spikes/pt-cpu/out/ref_classic_640x480_4096spp.pfm: PSNR 44.14 dB, SSIM 0.9875
+=== mixed 16spp (exposure 1.49363)
+  device=CPU, version=2.5.1, msec=6.42801 Memory usage: 180656672   filter=RT, msec=4.57319   msec=203.986, hash=e78fcd84   msec=192.191, hash=e78fcd84   msec=194.537, hash=e78fcd84   msec=193.643, hash=e78fcd84   msec=193.755, hash=e78fcd84 
+OIDN device=cpu: spikes/pt-cpu/out/mixed_16spp_oidn_cpu.pfm vs spikes/pt-cpu/out/ref_mixed_640x480_4096spp.pfm: PSNR 37.33 dB, SSIM 0.9340
+  device=CUDA, version=2.5.1, msec=141.495 Memory usage: 90328464   filter=RT, msec=5.1512   msec=43.3264, hash=39ee2bdf   msec=28.2232, hash=39ee2bdf   msec=28.3406, hash=39ee2bdf   msec=28.2039, hash=39ee2bdf   msec=28.1118, hash=39ee2bdf 
+OIDN device=0: spikes/pt-cpu/out/mixed_16spp_oidn_0.pfm vs spikes/pt-cpu/out/ref_mixed_640x480_4096spp.pfm: PSNR 37.34 dB, SSIM 0.9340
+noisy:  spikes/pt-cpu/out/mixed_16spp_color.pfm vs spikes/pt-cpu/out/ref_mixed_640x480_4096spp.pfm: PSNR 26.81 dB, SSIM 0.6641
+a-trous (own): spikes/pt-cpu/out/mixed_16spp_atrous.pfm vs spikes/pt-cpu/out/ref_mixed_640x480_4096spp.pfm: PSNR 34.47 dB, SSIM 0.9222
+=== mixed 64spp (exposure 1.49363)
+  device=CPU, version=2.5.1, msec=5.43171 Memory usage: 180656672   filter=RT, msec=4.34541   msec=201.722, hash=d93758cf   msec=193.708, hash=d93758cf   msec=193.757, hash=d93758cf   msec=215.506, hash=d93758cf   msec=194.96, hash=d93758cf 
+OIDN device=cpu: spikes/pt-cpu/out/mixed_64spp_oidn_cpu.pfm vs spikes/pt-cpu/out/ref_mixed_640x480_4096spp.pfm: PSNR 38.33 dB, SSIM 0.9357
+  device=CUDA, version=2.5.1, msec=1400.3 Memory usage: 90328464   filter=RT, msec=6.28771   msec=16.4695, hash=02a48e29   msec=12.7166, hash=02a48e29   msec=13.8536, hash=02a48e29   msec=12.7896, hash=02a48e29   msec=14.0438, hash=02a48e29 
+OIDN device=0: spikes/pt-cpu/out/mixed_64spp_oidn_0.pfm vs spikes/pt-cpu/out/ref_mixed_640x480_4096spp.pfm: PSNR 38.33 dB, SSIM 0.9356
+noisy:  spikes/pt-cpu/out/mixed_64spp_color.pfm vs spikes/pt-cpu/out/ref_mixed_640x480_4096spp.pfm: PSNR 27.24 dB, SSIM 0.7165
+a-trous (own): spikes/pt-cpu/out/mixed_64spp_atrous.pfm vs spikes/pt-cpu/out/ref_mixed_640x480_4096spp.pfm: PSNR 36.13 dB, SSIM 0.9283
+=== CPU restricted to 2 cores (taskset -c 0,1, --threads 2), classic 16spp
+  device=CPU, version=2.5.1, msec=4.50329   filter=RT, msec=4.23754   msec=363.564, hash=739ce837   msec=364.122, hash=739ce837   msec=355.494, hash=739ce837   msec=357.103, hash=739ce837   msec=358.616, hash=739ce837 

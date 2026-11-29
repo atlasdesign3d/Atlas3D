@@ -1,5 +1,5 @@
 # host: Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz | logical CPUs visible: 8 | pid affinity-aware parallelism: 8
-# loadavg: 4.44 6.28 6.73 1/686 179930
+# loadavg: 4.90 8.36 8.41 2/636 190079
 
 ## Furnace test (unit sphere, uniform white environment L=1; expected radiance 1.0 for energy-conserving materials)
 128x128, 256 spp; values = mean luminance over sphere pixels, +/- standard error of that mean (pixel-to-pixel)
