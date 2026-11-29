@@ -297,7 +297,7 @@ pub fn prefs_section(app: &mut App, ui: &mut egui::Ui) {
                     open_folder(&dir);
                 }
             }
-            if ui.button(format!("＋ {}", tr("Create example add-on"))).clicked() {
+            if ui.button(format!("+ {}", tr("Create example add-on"))).clicked() {
                 if let Some(dir) = addons_dir() {
                     let _ = std::fs::create_dir_all(&dir);
                     let _ = std::fs::write(dir.join("row_of_cubes.rhai"), addon::EXAMPLE);

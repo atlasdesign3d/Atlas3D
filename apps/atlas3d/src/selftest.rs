@@ -156,6 +156,16 @@ fn check(app: &mut App) -> bool {
     false
 }
 
+/// `ATLAS_SETUP=outliner3000`: from frame 10 on, print how long the Scene list
+/// took to draw (`ATLAS_OUTLINER_FULL=1` draws every row, like before the
+/// list was virtualised, for comparison).
+fn outliner_timing(frame: u64) {
+    if (10..40).contains(&frame) {
+        let (us, rows) = crate::ui_outliner::last_draw();
+        eprintln!("SELFTEST outliner frame={frame} rows_drawn={rows} list_draw_us={us}");
+    }
+}
+
 pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
     // Frame-time bench (`ATLAS_BENCH`) runs without a screenshot: it owns
     // the run and quits by itself, so it goes before the `ATLAS_SHOT` gate.
@@ -169,6 +179,15 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
     }
     let setup = std::env::var("ATLAS_SETUP").unwrap_or_default();
     ctx.request_repaint();
+    if setup.contains("formatedges") {
+        ctx.request_repaint();
+        if crate::selftest_format::step(app, ctx, frame) {
+            return;
+        }
+    }
+    if setup.contains("outliner3000") {
+        outliner_timing(frame);
+    }
     if setup.contains("pietest") && frame > 8 {
         if check(app) {
             app.saved_marker();
@@ -179,7 +198,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
     }
     if frame == 3 {
         if let Ok(l) = std::env::var("ATLAS_LANG") {
-            app.prefs.lang = if l == "es" { atlas_core::i18n::Lang::Es } else { atlas_core::i18n::Lang::En };
+            app.prefs.lang = atlas_core::i18n::Lang::from_code(&l).unwrap_or_default();
             atlas_core::i18n::set_lang(app.prefs.lang);
         }
         if let Some(z) = std::env::var("ATLAS_ZOOM").ok().and_then(|z| z.parse::<f32>().ok()) {
@@ -204,6 +223,25 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.open_project(&project.name);
                     app.ui_state.home_open = part == "unity-home";
                     eprintln!("SELFTEST Unity import: new copy, portable save/reopen, {} objects, report present: {}", scene.objects.len(), project.dir.display());
+                }
+                "batchbackup" | "batchbackup-done" | "batchrestore" | "batchrestore-done" => {
+                    let root = crate::platform::projects_dir();
+                    for n in ["Casa", "Coche rojo", "Personaje", "Escena larga"] {
+                        let name = atlas_core::projects::unique_project_name(&root, n);
+                        app.open_project(&name);
+                        app.save(false);
+                    }
+                    app.saved_marker();
+                    app.ui_state.welcome = false;
+                    app.ui_state.home_open = false;
+                    crate::ui_batch_backup::open(app);
+                    if part == "batchbackup-done" {
+                        app.batch_backup_selftest_run();
+                    }
+                    if part.starts_with("batchrestore") {
+                        app.batch_restore_selftest(part == "batchrestore-done");
+                    }
+                    eprintln!("SELFTEST batch backup window ready ({part})");
                 }
                 "projects" | "versions" | "library" | "downloads" => {
                     let root = crate::platform::projects_dir();
@@ -563,6 +601,20 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     }
                 }
                 "glb" => app.glb_export_dialog(),
+                "outliner3000" => {
+                    // 3 000 objects (linked cubes) for the outliner timing: see `outliner_timing`.
+                    app.add_primitive(atlas_core::primitives::Primitive::Cube);
+                    let src = app.active().unwrap();
+                    let base = app.scene.get(src).unwrap().clone();
+                    for i in 0..2999 {
+                        let mut o = base.clone();
+                        o.name = format!("Cube {i}");
+                        o.location.x = (i % 50) as f32;
+                        o.location.y = (i / 50) as f32;
+                        app.scene.add(o);
+                    }
+                    app.ui_state.props_tab = crate::app::PropsTab::Object;
+                }
                 "collections" => {
                     // Props collection with a linked pair, an instance and a hidden collection.
                     app.new_collection(Some("Props"), Some(String::new()));
@@ -679,6 +731,26 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.props_tab = crate::app::PropsTab::Render;
                     app.start_render(false);
                 }
+                "camformat" | "camformat-cam" => {
+                    // Camera view with the frame guides; a second, vertical camera.
+                    use atlas_core::cam_format::{CameraFormat, SensorFit};
+                    app.scene.frame_guides.thirds = true;
+                    app.scene.frame_guides.safe = true;
+                    app.add_camera();
+                    let tall = app.active().unwrap();
+                    if let Some(atlas_core::scene::ObjKind::Camera(c)) = app.scene.get_mut(tall).map(|o| &mut o.kind) {
+                        c.format = Some(CameraFormat::new(1080, 1920, SensorFit::Auto));
+                    }
+                    app.scene.get_mut(tall).unwrap().name = "Vertical camera".into();
+                    if part == "camformat" {
+                        app.scene.active_camera = Some(tall);
+                        app.camera_view = true;
+                        app.ui_state.props_tab = crate::app::PropsTab::Render;
+                    } else {
+                        app.select_only(tall);
+                        app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    }
+                }
                 "render" => app.start_render(false),
                 "reallight" => {
                     // Realistic lighting panel: every new effect on, Material Preview.
@@ -749,6 +821,12 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.prefs.ui_style = crate::ui_mobile::UiStyle::Mobile;
                     let size = if part == "mobile" { egui::vec2(1000.0, 520.0) } else { egui::vec2(460.0, 900.0) };
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+                }
+                "adaptive-properties" => {
+                    app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Properties);
+                }
+                "adaptive-timeline" => {
+                    app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Timeline);
                 }
                 "phone" => {
                     app.prefs.ui_style = crate::ui_mobile::UiStyle::Mobile;
@@ -1046,6 +1124,24 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         }
         crate::theme::apply(ctx, &app.prefs);
     }
+    if frame == 10 && setup == "rigrotation" {
+        use atlas_core::glam::{Mat4, Quat, Vec3};
+        app.add_armature();
+        let aid = app.active().unwrap();
+        if let Some(a) = app.scene.get_mut(aid).and_then(|o| o.armature_mut()) {
+            a.bones[0].rest_matrix = Some(Mat4::from_rotation_x(0.8));
+        }
+        app.toggle_pose();
+        app.pose_sel = [0].into_iter().collect();
+        app.active_bone = Some(0);
+        let before = app.scene.get(aid).unwrap().armature().unwrap().posed_endpoints()[0];
+        let delta = Quat::from_rotation_y(0.4);
+        app.pose_bones(crate::viewport::XKind::Rotate, aid, &[0],
+            &[(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE)], Mat4::from_quat(delta));
+        let after = app.scene.get(aid).unwrap().armature().unwrap().posed_endpoints()[0];
+        assert!((after.1 - after.0).abs_diff_eq(delta * (before.1 - before.0), 1e-5));
+        eprintln!("SELFTEST rigrotation: imported rest frame world rotation passed");
+    }
     if frame == 10 && setup.contains("rigops") {
         // Exercise the whole rig pipeline through the real app methods.
         let names: Vec<String> = app.scene.objects.iter().map(|o| o.name.clone()).collect();
@@ -1341,28 +1437,43 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         let crop = forced_screen().map(|v| egui::Rect::from_min_size(egui::Pos2::ZERO, v));
         let ppp = ctx.pixels_per_point();
         ctx.request_screenshot(move |img| {
-            let img = match crop {
-                Some(r) => std::sync::Arc::new(img.region(&r, Some(ppp))),
-                None => img,
-            };
+            let img = screenshot_region(img, crop, ppp);
             let [w, h] = img.size;
             let px: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
             let _ = image::save_buffer(&p, &px, w as u32, h as u32, image::ExtendedColorType::Rgba8);
         });
     }
-    if frame == 30 {
-        // Bench runs own their lifecycle (they quit after their frames).
-        if let Some(p) = shot.clone() {
-            ctx.request_screenshot(move |img| {
-                let [w, h] = img.size;
-                let px: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-                let _ = image::save_buffer(&p, &px, w as u32, h as u32, image::ExtendedColorType::Rgba8);
-            });
-        }
-    }
     if frame == 40 && !bench {
         app.saved_marker();
         app.ui_state.allow_close = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+// A tiling window manager may ignore the requested window size. Never let
+// ColorImage::region read across rows or beyond that smaller framebuffer.
+fn screenshot_region(img: std::sync::Arc<egui::ColorImage>, crop: Option<egui::Rect>, ppp: f32) -> std::sync::Arc<egui::ColorImage> {
+    match crop {
+        Some(r) if r.max.x * ppp <= img.size[0] as f32 && r.max.y * ppp <= img.size[1] as f32 => std::sync::Arc::new(img.region(&r, Some(ppp))),
+        Some(_) => {
+            eprintln!("ATLAS_SHOT: requested region exceeds framebuffer {:?}; saving actual framebuffer", img.size);
+            img
+        }
+        None => img,
+    }
+}
+
+#[cfg(test)]
+mod screenshot_tests {
+    use super::*;
+    #[test]
+    fn crop_never_wraps_rows_or_exceeds_actual_framebuffer() {
+        let img = std::sync::Arc::new(egui::ColorImage::new([2, 2], vec![egui::Color32::BLACK; 4]));
+        for size in [egui::vec2(3.0, 1.0), egui::vec2(1.0, 3.0)] {
+            let result = screenshot_region(img.clone(), Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), 1.0);
+            assert!(std::sync::Arc::ptr_eq(&img, &result));
+        }
+        let result = screenshot_region(img, Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0))), 1.0);
+        assert_eq!(result.size, [1, 1]);
     }
 }

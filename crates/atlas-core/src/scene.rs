@@ -45,6 +45,9 @@ pub struct Camera {
     /// Depth of field (focus distance, aperture, focus object).
     #[serde(default)]
     pub dof: crate::look::Dof,
+    /// Own output format; `None` inherits the scene's `RenderSettings`.
+    #[serde(default)]
+    pub format: Option<crate::cam_format::CameraFormat>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -810,11 +813,14 @@ pub struct RenderSettings {
     /// Supersampling factor for smoother edges (1–4).
     pub samples: u32,
     pub transparent: bool,
+    /// Video codec used by platform presets.
+    #[serde(default)]
+    pub codec: crate::cam_format::VideoCodec,
 }
 
 impl Default for RenderSettings {
     fn default() -> Self {
-        Self { width: 1920, height: 1080, samples: 2, transparent: false }
+        Self { width: 1920, height: 1080, samples: 2, transparent: false, codec: Default::default() }
     }
 }
 
@@ -878,6 +884,9 @@ pub struct Scene {
     /// Objects hidden by "Isolate" (so it can bring back exactly those).
     #[serde(default)]
     pub isolated_hidden: Vec<ObjId>,
+    /// Frame overlay (mask, thirds, safe zone) in camera view.
+    #[serde(default)]
+    pub frame_guides: crate::cam_format::FrameGuides,
 }
 
 /// The evaluated frame. Not saved and never counts as a change, so moving
@@ -939,6 +948,7 @@ impl Default for Scene {
             render_queue: Default::default(),
             sel_sets: Vec::new(),
             isolated_hidden: Vec::new(),
+            frame_guides: Default::default(),
         }
     }
 }
@@ -1026,7 +1036,7 @@ impl Scene {
         light.location = Vec3::new(4.08, 1.0, 5.9);
         light.collection = "Collection".to_string();
         s.add(light);
-        let mut cam = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 39.6, near: 0.1, far: 100.0, dof: Default::default() }));
+        let mut cam = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 39.6, near: 0.1, far: 100.0, dof: Default::default(), format: None }));
         cam.location = Vec3::new(7.36, -6.93, 4.96);
         cam.rotation = Vec3::new(63.6, 0.0, 46.7);
         cam.collection = "Collection".to_string();
@@ -1068,6 +1078,29 @@ impl Scene {
 
     /// Evaluated world matrix: parents, then Follow / Look At / shake
     /// (see `constraints`). Everything that draws, renders or exports uses it.
+    /// Output format of a camera: its own, or the scene default.
+    pub fn camera_format(&self, id: ObjId) -> crate::cam_format::CameraFormat {
+        let inherited = crate::cam_format::CameraFormat::new(self.render.width, self.render.height, crate::cam_format::SensorFit::Auto);
+        match self.get(id).map(|o| &o.kind) {
+            Some(ObjKind::Camera(c)) => c.format.unwrap_or(inherited),
+            _ => inherited,
+        }
+    }
+
+    /// Format used to render: the active camera's, or the scene default.
+    pub fn render_format(&self) -> crate::cam_format::CameraFormat {
+        match self.active_camera {
+            Some(id) => self.camera_format(id),
+            None => crate::cam_format::CameraFormat::new(self.render.width, self.render.height, crate::cam_format::SensorFit::Auto),
+        }
+    }
+
+    /// Render size `(w, h)` in pixels for the active camera.
+    pub fn render_size(&self) -> (u32, u32) {
+        let f = self.render_format();
+        (f.width, f.height)
+    }
+
     pub fn world_matrix(&self, id: ObjId) -> Mat4 {
         self.eval_world(id, &mut Chain { ids: [0; 64], n: 0 })
     }

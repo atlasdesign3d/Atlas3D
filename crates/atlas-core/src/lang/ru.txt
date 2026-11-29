@@ -1,0 +1,135 @@
+# Русский — `English§Русский`. Partial: missing lines fall back to English. Keys must exist in lang.txt.
+File§Файл
+Edit§Правка
+View§Вид
+Add§Добавить
+Help§Справка
+Object§Объект
+Render§Рендер
+Undo§Отменить
+Redo§Повторить
+Open§Открыть
+Open…§Открыть…
+Save§Сохранить
+Save As…§Сохранить как…
+Quit§Выход
+Close§Закрыть
+Cancel§Отмена
+Delete§Удалить
+Duplicate§Дублировать
+Apply§Применить
+Rename§Переименовать
+Search§Поиск
+Preferences§Настройки
+Language§Язык
+Move§Переместить
+Rotate§Повернуть
+Scale§Масштаб
+Camera§Камера
+Mesh§Меш
+Material§Материал
+Animation§Анимация
+Scene§Сцена
+Timeline§Таймлайн
+Properties§Свойства
+Cube§Куб
+Plane§Плоскость
+Cylinder§Цилиндр
+Cone§Конус
+Torus§Тор
+Name§Имя
+Size§Размер
+Location§Положение
+Rotation§Вращение
+Color§Цвет
+Select All§Выделить всё
+Select None§Снять выделение
+Frame§Кадр
+Start§Начало
+End§Конец
+Play / Pause§Воспроизведение / Пауза
+Export§Экспорт
+Import§Импорт
+Modifiers§Модификаторы
+Solid§Сплошной
+Wireframe§Каркас
+Edit Mode§Режим редактирования
+Object Mode§Объектный режим
+Sculpt Mode§Режим скульптинга
+Visible§Видимый
+Show§Показать
+Reset§Сбросить
+Remove§Убрать
+Width§Ширина
+Height§Высота
+Radius§Радиус
+Strength§Сила
+Speed§Скорость
+Resolution§Разрешение
+Texture§Текстура
+Physics§Физика
+Pose§Поза
+Bone§Кость
+Tools§Инструменты
+Layout§Раскладка
+Shading§Шейдинг
+Modeling§Моделирование
+Sculpting§Скульптинг
+About§О программе
+New Scene§Новая сцена
+Open Recent§Недавние
+Render Image§Рендер изображения
+Theme§Тема
+Dark§Тёмная
+Opacity§Непрозрачность
+Roughness§Шероховатость
+Metallic§Металличность
+Base Color§Базовый цвет
+Emission§Излучение
+Weight§Вес
+Gravity§Гравитация
+Wind§Ветер
+Fire§Огонь
+Smoke§Дым
+Water§Вода
+Terrain§Ландшафт
+Group§Группа
+Collection§Коллекция
+Parent§Родитель
+Clear Parent§Убрать родителя
+Frame All§Показать всё
+Front View§Вид спереди
+Top View§Вид сверху
+Right View§Вид справа
+Left View§Вид слева
+Bottom View§Вид снизу
+Back View§Вид сзади
+Show Grid§Показать сетку
+Subdivide§Подразделить
+Extrude§Выдавить
+Mirror§Зеркало
+Join Objects§Объединить объекты
+Shade Smooth§Гладкое затенение
+Shade Flat§Плоское затенение
+Undo steps§Шагов отмены
+Interface size§Размер интерфейса
+Touch mode§Сенсорный режим
+Report a bug§Сообщить об ошибке
+Statistics§Статистика
+Performance§Производительность
+Memory§Память
+Error§Ошибка
+Home§Главная
+New Project§Новый проект
+Project§Проект
+Animate§Анимировать
+Select§Выделить
+Stop§Стоп
+Done§Готово
+Paused§Пауза
+Failed§Ошибка
+Saved§Сохранено
+Opened§Открыто
+Exported§Экспортировано
+Imported§Импортировано
+Deleted§Удалено

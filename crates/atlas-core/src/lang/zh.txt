@@ -1,0 +1,135 @@
+# 中文 (简体) — `English§中文 (简体)`. Partial: missing lines fall back to English. Keys must exist in lang.txt.
+File§文件
+Edit§编辑
+View§视图
+Add§添加
+Help§帮助
+Object§物体
+Render§渲染
+Undo§撤销
+Redo§重做
+Open§打开
+Open…§打开…
+Save§保存
+Save As…§另存为…
+Quit§退出
+Close§关闭
+Cancel§取消
+Delete§删除
+Duplicate§复制
+Apply§应用
+Rename§重命名
+Search§搜索
+Preferences§偏好设置
+Language§语言
+Move§移动
+Rotate§旋转
+Scale§缩放
+Camera§相机
+Mesh§网格
+Material§材质
+Animation§动画
+Scene§场景
+Timeline§时间线
+Properties§属性
+Cube§立方体
+Plane§平面
+Cylinder§圆柱体
+Cone§圆锥体
+Torus§圆环
+Name§名称
+Size§大小
+Location§位置
+Rotation§旋转
+Color§颜色
+Select All§全选
+Select None§取消全选
+Frame§帧
+Start§开始
+End§结束
+Play / Pause§播放 / 暂停
+Export§导出
+Import§导入
+Modifiers§修改器
+Solid§实体
+Wireframe§线框
+Edit Mode§编辑模式
+Object Mode§物体模式
+Sculpt Mode§雕刻模式
+Visible§可见
+Show§显示
+Reset§重置
+Remove§移除
+Width§宽度
+Height§高度
+Radius§半径
+Strength§强度
+Speed§速度
+Resolution§分辨率
+Texture§纹理
+Physics§物理
+Pose§姿态
+Bone§骨骼
+Tools§工具
+Layout§布局
+Shading§着色
+Modeling§建模
+Sculpting§雕刻
+About§关于
+New Scene§新建场景
+Open Recent§打开最近
+Render Image§渲染图像
+Theme§主题
+Dark§深色
+Opacity§不透明度
+Roughness§粗糙度
+Metallic§金属度
+Base Color§基础色
+Emission§自发光
+Weight§权重
+Gravity§重力
+Wind§风
+Fire§火
+Smoke§烟雾
+Water§水
+Terrain§地形
+Group§组
+Collection§集合
+Parent§父级
+Clear Parent§清除父级
+Frame All§显示全部
+Front View§前视图
+Top View§顶视图
+Right View§右视图
+Left View§左视图
+Bottom View§底视图
+Back View§后视图
+Show Grid§显示网格
+Subdivide§细分
+Extrude§挤出
+Mirror§镜像
+Join Objects§合并物体
+Shade Smooth§平滑着色
+Shade Flat§平直着色
+Undo steps§撤销步数
+Interface size§界面大小
+Touch mode§触屏模式
+Report a bug§报告问题
+Statistics§统计
+Performance§性能
+Memory§内存
+Error§错误
+Home§主页
+New Project§新建项目
+Project§项目
+Animate§动画制作
+Select§选择
+Stop§停止
+Done§完成
+Paused§已暂停
+Failed§失败
+Saved§已保存
+Opened§已打开
+Exported§已导出
+Imported§已导入
+Deleted§已删除

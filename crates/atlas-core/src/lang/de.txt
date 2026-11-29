@@ -1,0 +1,135 @@
+# Deutsch — `English§Deutsch`. Partial: missing lines fall back to English. Keys must exist in lang.txt.
+File§Datei
+Edit§Bearbeiten
+View§Ansicht
+Add§Hinzufügen
+Help§Hilfe
+Object§Objekt
+Render§Rendern
+Undo§Rückgängig
+Redo§Wiederholen
+Open§Öffnen
+Open…§Öffnen…
+Save§Speichern
+Save As…§Speichern unter…
+Quit§Beenden
+Close§Schließen
+Cancel§Abbrechen
+Delete§Löschen
+Duplicate§Duplizieren
+Apply§Anwenden
+Rename§Umbenennen
+Search§Suchen
+Preferences§Einstellungen
+Language§Sprache
+Move§Verschieben
+Rotate§Drehen
+Scale§Skalieren
+Camera§Kamera
+Mesh§Netz
+Material§Material
+Animation§Animation
+Scene§Szene
+Timeline§Zeitleiste
+Properties§Eigenschaften
+Cube§Würfel
+Plane§Ebene
+Cylinder§Zylinder
+Cone§Kegel
+Torus§Torus
+Name§Name
+Size§Größe
+Location§Position
+Rotation§Rotation
+Color§Farbe
+Select All§Alles auswählen
+Select None§Nichts auswählen
+Frame§Frame
+Start§Start
+End§Ende
+Play / Pause§Abspielen / Pause
+Export§Exportieren
+Import§Importieren
+Modifiers§Modifikatoren
+Solid§Solide
+Wireframe§Drahtgitter
+Edit Mode§Bearbeitungsmodus
+Object Mode§Objektmodus
+Sculpt Mode§Skulpturmodus
+Visible§Sichtbar
+Show§Anzeigen
+Reset§Zurücksetzen
+Remove§Entfernen
+Width§Breite
+Height§Höhe
+Radius§Radius
+Strength§Stärke
+Speed§Geschwindigkeit
+Resolution§Auflösung
+Texture§Textur
+Physics§Physik
+Pose§Pose
+Bone§Knochen
+Tools§Werkzeuge
+Layout§Layout
+Shading§Shading
+Modeling§Modellierung
+Sculpting§Skulptieren
+About§Über
+New Scene§Neue Szene
+Open Recent§Zuletzt geöffnet
+Render Image§Bild rendern
+Theme§Design
+Dark§Dunkel
+Opacity§Deckkraft
+Roughness§Rauheit
+Metallic§Metallisch
+Base Color§Grundfarbe
+Emission§Emission
+Weight§Gewicht
+Gravity§Schwerkraft
+Wind§Wind
+Fire§Feuer
+Smoke§Rauch
+Water§Wasser
+Terrain§Gelände
+Group§Gruppe
+Collection§Sammlung
+Parent§Eltern
+Clear Parent§Eltern lösen
+Frame All§Alles einpassen
+Front View§Vorderansicht
+Top View§Draufsicht
+Right View§Rechte Ansicht
+Left View§Linke Ansicht
+Bottom View§Untersicht
+Back View§Rückansicht
+Show Grid§Raster anzeigen
+Subdivide§Unterteilen
+Extrude§Extrudieren
+Mirror§Spiegeln
+Join Objects§Objekte verbinden
+Shade Smooth§Glatt schattieren
+Shade Flat§Flach schattieren
+Undo steps§Rückgängig-Schritte
+Interface size§Oberflächengröße
+Touch mode§Touch-Modus
+Report a bug§Fehler melden
+Statistics§Statistiken
+Performance§Leistung
+Memory§Speicher
+Error§Fehler
+Home§Start
+New Project§Neues Projekt
+Project§Projekt
+Animate§Animieren
+Select§Auswählen
+Stop§Stopp
+Done§Fertig
+Paused§Pausiert
+Failed§Fehlgeschlagen
+Saved§Gespeichert
+Opened§Geöffnet
+Exported§Exportiert
+Imported§Importiert
+Deleted§Gelöscht

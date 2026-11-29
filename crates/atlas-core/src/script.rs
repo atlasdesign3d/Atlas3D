@@ -232,7 +232,7 @@ fn build_engine(ctx: &Shared) -> Engine {
     e.register_fn("add_light", move |kind: &str| -> R<i64> { c.borrow_mut().add_light(kind) });
     let c = ctx.clone();
     e.register_fn("add_camera", move || -> i64 {
-        let o = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 39.6, near: 0.1, far: 100.0, dof: Default::default() }));
+        let o = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 39.6, near: 0.1, far: 100.0, dof: Default::default(), format: None }));
         c.borrow_mut().add(o)
     });
     let c = ctx.clone();

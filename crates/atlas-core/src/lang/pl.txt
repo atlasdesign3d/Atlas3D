@@ -1,0 +1,135 @@
+# Polski — `English§Polski`. Partial: missing lines fall back to English. Keys must exist in lang.txt.
+File§Plik
+Edit§Edycja
+View§Widok
+Add§Dodaj
+Help§Pomoc
+Object§Obiekt
+Render§Renderuj
+Undo§Cofnij
+Redo§Ponów
+Open§Otwórz
+Open…§Otwórz…
+Save§Zapisz
+Save As…§Zapisz jako…
+Quit§Zakończ
+Close§Zamknij
+Cancel§Anuluj
+Delete§Usuń
+Duplicate§Duplikuj
+Apply§Zastosuj
+Rename§Zmień nazwę
+Search§Szukaj
+Preferences§Preferencje
+Language§Język
+Move§Przesuń
+Rotate§Obróć
+Scale§Skaluj
+Camera§Kamera
+Mesh§Siatka
+Material§Materiał
+Animation§Animacja
+Scene§Scena
+Timeline§Oś czasu
+Properties§Właściwości
+Cube§Sześcian
+Plane§Płaszczyzna
+Cylinder§Walec
+Cone§Stożek
+Torus§Torus
+Name§Nazwa
+Size§Rozmiar
+Location§Położenie
+Rotation§Obrót
+Color§Kolor
+Select All§Zaznacz wszystko
+Select None§Odznacz wszystko
+Frame§Klatka
+Start§Początek
+End§Koniec
+Play / Pause§Odtwórz / Pauza
+Export§Eksportuj
+Import§Importuj
+Modifiers§Modyfikatory
+Solid§Pełny
+Wireframe§Szkielet
+Edit Mode§Tryb edycji
+Object Mode§Tryb obiektu
+Sculpt Mode§Tryb rzeźbienia
+Visible§Widoczny
+Show§Pokaż
+Reset§Resetuj
+Remove§Usuń
+Width§Szerokość
+Height§Wysokość
+Radius§Promień
+Strength§Siła
+Speed§Prędkość
+Resolution§Rozdzielczość
+Texture§Tekstura
+Physics§Fizyka
+Pose§Poza
+Bone§Kość
+Tools§Narzędzia
+Layout§Układ
+Shading§Cieniowanie
+Modeling§Modelowanie
+Sculpting§Rzeźbienie
+About§O programie
+New Scene§Nowa scena
+Open Recent§Otwórz ostatnie
+Render Image§Renderuj obraz
+Theme§Motyw
+Dark§Ciemny
+Opacity§Krycie
+Roughness§Chropowatość
+Metallic§Metaliczność
+Base Color§Kolor podstawowy
+Emission§Emisja
+Weight§Waga
+Gravity§Grawitacja
+Wind§Wiatr
+Fire§Ogień
+Smoke§Dym
+Water§Woda
+Terrain§Teren
+Group§Grupa
+Collection§Kolekcja
+Parent§Rodzic
+Clear Parent§Wyczyść rodzica
+Frame All§Pokaż wszystko
+Front View§Widok z przodu
+Top View§Widok z góry
+Right View§Widok z prawej
+Left View§Widok z lewej
+Bottom View§Widok z dołu
+Back View§Widok z tyłu
+Show Grid§Pokaż siatkę
+Subdivide§Podziel
+Extrude§Wyciągnij
+Mirror§Lustro
+Join Objects§Połącz obiekty
+Shade Smooth§Cieniuj gładko
+Shade Flat§Cieniuj płasko
+Undo steps§Kroki cofania
+Interface size§Rozmiar interfejsu
+Touch mode§Tryb dotykowy
+Report a bug§Zgłoś błąd
+Statistics§Statystyki
+Performance§Wydajność
+Memory§Pamięć
+Error§Błąd
+Home§Start
+New Project§Nowy projekt
+Project§Projekt
+Animate§Animuj
+Select§Zaznacz
+Stop§Stop
+Done§Gotowe
+Paused§Wstrzymano
+Failed§Nieudane
+Saved§Zapisano
+Opened§Otwarto
+Exported§Wyeksportowano
+Imported§Zaimportowano
+Deleted§Usunięto

@@ -31,6 +31,7 @@ mod ui_cinema;
 mod render_queue;
 mod ui_constraints;
 mod ui_mobile;
+mod ui_adaptive;
 mod ui_nla;
 mod ui_lens;
 mod ui_nodes;
@@ -38,9 +39,12 @@ mod ui_attachments;
 mod ui_curve;
 mod ui_bake;
 mod ui_fx;
+mod selftest_format;
+mod ui_format;
 mod ui_look;
 mod ui_outliner;
 mod ui_projects;
+mod ui_batch_backup;
 mod ui_quickchar;
 mod ui_autorig;
 mod ui_select;
@@ -52,6 +56,8 @@ mod ui_uv;
 mod ui_material;
 mod ui_surface;
 mod ui_world;
+mod intro;
+mod logo_mesh;
 mod ux;
 mod viewport;
 
@@ -70,6 +76,10 @@ pub(crate) fn native_options() -> eframe::NativeOptions {
         .with_inner_size([1360.0, 820.0])
         .with_min_inner_size([720.0, 480.0])
         .with_drag_and_drop(true);
+    if let Some(size) = selftest::forced_screen() {
+        let zoom = std::env::var("ATLAS_ZOOM").ok().and_then(|v| v.parse::<f32>().ok()).filter(|z| z.is_finite() && *z > 0.0).unwrap_or(1.0);
+        viewport = viewport.with_min_inner_size([320.0, 240.0]).with_inner_size(size * zoom);
+    }
     if let Some(i) = icon {
         viewport = viewport.with_icon(i);
     }
@@ -160,6 +170,8 @@ mod tests {
             include_str!("app.rs"),
             include_str!("file_dialog.rs"),
             include_str!("panels.rs"),
+            include_str!("ui_mobile.rs"),
+            include_str!("ui_adaptive.rs"),
             include_str!("viewport.rs"),
             include_str!("ui_uv.rs"),
             include_str!("ui_projects.rs"),

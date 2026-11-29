@@ -1,8 +1,11 @@
 //! ATLAS 3D core library: everything that is not drawing or windows.
 //! It has no GUI dependencies so it can be tested on its own.
 
+pub mod cam_format;
 pub mod addon;
 pub mod anim;
+pub mod backup_import;
+pub mod batch_backup;
 pub mod timeline;
 pub mod curve;
 pub mod deform;
@@ -18,6 +21,7 @@ pub mod fluid;
 pub mod forces;
 pub mod history;
 pub mod incoming;
+pub mod intro;
 pub mod text3d;
 pub mod help;
 pub mod i18n;

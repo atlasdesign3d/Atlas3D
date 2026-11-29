@@ -2183,6 +2183,19 @@ Pure white or pure black surfaces (real ones are never 100 % / 0 %)§Superficies
 Half-metal materials: a surface is metal or it is not§Materiales semimetálicos: una superficie es metal o no lo es
 Perfect mirrors (roughness 0): nothing is that smooth§Espejos perfectos (rugosidad 0): nada es tan liso
 Realism§Realismo
+Batch Backup…§Copia de seguridad por lotes…
+Batch Backup§Copia de seguridad por lotes
+Save each selected project as its own ZIP, checked after writing.§Guarda cada proyecto elegido en su propio ZIP, comprobado tras escribirlo.
+Select all§Seleccionar todo
+Select none§No seleccionar nada
+Refresh§Actualizar
+files§archivos
+Save to:§Guardar en:
+Change folder…§Cambiar carpeta…
+Keep newest copies per project (0 = all):§Conservar las copias más nuevas por proyecto (0 = todas):
+Back up selected§Copiar los elegidos
+Backups done§Copias hechas
+Open backup folder§Abrir carpeta de copias
 No filter§Sin filtro
 Black and white§Blanco y negro
 Sepia§Sepia
@@ -2263,3 +2276,49 @@ Normal map strength§Intensidad del mapa de normales
 0 = flat, 1 = as painted, more = stronger relief. Needs a normal map.§0 = plano, 1 = como se pintó, más = relieve más fuerte. Necesita un mapa de normales.
 Reset to 1§Restablecer a 1
 Subdivision Level§Nivel de subdivisión
+Back up§Copiar
+Restore backup ZIPs as new projects. Nothing is ever overwritten.§Restaura copias ZIP como proyectos nuevos. Nunca se sobrescribe nada.
+Backup folder§Carpeta de copias
+Choose ZIP files…§Elegir archivos ZIP…
+No backup ZIP files found here.§No hay copias ZIP aquí.
+Restore selected§Restaurar los elegidos
+Projects restored§Proyectos restaurados
+renamed, already existed§renombrado, ya existía
+no manifest§sin manifiesto
+Imported as§Importado como
+A project with that name already existed; nothing was overwritten§Ya existía un proyecto con ese nombre; no se ha sobrescrito nada
+Old backup without manifest: integrity not fully checked§Copia antigua sin manifiesto: integridad no comprobada del todo
+Platform§Plataforma
+Render from§Renderizar desde
+Own format§Formato propio
+Memory needed§Memoria necesaria
+free§libres
+Thirds Guides§Guías de tercios
+Safe Zone§Zona segura
+Outside mask§Máscara exterior
+Thirds guides§Guías de tercios
+Safe zone§Zona segura
+Field of view spans§El ángulo abarca
+Platform Preset§Preajuste de plataforma
+Camera Format§Formato de cámara
+Frame Guides§Guías del marco
+Render Camera§Cámara de render
+Auto: the longer side. Width or Height: always that side.§Auto: el lado más largo. Ancho o Alto: siempre ese lado.
+Off: this camera uses the size of the Render tab§Desactivado: esta cámara usa el tamaño de la pestaña Render
+This camera has its own format (Camera tab).§Esta cámara tiene su propio formato (pestaña Cámara).
+from the scene§de la escena
+Values reviewed on§Valores revisados el
+Frame in camera view§Marco en la vista de cámara
+This may not fit in memory: lower the size or the smooth edges.§Puede que no quepa en memoria: baja el tamaño o los bordes suaves.
+YouTube 1080p§YouTube 1080p
+YouTube 4K§YouTube 4K
+TikTok§TikTok
+YouTube Shorts§YouTube Shorts
+Instagram Reels§Instagram Reels
+Instagram square§Instagram cuadrado
+Cinema 2.39:1§Cine 2,39:1
+
+Dock panels on the left§Acoplar paneles a la izquierda
+Play Start-up Animation§Reproducir animación de inicio
+Start-up animation§Animación de inicio
+Show the logo animation when the app starts§Mostrar la animación del logo al iniciar la app

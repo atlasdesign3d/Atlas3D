@@ -74,6 +74,11 @@ pub struct Prefs {
     pub touch: bool,
     /// Mobile or desktop layout (automatic by default).
     pub ui_style: crate::ui_mobile::UiStyle,
+    pub panel_width: f32,
+    pub timeline_height: f32,
+    pub panels_left: bool,
+    pub adaptive_side: u8,
+    pub adaptive_timeline: bool,
     pub show_toolbar: bool,
     /// Hides the advanced menus and the workspace row.
     pub simple_ui: bool,
@@ -112,8 +117,13 @@ pub struct Prefs {
     /// Particles are drawn in the view (renders always draw them).
     pub view_effects: bool,
     pub show_stats: bool,
+    /// Logo animation when the app starts (`intro.rs`).
+    pub show_intro: bool,
     /// Desktop: bring in models the web browser downloads (off by default).
     pub catch_downloads: bool,
+    /// Batch backup folder (empty = the default "Copias" folder) and copies to keep per project (0 = all).
+    pub backup_dir: String,
+    pub backup_keep: u32,
     /// Commands on the Q popup, by `Act::id`.
     pub favorites: Vec<String>,
     /// Shortcuts the user changed.
@@ -143,6 +153,11 @@ impl Default for Prefs {
             autosave_min: 2,
             touch: crate::platform::default_touch(),
             ui_style: Default::default(),
+            panel_width: 320.0,
+            timeline_height: 170.0,
+            panels_left: false,
+            adaptive_side: 0,
+            adaptive_timeline: false,
             show_toolbar: true,
             simple_ui: false,
             show_sidebar: true,
@@ -165,7 +180,10 @@ impl Default for Prefs {
             save_battery: true,
             view_effects: true,
             show_stats: false,
+            show_intro: true,
             catch_downloads: false,
+            backup_dir: String::new(),
+            backup_keep: 0,
             favorites: Vec::new(),
             keymap: Default::default(),
             workspace: Default::default(),
@@ -288,6 +306,8 @@ pub struct EvalEntry {
 
 pub struct App {
     pub scene: Scene,
+    /// Start-up animation (drawn over everything until it ends).
+    pub intro: crate::intro::Runner,
     pub history: History,
     pub script: crate::ui_script::State,
     last_snapshot: Scene,
@@ -350,6 +370,7 @@ pub struct App {
     pub last_version_at: f64,
     pub last_incoming_check: f64,
     pub download_watcher: atlas_core::incoming::DownloadWatcher,
+    pub batch_backup: crate::ui_batch_backup::BatchBackupUi,
     pub download_thread: Option<std::sync::mpsc::Receiver<Result<(String, PathBuf), String>>>,
     pub play_clock: Option<f64>,
     pub time: f64,
@@ -397,6 +418,7 @@ impl App {
         let scene = Scene::startup();
         let welcome = true;
         let mut app = App {
+            intro: crate::intro::Runner::new(&prefs),
             last_snapshot: scene.clone(),
             saved_scene: scene.clone(),
             scene,
@@ -501,6 +523,7 @@ impl App {
             last_version_at: 0.0,
             last_incoming_check: 0.0,
             download_watcher: Default::default(),
+            batch_backup: Default::default(),
             download_thread: None,
             play_clock: None,
             time: 0.0,
@@ -536,7 +559,7 @@ impl App {
             app.selection = vec![first.id];
         }
         crate::stability::choose_first_profile(&mut app);
-        crate::theme::install_fonts(&cc.egui_ctx);
+        crate::theme::sync_fonts(&cc.egui_ctx, app.prefs.lang);
         crate::theme::apply(&cc.egui_ctx, &app.prefs);
         // Open a file given on the command line.
         if let Some(p) = std::env::args().nth(1) {
@@ -1789,7 +1812,7 @@ impl App {
     }
 
     pub fn add_camera(&mut self) {
-        let o = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 39.6, near: 0.1, far: 100.0, dof: Default::default() }));
+        let o = Object::new(0, "Camera", ObjKind::Camera(Camera { fov_deg: 39.6, near: 0.1, far: 100.0, dof: Default::default(), format: None }));
         self.add_object(o, "Add");
         // Place it where the user is looking from.
         if let Some(id) = self.active() {
@@ -2715,6 +2738,7 @@ impl eframe::App for App {
         self.time = ctx.input(|i| i.time);
         self.toasts.retain(|(_, t)| *t > self.time);
         self.frames += 1;
+        crate::theme::sync_fonts(&ctx, self.prefs.lang);
         crate::stability::frame_begin(self, &ctx);
         crate::selftest::step(self, &ctx, self.frames);
 
@@ -2792,6 +2816,7 @@ impl eframe::App for App {
         self.poll_projects(&ctx);
         crate::panels::show(self, ui);
         crate::ui_projects::show(self, &ctx);
+        crate::intro::show(self, &ctx);
 
         // Android: in-app file browser on top of everything else.
         #[cfg(target_os = "android")]

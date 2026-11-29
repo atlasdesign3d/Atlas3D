@@ -17,6 +17,8 @@ fn idx(l: Lang) -> usize {
     match l {
         Lang::En => 0,
         Lang::Es => 1,
+        // Help articles exist only in English and Spanish for now.
+        _ => 0,
     }
 }
 

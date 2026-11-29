@@ -79,7 +79,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// Small floating button that brings the panels back from the clean view.
-fn clean_exit_button(app: &mut App, ctx: &egui::Context) {
+pub(crate) fn clean_exit_button(app: &mut App, ctx: &egui::Context) {
     egui::Area::new(egui::Id::unique("clean_exit")).anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0]).order(egui::Order::Foreground).show(ctx, |ui| {
         if ui.button(format!("⛶  {}", tr("Show panels"))).on_hover_text(tr("Leave the clean view (F11)")).clicked() {
             app.clean_view = false;
@@ -147,7 +147,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.label(RichText::new("ATLAS 3D").strong().color(ACCENT));
             ui.menu_button(tr("File"), |ui| {
-                menu_acts(ui, app, &[Act::Home, Act::New, Act::Open, Act::Versions, Act::Library, Act::SaveToLibrary, Act::Downloads, Act::ExportBackup, Act::ImportBackup, Act::Save, Act::SaveAs]);
+                menu_acts(ui, app, &[Act::Home, Act::New, Act::Open, Act::Versions, Act::Library, Act::SaveToLibrary, Act::Downloads, Act::ExportBackup, Act::BatchBackup, Act::ImportBackup, Act::Save, Act::SaveAs]);
                 if !app.prefs.recent.is_empty() {
                     ui.menu_button(format!("🕘  {}", tr("Open Recent")), |ui| {
                         for r in app.prefs.recent.clone() {
@@ -302,7 +302,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
                 ui.separator();
                 menu_acts(ui, app, &[Act::PieMain, Act::PieMode, Act::PieShading, Act::PieView, Act::Favorites]);
                 ui.separator();
-                menu_acts(ui, app, &[Act::ViewFront, Act::ViewBack, Act::ViewRight, Act::ViewLeft, Act::ViewTop, Act::ViewBottom, Act::ViewCamera, Act::ToggleOrtho]);
+                menu_acts(ui, app, &[Act::ViewFront, Act::ViewBack, Act::ViewRight, Act::ViewLeft, Act::ViewTop, Act::ViewBottom, Act::ViewCamera, Act::ToggleOrtho, Act::ToggleFrameThirds, Act::ToggleSafeZone]);
                 ui.separator();
                 menu_acts(ui, app, &[Act::ToggleStats, Act::ToggleFaceOrientation, Act::ToggleWireOnTop, Act::CycleMatcap]);
                 menu_acts(ui, app, &[Act::ToolRuler, Act::ToolAnnotate, Act::ClearAnnotations]);
@@ -353,7 +353,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
             if !(simple && atlas_core::ux::simple_hides_menu("Scripting")) {
                 ui.menu_button(tr("Scripting"), |ui| crate::ui_script::menu_items(ui, app));
             }
-            ui.menu_button(tr("Help"), |ui| menu_acts(ui, app, &[Act::Help, Act::Shortcuts, Act::ToggleSimpleUi, Act::Welcome, Act::ReportBug, Act::About]));
+            ui.menu_button(tr("Help"), |ui| menu_acts(ui, app, &[Act::Help, Act::Shortcuts, Act::ToggleSimpleUi, Act::Welcome, Act::PlayIntro, Act::ReportBug, Act::About]));
 
         });
     });
@@ -416,7 +416,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
             }
             ui.separator();
             let snap_tip = format!("{} (Shift+Tab)", tr("Toggle Snap Magnet"));
-            let snap_label = if app.snap { format!("🧲 {}", tr("Snap On")) } else { format!("🧲 {}", tr("Snap")) };
+            let snap_label = if app.snap { format!("∩ {}", tr("Snap On")) } else { format!("∩ {}", tr("Snap")) };
             if ui.selectable_label(app.snap, snap_label).on_hover_text(snap_tip).clicked() {
                 app.toggle_snap();
             }
@@ -428,13 +428,17 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
 
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let lang = match app.prefs.lang {
-                    Lang::En => "🌐 EN",
-                    Lang::Es => "🌐 ES",
-                };
-                if ui.button(lang).on_hover_text(tr("Change language")).clicked() {
-                    Act::ToggleLanguage.run(app, ui.ctx());
-                }
+                ui.menu_button(format!("🌐 {}", app.prefs.lang.code().to_uppercase()), |ui| {
+                    for l in Lang::ALL {
+                        if ui.selectable_label(app.prefs.lang == l, l.native_name()).clicked() {
+                            app.prefs.lang = l;
+                            atlas_core::i18n::set_lang(l);
+                            ui.close();
+                        }
+                    }
+                })
+                .response
+                .on_hover_text(tr("Change language"));
                 ui.separator();
                 crate::ui_look::looks_button(app, ui);
                 ui.menu_button(format!("👁 {}", tr("Overlays")), |ui| {
@@ -1325,6 +1329,7 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 }
                 app.label("Camera");
             }
+            crate::ui_format::camera_format_props(app, ui, id);
             crate::ui_look::camera_dof_props(app, ui, id);
             let active = app.scene.active_camera == Some(id);
             ui.horizontal(|ui| {
@@ -1491,26 +1496,13 @@ fn scene_props(app: &mut App, ui: &mut egui::Ui) {
 fn render_props(app: &mut App, ui: &mut egui::Ui) {
     let mut r = app.scene.render.clone();
     ui.heading(tr("Render"));
-    ui.label(tr("Size"));
-    ui.horizontal_wrapped(|ui| {
-        for (n, w, h) in [("HD", 1280, 720), ("Full HD", 1920, 1080), ("4K", 3840, 2160), ("1:1", 1080, 1080), ("9:16", 1080, 1920)] {
-            if ui.selectable_label(r.width == w && r.height == h, n).clicked() {
-                r.width = w;
-                r.height = h;
-            }
-        }
-    });
-    ui.horizontal(|ui| {
-        ui.add(egui::DragValue::new(&mut r.width).range(16..=8192).suffix(" px"));
-        ui.label("×");
-        ui.add(egui::DragValue::new(&mut r.height).range(16..=8192).suffix(" px"));
-    });
     ui.add(egui::Slider::new(&mut r.samples, 1..=4).text(tr("Smooth edges")));
     ui.checkbox(&mut r.transparent, tr("Transparent background")).on_hover_text(tr("The sky is left out: PNG, GIF and WebM keep it see-through. MP4 cannot."));
     if r != app.scene.render {
         app.scene.render = r;
         app.label("Render Settings");
     }
+    crate::ui_format::render_format_props(app, ui);
     crate::ui_cinema::progressive_props(app, ui);
     ui.add_space(8.0);
     let busy = app.render_job.is_some();
@@ -1815,7 +1807,7 @@ fn track_area(app: &mut App, ui: &mut egui::Ui, compact: bool) {
 
 // ------------------------------------------------------------------ status
 
-fn status_bar(app: &mut App, ui: &mut egui::Ui) {
+pub(crate) fn status_bar(app: &mut App, ui: &mut egui::Ui) {
     egui::Panel::bottom("status").exact_size(24.0).show(ui, |ui| {
         ui.horizontal_centered(|ui| {
             let hint = if app.xform.is_some() {
@@ -2124,7 +2116,7 @@ fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
 fn prefs_grid(app: &mut App, ui: &mut egui::Ui) {
     egui::Grid::new("prefs").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
         ui.label(tr("Language"));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for l in Lang::ALL {
                 if ui.selectable_label(app.prefs.lang == l, l.native_name()).clicked() {
                     app.prefs.lang = l;
@@ -2157,6 +2149,9 @@ fn prefs_grid(app: &mut App, ui: &mut egui::Ui) {
                 }
             }
         });
+        ui.end_row();
+        ui.label(tr("Start-up animation"));
+        ui.checkbox(&mut app.prefs.show_intro, tr("Show the logo animation when the app starts"));
         ui.end_row();
         ui.label(tr("Theme"));
         ui.horizontal(|ui| {

@@ -30,6 +30,7 @@ pub enum Act {
     SaveToLibrary,
     Downloads,
     ExportBackup,
+    BatchBackup,
     ImportBackup,
     ImportUnity,
     New,
@@ -247,6 +248,8 @@ pub enum Act {
     ViewBottom,
     ViewCamera,
     ToggleOrtho,
+    ToggleFrameThirds,
+    ToggleSafeZone,
     ToggleXray,
     ShadingWire,
     ShadingSolid,
@@ -336,6 +339,7 @@ pub enum Act {
     ToggleSimpleUi,
     About,
     Welcome,
+    PlayIntro,
     ToggleLanguage,
     ReportBug,
     ToggleStats,
@@ -380,7 +384,7 @@ impl Act {
     pub fn all() -> Vec<Act> {
         use Act::*;
         let mut v = vec![
-            ImportUnity, Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, ExportBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
+            ImportUnity, Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, ExportBackup, BatchBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
             SelectAll, SelectNone, SelectInvert, SelectionTools, SelectSameKind, SelectSameColor, SelectByName, IsolateToggle, SaveSelectionSet, DropToSurface, MaskSmooth, SelectLinked, SelectParent, SelectChildren, SelectDescendants, Duplicate, DuplicateLinked, MakeSingleUser, AddInstance, Delete, DeleteMenu, Rename, MoveToCollection, NewCollection, Hide, UnhideAll, Join,
             ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent, ClearConstraints,
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
@@ -419,11 +423,11 @@ impl Act {
         v.extend([EnableCloth, EnableSprings, AddSecondaryCollider, BakeSecondary, ClearSimCache, FluidToMesh, FluidToPoints]);
         v.extend([
             FrameSelected, FrameAll, ViewFront, ViewBack, ViewRight, ViewLeft, ViewTop, ViewBottom, ViewCamera,
-            ToggleOrtho, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
+            ToggleOrtho, ToggleFrameThirds, ToggleSafeZone, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
             ToggleSidebar, ToggleTimeline, ToggleStatusBar, CleanView, ShowAllPanels, SaveAction, AddAction, BakeActions, AttachHere, ReleaseHere, BakeAttachments, GenerateLipSync, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, RecordVoice, StopRecording, Sounds, AddVideoPlane, RenderImage,
             BakeTextures,
-            RenderAnimation, RenderGif, RenderMp4, RenderWebm, RenderQueue, Shortcuts, Help, ToggleSimpleUi, About, Welcome, ToggleLanguage, ObjectMode,
+            RenderAnimation, RenderGif, RenderMp4, RenderWebm, RenderQueue, Shortcuts, Help, ToggleSimpleUi, About, Welcome, PlayIntro, ToggleLanguage, ObjectMode,
             ToggleOnion, GraphEditor, GraphFrameAll, GraphFrameSelected, GraphSelectAll, GraphDeleteKeys, GraphAutoHandles,
             DopeSheet, DopeFrameAll, DopeSelectAll, DopeGrab, DopeScale, DopeDuplicate, AddMarker, DeleteMarker, RenameMarker, BindCameraToMarker, UnbindCameraFromMarker, PrevMarker, NextMarker, TogglePreviewRange, ToggleMotionPaths,
             ReportBug, ToggleStats, FreeMemory,
@@ -468,6 +472,7 @@ impl Act {
             SaveToLibrary => "Save to My Models",
             Downloads => "Direct Downloads",
             ExportBackup => "Export Project Backup…",
+            BatchBackup => "Batch Backup…",
             ImportBackup => "Import Project Backup…",
             ImportUnity => "Import Unity Project…",
             New => "New Project",
@@ -710,6 +715,8 @@ impl Act {
             ViewBottom => "Bottom View",
             ViewCamera => "Camera View",
             ToggleOrtho => "Perspective / Orthographic",
+            ToggleFrameThirds => "Thirds Guides",
+            ToggleSafeZone => "Safe Zone",
             ToggleXray => "X-Ray",
             ShadingWire => "Wireframe",
             ShadingSolid => "Solid",
@@ -821,6 +828,7 @@ impl Act {
             ToggleSimpleUi => "Simple Interface",
             About => "About ATLAS 3D",
             Welcome => "Welcome Screen",
+            PlayIntro => "Play Start-up Animation",
             ToggleLanguage => "Language: English / Español",
             ReportBug => "Report a Bug…",
             ToggleStats => "Statistics Overlay",
@@ -886,22 +894,22 @@ impl Act {
             VertexMode => "•",
             EdgeMode => "╱",
             FaceMode => "◼",
-            SelectEdgeLoop | SelectEdgeRing => "⌗",
+            SelectEdgeLoop | SelectEdgeRing => "≡",
             Extrude => "⇧",
             Inset => "⊡",
             Bevel => "⬡",
-            LoopCut => "⧉",
+            LoopCut => "❐",
             Knife => "✂",
             Connect => "☍",
             Dissolve => "✕",
             FillHoles => "▨",
-            BridgeEdgeLoops => "⌸",
+            BridgeEdgeLoops => "⇔",
             Subdivide | SubdivideSmooth => "❖",
             SubdivLevelUp => "⊞",
             SubdivLevelDown => "⊟",
             Group => "🔗",
             Ungroup => "🔓",
-            ToggleSnap => "🧲",
+            ToggleSnap => "∩",
             ToggleMultiSelect => "☑",
             MergeCenter | MergeByDistance => "⊕",
             Fill => "◼",
@@ -924,7 +932,7 @@ impl Act {
             SelectionTools | SelectSameKind | SelectSameColor | SelectByName => "⛶",
             IsolateToggle => "◎",
             SaveSelectionSet => "💾",
-            DropToSurface => "⤓",
+            DropToSurface => "⇓",
             TogglePaintTexture | TogglePaintVertex | PaintDraw | PaintErase | PaintBlur | PaintClone | PaintFill => "🖌",
             PaintNewTexture => "➕",
             PaintFillAll => "▣",
@@ -945,11 +953,11 @@ impl Act {
             ParentBone | ParentArmature => "»",
             AddIk => "🎯",
             AddShapeKey => "◉",
-            AddHumanRig => "🧍",
+            AddHumanRig => "👤",
             GenerateWalk => "🚶",
-            ClearWalk => "🧹",
+            ClearWalk => "⌧",
             SavePoseSlider => "🎚",
-            AutoRigStart | AutoRigGenerate => "🧍",
+            AutoRigStart | AutoRigGenerate => "👤",
             RetargetAnimation => "🔁",
             AssignWeight => "➕",
             RemoveWeight => "➖",
@@ -993,13 +1001,14 @@ impl Act {
             ApplyLook(_) | ToggleLook | LoadPanorama | SaveLook | LookSettings | FixRealism => crate::ui_look::ICON,
             FocusOnSelected => "◎",
             Shortcuts | Help | About | Welcome => "❓",
+            PlayIntro => "▶",
             ToggleSimpleUi => "◧",
             ToggleLanguage => "🌐",
             ReportBug => "🐞",
             ToggleStats => "📊",
             CleanView => "⛶",
             ShowAllPanels => "▦",
-            FreeMemory => "🧹",
+            FreeMemory => "⌧",
             ScriptEditor | ScriptConsole | Addons | ReloadAddons => "✎",
             RunScript => "▶",
             ShadingWire => "◯",
@@ -1016,8 +1025,8 @@ impl Act {
             DopeFrameAll => "⛶",
             DopeSelectAll => "⬚",
             DopeGrab => "↔",
-            DopeScale => "⤢",
-            DopeDuplicate => "⧉",
+            DopeScale => "⇲",
+            DopeDuplicate => "❐",
             AddMarker | DeleteMarker | RenameMarker | PrevMarker | NextMarker => "🔖",
             BindCameraToMarker | UnbindCameraFromMarker => "🎥",
             TogglePreviewRange => "⟲",
@@ -1031,7 +1040,7 @@ impl Act {
             CycleMatcap => "🔆",
             ToolRuler => "📏",
             ToolAnnotate => "✏",
-            ClearAnnotations => "🧹",
+            ClearAnnotations => "⌧",
             Workspace(w) => w.icon(),
             _ => "•",
         }
@@ -1414,6 +1423,7 @@ impl Act {
             Downloads => app.ui_state.downloads_open = true,
             SaveToLibrary => { if let Some(o) = app.active_object() { app.ui_state.save_to_library_dialog = Some((o.id, o.name.clone())); } },
             ExportBackup => crate::file_dialog::request_backup(app, true),
+            BatchBackup => crate::ui_batch_backup::open(app),
             ImportBackup => crate::file_dialog::request_backup(app, false),
             ImportUnity => crate::file_dialog::request_unity(app),
             New => app.ui_state.new_project_dialog = Some(atlas_core::projects::unique_project_name(&crate::platform::projects_dir(), crate::tr("Project"))),
@@ -1712,6 +1722,8 @@ impl Act {
                 app.camera_view = false;
                 app.view.ortho = !app.view.ortho
             }
+            ToggleFrameThirds => app.scene.frame_guides.thirds = !app.scene.frame_guides.thirds,
+            ToggleSafeZone => app.scene.frame_guides.safe = !app.scene.frame_guides.safe,
             ToggleXray => app.xray = !app.xray,
             ShadingWire => app.shading = crate::render::Shading::Wireframe,
             ShadingSolid => app.shading = crate::render::Shading::Solid,
@@ -1726,7 +1738,10 @@ impl Act {
             }
             ToggleToolbar => app.prefs.show_toolbar = !app.prefs.show_toolbar,
             ToggleSidebar => app.prefs.show_sidebar = !app.prefs.show_sidebar,
-            ToggleTimeline => app.prefs.show_timeline = !app.prefs.show_timeline,
+            ToggleTimeline => {
+                app.prefs.show_timeline = !app.prefs.show_timeline;
+                app.prefs.adaptive_timeline = !app.prefs.adaptive_timeline;
+            }
             ToggleStatusBar => app.prefs.show_status = !app.prefs.show_status,
             CleanView => app.clean_view = !app.clean_view,
             ShowAllPanels => {
@@ -1734,6 +1749,7 @@ impl Act {
                 app.prefs.show_toolbar = true;
                 app.prefs.show_sidebar = true;
                 app.prefs.show_timeline = true;
+                app.prefs.adaptive_timeline = true;
                 app.prefs.show_status = true;
             }
             InsertKey => app.insert_key(),
@@ -1819,6 +1835,7 @@ impl Act {
             ToggleSimpleUi => app.prefs.simple_ui = !app.prefs.simple_ui,
             About => app.ui_state.about_open = true,
             Welcome => Act::Home.run(app, ctx),
+            PlayIntro => app.intro.replay(),
             ScriptEditor => crate::ui_script::open_editor(app, false),
             ScriptConsole => crate::ui_script::open_editor(app, true),
             RunScript => crate::ui_script::run_editor(app),
@@ -1828,10 +1845,7 @@ impl Act {
                 app.toast(format!("{} {}", app.script.addons.len(), crate::tr("add-ons found")));
             }
             ToggleLanguage => {
-                let next = match app.prefs.lang {
-                    atlas_core::i18n::Lang::En => atlas_core::i18n::Lang::Es,
-                    atlas_core::i18n::Lang::Es => atlas_core::i18n::Lang::En,
-                };
+                let next = app.prefs.lang.next();
                 app.prefs.lang = next;
                 atlas_core::i18n::set_lang(next);
             }

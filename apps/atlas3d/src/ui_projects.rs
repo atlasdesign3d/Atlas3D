@@ -25,6 +25,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         home_screen(app, ctx);
     }
 
+    crate::ui_batch_backup::show(app, ctx);
+
     if app.ui_state.versions_open {
         versions_dialog(app, ctx);
     }
@@ -127,14 +129,15 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                 if ui.button(format!("✕  {}", tr("Close"))).clicked() {
                     close = true;
                 }
-                if ui.button(format!("🌐  {}", tr("Language"))).clicked() {
-                    let next = match app.prefs.lang {
-                        atlas_core::i18n::Lang::En => atlas_core::i18n::Lang::Es,
-                        atlas_core::i18n::Lang::Es => atlas_core::i18n::Lang::En,
-                    };
-                    app.prefs.lang = next;
-                    atlas_core::i18n::set_lang(next);
-                }
+                ui.menu_button(format!("🌐  {}", tr("Language")), |ui| {
+                    for l in atlas_core::i18n::Lang::ALL {
+                        if ui.selectable_label(app.prefs.lang == l, l.native_name()).clicked() {
+                            app.prefs.lang = l;
+                            atlas_core::i18n::set_lang(l);
+                            ui.close();
+                        }
+                    }
+                });
             });
         });
 
@@ -311,6 +314,7 @@ fn home_secondary_actions(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context,
     for act in [
         Act::Open,
         Act::ExportBackup,
+        Act::BatchBackup,
         Act::ImportBackup,
         Act::ImportUnity,
         Act::Preferences,
@@ -457,7 +461,7 @@ fn render_project_card(
                             app.ui_state.rename_project_dialog = Some((name.clone(), name.clone()));
                             ui.close();
                         }
-                        if ui.button(format!("⧉  {}", tr("Duplicate"))).clicked() {
+                        if ui.button(format!("❐  {}", tr("Duplicate"))).clicked() {
                             let root = crate::platform::projects_dir();
                             match projects::duplicate_project(&root, &name) {
                                 Ok(copy) => {

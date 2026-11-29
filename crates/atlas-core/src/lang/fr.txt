@@ -1,0 +1,135 @@
+# Français — `English§Français`. Partial: missing lines fall back to English. Keys must exist in lang.txt.
+File§Fichier
+Edit§Édition
+View§Affichage
+Add§Ajouter
+Help§Aide
+Object§Objet
+Render§Rendu
+Undo§Annuler
+Redo§Rétablir
+Open§Ouvrir
+Open…§Ouvrir…
+Save§Enregistrer
+Save As…§Enregistrer sous…
+Quit§Quitter
+Close§Fermer
+Cancel§Annuler
+Delete§Supprimer
+Duplicate§Dupliquer
+Apply§Appliquer
+Rename§Renommer
+Search§Rechercher
+Preferences§Préférences
+Language§Langue
+Move§Déplacer
+Rotate§Pivoter
+Scale§Mettre à l'échelle
+Camera§Caméra
+Mesh§Maillage
+Material§Matériau
+Animation§Animation
+Scene§Scène
+Timeline§Chronologie
+Properties§Propriétés
+Cube§Cube
+Plane§Plan
+Cylinder§Cylindre
+Cone§Cône
+Torus§Tore
+Name§Nom
+Size§Taille
+Location§Position
+Rotation§Rotation
+Color§Couleur
+Select All§Tout sélectionner
+Select None§Tout désélectionner
+Frame§Image
+Start§Début
+End§Fin
+Play / Pause§Lecture / Pause
+Export§Exporter
+Import§Importer
+Modifiers§Modificateurs
+Solid§Plein
+Wireframe§Fil de fer
+Edit Mode§Mode édition
+Object Mode§Mode objet
+Sculpt Mode§Mode sculpture
+Visible§Visible
+Show§Afficher
+Reset§Réinitialiser
+Remove§Retirer
+Width§Largeur
+Height§Hauteur
+Radius§Rayon
+Strength§Force
+Speed§Vitesse
+Resolution§Résolution
+Texture§Texture
+Physics§Physique
+Pose§Pose
+Bone§Os
+Tools§Outils
+Layout§Disposition
+Shading§Ombrage
+Modeling§Modélisation
+Sculpting§Sculpture
+About§À propos
+New Scene§Nouvelle scène
+Open Recent§Ouvrir récent
+Render Image§Rendre l'image
+Theme§Thème
+Dark§Sombre
+Opacity§Opacité
+Roughness§Rugosité
+Metallic§Métallique
+Base Color§Couleur de base
+Emission§Émission
+Weight§Poids
+Gravity§Gravité
+Wind§Vent
+Fire§Feu
+Smoke§Fumée
+Water§Eau
+Terrain§Terrain
+Group§Groupe
+Collection§Collection
+Parent§Parent
+Clear Parent§Supprimer le parent
+Frame All§Tout cadrer
+Front View§Vue de face
+Top View§Vue du dessus
+Right View§Vue de droite
+Left View§Vue de gauche
+Bottom View§Vue du dessous
+Back View§Vue arrière
+Show Grid§Afficher la grille
+Subdivide§Subdiviser
+Extrude§Extruder
+Mirror§Miroir
+Join Objects§Joindre les objets
+Shade Smooth§Ombrage lisse
+Shade Flat§Ombrage plat
+Undo steps§Étapes d'annulation
+Interface size§Taille de l'interface
+Touch mode§Mode tactile
+Report a bug§Signaler un bug
+Statistics§Statistiques
+Performance§Performances
+Memory§Mémoire
+Error§Erreur
+Home§Accueil
+New Project§Nouveau projet
+Project§Projet
+Animate§Animer
+Select§Sélectionner
+Stop§Arrêter
+Done§Terminé
+Paused§En pause
+Failed§Échec
+Saved§Enregistré
+Opened§Ouvert
+Exported§Exporté
+Imported§Importé
+Deleted§Supprimé

@@ -17,6 +17,8 @@ struct Saved {
     frame_end: i32,
     passes: u32,
     frame: f32,
+    /// Active camera and its own format, put back after the job.
+    cam: Option<(atlas_core::scene::ObjId, Option<atlas_core::cam_format::CameraFormat>)>,
 }
 
 #[derive(Default)]
@@ -202,10 +204,11 @@ impl App {
             self.rq.new_name.trim().to_string()
         };
         let r = &self.scene.render;
+        let (width, height) = self.scene.render_size();
         let job = QueueJob {
             name,
-            width: r.width,
-            height: r.height,
+            width,
+            height,
             samples: r.samples,
             passes: self.scene.progressive.passes(),
             frame_start: self.scene.frame_start,
@@ -251,6 +254,11 @@ impl App {
     fn restore_after_job(&mut self) {
         if let Some(s) = self.rq.saved.take() {
             self.scene.render = s.render;
+            if let Some((id, f)) = s.cam {
+                if let Some(ObjKind::Camera(c)) = self.scene.get_mut(id).map(|o| &mut o.kind) {
+                    c.format = f;
+                }
+            }
             self.scene.frame_start = s.frame_start;
             self.scene.frame_end = s.frame_end;
             self.scene.progressive.passes = s.passes;
@@ -267,9 +275,20 @@ impl App {
             return;
         }
         self.commit();
-        self.rq.saved = Some(Saved { render: self.scene.render.clone(), frame_start: self.scene.frame_start, frame_end: self.scene.frame_end, passes: self.scene.progressive.passes, frame: self.frame });
-        self.scene.render.width = job.width.clamp(16, 8192);
-        self.scene.render.height = job.height.clamp(16, 8192);
+        self.rq.saved = Some(Saved { render: self.scene.render.clone(), frame_start: self.scene.frame_start, frame_end: self.scene.frame_end, passes: self.scene.progressive.passes, frame: self.frame, cam: self.scene.active_camera.and_then(|id| match &self.scene.get(id)?.kind {
+            ObjKind::Camera(c) => Some((id, c.format)),
+            _ => None,
+        }) });
+        self.scene.render.width = job.width.max(16);
+        self.scene.render.height = job.height.max(16);
+        // The job size also goes to the camera that renders (its own format wins).
+        if let Some(id) = self.scene.active_camera {
+            let mut f = self.scene.camera_format(id);
+            f.set_size(job.width, job.height);
+            if let Some(ObjKind::Camera(c)) = self.scene.get_mut(id).map(|o| &mut o.kind) {
+                c.format = Some(f);
+            }
+        }
         self.scene.render.samples = job.samples.clamp(1, 4);
         self.scene.render.transparent = job.transparent;
         self.scene.progressive.passes = job.passes.clamp(1, Progressive::MAX_PASSES);
