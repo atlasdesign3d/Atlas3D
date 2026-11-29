@@ -1,0 +1,12 @@
+[package]
+name = "atlas-no-gpu-baseline"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-only"
+[workspace]
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

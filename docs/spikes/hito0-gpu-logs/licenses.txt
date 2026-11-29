@@ -1,0 +1,10 @@
+Método: leer campo license en Cargo.toml de crates descargados en ~/.cargo/registry/src.
+wgpu 24.0.5: MIT OR Apache-2.0
+naga 24.0.0: MIT OR Apache-2.0
+bytemuck 1.25.2: Zlib OR Apache-2.0 OR MIT
+pollster 0.4.0: Apache-2.0/MIT
+glam 0.34.3: MIT OR Apache-2.0
+eframe 0.37.0 (app de coexistencia): MIT OR Apache-2.0
+Elección MIT para todas las anteriores: compatible con GPL-3.0-only del spike.
+Cargo.lock registra versiones transitivas; esta lista verifica las dependencias pedidas,
+no pretende ser una auditoría legal de todas las transitivas.

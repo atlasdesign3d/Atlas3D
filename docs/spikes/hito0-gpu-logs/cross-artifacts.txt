@@ -1,0 +1,3 @@
+spikes/pt-gpu/target/aarch64-linux-android/release/atlas-pt-gpu-spike:      ELF 64-bit LSB pie executable, ARM aarch64, version 1 (SYSV), dynamically linked, interpreter /system/bin/linker64, for Android 26, built by NDK r28c (13676358), stripped
+spikes/pt-gpu/target/armv7-linux-androideabi/release/atlas-pt-gpu-spike:    ELF 32-bit LSB pie executable, ARM, EABI5 version 1 (SYSV), dynamically linked, interpreter /system/bin/linker, for Android 26, built by NDK r28c (13676358), stripped
+spikes/pt-gpu/target/x86_64-pc-windows-msvc/release/atlas-pt-gpu-spike.exe: PE32+ executable for MS Windows 6.00 (console), x86-64, 6 sections

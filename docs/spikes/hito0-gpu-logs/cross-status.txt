@@ -1,0 +1,3 @@
+aarch64-linux-android exit=0
+armv7-linux-androideabi exit=0
+windows exit=0
