@@ -2183,3 +2183,16 @@ Pure white or pure black surfaces (real ones are never 100 % / 0 %)§Superficies
 Half-metal materials: a surface is metal or it is not§Materiales semimetálicos: una superficie es metal o no lo es
 Perfect mirrors (roughness 0): nothing is that smooth§Espejos perfectos (rugosidad 0): nada es tan liso
 Realism§Realismo
+Batch Backup…§Copia de seguridad por lotes…
+Batch Backup§Copia de seguridad por lotes
+Save each selected project as its own ZIP, checked after writing.§Guarda cada proyecto elegido en su propio ZIP, comprobado tras escribirlo.
+Select all§Seleccionar todo
+Select none§No seleccionar nada
+Refresh§Actualizar
+files§archivos
+Save to:§Guardar en:
+Change folder…§Cambiar carpeta…
+Keep newest copies per project (0 = all):§Conservar las copias más nuevas por proyecto (0 = todas):
+Back up selected§Copiar los elegidos
+Backups done§Copias hechas
+Open backup folder§Abrir carpeta de copias

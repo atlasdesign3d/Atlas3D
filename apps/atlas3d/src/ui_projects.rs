@@ -25,6 +25,8 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         home_screen(app, ctx);
     }
 
+    crate::ui_batch_backup::show(app, ctx);
+
     if app.ui_state.versions_open {
         versions_dialog(app, ctx);
     }
@@ -311,6 +313,7 @@ fn home_secondary_actions(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context,
     for act in [
         Act::Open,
         Act::ExportBackup,
+        Act::BatchBackup,
         Act::ImportBackup,
         Act::ImportUnity,
         Act::Preferences,

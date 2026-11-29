@@ -3,6 +3,7 @@
 
 pub mod addon;
 pub mod anim;
+pub mod batch_backup;
 pub mod timeline;
 pub mod curve;
 pub mod deform;

@@ -41,6 +41,7 @@ mod ui_fx;
 mod ui_look;
 mod ui_outliner;
 mod ui_projects;
+mod ui_batch_backup;
 mod ui_quickchar;
 mod ui_autorig;
 mod ui_select;

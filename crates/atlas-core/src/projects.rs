@@ -666,6 +666,11 @@ pub fn restore_projects_from_zip(zip_data: &[u8], root: &Path) -> Result<(usize,
     Ok((restored_count, first_name))
 }
 
+/// Entry names of a ZIP after checking every entry's CRC and size.
+pub fn zip_entry_names(data: &[u8]) -> Result<Vec<String>, String> {
+    Ok(unpack_zip(data)?.into_iter().map(|(n, _)| n).collect())
+}
+
 fn unpack_zip(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     if data.len() < 22 {
         return Err("corrupt ZIP: too short".into());

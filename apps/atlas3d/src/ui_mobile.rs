@@ -298,7 +298,7 @@ fn main_menu(app: &mut App, ui: &mut egui::Ui, st: &mut State) {
             ui.close();
         }
         ui.separator();
-        panels::menu_acts(ui, app, &[Act::Home, Act::New, Act::Open, Act::Save, Act::SaveAs, Act::Import, Act::Versions, Act::Library, Act::SaveToLibrary, Act::Downloads, Act::ExportBackup, Act::ImportBackup]);
+        panels::menu_acts(ui, app, &[Act::Home, Act::New, Act::Open, Act::Save, Act::SaveAs, Act::Import, Act::Versions, Act::Library, Act::SaveToLibrary, Act::Downloads, Act::ExportBackup, Act::BatchBackup, Act::ImportBackup]);
         ui.separator();
         ui.menu_button(format!("👁  {}", tr("View")), |ui| {
             panels::menu_acts(ui, app, &[Act::ToggleStats, Act::ToggleFaceOrientation, Act::ToggleWireOnTop, Act::CycleMatcap, Act::ToolRuler, Act::ToolAnnotate, Act::ClearAnnotations]);

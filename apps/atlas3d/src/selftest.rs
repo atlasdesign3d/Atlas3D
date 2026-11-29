@@ -205,6 +205,22 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.ui_state.home_open = part == "unity-home";
                     eprintln!("SELFTEST Unity import: new copy, portable save/reopen, {} objects, report present: {}", scene.objects.len(), project.dir.display());
                 }
+                "batchbackup" | "batchbackup-done" => {
+                    let root = crate::platform::projects_dir();
+                    for n in ["Casa", "Coche rojo", "Personaje", "Escena larga"] {
+                        let name = atlas_core::projects::unique_project_name(&root, n);
+                        app.open_project(&name);
+                        app.save(false);
+                    }
+                    app.saved_marker();
+                    app.ui_state.welcome = false;
+                    app.ui_state.home_open = false;
+                    crate::ui_batch_backup::open(app);
+                    if part == "batchbackup-done" {
+                        app.batch_backup_selftest_run();
+                    }
+                    eprintln!("SELFTEST batch backup window ready ({part})");
+                }
                 "projects" | "versions" | "library" | "downloads" => {
                     let root = crate::platform::projects_dir();
                     let name = atlas_core::projects::unique_project_name(&root, "Proyecto de prueba");

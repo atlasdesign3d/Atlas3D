@@ -112,6 +112,9 @@ pub struct Prefs {
     pub show_stats: bool,
     /// Desktop: bring in models the web browser downloads (off by default).
     pub catch_downloads: bool,
+    /// Batch backup folder (empty = the default "Copias" folder) and copies to keep per project (0 = all).
+    pub backup_dir: String,
+    pub backup_keep: u32,
     /// Commands on the Q popup, by `Act::id`.
     pub favorites: Vec<String>,
     /// Shortcuts the user changed.
@@ -163,6 +166,8 @@ impl Default for Prefs {
             view_effects: true,
             show_stats: false,
             catch_downloads: false,
+            backup_dir: String::new(),
+            backup_keep: 0,
             favorites: Vec::new(),
             keymap: Default::default(),
             workspace: Default::default(),
@@ -343,6 +348,7 @@ pub struct App {
     pub last_version_at: f64,
     pub last_incoming_check: f64,
     pub download_watcher: atlas_core::incoming::DownloadWatcher,
+    pub batch_backup: crate::ui_batch_backup::BatchBackupUi,
     pub download_thread: Option<std::sync::mpsc::Receiver<Result<(String, PathBuf), String>>>,
     pub play_clock: Option<f64>,
     pub time: f64,
@@ -492,6 +498,7 @@ impl App {
             last_version_at: 0.0,
             last_incoming_check: 0.0,
             download_watcher: Default::default(),
+            batch_backup: Default::default(),
             download_thread: None,
             play_clock: None,
             time: 0.0,

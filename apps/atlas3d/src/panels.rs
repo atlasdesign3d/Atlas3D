@@ -147,7 +147,7 @@ fn top_bar(app: &mut App, ui: &mut egui::Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             ui.label(RichText::new("ATLAS 3D").strong().color(ACCENT));
             ui.menu_button(tr("File"), |ui| {
-                menu_acts(ui, app, &[Act::Home, Act::New, Act::Open, Act::Versions, Act::Library, Act::SaveToLibrary, Act::Downloads, Act::ExportBackup, Act::ImportBackup, Act::Save, Act::SaveAs]);
+                menu_acts(ui, app, &[Act::Home, Act::New, Act::Open, Act::Versions, Act::Library, Act::SaveToLibrary, Act::Downloads, Act::ExportBackup, Act::BatchBackup, Act::ImportBackup, Act::Save, Act::SaveAs]);
                 if !app.prefs.recent.is_empty() {
                     ui.menu_button(format!("🕘  {}", tr("Open Recent")), |ui| {
                         for r in app.prefs.recent.clone() {

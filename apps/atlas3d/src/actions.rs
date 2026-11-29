@@ -30,6 +30,7 @@ pub enum Act {
     SaveToLibrary,
     Downloads,
     ExportBackup,
+    BatchBackup,
     ImportBackup,
     ImportUnity,
     New,
@@ -373,7 +374,7 @@ impl Act {
     pub fn all() -> Vec<Act> {
         use Act::*;
         let mut v = vec![
-            ImportUnity, Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, ExportBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
+            ImportUnity, Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, ExportBackup, BatchBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
             SelectAll, SelectNone, SelectInvert, SelectionTools, SelectSameKind, SelectSameColor, SelectByName, IsolateToggle, SaveSelectionSet, DropToSurface, MaskSmooth, SelectLinked, SelectParent, SelectChildren, SelectDescendants, Duplicate, DuplicateLinked, MakeSingleUser, AddInstance, Delete, DeleteMenu, Rename, MoveToCollection, NewCollection, Hide, UnhideAll, Join,
             ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent, ClearConstraints,
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
@@ -459,6 +460,7 @@ impl Act {
             SaveToLibrary => "Save to My Models",
             Downloads => "Direct Downloads",
             ExportBackup => "Export Project Backup…",
+            BatchBackup => "Batch Backup…",
             ImportBackup => "Import Project Backup…",
             ImportUnity => "Import Unity Project…",
             New => "New Project",
@@ -1387,6 +1389,7 @@ impl Act {
             Downloads => app.ui_state.downloads_open = true,
             SaveToLibrary => { if let Some(o) = app.active_object() { app.ui_state.save_to_library_dialog = Some((o.id, o.name.clone())); } },
             ExportBackup => crate::file_dialog::request_backup(app, true),
+            BatchBackup => crate::ui_batch_backup::open(app),
             ImportBackup => crate::file_dialog::request_backup(app, false),
             ImportUnity => crate::file_dialog::request_unity(app),
             New => app.ui_state.new_project_dialog = Some(atlas_core::projects::unique_project_name(&crate::platform::projects_dir(), crate::tr("Project"))),
