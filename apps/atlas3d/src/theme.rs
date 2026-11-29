@@ -127,7 +127,7 @@ mod font_tests {
     #[test]
     fn no_interface_symbol_is_drawn_as_a_square() {
         let ctx = egui::Context::default();
-        install_fonts(&ctx);
+        install_fonts(&ctx, Lang::default());
         let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
         out.textures_delta.clear();
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
