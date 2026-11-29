@@ -53,6 +53,8 @@ pub struct ProfileSettings {
     pub moving_tris: u32,
     /// Frames per second the view never exceeds (0 = as fast as the screen).
     pub fps_cap: u32,
+    /// Faces a Subdivision Surface may reach in the view (renders ignore it).
+    pub subdiv_faces: usize,
 }
 
 impl Profile {
@@ -83,6 +85,7 @@ impl Profile {
                 moving_scale: 0.5,
                 moving_tris: 150_000,
                 fps_cap: 30,
+                subdiv_faces: 25_000,
             },
             Profile::Light => ProfileSettings {
                 view_res: 0.75,
@@ -97,6 +100,7 @@ impl Profile {
                 moving_scale: 0.7,
                 moving_tris: 400_000,
                 fps_cap: 0,
+                subdiv_faces: 80_000,
             },
             Profile::Balanced => ProfileSettings {
                 view_res: 1.0,
@@ -111,6 +115,7 @@ impl Profile {
                 moving_scale: 0.85,
                 moving_tris: 1_500_000,
                 fps_cap: 0,
+                subdiv_faces: 250_000,
             },
             Profile::Advanced => ProfileSettings {
                 view_res: 1.0,
@@ -125,6 +130,7 @@ impl Profile {
                 moving_scale: 1.0,
                 moving_tris: 0,
                 fps_cap: 0,
+                subdiv_faces: 600_000,
             },
         }
     }

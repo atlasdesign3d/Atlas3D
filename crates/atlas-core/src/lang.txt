@@ -2217,3 +2217,49 @@ MP4 cannot be transparent: the background becomes black. Use WebM or PNG images 
 The sky is left out: PNG, GIF and WebM keep it see-through. MP4 cannot.§El fondo se omite: PNG, GIF y WebM lo mantienen transparente. El MP4 no puede.
 transparent§transparente
 WebM§WebM
+Quick Animation: Bounce§Animación rápida: Rebote
+Quick Animation: Spin§Animación rápida: Giro
+Quick Animation: Pulse§Animación rápida: Pulso
+Quick Animation: Float§Animación rápida: Flotar
+Quick Animation: Wobble§Animación rápida: Bamboleo
+Quick Animation: Pop In§Animación rápida: Aparecer
+Physics Preset: Bouncy Ball§Preset de física: Pelota saltarina
+Physics Preset: Heavy Crate§Preset de física: Caja pesada
+Physics Preset: Ice§Preset de física: Hielo
+Physics Preset: Rubber§Preset de física: Goma
+Physics Preset: Feather§Preset de física: Pluma
+Quick Animations§Animaciones rápidas
+Physics Presets§Presets de física
+Animation added: edit the keys in the timeline§Animación añadida: edita las claves en la línea de tiempo
+Physics set: bake it from the Animation menu§Física lista: hornéala desde el menú Animación
+Keys and physics§Claves y física
+Physics starts at frame§La física empieza en el fotograma
+Before this frame the object follows its keys; then physics takes over and keeps its speed§Antes de este fotograma el objeto sigue sus claves; luego manda la física y conserva su velocidad
+Keys take over at frame§Las claves retoman en el fotograma
+Physics stops here and the keys after this frame play again§La física se detiene aquí y se reproducen otra vez las claves posteriores
+Now§Ahora
+Drag to reorder§Arrastra para reordenar
+Move Up§Subir
+Move Down§Bajar
+Help and Manual§Ayuda y manual
+Simple Interface§Interfaz simple
+Selection outline§Contorno de selección
+Manual§Manual
+Search the help§Buscar en la ayuda
+No help topic matches. Try another word, or search commands with F3.§Ningún tema de ayuda coincide. Prueba otra palabra o busca órdenes con F3.
+Shortcuts§Atajos
+Levels (view)§Niveles (vista)
+Levels (render)§Niveles (render)
+Subdivision level shown while you work§Nivel de subdivisión que ves mientras trabajas
+Different level for renders§Otro nivel para los renders
+Use more levels for final renders and exports than in the view§Usa más niveles en los renders finales y exportaciones que en la vista
+The view shows level§La vista muestra el nivel
+face limit§límite de caras
+Renders and Apply use the full level; the view is limited to keep Atlas fast§Los renders y «Aplicar» usan el nivel completo; la vista se limita para que Atlas vaya fluido
+Subdivision level§Nivel de subdivisión
+Subdivision Level +§Subdivisión: subir nivel
+Subdivision Level -§Subdivisión: bajar nivel
+Normal map strength§Intensidad del mapa de normales
+0 = flat, 1 = as painted, more = stronger relief. Needs a normal map.§0 = plano, 1 = como se pintó, más = relieve más fuerte. Necesita un mapa de normales.
+Reset to 1§Restablecer a 1
+Subdivision Level§Nivel de subdivisión

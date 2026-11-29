@@ -251,11 +251,30 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.scene.add_strip(id, 0, 1.);
                     app.scene.get_mut(id).unwrap().strips[0].repeat = 3;
                     app.scene.get_mut(id).unwrap().strips[0].blend_in = 6.;
+                    app.scene.add_strip(id, 0, 30.);
                     app.set_frame(13.);
                     let eye = app.view.eye(atlas_core::glam::Vec2::ZERO, atlas_core::glam::Vec2::splat(400.));
                     assert!(!app.build_desc(&eye, true).items.is_empty());
                     app.ui_state.props_tab = crate::app::PropsTab::Object;
                     eprintln!("SELFTEST NLA: action saved, strip repeated, scrubbed to frame 13");
+                }
+                "handoff" => {
+                    use atlas_core::physics::{BodyKind, Handoff};
+                    use atlas_core::primitives::Primitive;
+                    app.add_primitive(Primitive::UvSphere);
+                    let ball = app.active().unwrap();
+                    let o = app.scene.get_mut(ball).unwrap();
+                    o.location = atlas_core::glam::Vec3::new(-3.0, 0.0, 4.0);
+                    o.key_props(&atlas_core::scene::KEY_LOC, 1., atlas_core::anim::Interp::Linear);
+                    o.location.x = 3.0;
+                    o.key_props(&atlas_core::scene::KEY_LOC, 20., atlas_core::anim::Interp::Linear);
+                    atlas_core::quick_anim::PhysicsPreset::BouncyBall.apply(o);
+                    o.handoff = Handoff { release: Some(10.), resume: None };
+                    assert_eq!(o.physics, BodyKind::Active);
+                    app.bake_physics();
+                    app.set_frame(30.0);
+                    app.ui_state.props_tab = crate::app::PropsTab::Object;
+                    eprintln!("SELFTEST handoff: keys until 10, physics after");
                 }
                 "attachments" => {
                     let id = app.active().unwrap();
@@ -345,7 +364,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     let o = app.scene.get_mut(id).unwrap();
                     o.location = atlas_core::glam::Vec3::new(3.0, 0.0, 0.0);
                     o.material.base_color = [0.9, 0.3, 0.1, 1.0];
-                    o.modifiers.push(atlas_core::modifiers::Modifier { kind: atlas_core::modifiers::ModKind::Subdivision { levels: 2 }, enabled: true });
+                    o.modifiers.push(atlas_core::modifiers::Modifier { kind: atlas_core::modifiers::ModKind::Subdivision { levels: 2, render_levels: None }, enabled: true });
                     app.ui_state.props_tab = crate::app::PropsTab::Modifiers;
                 }
                 "boolean" => {
@@ -1289,6 +1308,15 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         app.ui_state.props_tab = crate::app::PropsTab::Render;
         app.prefs.show_sidebar = true;
         app.prefs.show_timeline = false;
+    }
+    if frame == 10 && setup.contains("helpdoc") {
+        app.ui_state.help_open = true;
+        app.ui_state.help_filter = "agrupar".into();
+        app.prefs.simple_ui = setup.contains("simple");
+        let ids: Vec<_> = app.scene.objects.iter().map(|o| o.id).collect();
+        app.selection = ids.iter().take(2).copied().collect();
+        app.group_selection();
+        eprintln!("SELFTEST helpdoc: groups={:?}", app.scene.objects.iter().map(|o| o.group.clone()).collect::<Vec<_>>());
     }
     if frame == 10 && setup.contains("selection") {
         let ids: Vec<_> = app.scene.objects.iter().map(|o| o.id).collect();
