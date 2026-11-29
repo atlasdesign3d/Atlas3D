@@ -2183,6 +2183,30 @@ Pure white or pure black surfaces (real ones are never 100 % / 0 %)§Superficies
 Half-metal materials: a surface is metal or it is not§Materiales semimetálicos: una superficie es metal o no lo es
 Perfect mirrors (roughness 0): nothing is that smooth§Espejos perfectos (rugosidad 0): nada es tan liso
 Realism§Realismo
+Quick Animation: Bounce§Animación rápida: Rebote
+Quick Animation: Spin§Animación rápida: Giro
+Quick Animation: Pulse§Animación rápida: Pulso
+Quick Animation: Float§Animación rápida: Flotar
+Quick Animation: Wobble§Animación rápida: Bamboleo
+Quick Animation: Pop In§Animación rápida: Aparecer
+Physics Preset: Bouncy Ball§Preset de física: Pelota saltarina
+Physics Preset: Heavy Crate§Preset de física: Caja pesada
+Physics Preset: Ice§Preset de física: Hielo
+Physics Preset: Rubber§Preset de física: Goma
+Physics Preset: Feather§Preset de física: Pluma
+Quick Animations§Animaciones rápidas
+Physics Presets§Presets de física
+Animation added: edit the keys in the timeline§Animación añadida: edita las claves en la línea de tiempo
+Physics set: bake it from the Animation menu§Física lista: hornéala desde el menú Animación
+Keys and physics§Claves y física
+Physics starts at frame§La física empieza en el fotograma
+Before this frame the object follows its keys; then physics takes over and keeps its speed§Antes de este fotograma el objeto sigue sus claves; luego manda la física y conserva su velocidad
+Keys take over at frame§Las claves retoman en el fotograma
+Physics stops here and the keys after this frame play again§La física se detiene aquí y se reproducen otra vez las claves posteriores
+Now§Ahora
+Drag to reorder§Arrastra para reordenar
+Move Up§Subir
+Move Down§Bajar
 Help and Manual§Ayuda y manual
 Simple Interface§Interfaz simple
 Selection outline§Contorno de selección
