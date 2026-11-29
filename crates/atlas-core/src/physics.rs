@@ -42,6 +42,39 @@ impl BodyKind {
     }
 }
 
+/// Hand-off between keyframes and physics for one active body.
+///
+/// Before `release` the body follows its own keys (and acts as a solid,
+/// immovable obstacle). At `release` physics takes over and keeps the
+/// momentum the keys had at that moment. At `resume` the baked physics keys
+/// stop and the original keys after that frame take over again.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Handoff {
+    #[serde(default)]
+    pub release: Option<f32>,
+    #[serde(default)]
+    pub resume: Option<f32>,
+}
+
+impl Handoff {
+    pub fn is_set(&self) -> bool {
+        self.release.is_some() || self.resume.is_some()
+    }
+}
+
+/// Linear and angular velocity (per second) that moves a body from one
+/// pose to the next in `dt` seconds.
+pub fn velocity_between(p0: Vec3, q0: Quat, p1: Vec3, q1: Quat, dt: f32) -> (Vec3, Vec3) {
+    let dt = dt.max(1e-6);
+    let mut dq = q1 * q0.inverse();
+    if dq.w < 0.0 {
+        dq = -dq;
+    }
+    let (axis, angle) = dq.to_axis_angle();
+    let ang = if axis.is_finite() { axis * angle } else { Vec3::ZERO };
+    ((p1 - p0) / dt, ang / dt)
+}
+
 /// Collider in world space, centered on the body's position.
 #[derive(Clone, Copy, Debug)]
 pub enum Collider {
@@ -433,6 +466,12 @@ pub fn bake_to_keys(scene: &mut Scene, start: i32, end: i32) -> Result<usize, St
         center: Vec3,
         scale: Vec3,
         parent_world: glam::Mat4,
+        handoff: Handoff,
+        /// Mass properties while the keys still drive the body.
+        inv_mass: f32,
+        inv_inertia: Vec3,
+        /// Pose on the previous frame, to measure the keyed momentum.
+        prev: (Vec3, Quat),
     }
     let mut baked: Vec<Baked> = Vec::new();
     for o in posed.objects.iter().filter(|o| o.visible) {
@@ -466,6 +505,10 @@ pub fn bake_to_keys(scene: &mut Scene, start: i32, end: i32) -> Result<usize, St
             center,
             scale,
             parent_world: posed.parent_matrix(o.id),
+            handoff: if active { o.handoff } else { Handoff::default() },
+            inv_mass: if active { 1.0 / mass } else { 0.0 },
+            inv_inertia: if active { Vec3::ONE / inertia(collider, mass) } else { Vec3::ZERO },
+            prev: (origin + quat * (scale * center), quat),
         });
     }
     if !baked.iter().any(|b| b.body.active) {
@@ -473,22 +516,92 @@ pub fn bake_to_keys(scene: &mut Scene, start: i32, end: i32) -> Result<usize, St
     }
     let gravity = scene.gravity;
     let ground = scene.physics_ground;
+    let has_handoff = baked.iter().any(|b| b.handoff.release.is_some());
+    // Keyed motion one frame before the start, to hand its momentum over.
+    if has_handoff {
+        let mut before = scene.clone();
+        before.apply_animation((start - 1) as f32);
+        for b in baked.iter_mut().filter(|b| b.handoff.release.is_some()) {
+            let (s, q, o) = before.world_matrix(b.body.id).to_scale_rotation_translation();
+            b.prev = (o + q * (s * b.center), q);
+        }
+    }
+    // Bodies that start under key control are immovable until released.
+    for b in baked.iter_mut().filter(|b| b.handoff.release.is_some_and(|r| r.round() as i32 > start)) {
+        b.body.active = false;
+        b.body.inv_mass = 0.0;
+        b.body.inv_inertia = Vec3::ZERO;
+    }
     let mut bodies: Vec<Body> = baked.iter().map(|b| b.body.clone()).collect();
     let joints = joints::compile(&posed, &bodies);
     let has_fields = posed.objects.iter().any(|o| o.sim.field.is_some());
+    // Window of frames in which each body's keys come from the simulation.
+    let window = |b: &Baked| -> (i32, i32) {
+        let from = b.handoff.release.map_or(start, |r| (r.round() as i32).max(start));
+        let to = b.handoff.resume.map_or(end, |r| (r.round() as i32).min(end));
+        (from, to)
+    };
+    for b in &baked {
+        if b.inv_mass == 0.0 {
+            continue;
+        }
+        let (from, to) = window(b);
+        if let Some(o) = scene.get_mut(b.body.id) {
+            for path in crate::scene::KEY_LOC.iter().chain(crate::scene::KEY_ROT.iter()) {
+                if let Some(c) = o.action.curves.get_mut(*path) {
+                    c.keys.retain(|k| k.frame < from as f32 - 0.5 || k.frame > to as f32 + 0.5);
+                }
+            }
+        }
+    }
     for f in start..=end {
+        if has_handoff && f > start {
+            posed.apply_animation(f as f32);
+        }
         if f > start {
             // Fields may be animated: look at them on every frame.
-            posed.apply_animation(f as f32);
+            if !has_handoff {
+                posed.apply_animation(f as f32);
+            }
             let fields = if has_fields { forces::sources(&posed) } else { Vec::new() };
             for sub in 0..SUBSTEPS {
                 let time = ((f - 1 - start) as f32 + sub as f32 / SUBSTEPS as f32) / fps;
                 step_with(&mut bodies, gravity, ground, dt, &Extras { joints: &joints, fields: &fields, time });
             }
         }
+        if has_handoff {
+            for (b, body) in baked.iter_mut().zip(bodies.iter_mut()) {
+                let Some(release) = b.handoff.release else { continue };
+                let release = release.round() as i32;
+                if f > release || (f == release && body.active) {
+                    continue;
+                }
+                // Still under key control: follow the keys this frame.
+                let (s, q, o) = posed.world_matrix(body.id).to_scale_rotation_translation();
+                let (pos, quat) = (o + q * (s * b.center), q);
+                let (v, w) = velocity_between(b.prev.0, b.prev.1, pos, quat, 1.0 / fps);
+                body.pos = pos;
+                body.quat = quat;
+                b.prev = (pos, quat);
+                if f == release {
+                    // Physics takes over carrying the keyed momentum.
+                    body.active = true;
+                    body.inv_mass = b.inv_mass;
+                    body.inv_inertia = b.inv_inertia;
+                    body.vel = v;
+                    body.angvel = w;
+                }
+            }
+        }
         for (b, body) in baked.iter().zip(&bodies) {
-            if !body.active {
+            if b.inv_mass == 0.0 {
                 continue;
+            }
+            if b.handoff.is_set() {
+                let (from, to) = window(b);
+                if f < from || f > to {
+                    continue;
+                }
             }
             let origin = body.pos - body.quat * (b.scale * b.center);
             let world = glam::Mat4::from_scale_rotation_translation(b.scale, body.quat, origin);
@@ -502,7 +615,7 @@ pub fn bake_to_keys(scene: &mut Scene, start: i32, end: i32) -> Result<usize, St
             }
         }
     }
-    Ok(baked.iter().filter(|b| b.body.active).count())
+    Ok(baked.iter().filter(|b| b.inv_mass > 0.0).count())
 }
 
 #[cfg(test)]
@@ -712,6 +825,70 @@ mod tests {
         let first = c.keys.clone();
         bake_to_keys(&mut scene, 1, 10).unwrap();
         assert_eq!(first, scene.objects[0].action.curves["location.2"].keys);
+    }
+
+    fn keyed_cube() -> Scene {
+        let mut scene = Scene::default();
+        let mut cube = Object::new(0, "Cube", ObjKind::Mesh(crate::mesh::MeshRef::new(primitives::cube(2.0))));
+        cube.location = Vec3::new(0.0, 0.0, 10.0);
+        cube.physics = BodyKind::Active;
+        cube.key_props(&crate::scene::KEY_LOC, 1.0, Interp::Linear);
+        cube.location = Vec3::new(10.0, 0.0, 10.0);
+        cube.key_props(&crate::scene::KEY_LOC, 11.0, Interp::Linear);
+        cube.location = Vec3::new(0.0, 0.0, 10.0);
+        // Original key far in the future: keys take over again there.
+        cube.key_props(&crate::scene::KEY_LOC, 40.0, Interp::Linear);
+        scene.add(cube);
+        scene.frame_start = 1;
+        scene.frame_end = 40;
+        scene
+    }
+
+    #[test]
+    fn keys_hand_over_to_physics_and_back() {
+        let mut scene = keyed_cube();
+        scene.objects[0].handoff = Handoff { release: Some(6.0), resume: Some(25.0) };
+        assert_eq!(bake_to_keys(&mut scene, 1, 40).unwrap(), 1);
+        let x = &scene.objects[0].action.curves["location.0"];
+        let z = &scene.objects[0].action.curves["location.2"];
+        // Before the release the original keys are untouched (linear x).
+        assert!((x.eval(3.0).unwrap() - 2.0).abs() < 1e-3);
+        assert!((z.eval(3.0).unwrap() - 10.0).abs() < 1e-3);
+        // At the release the pose is the keyed one, and the keyed momentum
+        // (1 m per frame along +x) carries on while the body falls.
+        assert!((x.eval(6.0).unwrap() - 5.0).abs() < 0.05);
+        assert!(x.eval(10.0).unwrap() > 8.5, "momentum lost: {}", x.eval(10.0).unwrap());
+        assert!(z.eval(20.0).unwrap() < 9.5, "the body must fall once released");
+        // Physics keys stop at the resume frame; the original key at 40 is kept
+        // and nothing is baked between them.
+        assert!(x.keys.iter().all(|k| k.frame <= 25.5 || (k.frame - 40.0).abs() < 0.5));
+        assert!(x.keys.iter().any(|k| (k.frame - 40.0).abs() < 0.5));
+        assert!(x.keys.iter().any(|k| (k.frame - 25.0).abs() < 0.5));
+        // Deterministic: baking again gives the same keys.
+        let first = x.keys.clone();
+        bake_to_keys(&mut scene, 1, 40).unwrap();
+        assert_eq!(first, scene.objects[0].action.curves["location.0"].keys);
+    }
+
+    #[test]
+    fn handoff_survives_save_and_old_files_open() {
+        let mut scene = keyed_cube();
+        scene.objects[0].handoff = Handoff { release: Some(6.0), resume: None };
+        let json = serde_json::to_string(&scene).unwrap();
+        let back: Scene = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.objects[0].handoff.release, Some(6.0));
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v["objects"][0].as_object_mut().unwrap().remove("handoff");
+        let old: Scene = serde_json::from_value(v).unwrap();
+        assert!(!old.objects[0].handoff.is_set());
+    }
+
+    #[test]
+    fn velocity_between_poses() {
+        let q1 = Quat::from_rotation_z(0.5);
+        let (v, w) = velocity_between(Vec3::ZERO, Quat::IDENTITY, Vec3::X, q1, 0.5);
+        assert!((v - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-5);
+        assert!((w - Vec3::new(0.0, 0.0, 1.0)).length() < 1e-4, "{w}");
     }
 
     #[test]

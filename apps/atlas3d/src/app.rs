@@ -75,6 +75,8 @@ pub struct Prefs {
     /// Mobile or desktop layout (automatic by default).
     pub ui_style: crate::ui_mobile::UiStyle,
     pub show_toolbar: bool,
+    /// Hides the advanced menus and the workspace row.
+    pub simple_ui: bool,
     pub show_sidebar: bool,
     pub show_timeline: bool,
     /// Bottom hint bar.
@@ -142,6 +144,7 @@ impl Default for Prefs {
             touch: crate::platform::default_touch(),
             ui_style: Default::default(),
             show_toolbar: true,
+            simple_ui: false,
             show_sidebar: true,
             show_timeline: true,
             show_status: true,
@@ -236,6 +239,10 @@ pub struct UiState {
     pub confirm: Option<Confirm>,
     pub render_view: bool,
     pub help_filter: String,
+    /// 0 = manual, 1 = shortcut list.
+    pub help_tab: u8,
+    /// Topic id open in the manual.
+    pub help_topic: String,
     pub allow_close: bool,
     pub sounds_open: bool,
     /// GLB export options window (open while `Some`).
@@ -464,6 +471,8 @@ impl App {
                 confirm: None,
                 render_view: false,
                 help_filter: String::new(),
+                help_tab: 0,
+                help_topic: String::new(),
                 allow_close: false,
                 sounds_open: false,
                 glb_dialog: None,
@@ -660,6 +669,11 @@ impl App {
             format!("{:?}", o.modifiers).hash(&mut h);
         }
         o.reduction.to_bits().hash(&mut h);
+        // Subdivision levels depend on view vs render and on the face limit.
+        let quality = self.subdiv_quality();
+        if o.modifiers.iter().any(|m| matches!(m.kind, ModKind::Subdivision { .. })) {
+            (quality.render, quality.max_faces).hash(&mut h);
+        }
         // A referenced stack may itself depend on another object. Hash the
         // scene's mesh inputs conservatively so nested targets never go stale.
         if o.modifiers.iter().any(|m| m.enabled && m.kind.target().is_some()) {
@@ -730,7 +744,7 @@ impl App {
                 return Some((e.mesh.clone(), e.render.clone()));
             }
         }
-        let mesh = Arc::new(self.scene.evaluated(id, self.frame).unwrap());
+        let mesh = Arc::new(self.scene.evaluated_q(id, self.frame, quality).unwrap());
         let render = Arc::new(RenderMesh::build(&mesh));
         self.eval.insert(id, EvalEntry { key, mesh: mesh.clone(), render: render.clone() });
         Some((mesh, render))
@@ -1345,14 +1359,8 @@ impl App {
             self.toast(tr("Select two or more objects to group them"));
             return;
         }
-        let mut number = 1u64;
-        while self.scene.objects.iter().any(|o| o.group == number.to_string()) { number += 1; }
-        let gid = number.to_string();
-        for &id in &self.selection {
-            if let Some(o) = self.scene.get_mut(id) {
-                o.group = gid.clone();
-            }
-        }
+        let ids = self.selection.clone();
+        self.scene.group_objects(&ids);
         self.label("Group Objects");
         self.toast(format!("{} {}: {}", tr("Grouped"), self.selection.len(), tr("touching one selects all")));
     }
@@ -1435,6 +1443,54 @@ impl App {
             *m = m.subdivide(false);
             *sel = (0..m.verts.len() as u32).collect();
         });
+    }
+
+    /// Subdivision levels the view may use: renders get the render levels
+    /// and almost no limit; the editing view keeps to the profile's budget.
+    pub fn subdiv_quality(&self) -> atlas_core::modifiers::SubdivQuality {
+        if self.render_job.is_some() {
+            atlas_core::modifiers::SubdivQuality::RENDER
+        } else {
+            atlas_core::modifiers::SubdivQuality { render: false, max_faces: self.perf().subdiv_faces }
+        }
+    }
+
+    /// Raise or lower the subdivision level of the selected meshes (adds a
+    /// Subdivision Surface modifier the first time).
+    pub fn subdiv_level_step(&mut self, delta: i32) {
+        let mut shown = None;
+        for id in self.selection.clone() {
+            let Some(o) = self.scene.get_mut(id) else { continue };
+            if o.mesh().is_none() {
+                continue;
+            }
+            let max = atlas_core::modifiers::MAX_SUBDIV_LEVEL as i32;
+            let pos = o.modifiers.iter().position(|m| matches!(m.kind, ModKind::Subdivision { .. }));
+            match pos {
+                Some(i) => {
+                    if let ModKind::Subdivision { levels, render_levels } = &mut o.modifiers[i].kind {
+                        let old = *levels as i32;
+                        let new = (old + delta).clamp(0, max);
+                        // A separate render level keeps its distance to the view's.
+                        if let Some(r) = render_levels {
+                            *r = (*r as i32 + new - old).clamp(0, max) as u32;
+                        }
+                        *levels = new as u32;
+                        o.modifiers[i].enabled = true;
+                        shown = Some(new);
+                    }
+                }
+                None if delta > 0 => {
+                    o.modifiers.push(Modifier { kind: ModKind::Subdivision { levels: delta.min(max) as u32, render_levels: None }, enabled: true });
+                    shown = Some(delta.min(max));
+                }
+                None => {}
+            }
+        }
+        if let Some(n) = shown {
+            self.toast(format!("{}: {n}", tr("Subdivision level")));
+            self.label("Subdivision Level");
+        }
     }
 
     pub fn subdivide_smooth_edit(&mut self) {

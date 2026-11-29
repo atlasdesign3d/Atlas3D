@@ -201,6 +201,8 @@ pub struct FrameDesc {
     pub xray: bool,
     pub grid: bool,
     pub outline: bool,
+    /// Selection outline width in pixels.
+    pub outline_width: f32,
     pub grid_scale: f32,
     /// Post-processing (Look). `None` draws straight to the screen.
     pub post: Option<crate::postfx::PostDesc>,
@@ -2179,7 +2181,7 @@ impl Renderer {
             }
 
             // Orange outline around selected objects (Blender style).
-            if overlays && d.outline {
+            if overlays && d.outline && d.outline_width > 0.0 {
                 gl.uniform_1_i32(u_mode.as_ref(), 2);
                 gl.stencil_func(glow::NOTEQUAL, 1, 0xff);
                 gl.disable(glow::DEPTH_TEST);
@@ -2191,7 +2193,7 @@ impl Renderer {
                     set_item(it, 1.0);
                     let c = if it.selected == 2 { [1.0, 0.63, 0.16, 1.0] } else { [0.95, 0.42, 0.05, 1.0] };
                     gl.uniform_4_f32_slice(u_color.as_ref(), &c);
-                    gl.uniform_1_f32(u_outline.as_ref(), 1.6);
+                    gl.uniform_1_f32(u_outline.as_ref(), d.outline_width);
                     gl.bind_vertex_array(Some(vao));
                     gl.draw_arrays(glow::TRIANGLES, 0, count);
                 }

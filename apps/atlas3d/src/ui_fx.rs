@@ -48,6 +48,34 @@ impl App {
         self.toast(tr("Effect added: move it like any object"));
     }
 
+    /// One-click animation on every selected object, starting on this frame.
+    pub fn quick_animate(&mut self, anim: atlas_core::quick_anim::QuickAnim) {
+        let frame = self.frame.round();
+        let mut end = frame;
+        for id in self.selection.clone() {
+            if let Some(o) = self.scene.get_mut(id) {
+                end = end.max(atlas_core::quick_anim::apply(o, anim, frame));
+            }
+        }
+        self.scene.frame_end = self.scene.frame_end.max(end.ceil() as i32);
+        self.scene.apply_animation(self.frame);
+        self.label(anim.name());
+        self.toast(tr("Animation added: edit the keys in the timeline"));
+    }
+
+    /// Makes the selected objects active bodies with a ready-made material.
+    pub fn physics_preset(&mut self, preset: atlas_core::quick_anim::PhysicsPreset) {
+        for id in self.selection.clone() {
+            if let Some(o) = self.scene.get_mut(id) {
+                if o.has_surface() {
+                    preset.apply(o);
+                }
+            }
+        }
+        self.label(preset.name());
+        self.toast(tr("Physics set: bake it from the Animation menu"));
+    }
+
     /// Simulate every active body from the current frame to the end and
     /// store the motion as keyframes (undoable, like everything else).
     pub fn bake_physics(&mut self) {
@@ -436,6 +464,17 @@ pub fn physics_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         ui.add(egui::Slider::new(&mut bounce, 0.0..=1.0).text(tr("Bounciness")));
         ui.add(egui::Slider::new(&mut friction, 0.0..=2.0).text(tr("Friction")));
     }
+    ui.menu_button(format!("↓ {}", tr("Physics Presets")), |ui| {
+        for p in atlas_core::quick_anim::PhysicsPreset::ALL {
+            if ui.button(tr(p.name())).clicked() {
+                Act::PhysicsPreset(p).run(app, ui.ctx());
+                ui.close();
+            }
+        }
+    });
+    if kind == BodyKind::Active {
+        handoff_ui(app, ui, id, &o);
+    }
     ui.label(egui::RichText::new(tr("Gravity lives in the Scene tab; baking is under Animation.")).weak());
     if kind != o.physics || mass != o.mass || bounce != o.bounciness || friction != o.friction {
         if let Some(t) = app.scene.get_mut(id) {
@@ -443,6 +482,36 @@ pub fn physics_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             t.mass = mass;
             t.bounciness = bounce;
             t.friction = friction;
+        }
+        app.label("Physics");
+    }
+}
+
+/// Keys → physics → keys: frames where the body's own keys hand over to
+/// the simulation and back.
+fn handoff_ui(app: &mut App, ui: &mut egui::Ui, id: ObjId, o: &atlas_core::scene::Object) {
+    let mut h = o.handoff;
+    ui.label(egui::RichText::new(tr("Keys and physics")).strong());
+    for (label, tip, value) in [
+        (tr("Physics starts at frame"), tr("Before this frame the object follows its keys; then physics takes over and keeps its speed"), &mut h.release),
+        (tr("Keys take over at frame"), tr("Physics stops here and the keys after this frame play again"), &mut h.resume),
+    ] {
+        ui.horizontal_wrapped(|ui| {
+            let mut on = value.is_some();
+            if ui.checkbox(&mut on, label).on_hover_text(tip).changed() {
+                *value = on.then_some(app.frame.round());
+            }
+            if let Some(f) = value {
+                ui.add(egui::DragValue::new(f).speed(0.5));
+                if ui.small_button(tr("Now")).clicked() {
+                    *f = app.frame.round();
+                }
+            }
+        });
+    }
+    if h != o.handoff {
+        if let Some(t) = app.scene.get_mut(id) {
+            t.handoff = h;
         }
         app.label("Physics");
     }
