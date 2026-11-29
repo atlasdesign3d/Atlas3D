@@ -2285,3 +2285,10 @@ from the scene§de la escena
 Values reviewed on§Valores revisados el
 Frame in camera view§Marco en la vista de cámara
 This may not fit in memory: lower the size or the smooth edges.§Puede que no quepa en memoria: baja el tamaño o los bordes suaves.
+YouTube 1080p§YouTube 1080p
+YouTube 4K§YouTube 4K
+TikTok§TikTok
+YouTube Shorts§YouTube Shorts
+Instagram Reels§Instagram Reels
+Instagram square§Instagram cuadrado
+Cinema 2.39:1§Cine 2,39:1

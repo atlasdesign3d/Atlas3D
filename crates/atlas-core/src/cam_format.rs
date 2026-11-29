@@ -374,7 +374,7 @@ mod tests {
         assert!(c.format.is_none());
     }
 
-    fn scene_with_two_cameras() -> (crate::scene::Scene, u32, u32) {
+    fn scene_with_two_cameras() -> (crate::scene::Scene, crate::scene::ObjId, crate::scene::ObjId) {
         use crate::scene::{Camera, ObjKind, Object, Scene};
         let mut s = Scene::default();
         let mk = |s: &mut Scene, name: &str, format| s.add(Object::new(0, name, ObjKind::Camera(Camera { fov_deg: 40.0, near: 0.1, far: 100.0, dof: Default::default(), format })));

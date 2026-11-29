@@ -88,7 +88,7 @@ fn platform_chips(app: &mut App, ui: &mut egui::Ui) {
     ui.horizontal_wrapped(|ui| {
         for p in cf::PLATFORMS {
             let on = p.width == w && p.height == h && p.fps == fps;
-            if chip(ui, on, p.name).on_hover_text(format!("{}×{} · {} fps · {}", p.width, p.height, p.fps, p.codec.label())).clicked() {
+            if chip(ui, on, &tr(p.name)).on_hover_text(format!("{}×{} · {} fps · {}", p.width, p.height, p.fps, p.codec.label())).clicked() {
                 apply_platform(app, &p);
             }
         }

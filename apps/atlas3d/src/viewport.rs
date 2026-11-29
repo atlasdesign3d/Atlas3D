@@ -1753,7 +1753,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         let f = app.scene.render_format();
-        painter.text(Pos2::new(fr.min.x + 4.0, fr.min.y - 3.0), egui::Align2::LEFT_BOTTOM, format!("{}×{}  {}", f.width, f.height, f.preset.label()), egui::FontId::proportional(11.0), Color32::from_gray(210));
+        painter.text(Pos2::new(fr.min.x + 4.0, fr.max.y - 3.0), egui::Align2::LEFT_BOTTOM, format!("{}×{}  {}", f.width, f.height, if f.preset == atlas_core::cam_format::AspectPreset::Custom { tr("Custom").to_string() } else { f.preset.label().to_string() }), egui::FontId::proportional(11.0), Color32::from_gray(210));
     }
     if !matches!(app.mode, Mode::Sculpt | Mode::Paint) && (app.mode == Mode::Object || app.xform.is_none()) {
         app.draw_gizmo(&painter, &eye);
