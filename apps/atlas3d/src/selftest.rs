@@ -1046,6 +1046,24 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         }
         crate::theme::apply(ctx, &app.prefs);
     }
+    if frame == 10 && setup == "rigrotation" {
+        use atlas_core::glam::{Mat4, Quat, Vec3};
+        app.add_armature();
+        let aid = app.active().unwrap();
+        if let Some(a) = app.scene.get_mut(aid).and_then(|o| o.armature_mut()) {
+            a.bones[0].rest_matrix = Some(Mat4::from_rotation_x(0.8));
+        }
+        app.toggle_pose();
+        app.pose_sel = [0].into_iter().collect();
+        app.active_bone = Some(0);
+        let before = app.scene.get(aid).unwrap().armature().unwrap().posed_endpoints()[0];
+        let delta = Quat::from_rotation_y(0.4);
+        app.pose_bones(crate::viewport::XKind::Rotate, aid, &[0],
+            &[(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE)], Mat4::from_quat(delta));
+        let after = app.scene.get(aid).unwrap().armature().unwrap().posed_endpoints()[0];
+        assert!((after.1 - after.0).abs_diff_eq(delta * (before.1 - before.0), 1e-5));
+        eprintln!("SELFTEST rigrotation: imported rest frame world rotation passed");
+    }
     if frame == 10 && setup.contains("rigops") {
         // Exercise the whole rig pipeline through the real app methods.
         let names: Vec<String> = app.scene.objects.iter().map(|o| o.name.clone()).collect();
