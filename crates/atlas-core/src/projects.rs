@@ -445,23 +445,17 @@ pub fn list_versions(project_dir: &Path) -> Vec<VersionInfo> {
 // Backup ZIP export & import (using miniz_oxide)
 // ---------------------------------------------------------------------------
 
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
-        }
-    }
-    !crc
-}
+use crate::backup_import::{crc32, manifest_json, MANIFEST_NAME};
 
 /// Backs up a standalone scene with the same layout as a managed project.
 pub fn create_scene_zip(name: &str, scene: &crate::scene::Scene) -> Vec<u8> {
-    build_zip(&[(
-        format!("{}/scene.atlas", clean_project_name(name)),
-        scene.to_json().into_bytes(),
-    )])
+    let name = clean_project_name(name);
+    let json = scene.to_json().into_bytes();
+    let manifest = manifest_json(&name, &[("scene.atlas".to_string(), json.as_slice())]);
+    build_zip(&[
+        (format!("{name}/scene.atlas"), json),
+        (format!("{name}/{MANIFEST_NAME}"), manifest),
+    ])
 }
 
 /// Packs one project (or all projects in `root`) into a ZIP buffer.
@@ -489,7 +483,20 @@ pub fn create_projects_zip(root: &Path, project_name: Option<&str>) -> Result<Ve
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("Proyecto");
-        pack_dir_files(&dir, pname, &mut files_to_pack)?;
+        let mut mine = Vec::new();
+        pack_dir_files(&dir, pname, &mut mine)?;
+        // A manifest left by an older restore is replaced by a fresh one.
+        let own = format!("{pname}/{MANIFEST_NAME}");
+        mine.retain(|(n, _)| *n != own);
+        if !mine.is_empty() {
+            let rel: Vec<(String, &[u8])> = mine
+                .iter()
+                .map(|(n, b)| (n[pname.len() + 1..].to_string(), b.as_slice()))
+                .collect();
+            let manifest = manifest_json(pname, &rel);
+            mine.push((own, manifest));
+        }
+        files_to_pack.extend(mine);
     }
 
     if files_to_pack.is_empty() {
@@ -528,7 +535,7 @@ fn pack_dir_files(
     Ok(())
 }
 
-fn build_zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+pub(crate) fn build_zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
 
@@ -590,80 +597,14 @@ fn build_zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
 }
 
 /// Unpacks every project found inside a backup ZIP buffer into `root`.
-/// Returns (number of restored projects, first project name).
+/// Returns (number of restored projects, first project name). Safe, atomic and
+/// never overwrites: see `backup_import` (use `backup_import::import_zip` for the full report).
 pub fn restore_projects_from_zip(zip_data: &[u8], root: &Path) -> Result<(usize, String), String> {
-    let files = unpack_zip(zip_data)?;
-    if files.is_empty() {
-        return Err("empty or invalid ZIP archive".into());
+    let r = crate::backup_import::import_zip(zip_data, root)?;
+    match r.projects.first() {
+        Some(first) => Ok((r.projects.len(), first.name.clone())),
+        None => Err(r.failures.first().map(|(p, e)| format!("{p}: {e}")).unwrap_or_else(|| "nothing to restore".into())),
     }
-
-    // Find all prefixes that contain a scene file (e.g. "MyProject/scene.atlas")
-    let mut prefixes = Vec::new();
-    for (name, _) in &files {
-        let clean = name.replace('\\', "/");
-        if clean.ends_with("/scene.atlas") {
-            let pre = &clean[..clean.len() - "scene.atlas".len()];
-            if !prefixes.contains(&pre.to_string()) {
-                prefixes.push(pre.to_string());
-            }
-        } else if clean.ends_with("/scene.json") {
-            let pre = &clean[..clean.len() - "scene.json".len()];
-            if !prefixes.contains(&pre.to_string()) {
-                prefixes.push(pre.to_string());
-            }
-        }
-    }
-
-    if prefixes.is_empty() {
-        // Maybe files are at the root of the ZIP
-        let has_scene = files
-            .iter()
-            .any(|(n, _)| n == "scene.atlas" || n == "scene.json");
-        if has_scene {
-            prefixes.push("".to_string());
-        } else {
-            return Err("this file is not an ATLAS 3D project backup (missing scene file)".into());
-        }
-    }
-
-    let mut restored_count = 0;
-    let mut first_name = String::new();
-
-    for pre in prefixes {
-        let raw_name = pre.trim_matches('/');
-        let base_name = if raw_name.is_empty() {
-            "Proyecto_Recuperado"
-        } else {
-            raw_name.split('/').next_back().unwrap_or(raw_name)
-        };
-        let unique = unique_project_name(root, base_name);
-        let dest = root.join(&unique);
-        std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-
-        for (name, content) in &files {
-            let norm = name.replace('\\', "/");
-            if !norm.starts_with(&pre) {
-                continue;
-            }
-            let rel = &norm[pre.len()..];
-            let rel_clean = rel.trim_start_matches('/');
-            if rel_clean.is_empty() || rel_clean.contains("..") {
-                continue;
-            }
-            let out_file = dest.join(rel_clean);
-            if let Some(parent) = out_file.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            std::fs::write(&out_file, content).map_err(|e| e.to_string())?;
-        }
-
-        if restored_count == 0 {
-            first_name = unique;
-        }
-        restored_count += 1;
-    }
-
-    Ok((restored_count, first_name))
 }
 
 /// Entry names of a ZIP after checking every entry's CRC and size.
@@ -672,89 +613,7 @@ pub fn zip_entry_names(data: &[u8]) -> Result<Vec<String>, String> {
 }
 
 fn unpack_zip(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
-    if data.len() < 22 {
-        return Err("corrupt ZIP: too short".into());
-    }
-    let scan = data.len().saturating_sub(65536 + 22);
-    let mut eocd = None;
-    for o in (scan..=data.len() - 22).rev() {
-        if &data[o..o + 4] == b"PK\x05\x06" {
-            eocd = Some(o);
-            break;
-        }
-    }
-    let Some(eocd) = eocd else {
-        return Err("corrupt ZIP: missing end of central directory".into());
-    };
-
-    let u16_at = |o: usize| u16::from_le_bytes([data[o], data[o + 1]]) as usize;
-    let u32_at = |o: usize| u32::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3]]);
-
-    let count = u16_at(eocd + 10);
-    let cd_off = u32_at(eocd + 16) as usize;
-    if count == 0xFFFF || cd_off == 0xFFFF_FFFF {
-        return Err("zip64 is not supported".into());
-    }
-
-    let mut out = Vec::new();
-    let mut total_size = 0usize;
-    let mut p = cd_off;
-    for _ in 0..count {
-        if p > data.len().saturating_sub(46) || &data[p..p + 4] != b"PK\x01\x02" {
-            return Err("corrupt ZIP directory".into());
-        }
-        let method = u16_at(p + 10);
-        let expected_crc = u32_at(p + 16);
-        if u16_at(p + 8) & 1 != 0 {
-            return Err("encrypted ZIP is unsupported".into());
-        }
-        let comp = u32_at(p + 20) as usize;
-        let uncomp = u32_at(p + 24) as usize;
-        total_size = total_size.saturating_add(uncomp);
-        if total_size > 512 * 1024 * 1024 {
-            return Err("ZIP exceeds 512 MB".into());
-        }
-        let nl = u16_at(p + 28);
-        let el = u16_at(p + 30);
-        let cl = u16_at(p + 32);
-        let local = u32_at(p + 42) as usize;
-        p += 46;
-        if p + nl + el + cl > data.len() {
-            return Err("corrupt ZIP filename".into());
-        }
-        let name = String::from_utf8_lossy(&data[p..p + nl]).replace('\\', "/");
-        p += nl + el + cl;
-
-        if local > data.len().saturating_sub(30) || &data[local..local + 4] != b"PK\x03\x04" {
-            return Err("corrupt ZIP local header".into());
-        }
-        let data_at = local + 30 + u16_at(local + 26) + u16_at(local + 28);
-        if data_at > data.len() || comp > data.len() - data_at {
-            return Err("corrupt ZIP payload".into());
-        }
-        if name.starts_with('/') || name.contains(':') || name.split('/').any(|c| c == "..") {
-            return Err("unsafe ZIP path".into());
-        }
-        if name.ends_with('/') || name.contains("..") {
-            continue;
-        }
-
-        let bytes = match method {
-            0 => data[data_at..data_at + comp].to_vec(),
-            8 => miniz_oxide::inflate::decompress_to_vec_with_limit(
-                &data[data_at..data_at + comp],
-                128 * 1024 * 1024,
-            )
-            .map_err(|e| format!("decompress error: {e:?}"))?,
-            _ => return Err("unsupported ZIP compression".into()),
-        };
-        if bytes.len() != uncomp || crc32(&bytes) != expected_crc {
-            return Err("corrupt ZIP checksum or size".into());
-        }
-        out.push((name, bytes));
-    }
-
-    Ok(out)
+    crate::backup_import::read_zip(data, &crate::backup_import::Limits::default())
 }
 
 // ---------------------------------------------------------------------------

@@ -250,11 +250,26 @@ impl App {
     pub fn import_backup(&mut self, path: &Path) {
         let result = std::fs::read(path)
             .map_err(|e| e.to_string())
-            .and_then(|bytes| {
-                projects::restore_projects_from_zip(&bytes, &crate::platform::projects_dir())
-            });
+            .and_then(|bytes| atlas_core::backup_import::import_zip(&bytes, &crate::platform::projects_dir()));
         match result {
-            Ok((_, name)) => self.open_project(&name),
+            Ok(r) => match r.projects.first() {
+                Some(first) => {
+                    let name = first.name.clone();
+                    let mut msg = format!("{}: {name}", tr("Imported as"));
+                    if first.renamed {
+                        msg += &format!("\n{}", tr("A project with that name already existed; nothing was overwritten"));
+                    }
+                    if first.integrity == atlas_core::backup_import::Integrity::NoManifest {
+                        msg += &format!("\n{}", tr("Old backup without manifest: integrity not fully checked"));
+                    }
+                    if let Some((p, e)) = r.failures.first() {
+                        msg += &format!("\n{}: {p} — {e}", tr("Failed"));
+                    }
+                    self.open_project(&name);
+                    self.toast(msg);
+                }
+                None => self.toast(r.failures.first().map(|(p, e)| format!("{p}: {e}")).unwrap_or_default()),
+            },
             Err(e) => self.toast(e),
         }
     }

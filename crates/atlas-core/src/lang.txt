@@ -2276,3 +2276,15 @@ Normal map strength§Intensidad del mapa de normales
 0 = flat, 1 = as painted, more = stronger relief. Needs a normal map.§0 = plano, 1 = como se pintó, más = relieve más fuerte. Necesita un mapa de normales.
 Reset to 1§Restablecer a 1
 Subdivision Level§Nivel de subdivisión
+Back up§Copiar
+Restore backup ZIPs as new projects. Nothing is ever overwritten.§Restaura copias ZIP como proyectos nuevos. Nunca se sobrescribe nada.
+Backup folder§Carpeta de copias
+Choose ZIP files…§Elegir archivos ZIP…
+No backup ZIP files found here.§No hay copias ZIP aquí.
+Restore selected§Restaurar los elegidos
+Projects restored§Proyectos restaurados
+renamed, already existed§renombrado, ya existía
+no manifest§sin manifiesto
+Imported as§Importado como
+A project with that name already existed; nothing was overwritten§Ya existía un proyecto con ese nombre; no se ha sobrescrito nada
+Old backup without manifest: integrity not fully checked§Copia antigua sin manifiesto: integridad no comprobada del todo
