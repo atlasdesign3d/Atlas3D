@@ -822,6 +822,12 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     let size = if part == "mobile" { egui::vec2(1000.0, 520.0) } else { egui::vec2(460.0, 900.0) };
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
                 }
+                "adaptive-properties" => {
+                    app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Properties);
+                }
+                "adaptive-timeline" => {
+                    app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Timeline);
+                }
                 "phone" => {
                     app.prefs.ui_style = crate::ui_mobile::UiStyle::Mobile;
                     app.prefs.touch = true;
@@ -1413,28 +1419,43 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         let crop = forced_screen().map(|v| egui::Rect::from_min_size(egui::Pos2::ZERO, v));
         let ppp = ctx.pixels_per_point();
         ctx.request_screenshot(move |img| {
-            let img = match crop {
-                Some(r) => std::sync::Arc::new(img.region(&r, Some(ppp))),
-                None => img,
-            };
+            let img = screenshot_region(img, crop, ppp);
             let [w, h] = img.size;
             let px: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
             let _ = image::save_buffer(&p, &px, w as u32, h as u32, image::ExtendedColorType::Rgba8);
         });
     }
-    if frame == 30 {
-        // Bench runs own their lifecycle (they quit after their frames).
-        if let Some(p) = shot.clone() {
-            ctx.request_screenshot(move |img| {
-                let [w, h] = img.size;
-                let px: Vec<u8> = img.pixels.iter().flat_map(|c| c.to_array()).collect();
-                let _ = image::save_buffer(&p, &px, w as u32, h as u32, image::ExtendedColorType::Rgba8);
-            });
-        }
-    }
     if frame == 40 && !bench {
         app.saved_marker();
         app.ui_state.allow_close = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+}
+
+// A tiling window manager may ignore the requested window size. Never let
+// ColorImage::region read across rows or beyond that smaller framebuffer.
+fn screenshot_region(img: std::sync::Arc<egui::ColorImage>, crop: Option<egui::Rect>, ppp: f32) -> std::sync::Arc<egui::ColorImage> {
+    match crop {
+        Some(r) if r.max.x * ppp <= img.size[0] as f32 && r.max.y * ppp <= img.size[1] as f32 => std::sync::Arc::new(img.region(&r, Some(ppp))),
+        Some(_) => {
+            eprintln!("ATLAS_SHOT: requested region exceeds framebuffer {:?}; saving actual framebuffer", img.size);
+            img
+        }
+        None => img,
+    }
+}
+
+#[cfg(test)]
+mod screenshot_tests {
+    use super::*;
+    #[test]
+    fn crop_never_wraps_rows_or_exceeds_actual_framebuffer() {
+        let img = std::sync::Arc::new(egui::ColorImage::new([2, 2], vec![egui::Color32::BLACK; 4]));
+        for size in [egui::vec2(3.0, 1.0), egui::vec2(1.0, 3.0)] {
+            let result = screenshot_region(img.clone(), Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)), 1.0);
+            assert!(std::sync::Arc::ptr_eq(&img, &result));
+        }
+        let result = screenshot_region(img, Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1.0, 1.0))), 1.0);
+        assert_eq!(result.size, [1, 1]);
     }
 }

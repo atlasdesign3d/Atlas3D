@@ -2317,3 +2317,5 @@ YouTube Shorts§YouTube Shorts
 Instagram Reels§Instagram Reels
 Instagram square§Instagram cuadrado
 Cinema 2.39:1§Cine 2,39:1
+
+Dock panels on the left§Acoplar paneles a la izquierda

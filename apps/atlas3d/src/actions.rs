@@ -1735,7 +1735,10 @@ impl Act {
             }
             ToggleToolbar => app.prefs.show_toolbar = !app.prefs.show_toolbar,
             ToggleSidebar => app.prefs.show_sidebar = !app.prefs.show_sidebar,
-            ToggleTimeline => app.prefs.show_timeline = !app.prefs.show_timeline,
+            ToggleTimeline => {
+                app.prefs.show_timeline = !app.prefs.show_timeline;
+                app.prefs.adaptive_timeline = !app.prefs.adaptive_timeline;
+            }
             ToggleStatusBar => app.prefs.show_status = !app.prefs.show_status,
             CleanView => app.clean_view = !app.clean_view,
             ShowAllPanels => {
@@ -1743,6 +1746,7 @@ impl Act {
                 app.prefs.show_toolbar = true;
                 app.prefs.show_sidebar = true;
                 app.prefs.show_timeline = true;
+                app.prefs.adaptive_timeline = true;
                 app.prefs.show_status = true;
             }
             InsertKey => app.insert_key(),

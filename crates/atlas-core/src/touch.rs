@@ -38,12 +38,12 @@ pub struct Metrics {
 /// Smaller controls on short (landscape phone) screens. `pref` is the touch
 /// button size chosen in Preferences (40–64).
 pub fn metrics(screen_height: f32, pref: f32) -> Metrics {
-    let pref = pref.clamp(40.0, 64.0);
+    let pref = pref.clamp(44.0, 64.0);
     // 1.0 at 720 pt and above; shrinks down to 0.72 on a 360 pt landscape phone.
     let k = (screen_height / 720.0).clamp(0.72, 1.0);
     Metrics {
-        rail_button: ((pref + 6.0) * k).clamp(40.0, 64.0),
-        bar_button: (pref * k).clamp(34.0, 52.0),
+        rail_button: ((pref + 6.0) * k).clamp(44.0, 64.0),
+        bar_button: (pref * k).clamp(44.0, 52.0),
         gizmo_scale: (1.2 * k).clamp(0.85, 1.2),
     }
 }
@@ -81,5 +81,44 @@ mod tests {
         assert!(phone.rail_button < tablet.rail_button);
         assert!(phone.bar_button < tablet.bar_button);
         assert!(phone.rail_button >= 40.0 && phone.bar_button >= 34.0);
+    }
+}
+
+/// Available space is measured in logical points, after display scaling.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LayoutClass { Compact, Regular, Wide }
+
+impl LayoutClass {
+    pub fn classify(width: f32, height: f32, touch: bool) -> Self {
+        if width < 1000.0 || height < 500.0 {
+            Self::Compact
+        } else if width < 1400.0 || touch {
+            Self::Regular
+        } else {
+            Self::Wide
+        }
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    #[test]
+    fn landscape_and_scaled_phone_stay_compact() {
+        for (w, h) in [(900.0, 412.0), (2400.0 / 2.75, 1080.0 / 2.75), (1600.0, 450.0)] {
+            assert_eq!(LayoutClass::classify(w, h, false), LayoutClass::Compact);
+        }
+        assert_eq!(LayoutClass::classify(1200.0, 800.0, true), LayoutClass::Regular);
+        assert_eq!(LayoutClass::classify(1920.0, 1080.0, false), LayoutClass::Wide);
+        assert_eq!(LayoutClass::classify(1920.0, 1080.0, true), LayoutClass::Regular);
+    }
+    #[test]
+    fn touch_targets_never_shrink_below_44_points() {
+        for height in [320.0, 412.0, 800.0, 1080.0] {
+            for pref in [40.0, 48.0, 64.0] {
+                let m = metrics(height, pref);
+                assert!(m.rail_button >= 44.0 && m.bar_button >= 44.0);
+            }
+        }
     }
 }
