@@ -115,3 +115,28 @@ se hacen flotantes y se redimensionan por su dirección de ventana, identificada
 mediante el PID del proceso de prueba. No se cambia la resolución del monitor.
 El código de captura conserva el framebuffer original y avisa si la región
 solicitada no cabe, en vez de leer fuera de los límites o mezclar filas.
+
+
+## Capturas revisadas
+
+Los PNG generados por el binario final tienen estas dimensiones verificadas:
+[Compact 900×412](127-phone.png), [Regular 1200×800](127-tablet.png),
+[Wide 1920×1080](127-wide.png), [Compact a escala 2,75: 2400×1080](127-scaled.png)
+y [línea de tiempo 1200×800](127-timeline.png). Se revisaron el reparto del
+viewport, la hoja, el inspector y el solape de textos; se corrigió la etiqueta
+de modo en Wide para dejar libre el nombre de la vista.
+
+## Medición local del banco
+
+Una repetición en el entorno anterior, área lógica forzada de 1200×800,
+perfil Balanced, calidad High, escena inicial con 12 triángulos:
+
+```text
+BENCH setup=orbit profile=Some(Balanced) quality=High frames=120 avg_frame_ms=16.662 fps=60.0 tris=12/12
+```
+
+Son los valores observados del banco, sin interpretar el promedio como techo de
+rendimiento ni como p95. La escena inicial es pequeña; queda pendiente medir las
+escenas de referencia del plan, comparar contra una base guardada, obtener
+p95/p99 y RAM, e instrumentar asignaciones. No se declara cumplida la aceptación
+de rendimiento del hito 0.4.
