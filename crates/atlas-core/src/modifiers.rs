@@ -413,7 +413,8 @@ pub fn apply_with(
                     })
                     .collect()
             };
-            Mesh { verts: m.verts.clone(), faces, smooth: m.smooth, uvs, sculpt_mask: m.sculpt_mask.clone(), vcolors: m.vcolors.clone(), ..Default::default() }
+            // Vertices keep their indices: groups, seams, masks and colours stay valid.
+            Mesh { faces, uvs, ..m.clone() }
         }
     }
 }
@@ -666,7 +667,7 @@ pub fn noise3(p: Vec3, seed: u32) -> f32 {
     let f = p.floor();
     let t = p - f;
     let s = t * t * (Vec3::splat(3.0) - 2.0 * t);
-    let (x, y, z) = (f.x as i32, f.y as i32, f.z as i32);
+    let (x, y, z) = (f.x as i32, f.y as i32, f.z as i32); // saturating casts (NaN -> 0)
     let mut acc = 0.0;
     for dz in 0..2 {
         for dy in 0..2 {
@@ -674,7 +675,7 @@ pub fn noise3(p: Vec3, seed: u32) -> f32 {
                 let w = (if dx == 1 { s.x } else { 1.0 - s.x })
                     * (if dy == 1 { s.y } else { 1.0 - s.y })
                     * (if dz == 1 { s.z } else { 1.0 - s.z });
-                acc += w * hash(x + dx, y + dy, z + dz, seed);
+                acc += w * hash(x.wrapping_add(dx), y.wrapping_add(dy), z.wrapping_add(dz), seed);
             }
         }
     }
