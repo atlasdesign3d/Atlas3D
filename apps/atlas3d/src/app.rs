@@ -74,6 +74,11 @@ pub struct Prefs {
     pub touch: bool,
     /// Mobile or desktop layout (automatic by default).
     pub ui_style: crate::ui_mobile::UiStyle,
+    pub panel_width: f32,
+    pub timeline_height: f32,
+    pub panels_left: bool,
+    pub adaptive_side: u8,
+    pub adaptive_timeline: bool,
     pub show_toolbar: bool,
     /// Hides the advanced menus and the workspace row.
     pub simple_ui: bool,
@@ -143,6 +148,11 @@ impl Default for Prefs {
             autosave_min: 2,
             touch: crate::platform::default_touch(),
             ui_style: Default::default(),
+            panel_width: 320.0,
+            timeline_height: 170.0,
+            panels_left: false,
+            adaptive_side: 0,
+            adaptive_timeline: false,
             show_toolbar: true,
             simple_ui: false,
             show_sidebar: true,

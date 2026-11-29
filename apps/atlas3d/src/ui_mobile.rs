@@ -2,7 +2,8 @@
 //! the left, a floating bar on the top right, a mode pill on the top left, a
 //! foldable timeline and sliding Outliner/Properties panels. The Blender parts
 //! stay: the viewport navigation gizmo and gestures, F3 search, Shift+A, pie
-//! menus and every keyboard shortcut. Desktop keeps the Blender-style window.
+//! menus and every keyboard shortcut. Automatic mode shares this composition
+//! across window sizes; the legacy desktop override remains available.
 
 use crate::actions::Act;
 use crate::app::{App, EditSelMode, Mode, Tool};
@@ -14,7 +15,7 @@ use eframe::egui::{self, Align2, Color32, RichText};
 /// Which interface the user wants.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
 pub enum UiStyle {
-    /// Mobile on Android and touch screens, desktop elsewhere.
+    /// Shared adaptive composition on every platform.
     #[default]
     Auto,
     Mobile,
@@ -30,25 +31,12 @@ impl UiStyle {
             UiStyle::Desktop => "Desktop",
         }
     }
-    /// Whether the mobile layout is used, given what the device is.
-    pub fn is_mobile(self, android: bool, touch_pref: bool, touch_seen: bool) -> bool {
-        match self {
-            UiStyle::Mobile => true,
-            UiStyle::Desktop => false,
-            UiStyle::Auto => android || touch_pref || touch_seen,
-        }
-    }
+
 }
 
 /// True when this frame should draw the mobile layout.
 pub fn active(app: &App, ctx: &egui::Context) -> bool {
-    let id = egui::Id::unique("atlas_touch_seen");
-    let mut seen = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
-    if !seen && ctx.input(|i| i.any_touches() || i.events.iter().any(|e| matches!(e, egui::Event::Touch { .. }))) {
-        seen = true;
-        ctx.data_mut(|d| d.insert_temp(id, true));
-    }
-    let on = app.prefs.ui_style.is_mobile(cfg!(target_os = "android"), app.prefs.touch, seen);
+    let on = app.prefs.ui_style != UiStyle::Desktop;
     if !on {
         ctx.data_mut(|d| d.remove::<f32>(egui::Id::unique("mobile_top_inset")));
     }
@@ -240,12 +228,12 @@ fn place_hint(app: &mut App, ctx: &egui::Context, left: f32, top: f32, max_w: f3
     });
 }
 
-fn floating_bar(app: &mut App, ctx: &egui::Context, left: f32, top: f32, st: &mut State) -> egui::Rect {
+fn floating_bar(app: &mut App, ctx: &egui::Context, left: f32, right: f32, top: f32, st: &mut State) -> egui::Rect {
     let b = atlas_core::touch::metrics(ctx.content_rect().height(), app.prefs.touch_button_size).bar_button;
-    let avail = (ctx.content_rect().right() - left - 8.0 - atlas_core::touch::EDGE_SAFE).max(120.0);
+    let avail = (right - left - 8.0 - atlas_core::touch::EDGE_SAFE).max(120.0);
     let frame = egui::Frame::popup(&ctx.global_style()).fill(panel_fill(ctx).gamma_multiply(0.94)).corner_radius(12.0).inner_margin(4.0);
     let resp = egui::Area::new(egui::Id::unique("mobile_float_bar"))
-        .anchor(Align2::RIGHT_TOP, egui::vec2(-atlas_core::touch::EDGE_SAFE, top))
+        .anchor(Align2::RIGHT_TOP, egui::vec2(right - ctx.content_rect().right() - atlas_core::touch::EDGE_SAFE, top))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             frame.show(ui, |ui| {
@@ -395,22 +383,47 @@ fn paint_safe_area(ctx: &egui::Context) {
 
 pub fn layout(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
-    let mut st = load(&ctx);
+    let mut st = if ctx.data(|d| d.get_temp::<(u8, bool)>(state_id())).is_some() { load(&ctx) } else { State { side: Side::from_u8(app.prefs.adaptive_side), timeline: app.prefs.adaptive_timeline } };
     match app.ui_state.ux.panel_hint.take() {
         Some(crate::ux::PanelHint::Close) => st = State::default(),
         Some(crate::ux::PanelHint::Timeline) => st.timeline = true,
         Some(crate::ux::PanelHint::Properties) => st.side = Some(Side::Properties),
         None => {}
     }
+    if app.clean_view {
+        super::panels::clean_exit_button(app, &ctx);
+        egui::CentralPanel::no_frame().show(ui, |ui| crate::viewport::show(app, ui));
+        return;
+    }
+    let size = ctx.content_rect().size();
+    let class = atlas_core::touch::LayoutClass::classify(size.x, size.y, app.prefs.touch || ctx.input(|i| i.any_touches()));
+    let docked = class != atlas_core::touch::LayoutClass::Compact;
     paint_safe_area(&ctx);
     let rail_w = (atlas_core::touch::metrics(ctx.content_rect().height(), app.prefs.touch_button_size).rail_button + 22.0).clamp(58.0, 84.0);
-    egui::Panel::left("mobile_rail_panel").resizable(false).exact_size(rail_w).show(ui, |ui| rail(app, ui, rail_w - 12.0));
+    if app.prefs.show_toolbar {
+        egui::Panel::left("mobile_rail_panel").resizable(false).exact_size(rail_w).show(ui, |ui| rail(app, ui, rail_w - 12.0));
+    }
 
+    if docked && app.prefs.show_sidebar {
+        let panel = if app.prefs.panels_left { egui::Panel::left("adaptive_sidebar_left") } else { egui::Panel::right("adaptive_sidebar_right") };
+        let response = panel.resizable(true).default_size(app.prefs.panel_width).size_range(240.0..=size.x * 0.4).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (side, name) in [(Side::Objects, "Scene Objects"), (Side::Properties, "Properties")] {
+                    if ui.selectable_label(st.side.unwrap_or(Side::Objects) == side, tr(name)).clicked() { st.side = Some(side); }
+                }
+            });
+            ui.separator();
+            if st.side == Some(Side::Properties) { panels::properties(app, ui); }
+            else { egui::ScrollArea::vertical().show(ui, |ui| panels::outliner(app, ui)); }
+        });
+        app.prefs.panel_width = response.response.rect.width();
+    }
     if st.timeline {
         let h = ctx.content_rect().height();
         let height = if app.graph.open || app.dope.open { (h * 0.55).clamp(160.0, 420.0) } else { (h * 0.36).clamp(96.0, 170.0) };
-        egui::Panel::bottom(if app.graph.open { "mobile_graph" } else if app.dope.open { "mobile_dope" } else { "mobile_timeline" }).resizable(false).exact_size(height).show(ui, |ui| {
+        egui::Panel::bottom(if app.graph.open { "mobile_graph" } else if app.dope.open { "mobile_dope" } else { "mobile_timeline" }).resizable(docked).default_size(if docked { app.prefs.timeline_height } else { height }).size_range(96.0..=h * 0.55).show(ui, |ui| {
             ui.spacing_mut().interact_size.y = app.prefs.touch_button_size.min(44.0);
+            if docked { app.prefs.timeline_height = ui.max_rect().height(); }
             panels::timeline_contents(app, ui, true);
         });
     } else if app.mode != Mode::Object {
@@ -426,7 +439,7 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
 
     // Floating widgets over the viewport.
     let narrow = view.width() < 760.0;
-    let bar = floating_bar(app, &ctx, view.left(), view.top() + 8.0, &mut st);
+    let bar = floating_bar(app, &ctx, view.left(), view.right(), view.top() + 8.0, &mut st);
     let pill_top = if narrow || bar.left() < view.left() + 260.0 { bar.bottom() + 6.0 } else { view.top() + 8.0 };
     let pill_w = if narrow { view.width() - 16.0 } else { (bar.left() - view.left() - 20.0).max(160.0) };
     // On narrow screens an open panel takes the whole width: the pill makes room.
@@ -447,7 +460,9 @@ pub fn layout(app: &mut App, ui: &mut egui::Ui) {
     }
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("mobile_top_inset"), (bar.bottom() - view.top()).max(0.0)));
     let side_top = bar.bottom() + 6.0;
-    side_panel(app, &ctx, view, &mut st, side_top, view.bottom() - 8.0);
+    if !docked { side_panel(app, &ctx, view, &mut st, side_top, view.bottom() - 8.0); }
+    app.prefs.adaptive_side = Side::to_u8(st.side);
+    app.prefs.adaptive_timeline = st.timeline;
     store(&ctx, st);
 }
 
@@ -470,6 +485,7 @@ fn edit_select_modes(app: &mut App, ctx: &egui::Context, left: f32, top: f32) {
 
 /// "Interface style" selector for Preferences.
 pub fn style_picker(app: &mut App, ui: &mut egui::Ui) {
+    ui.checkbox(&mut app.prefs.panels_left, tr("Dock panels on the left"));
     ui.horizontal_wrapped(|ui| {
         for s in UiStyle::ALL {
             let b = if app.prefs.touch { app.prefs.touch_button_size } else { 0.0 };
@@ -485,18 +501,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auto_follows_the_device() {
-        assert!(UiStyle::Auto.is_mobile(true, false, false));
-        assert!(UiStyle::Auto.is_mobile(false, true, false));
-        assert!(UiStyle::Auto.is_mobile(false, false, true));
-        assert!(!UiStyle::Auto.is_mobile(false, false, false));
+    fn adaptive_preferences_migrate_and_round_trip() {
+        let mut prefs: crate::app::Prefs = serde_json::from_str("{}").unwrap();
+        assert_eq!(prefs.panel_width, 320.0);
+        assert!(!prefs.adaptive_timeline);
+        prefs.panel_width = 280.0;
+        prefs.timeline_height = 145.0;
+        prefs.panels_left = true;
+        prefs.adaptive_side = 2;
+        prefs.adaptive_timeline = true;
+        let restored: crate::app::Prefs = serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
+        assert_eq!(restored.panel_width, 280.0);
+        assert_eq!(restored.timeline_height, 145.0);
+        assert!(restored.panels_left && restored.adaptive_timeline);
+        assert_eq!(restored.adaptive_side, 2);
     }
 
-    #[test]
-    fn forced_styles_ignore_the_device() {
-        assert!(UiStyle::Mobile.is_mobile(false, false, false));
-        assert!(!UiStyle::Desktop.is_mobile(true, true, true));
-    }
 
     #[test]
     fn side_state_round_trips() {

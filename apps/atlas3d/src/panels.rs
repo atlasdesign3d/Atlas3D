@@ -79,7 +79,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// Small floating button that brings the panels back from the clean view.
-fn clean_exit_button(app: &mut App, ctx: &egui::Context) {
+pub(crate) fn clean_exit_button(app: &mut App, ctx: &egui::Context) {
     egui::Area::new(egui::Id::unique("clean_exit")).anchor(egui::Align2::RIGHT_TOP, [-8.0, 8.0]).order(egui::Order::Foreground).show(ctx, |ui| {
         if ui.button(format!("⛶  {}", tr("Show panels"))).on_hover_text(tr("Leave the clean view (F11)")).clicked() {
             app.clean_view = false;
