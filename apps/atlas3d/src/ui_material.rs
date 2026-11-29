@@ -177,7 +177,13 @@ fn controls(app: &mut App, ui: &mut egui::Ui, id: ObjId, m: &mut Material) {
     }
     opacity_ui(app, ui, id);
     ui.checkbox(&mut m.pure_emission, tr("Pure emission"));
-    ui.add(egui::Slider::new(&mut m.bump, 0.0..=3.0).text(tr("Bump strength")));
+    ui.horizontal(|ui| {
+        ui.add_enabled(!m.normal_tex.empty(), egui::Slider::new(&mut m.bump, 0.0..=4.0).text(tr("Normal map strength")))
+            .on_hover_text(tr("0 = flat, 1 = as painted, more = stronger relief. Needs a normal map."));
+        if ui.add_enabled((m.bump - 1.0).abs() > 1e-4, egui::Button::new("↺").small()).on_hover_text(tr("Reset to 1")).clicked() {
+            m.bump = 1.0;
+        }
+    });
     crate::ui_surface::controls(app, ui, m);
     ui.separator();
     ui.label(tr("Texture coordinates"));
@@ -426,6 +432,7 @@ fn preview(app: &mut App, ui: &mut egui::Ui, m: &Material) {
         xray: false,
         grid: false,
         outline: false,
+        outline_width: 1.6,
         grid_scale: 1.,
         post: None,
         wire_on_top: false,

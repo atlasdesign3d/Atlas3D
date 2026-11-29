@@ -1208,6 +1208,7 @@ impl App {
             xray: self.xray && !for_render,
             grid: self.show_grid && !for_render && !self.camera_view,
             outline: !for_render,
+            outline_width: self.prefs.overlays.outline_width(),
             wire_on_top: !for_render && self.prefs.overlays.wire_on_top,
             face_orient: !for_render && self.prefs.overlays.face_orientation,
             matcap: if for_render { 0 } else { self.prefs.overlays.matcap },

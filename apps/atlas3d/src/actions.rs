@@ -120,6 +120,8 @@ pub enum Act {
     BridgeEdgeLoops,
     Subdivide,
     SubdivideSmooth,
+    SubdivLevelUp,
+    SubdivLevelDown,
     Group,
     Ungroup,
     ToggleSnap,
@@ -328,6 +330,8 @@ pub enum Act {
     FixRealism,
     FocusOnSelected,
     Shortcuts,
+    Help,
+    ToggleSimpleUi,
     About,
     Welcome,
     ToggleLanguage,
@@ -380,7 +384,7 @@ impl Act {
             SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
             CursorToOrigin, Grab, Rotate, Scale, ToolSelect, ToolMove, ToolRotate, ToolScale, ToggleEdit,
             VertexMode, EdgeMode, FaceMode, SelectEdgeLoop, SelectEdgeRing, Extrude, Inset, Bevel, LoopCut,
-            Knife, Connect, Dissolve, FillHoles, BridgeEdgeLoops, Subdivide, SubdivideSmooth, Group, Ungroup, ToggleSnap, ToggleMultiSelect,
+            Knife, Connect, Dissolve, FillHoles, BridgeEdgeLoops, Subdivide, SubdivideSmooth, SubdivLevelUp, SubdivLevelDown, Group, Ungroup, ToggleSnap, ToggleMultiSelect,
             Spin, Screw, Rip, SeparateSelection, SeparateLoose, SlideVertex, ShrinkFatten, FlattenX, FlattenY, FlattenZ, SmoothVertices,
             MarkSeam, ClearSeam, MarkSharp, ClearSharp, ToggleProportional, GroupNew, GroupAssign, GroupRemove, GroupSelect, GroupDeselect,
             MergeCenter, MergeByDistance, Fill, FlipNormals,
@@ -415,7 +419,7 @@ impl Act {
             ToggleSidebar, ToggleTimeline, ToggleStatusBar, CleanView, ShowAllPanels, SaveAction, AddAction, BakeActions, AttachHere, ReleaseHere, BakeAttachments, GenerateLipSync, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, RecordVoice, StopRecording, Sounds, AddVideoPlane, RenderImage,
             BakeTextures,
-            RenderAnimation, RenderGif, RenderMp4, RenderQueue, Shortcuts, About, Welcome, ToggleLanguage, ObjectMode,
+            RenderAnimation, RenderGif, RenderMp4, RenderQueue, Shortcuts, Help, ToggleSimpleUi, About, Welcome, ToggleLanguage, ObjectMode,
             ToggleOnion, GraphEditor, GraphFrameAll, GraphFrameSelected, GraphSelectAll, GraphDeleteKeys, GraphAutoHandles,
             DopeSheet, DopeFrameAll, DopeSelectAll, DopeGrab, DopeScale, DopeDuplicate, AddMarker, DeleteMarker, RenameMarker, BindCameraToMarker, UnbindCameraFromMarker, PrevMarker, NextMarker, TogglePreviewRange, ToggleMotionPaths,
             ReportBug, ToggleStats, FreeMemory,
@@ -552,6 +556,8 @@ impl Act {
             BridgeEdgeLoops => "Bridge Edge Loops",
             Subdivide => "Subdivide",
             SubdivideSmooth => "Subdivide Smooth (Catmull-Clark)",
+            SubdivLevelUp => "Subdivision Level +",
+            SubdivLevelDown => "Subdivision Level -",
             Group => "Group Objects",
             Ungroup => "Ungroup Objects",
             ToggleSnap => "Toggle Snap",
@@ -805,6 +811,8 @@ impl Act {
             FixRealism => "Make Scene More Realistic",
             FocusOnSelected => "Camera Focus on Selected",
             Shortcuts => "Keyboard Shortcuts",
+            Help => "Help and Manual",
+            ToggleSimpleUi => "Simple Interface",
             About => "About ATLAS 3D",
             Welcome => "Welcome Screen",
             ToggleLanguage => "Language: English / Español",
@@ -883,6 +891,8 @@ impl Act {
             FillHoles => "▨",
             BridgeEdgeLoops => "⌸",
             Subdivide | SubdivideSmooth => "❖",
+            SubdivLevelUp => "⊞",
+            SubdivLevelDown => "⊟",
             Group => "🔗",
             Ungroup => "🔓",
             ToggleSnap => "🧲",
@@ -973,7 +983,8 @@ impl Act {
             RenderQueue => "📷",
             ApplyLook(_) | ToggleLook | LoadPanorama | SaveLook | LookSettings | FixRealism => crate::ui_look::ICON,
             FocusOnSelected => "◎",
-            Shortcuts | About | Welcome => "❓",
+            Shortcuts | Help | About | Welcome => "❓",
+            ToggleSimpleUi => "◧",
             ToggleLanguage => "🌐",
             ReportBug => "🐞",
             ToggleStats => "📊",
@@ -1084,6 +1095,8 @@ impl Act {
             Group => sc(CTRL, Key::G),
             Ungroup => sc(CTRL_SHIFT, Key::G),
             ToggleSnap => sc(SHIFT, Key::Tab),
+            SubdivLevelUp => sc(CTRL, Key::Equals),
+            SubdivLevelDown => sc(CTRL, Key::Minus),
             MergeCenter => sc(NONE, Key::M),
             Fill => sc(NONE, Key::F),
             Rip => sc(NONE, Key::V),
@@ -1138,7 +1151,8 @@ impl Act {
             RenderImage => sc(NONE, Key::F12),
             RenderAnimation => sc(CTRL, Key::F12),
             BakeTextures => sc(CTRL_SHIFT, Key::B),
-            Shortcuts => sc(NONE, Key::F1),
+            Help => sc(NONE, Key::F1),
+            Shortcuts => sc(SHIFT, Key::F1),
             _ => None,
         }
     }
@@ -1229,6 +1243,7 @@ impl Act {
             };
         }
         match self {
+            SubdivLevelUp | SubdivLevelDown => !sculpt && active_mesh,
             AddModifier(_) | ReducePolygons => !edit && !sculpt && app.active_object().is_some_and(|o| o.mesh().is_some()),
             Boolean(_) => !edit && !sculpt && app.selection.iter().filter(|&&id| app.scene.get(id).is_some_and(|o| o.mesh().is_some())).count() == 2 && app.active_object().is_some_and(|o| o.mesh().is_some()),
             UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert | MaskSmooth => {
@@ -1502,6 +1517,8 @@ impl Act {
             BridgeEdgeLoops => app.bridge_edit(),
             Subdivide => app.subdivide_edit(),
             SubdivideSmooth => app.subdivide_smooth_edit(),
+            SubdivLevelUp => app.subdiv_level_step(1),
+            SubdivLevelDown => app.subdiv_level_step(-1),
             Group => app.group_selection(),
             Ungroup => app.ungroup_selection(),
             ToggleSnap => app.toggle_snap(),
@@ -1779,7 +1796,15 @@ impl Act {
             LookSettings => crate::ui_look::open_settings(app),
             FixRealism => app.fix_realism(None),
             FocusOnSelected => app.focus_on_selected(),
-            Shortcuts => app.ui_state.help_open = true,
+            Shortcuts => {
+                app.ui_state.help_open = true;
+                app.ui_state.help_tab = 1;
+            }
+            Help => {
+                app.ui_state.help_open = true;
+                app.ui_state.help_tab = 0;
+            }
+            ToggleSimpleUi => app.prefs.simple_ui = !app.prefs.simple_ui,
             About => app.ui_state.about_open = true,
             Welcome => Act::Home.run(app, ctx),
             ScriptEditor => crate::ui_script::open_editor(app, false),
