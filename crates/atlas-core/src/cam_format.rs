@@ -390,7 +390,7 @@ mod tests {
         s.render.width = 1280;
         s.render.height = 720;
         assert_eq!(s.render_size(), (1280, 720)); // inherits the scene default
-        assert_eq!(s.camera_format(b).aspect() < 1.0, true);
+        assert!(s.camera_format(b).aspect() < 1.0);
         s.active_camera = Some(b);
         assert_eq!(s.render_size(), (1080, 1920)); // chosen camera wins
         s.active_camera = Some(a);
