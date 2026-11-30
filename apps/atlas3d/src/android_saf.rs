@@ -58,15 +58,10 @@ fn call(request: Call) -> Result<(), String> {
     let status = status_file().ok_or("no app storage")?;
     let _ = std::fs::remove_file(&status);
     let status = status.to_string_lossy().into_owned();
-    let ctx = ndk_context::android_context();
-    // The VM and Activity are owned by android-activity for the whole run.
-    let vm = unsafe { jni::JavaVM::from_raw(ctx.vm().cast()) };
-    let activity_ptr = ctx.context() as jni::sys::jobject;
-    vm.attach_current_thread(|env: &mut Env<'_>| -> Result<(), Box<dyn std::error::Error>> {
-        let activity = unsafe { JObject::from_raw(env, activity_ptr) };
+    crate::android::with_activity(|env: &mut Env<'_>, activity| -> jni::errors::Result<()> {
         // Load the helper from the embedded dex.
         let buffer = unsafe { env.new_direct_byte_buffer(DEX.as_ptr() as *mut u8, DEX.len())? };
-        let parent = env.call_method(&activity, jni_str!("getClassLoader"), jni_sig!("()Ljava/lang/ClassLoader;"), &[])?.l()?;
+        let parent = env.call_method(activity, jni_str!("getClassLoader"), jni_sig!("()Ljava/lang/ClassLoader;"), &[])?.l()?;
         let loader = env.new_object(
             jni_str!("dalvik/system/InMemoryDexClassLoader"),
             jni_sig!("(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V"),
@@ -79,7 +74,7 @@ fn call(request: Call) -> Result<(), String> {
         match request {
             Call::Pick { multiple, mimes, dest } => {
                 let string_class = env.find_class(jni_str!("java/lang/String"))?;
-                let array = env.new_object_array(mimes.len() as i32, &string_class, &JObject::null())?;
+                let array = env.new_object_array(mimes.len() as i32, &string_class, JObject::null())?;
                 for (i, mime) in mimes.iter().enumerate() {
                     let s = env.new_string(mime)?;
                     array.set_element(env, i, &s)?;
@@ -89,7 +84,7 @@ fn call(request: Call) -> Result<(), String> {
                     &class,
                     jni_str!("pick"),
                     jni_sig!("(Landroid/app/Activity;Z[Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
-                    &[JValue::Object(&activity), JValue::Bool(multiple), JValue::Object(&array), JValue::Object(&dest), JValue::Object(&status)],
+                    &[JValue::Object(activity), JValue::Bool(multiple), JValue::Object(&array), JValue::Object(&dest), JValue::Object(&status)],
                 )?;
             }
             Call::Save { name, mime, src } => {
@@ -100,11 +95,10 @@ fn call(request: Call) -> Result<(), String> {
                     &class,
                     jni_str!("save"),
                     jni_sig!("(Landroid/app/Activity;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V"),
-                    &[JValue::Object(&activity), JValue::Object(&name), JValue::Object(&mime), JValue::Object(&src), JValue::Object(&status)],
+                    &[JValue::Object(activity), JValue::Object(&name), JValue::Object(&mime), JValue::Object(&src), JValue::Object(&status)],
                 )?;
             }
         }
         Ok(())
     })
-    .map_err(|e| e.to_string())
 }

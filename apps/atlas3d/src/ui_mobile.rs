@@ -239,6 +239,9 @@ fn floating_bar(app: &mut App, ctx: &egui::Context, left: f32, right: f32, top: 
                     if ui.add(egui::Button::selectable(app.show_grid, RichText::new("▦").size(20.0)).min_size(sq)).clicked() {
                         app.show_grid = !app.show_grid;
                     }
+                    if ui.add(egui::Button::new(RichText::new("Z").size(20.0)).min_size(sq)).on_hover_text(tr("Shading Menu (Pie)")).clicked() {
+                        Act::PieShading.run(app, ui.ctx());
+                    }
                     if ui.add(egui::Button::selectable(app.camera_view, RichText::new("🎥").size(18.0)).min_size(sq)).clicked() {
                         Act::ViewCamera.run(app, ui.ctx());
                     }
