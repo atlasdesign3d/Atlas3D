@@ -71,3 +71,14 @@ The reporter also reports excessive memory usage and insufficient resource
 utilization. See [the investigation and synthetic measurement](large-model-memory.md).
 Resource utilization and unbounded memory growth on Android remain unverified;
 source-level retention/rebuild fixes are prepared on the same branch.
+
+## 0.3.12 follow-up: picker launch
+
+A new report narrowed import failure to opening the system picker, before file
+selection. The bridge used the framework Application context as an Activity.
+The 0.3.12 branch uses AndroidApp's actual activity handle (also for microphone
+permissions), adds a mobile Z shading-menu button, and bumps the workspace
+version. Android 15 emulator checks cover repeated picker open/cancel, two OBJ
+imports and preservation of visible geometry after returning from the picker.
+See [reproduction and validation](../proof/android-picker-0.3.12/README.md).
+Physical-device behavior and the remaining reports above are still unverified.

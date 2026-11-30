@@ -11,6 +11,26 @@ use std::sync::OnceLock;
 static INTERNAL_DIR: OnceLock<PathBuf> = OnceLock::new();
 static EXTERNAL_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 
+// ndk-context exposes Application, not Activity, in android-activity 0.6.1.
+// Keep the runtime handle instead of passing that Context to Activity-only JNI.
+static ACTIVE_APP: std::sync::Mutex<Option<android_activity::AndroidApp>> = std::sync::Mutex::new(None);
+
+pub(crate) fn with_activity<R>(
+    f: impl for<'j> FnOnce(&mut jni::Env<'j>, &jni::objects::JObject<'j>) -> jni::errors::Result<R>,
+) -> Result<R, String> {
+    let app = ACTIVE_APP.lock().map_err(|_| "Android activity state unavailable")?
+        .clone().ok_or("Android activity is not running")?;
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) };
+    vm.attach_current_thread(|env| -> jni::errors::Result<R> {
+        // The cloned AndroidApp owns the activity reference throughout this call.
+        let activity = unsafe { jni::objects::JObject::from_raw(env, app.activity_as_ptr().cast()) };
+        if !env.is_instance_of(&activity, jni::jni_str!("android/app/Activity"))? {
+            return Err(jni::errors::Error::WrongObjectType);
+        }
+        f(env, &activity)
+    }).map_err(|error| error.to_string())
+}
+
 /// App-private files directory. Set during startup, before the UI runs.
 pub fn internal_data_dir() -> Option<PathBuf> {
     INTERNAL_DIR.get().cloned()
@@ -25,6 +45,7 @@ pub fn external_data_dir() -> Option<PathBuf> {
 /// `ANativeActivity_onCreate` glue for us).
 #[unsafe(no_mangle)]
 fn android_main(app: android_activity::AndroidApp) {
+    *ACTIVE_APP.lock().unwrap() = Some(app.clone());
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info));
     std::panic::set_hook(Box::new(|info| {
         log::error!("panic: {info}");
@@ -66,6 +87,7 @@ fn android_main(app: android_activity::AndroidApp) {
     if let Err(e) = run() {
         log::error!("eframe exited with an error: {e:?}");
     }
+    ACTIVE_APP.lock().unwrap().take();
 }
 
 /// Copy URI grants into app storage before the sender can revoke them.

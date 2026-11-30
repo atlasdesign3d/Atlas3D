@@ -138,13 +138,7 @@ mod perm {
     const MIC: &str = "android.permission.RECORD_AUDIO";
 
     fn with_activity<R>(f: impl for<'j> FnOnce(&mut Env<'j>, &JObject<'j>) -> jni::errors::Result<R>) -> Option<R> {
-        let cx = ndk_context::android_context();
-        let vm = unsafe { jni::JavaVM::from_raw(cx.vm().cast()) };
-        let activity = cx.context() as jni::sys::jobject;
-        let r = vm.attach_current_thread(|env: &mut Env<'_>| {
-            let obj = unsafe { JObject::from_raw(env, activity) };
-            f(env, &obj)
-        });
+        let r = crate::android::with_activity(f);
         match r {
             Ok(v) => Some(v),
             Err(e) => {
