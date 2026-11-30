@@ -39,7 +39,7 @@ impl App {
             })
         } else {
             projects::create_project(&root, name).and_then(|dir| {
-                let scene = Scene::startup();
+                let scene = Self::initial_scene();
                 projects::save_project_scene(&dir, &scene.to_json())?;
                 Ok(scene)
             })

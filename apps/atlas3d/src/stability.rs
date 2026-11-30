@@ -338,6 +338,8 @@ pub fn free_memory(app: &mut App, ctx: &egui::Context) {
     app.tex_cache.clear();
     app.video_cache.clear();
     app.eval.clear();
+    app.base_mesh_cache.clear();
+    app.edit_cache = None;
     app.fx_cache.clear();
     app.tex_handles.clear();
     app.uv_tex = None;

@@ -24,6 +24,11 @@ export ANDROID_HOME=$HOME/Android/Sdk ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13
 cargo apk build --lib -p atlas3d        # debug-signed APK at target/debug/apk/atlas3d.apk
 ```
 
+New Android scenes and projects start empty. In Sculpt Mode, drag the background
+with one finger to orbit; drag the mesh to sculpt. The center of the transform
+gizmo moves the selection freely in the view plane. Enable **Multi** in the
+mobile tool rail to add or remove vertices, edges or faces from the selection.
+
 Needs the Android SDK (a platform + build-tools), NDK 28, and the
 `aarch64-linux-android` / `armv7-linux-androideabi` Rust targets. CI
 publishes the APK as the `ATLAS3D-Android` artifact. On the phone, files

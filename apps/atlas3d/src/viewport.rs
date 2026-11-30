@@ -404,18 +404,7 @@ impl App {
 
     fn hit_gizmo(&self, eye: &Eye, m: Vec2) -> Option<Handle> {
         let (c, handles) = self.gizmo_handles(eye)?;
-        let mut best: Option<(f32, Handle)> = None;
-        for (h, poly) in &handles {
-            let d = match h {
-                Handle::Center(_) => m.distance(c) - 6.0,
-                _ => poly.windows(2).map(|w| dist_to_segment(m, w[0], w[1])).fold(f32::MAX, f32::min),
-            };
-            let lim = if self.prefs.touch { 18.0 } else { 9.0 };
-            if d < lim && best.is_none_or(|(bd, _)| d < bd) {
-                best = Some((d, *h));
-            }
-        }
-        best.map(|b| b.1)
+        pick_gizmo_handle(c, &handles, m, self.prefs.touch)
     }
 
     fn draw_gizmo(&self, painter: &egui::Painter, eye: &Eye) {
@@ -883,6 +872,10 @@ impl App {
 
     /// Everything the GPU needs for one frame.
     pub fn build_desc(&mut self, eye: &Eye, for_render: bool) -> FrameDesc {
+        let base_view = self.mode == Mode::Sculpt || (self.mode == Mode::Paint && self.paint.target == crate::paint_tool::PaintTarget::Vertex);
+        if !base_view || self.active().is_none() {
+            self.base_mesh_cache.clear();
+        }
         let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| self.scene.shows(o, for_render) && o.opacity > 0.0).map(|o| o.id).collect();
         let active = self.active();
         let sel: HashSet<ObjId> = self.selection.iter().copied().collect();
@@ -927,10 +920,9 @@ impl App {
                         }
                     }
                     // Sculpting edits the base mesh, so that is what is shown (like Blender).
-                    let base_view = self.mode == Mode::Sculpt || (self.mode == Mode::Paint && self.paint.target == crate::paint_tool::PaintTarget::Vertex);
                     let rm = if !for_render && base_view && Some(id) == active {
-                        match self.scene.get(id).and_then(|o| o.mesh()) {
-                            Some(m) => Arc::new(RenderMesh::build(m)),
+                        match o.mesh_ref() {
+                            Some(m) => self.base_mesh_cache.get(id, m),
                             None => continue,
                         }
                     } else {
@@ -1905,7 +1897,28 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-fn leave_camera_view(app: &mut App) {
+fn pick_gizmo_handle(c: Vec2, handles: &[(Handle, Vec<Vec2>)], m: Vec2, touch: bool) -> Option<Handle> {
+    // Reserve the central touch target for unconstrained movement. Axis
+    // hit slop otherwise wins here, especially on a phone.
+    let center_radius = if touch { 18.0 } else { 6.0 };
+    if m.distance(c) <= center_radius {
+        return handles.iter().find_map(|(h, _)| matches!(h, Handle::Center(_)).then_some(*h));
+    }
+    let mut best: Option<(f32, Handle)> = None;
+    for (h, poly) in handles {
+        let d = match h {
+            Handle::Center(_) => m.distance(c) - 6.0,
+            _ => poly.windows(2).map(|w| dist_to_segment(m, w[0], w[1])).fold(f32::MAX, f32::min),
+        };
+        let lim = if touch { 18.0 } else { 9.0 };
+        if d < lim && best.is_none_or(|(bd, _)| d < bd) {
+            best = Some((d, *h));
+        }
+    }
+    best.map(|b| b.1)
+}
+
+pub(crate) fn leave_camera_view(app: &mut App) {
     if app.camera_view {
         app.camera_view = false;
         // Continue from where the camera was.
@@ -2075,6 +2088,18 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactiv
 #[cfg(test)]
 mod modeling_input_tests {
     use super::*;
+
+    #[test]
+    fn center_move_wins_over_overlapping_touch_axis_targets() {
+        let c = Vec2::ZERO;
+        let handles = vec![
+            (Handle::Axis(XKind::Move, 0), vec![c, Vec2::new(80.0, 0.0)]),
+            (Handle::Center(XKind::Move), vec![c]),
+        ];
+        assert!(matches!(pick_gizmo_handle(c, &handles, Vec2::new(12.0, 0.0), true), Some(Handle::Center(XKind::Move))));
+        assert!(matches!(pick_gizmo_handle(c, &handles, Vec2::new(35.0, 0.0), true), Some(Handle::Axis(XKind::Move, 0))));
+        assert!(pick_gizmo_handle(c, &handles, Vec2::new(35.0, 40.0), true).is_none());
+    }
 
     #[test]
     fn knife_keeps_press_origin_until_release() {

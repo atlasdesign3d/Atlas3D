@@ -377,6 +377,7 @@ pub struct App {
     pub gizmo_hover: Option<crate::viewport::Handle>,
     pub box_sel: Option<egui::Pos2>,
     pub edit_cache: Option<crate::viewport::EditCache>,
+    pub base_mesh_cache: crate::render::BaseMeshCache,
     pub drag_key: Option<(f32, f32)>,
     /// Graph Editor (animation curves) state.
     pub graph: crate::graph_editor::GraphState,
@@ -415,7 +416,7 @@ impl App {
         i18n::set_lang(prefs.lang);
         crate::actions::set_keymap(&prefs.keymap);
         let view: ViewCam = cc.storage.and_then(|s| eframe::get_value(s, "view")).unwrap_or_default();
-        let scene = Scene::startup();
+        let scene = Self::initial_scene();
         let welcome = true;
         let mut app = App {
             intro: crate::intro::Runner::new(&prefs),
@@ -530,6 +531,7 @@ impl App {
             gizmo_hover: None,
             box_sel: None,
             edit_cache: None,
+            base_mesh_cache: Default::default(),
             drag_key: None,
             graph: Default::default(),
             dope: Default::default(),
@@ -622,6 +624,10 @@ impl App {
 
     fn after_history_jump(&mut self, s: Scene, label: String, undo: bool) {
         self.scene = s;
+        // Evaluations from undone imports/deletions must not retain large meshes.
+        self.eval.clear();
+        self.base_mesh_cache.clear();
+        self.edit_cache = None;
         self.last_snapshot = self.scene.clone();
         self.selection.retain(|id| self.scene.get(*id).is_some());
         if self.mode == Mode::Edit && self.active_object().is_some_and(|o| o.armature().is_some()) {
@@ -788,17 +794,26 @@ impl App {
 
     // ------------------------------------------------------------ files
 
+    /// Android opens an empty workspace; desktop keeps its familiar starter scene.
+    pub(crate) fn initial_scene() -> Scene {
+        if cfg!(target_os = "android") { Scene::default() } else { Scene::startup() }
+    }
+
     pub fn new_scene(&mut self) {
         if self.is_dirty() && self.ui_state.confirm.is_none() {
             self.ui_state.confirm = Some(Confirm::New);
             return;
         }
-        self.reset_to(Scene::startup(), None);
+        self.reset_to(Self::initial_scene(), None);
         self.toast(tr("New scene"));
     }
 
     pub(crate) fn reset_to(&mut self, s: Scene, file: Option<PathBuf>) {
         self.scene = s;
+        // Release view data belonging to the previous scene.
+        self.eval.clear();
+        self.base_mesh_cache.clear();
+        self.edit_cache = None;
         self.last_snapshot = self.scene.clone();
         self.saved_scene = self.scene.clone();
         self.history.clear();
@@ -807,7 +822,6 @@ impl App {
         self.edit_sel.clear();
         self.pose_sel.clear();
         self.active_bone = None;
-        self.eval.clear();
         self.audio.clear();
         self.video_cache.clear();
         self.fx_cache.clear();
@@ -825,7 +839,7 @@ impl App {
     }
 
     pub fn reset_startup(&mut self) {
-        self.reset_to(Scene::startup(), None);
+        self.reset_to(Self::initial_scene(), None);
         if let Some(first) = self.scene.objects.first() {
             self.selection = vec![first.id];
         }
