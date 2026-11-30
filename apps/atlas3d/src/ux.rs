@@ -256,7 +256,9 @@ pub fn pie_window(app: &mut App, ctx: &egui::Context) {
     );
     let dead = 30.0;
     let items = pie_items(pie.kind);
-    let pointer = ctx.pointer_latest_pos();
+    // Touch backends can clear the hover position on release. The release
+    // event still carries the interaction position needed to choose a slot.
+    let pointer = ctx.pointer_latest_pos().or_else(|| ctx.input(|i| i.pointer.interact_pos()));
     let hover = pointer.and_then(|p| ux::pie_slot(p.x - pie.center.x, p.y - pie.center.y, dead)).filter(|s| match items[*s] {
         Some(PieItem::Act(a)) => a.enabled(app),
         Some(PieItem::Sub(_)) => true,
@@ -323,7 +325,7 @@ pub fn pie_window(app: &mut App, ctx: &egui::Context) {
     }
     let choose = if clicked || (released && hover.is_some()) { hover } else { None };
     let mut keep = true;
-    if cancelled || (clicked && hover.is_none()) || (released && hover.is_none() && now - pie.opened_at > 0.35) {
+    if cancelled || (clicked && hover.is_none()) || (released && !touch && hover.is_none() && now - pie.opened_at > 0.35) {
         keep = false;
     }
     if let Some(slot) = choose {

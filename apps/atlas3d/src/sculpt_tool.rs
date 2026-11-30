@@ -130,10 +130,27 @@ pub fn navigate(app: &mut App, ctx: &egui::Context, resp: &egui::Response, size:
 }
 
 /// Input for sculpt mode: navigation plus strokes (the primary button sculpts,
-/// even in touch mode — orbit with Alt+drag, the middle button or the gizmo).
+/// even in touch mode; drag the background to orbit on touch screens).
 pub fn viewport_input(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, rect: Rect, resp: &egui::Response, eye: &Eye, size: Vec2) {
     let (mods, pointer) = ctx.input(|i| (i.modifiers, i.pointer.latest_pos()));
+    // Decide ownership at the press origin, so a background orbit cannot
+    // turn into a brush stroke when the finger crosses the model.
+    let orbit_id = resp.id.with("sculpt_background_orbit");
+    if resp.drag_started_by(egui::PointerButton::Primary) {
+        let background = app.prefs.touch && ctx.input(|i| i.pointer.press_origin())
+            .is_some_and(|p| raycast_active(app, eye, v2(p)).is_none());
+        ctx.data_mut(|d| d.insert_temp(orbit_id, background));
+    }
+    let background_orbit = ctx.data(|d| d.get_temp::<bool>(orbit_id)).unwrap_or(false);
+    if !ctx.input(|i| i.pointer.primary_down()) {
+        ctx.data_mut(|d| d.remove::<bool>(orbit_id));
+    }
     navigate(app, ctx, resp, size, app.sculpt_stroke.is_some());
+    if background_orbit && !mods.alt && resp.dragged_by(egui::PointerButton::Primary) {
+        crate::viewport::leave_camera_view(app);
+        let d = resp.drag_delta();
+        app.view.orbit(Vec2::new(d.x, d.y));
+    }
     // --- strokes (not on the navigation gizmo, top-right)
     let nav_zone = Rect::from_min_max(Pos2::new(rect.max.x - 150.0, rect.min.y), Pos2::new(rect.max.x, rect.min.y + 340.0));
     if resp.drag_started_by(egui::PointerButton::Primary) && !mods.alt {

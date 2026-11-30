@@ -17,6 +17,31 @@ pub struct RenderMesh {
     pub stride: usize,
 }
 
+/// One active sculpt/vertex-paint mesh. A weak source identity avoids retaining
+/// scene data or forcing an extra copy on write while still detecting edits.
+#[derive(Default)]
+pub struct BaseMeshCache {
+    entry: Option<(atlas_core::scene::ObjId, std::sync::Weak<Mesh>, Arc<RenderMesh>)>,
+}
+
+impl BaseMeshCache {
+    pub fn get(&mut self, id: atlas_core::scene::ObjId, source: &atlas_core::mesh::MeshRef) -> Arc<RenderMesh> {
+        let identity = Arc::downgrade(&source.0);
+        if let Some((old_id, old_source, render)) = &self.entry {
+            if *old_id == id && old_source.ptr_eq(&identity) {
+                return render.clone();
+            }
+        }
+        let render = Arc::new(RenderMesh::build(source.get()));
+        self.entry = Some((id, identity, render.clone()));
+        render
+    }
+
+    pub fn clear(&mut self) {
+        self.entry = None;
+    }
+}
+
 impl RenderMesh {
     pub fn build(m: &Mesh) -> RenderMesh {
         let vn = m.vertex_normals();
@@ -1081,7 +1106,13 @@ pub(crate) unsafe fn compile(gl: &glow::Context, embedded: bool, vs: &str, fs: &
 
 unsafe fn upload(gl: &glow::Context, data: &[f32], layout: &[(u32, i32)]) -> Result<(glow::VertexArray, glow::Buffer), String> {
     let vao = gl.create_vertex_array()?;
-    let vbo = gl.create_buffer()?;
+    let vbo = match gl.create_buffer() {
+        Ok(vbo) => vbo,
+        Err(error) => {
+            gl.delete_vertex_array(vao);
+            return Err(error);
+        }
+    };
     gl.bind_vertex_array(Some(vao));
     gl.bind_buffer(glow::ARRAY_BUFFER, Some(vbo));
     gl.buffer_data_u8_slice(glow::ARRAY_BUFFER, bytes(data), glow::STATIC_DRAW);
@@ -1405,7 +1436,15 @@ impl Renderer {
         unsafe {
             let layout: &[(u32, i32)] = if mesh.stride == 15 { &MESH_LAYOUT_COLOR } else { &MESH_LAYOUT };
             let (vao, vbo) = upload(gl, &mesh.tris, layout).ok()?;
-            let (evao, evbo) = upload(gl, &mesh.edges, &[(0, 3)]).ok()?;
+            let (evao, evbo) = match upload(gl, &mesh.edges, &[(0, 3)]) {
+                Ok(buffers) => buffers,
+                Err(error) => {
+                    gl.delete_vertex_array(vao);
+                    gl.delete_buffer(vbo);
+                    log::error!("Cannot upload mesh edges: {error}");
+                    return None;
+                }
+            };
             let g = GpuMesh {
                 keep: mesh.clone(),
                 vao,
@@ -1600,6 +1639,13 @@ impl Renderer {
 
     /// Draw the viewport. GL viewport/scissor are already set by egui.
     pub fn paint(&mut self, gl: &glow::Context, d: &FrameDesc, vp_px: [f32; 2], o: PaintOpts) {
+        // Release obsolete animated/sculpt buffers before uploading their
+        // replacement. Current frame descriptors and CPU caches own live meshes.
+        self.cache.retain(|_, mesh| {
+            if Arc::strong_count(&mesh.keep) > 1 { return true; }
+            unsafe { Self::free(gl, mesh); }
+            false
+        });
         // Read the measurement of an earlier frame (without waiting for it).
         if let Some(q) = self.timer {
             unsafe {
@@ -2438,5 +2484,68 @@ impl Renderer {
             }
             Ok(atlas_core::cinema::downsample_rgba(&px, w, h, s))
         }
+    }
+}
+
+#[cfg(test)]
+mod base_mesh_cache_tests {
+    use super::*;
+    use atlas_core::{mesh::MeshRef, primitives};
+
+    #[test]
+    fn reuses_idle_mesh_and_rebuilds_after_in_place_edit() {
+        let mut source = MeshRef::new(primitives::cube(2.0));
+        let mut cache = BaseMeshCache::default();
+        let first = cache.get(1, &source);
+        let next = cache.get(1, &source);
+        assert!(Arc::ptr_eq(&first, &next));
+        // There is no strong owner of source besides the scene. make_mut
+        // must still invalidate a weak identity, rather than reuse stale data.
+        assert_eq!(Arc::strong_count(&source.0), 1);
+        source.make_mut().verts[0].x += 1.0;
+        let edited = cache.get(1, &source);
+        assert!(!Arc::ptr_eq(&first, &edited));
+        assert_ne!(first.tris, edited.tris);
+    }
+
+    #[test]
+    fn releases_replaced_and_cleared_meshes_without_retaining_source() {
+        let mut cache = BaseMeshCache::default();
+        let source = MeshRef::new(primitives::cube(2.0));
+        let source_weak = Arc::downgrade(&source.0);
+        let render_weak = Arc::downgrade(&cache.get(1, &source));
+        cache.get(2, &source);
+        assert!(render_weak.upgrade().is_none());
+        let render_weak = Arc::downgrade(&cache.get(2, &source));
+        drop(source);
+        assert!(source_weak.upgrade().is_none());
+        cache.clear();
+        assert!(render_weak.upgrade().is_none());
+    }
+
+    /// CPU preparation only. Run baseline and cached cases in separate processes
+    /// with --ignored --nocapture; no GPU/FPS conclusions follow from this.
+    #[test]
+    #[ignore]
+    fn base_mesh_cache_profile() {
+        let source = MeshRef::new(primitives::grid(256, 2.0));
+        let baseline = std::env::var_os("ATLAS_PROFILE_BASELINE").is_some();
+        let mut cache = BaseMeshCache::default();
+        let mut samples = Vec::new();
+        let mut retained = std::collections::VecDeque::new();
+        for _ in 0..24 {
+            let start = std::time::Instant::now();
+            let mesh = if baseline { Arc::new(RenderMesh::build(source.get())) } else { cache.get(1, &source) };
+            std::hint::black_box(&mesh);
+            samples.push(start.elapsed().as_secs_f64() * 1000.0);
+            // Existing GPU cache keeps current plus three previous frames.
+            retained.push_back(mesh);
+            if retained.len() > 4 { retained.pop_front(); }
+        }
+        samples.sort_by(f64::total_cmp);
+        let mesh = retained.front().unwrap();
+        let bytes = (mesh.tris.capacity() + mesh.edges.capacity()) * std::mem::size_of::<f32>();
+        let unique = retained.iter().map(|m| Arc::as_ptr(m) as usize).collect::<std::collections::HashSet<_>>().len();
+        println!("baseline={baseline}, triangles={}, samples=24, mean_ms={:.4}, p95_ms={:.4}, p99_ms={:.4}, render_bytes={bytes}, retained_unique={unique}, rss_kb={:?}", mesh.tris.len()/mesh.stride/3, samples.iter().sum::<f64>()/samples.len() as f64, samples[22], samples[23], atlas_core::stability::process_memory_kb());
     }
 }
