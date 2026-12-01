@@ -2128,6 +2128,7 @@ Pick with the system picker§Elegir con el selector del sistema
 Save with the system picker§Guardar con el selector del sistema
 System picker is not available§El selector del sistema no está disponible
 Could not read the chosen files§No se pudieron leer los archivos elegidos
+Pick the model together with its files§Elige el modelo junto con sus archivos (selecciona varios)
 Toaster: very simple computers and phones (small view, no shadows or effects). Lightweight: smaller view and simple shadows. Balanced: everything. Advanced: no automatic limits. Renders always come out at full quality.§Tostadora: equipos y móviles muy sencillos (visor pequeño, sin sombras ni efectos). Ligero: visor más pequeño y sombras simples. Equilibrado: todo. Avanzado: sin límites automáticos. Los renders siempre salen a plena calidad.
 Automatic§Automático
 Picks the quality that suits this computer and lowers it if it runs slowly§Elige la calidad que va bien con este equipo y la baja si va lento

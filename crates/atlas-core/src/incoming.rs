@@ -133,6 +133,19 @@ pub fn referenced_files(main: &Path) -> Vec<String> {
     out
 }
 
+/// Files a model names that are not next to it (after [`repair_aux`]).
+/// Remote and absolute references are ignored.
+pub fn missing_aux(main: &Path) -> Vec<String> {
+    let Some(dir) = main.parent() else { return Vec::new() };
+    direct_refs(main)
+        .into_iter()
+        .filter(|r| {
+            let rel = r.replace('\\', "/");
+            !rel.contains("://") && !rel.starts_with('/') && !dir.join(&rel).exists()
+        })
+        .collect()
+}
+
 /// Only what this very file names (an OBJ names its MTL, not the MTL's textures).
 fn direct_refs(main: &Path) -> Vec<String> {
     let mut out = Vec::new();
