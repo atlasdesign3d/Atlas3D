@@ -392,6 +392,11 @@ impl App {
             if fixed > 0 {
                 log::info!("restored {fixed} auxiliary file(s) for {}", path.display());
             }
+            let missing = incoming::missing_aux(path);
+            if missing.iter().any(|m| m.to_ascii_lowercase().ends_with(".bin")) {
+                self.toast(format!("{}: {}", tr("Pick the model together with its files"), missing.join(", ")));
+                return false;
+            }
             let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Model");
             if let Err(e) = self.prepare_library_project(name) {
                 self.toast(e);
