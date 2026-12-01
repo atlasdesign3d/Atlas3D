@@ -1,0 +1,3 @@
+# host: Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz | logical CPUs visible: 2 | pid affinity-aware parallelism: 2
+# loadavg: 8.89 9.89 9.62 2/715 228915
+cancel latency ms over 30 trials, threads=2: min=0.48 median=4.38 p95=7.05 max=8.18 (640x480 mixed Cornell, band of 8 rows x 1 spp per work unit)

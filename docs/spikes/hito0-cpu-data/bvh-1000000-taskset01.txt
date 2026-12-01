@@ -1,0 +1,11 @@
+# host: Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz | logical CPUs visible: 2 | pid affinity-aware parallelism: 2
+# loadavg: 4.18 7.44 8.09 1/635 190476
+scene: procedural soup (heightfield terrain + overlapping UV spheres), 999200 triangles (gen 0.02s)
+--- threads=2 reps=5 ---
+build_s median=0.325 min=0.324 max=0.332
+mem: nodes 18476384 (18.5 B/tri) + tri data 35971200 (36.0 B/tri) + prim ids 3996800 (4.0 B/tri) = 58.5 B/tri; nodes=577387 leaves=288694 avg tris/leaf=3.46 max depth=23 SAH=69.9
+rays primary                                        n=786432 (hit 57.2%) Mrays/s median=4.52 min=4.51 max=4.52 [0]
+rays incoherent bounce (cosine, from primary hits)  n=450012 (hit 41.0%) Mrays/s median=1.99 min=1.99 max=2.00 [0]
+refit_s median=0.0159 min=0.0154 max=0.0162 | rebuild_s (same deformed mesh) median=0.335 min=0.332 max=0.336
+primary Mrays/s on deformed mesh: refitted tree median=4.14 | freshly built tree median=4.30 (SAH refit=72.4 fresh=70.8)
+peak RSS (whole process, includes soup + ray arrays + several BVHs alive): 453 MB

@@ -1,0 +1,44 @@
+# host: Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz | logical CPUs visible: 8 | pid affinity-aware parallelism: 8
+# loadavg: 4.90 8.36 8.41 2/636 190079
+
+## Furnace test (unit sphere, uniform white environment L=1; expected radiance 1.0 for energy-conserving materials)
+128x128, 256 spp; values = mean luminance over sphere pixels, +/- standard error of that mean (pixel-to-pixel)
+diffuse albedo 1, MIS                                                  mean=0.99990 (rel.err vs 1.0: -0.010%) +/-0.00000  pixels=15267
+diffuse albedo 1, BSDF-only                                            mean=0.99990 (rel.err vs 1.0: -0.010%) +/-0.00001  pixels=15267
+diffuse albedo 1, NEE-only                                             mean=0.99990 (rel.err vs 1.0: -0.010%) +/-0.00001  pixels=15267
+diffuse albedo 0.5 (expect 0.5), MIS                                   mean=0.50070 (rel.err vs 1.0: -49.930%) +/-0.00011  pixels=15267
+glass IOR 1.5 smooth, MIS (24 bounces)                                 mean=0.99995 (rel.err vs 1.0: -0.005%) +/-0.00003  pixels=15267
+glass IOR 1.5 smooth, MIS (100 bounces)                                mean=0.99995 (rel.err vs 1.0: -0.005%) +/-0.00003  pixels=15267
+GGX metal F0=1 rough 0.5 (single-scatter loses energy; <1 expected)    mean=0.88389 (rel.err vs 1.0: -11.611%) +/-0.00028  pixels=15267
+GGX metal F0=1 rough 0.2, MIS                                          mean=0.99578 (rel.err vs 1.0: -0.422%) +/-0.00013  pixels=15267
+plastic albedo 1 + F0 0.04 rough 0.4, MIS                              mean=1.01307 (rel.err vs 1.0: +1.307%) +/-0.00024  pixels=15267
+
+## Sun test (diffuse plane albedo 0.8 under a sun, no sky; analytic L = albedo/pi * Le * omega * cos_theta)
+Mis: spp=256 mean radiance=7.2690 expected=7.2692 rel.err=-0.002%
+NeeOnly: spp=256 mean radiance=7.2690 expected=7.2692 rel.err=-0.002%
+BsdfOnly: spp=8192 mean radiance=7.2692 expected=7.2692 rel.err=-0.000%
+
+## Strategy agreement on Cornell box (mean image luminance; all three estimators must converge to the same value)
+Mis: spp=1024 mean luminance=0.11851
+NeeOnly: spp=1024 mean luminance=0.11851
+BsdfOnly: spp=4096 mean luminance=0.11841
+max relative difference between strategies: 0.078%
+
+## BSDF reciprocity and energy (local frame, 200000 random direction pairs / samples per row)
+diffuse 0.8                    max reciprocity rel.err=0.00e0 | directional albedo over cos(wo) in {.05..1}: min=0.8000 max=0.8000 (must be <= 1) | max |int pdf - 1|=0.002
+plastic a=0.8 F0=0.04 r=0.3    max reciprocity rel.err=3.09e-6 | directional albedo over cos(wo) in {.05..1}: min=0.8078 max=1.1482 (must be <= 1) | max |int pdf - 1|=0.042
+plastic a=0.8 F0=0.04 r=0.8    max reciprocity rel.err=5.11e-6 | directional albedo over cos(wo) in {.05..1}: min=0.7900 max=0.8335 (must be <= 1) | max |int pdf - 1|=0.050
+metal F0=0.9 r=0.1             max reciprocity rel.err=2.03e-7 | directional albedo over cos(wo) in {.05..1}: min=0.8999 max=0.9524 (must be <= 1) | max |int pdf - 1|=0.400
+metal F0=0.9 r=0.5             max reciprocity rel.err=2.70e-7 | directional albedo over cos(wo) in {.05..1}: min=0.7536 max=0.8239 (must be <= 1) | max |int pdf - 1|=0.441
+metal F0=1.0 r=1.0             max reciprocity rel.err=0.00e0 | directional albedo over cos(wo) in {.05..1}: min=0.3077 max=0.5839 (must be <= 1) | max |int pdf - 1|=0.501
+dielectric IOR 1.5: max |R+T-1| (energy, both sides, 200k samples) = 5.72e-8
+
+## BVH correctness vs brute force (20k tris, 3000 random rays, closest-hit t and occlusion)
+mismatches: 0 / 3000 (rays with hit: 432)
+
+## Determinism
+same seed, 8 threads, run 1: d5b5b8476eb995a3
+same seed, 8 threads, run 2: d5b5b8476eb995a3
+same seed, 1 thread:         d5b5b8476eb995a3
+different seed (456):        5a1547a77d7e3ba2
+bit-identical across runs: true | across thread counts: true | different seed differs: true

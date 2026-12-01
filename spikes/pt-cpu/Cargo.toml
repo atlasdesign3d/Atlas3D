@@ -1,0 +1,19 @@
+[package]
+name = "pt-cpu"
+version = "0.0.0"
+edition = "2021"
+license = "GPL-3.0-only"
+publish = false
+description = "Hito 0 spike: CPU BVH + path tracer + a-trous denoiser feasibility (NOT part of the Atlas 3D workspace)"
+
+# Empty workspace: keeps this crate fully isolated from the repo's root workspace.
+[workspace]
+
+[dependencies]
+rayon = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false

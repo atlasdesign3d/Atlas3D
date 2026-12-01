@@ -1,0 +1,29 @@
+# host: Intel(R) Core(TM) i7-7700K CPU @ 4.20GHz | logical CPUs visible: 8 | pid affinity-aware parallelism: 8
+# loadavg: 5.24 8.14 8.34 1/628 190292
+scene: procedural soup (heightfield terrain + overlapping UV spheres), 99848 triangles (gen 0.00s)
+--- threads=1 reps=5 ---
+build_s median=0.053 min=0.052 max=0.053
+mem: nodes 1825504 (18.3 B/tri) + tri data 3594528 (36.0 B/tri) + prim ids 399392 (4.0 B/tri) = 58.3 B/tri; nodes=57047 leaves=28524 avg tris/leaf=3.50 max depth=17 SAH=26.0
+rays primary                                        n=786432 (hit 40.2%) Mrays/s median=4.55 min=4.53 max=4.57 [0]
+rays incoherent bounce (cosine, from primary hits)  n=316244 (hit 17.3%) Mrays/s median=1.67 min=1.63 max=1.68 [0]
+refit_s median=0.0018 min=0.0018 max=0.0020 | rebuild_s (same deformed mesh) median=0.053 min=0.053 max=0.056
+primary Mrays/s on deformed mesh: refitted tree median=4.27 | freshly built tree median=4.29 (SAH refit=26.6 fresh=26.5)
+--- threads=2 reps=5 ---
+build_s median=0.030 min=0.030 max=0.031
+rays primary                                        n=786432 (hit 40.2%) Mrays/s median=9.17 min=9.01 max=9.20 [0]
+rays incoherent bounce (cosine, from primary hits)  n=316244 (hit 17.3%) Mrays/s median=3.23 min=3.19 max=3.23 [0]
+refit_s median=0.0018 min=0.0017 max=0.0018 | rebuild_s (same deformed mesh) median=0.029 min=0.029 max=0.031
+primary Mrays/s on deformed mesh: refitted tree median=8.46 | freshly built tree median=8.59 (SAH refit=26.6 fresh=26.5)
+--- threads=4 reps=5 ---
+build_s median=0.022 min=0.021 max=0.023
+rays primary                                        n=786432 (hit 40.2%) Mrays/s median=18.02 min=17.35 max=18.27 [0]
+rays incoherent bounce (cosine, from primary hits)  n=316244 (hit 17.3%) Mrays/s median=6.61 min=6.43 max=6.69 [0]
+refit_s median=0.0017 min=0.0016 max=0.0018 | rebuild_s (same deformed mesh) median=0.019 min=0.018 max=0.021
+primary Mrays/s on deformed mesh: refitted tree median=16.72 | freshly built tree median=17.02 (SAH refit=26.6 fresh=26.5)
+--- threads=8 reps=5 ---
+build_s median=0.019 min=0.018 max=0.019
+rays primary                                        n=786432 (hit 40.2%) Mrays/s median=25.26 min=24.84 max=25.59 [0]
+rays incoherent bounce (cosine, from primary hits)  n=316244 (hit 17.3%) Mrays/s median=10.19 min=9.86 max=10.21 [0]
+refit_s median=0.0016 min=0.0016 max=0.0017 | rebuild_s (same deformed mesh) median=0.017 min=0.016 max=0.017
+primary Mrays/s on deformed mesh: refitted tree median=24.13 | freshly built tree median=24.36 (SAH refit=26.6 fresh=26.5)
+peak RSS (whole process, includes soup + ray arrays + several BVHs alive): 152 MB
