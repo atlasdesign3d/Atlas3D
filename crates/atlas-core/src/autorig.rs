@@ -9,9 +9,13 @@
 
 use crate::mesh::Mesh;
 use crate::quickchar::human_armature;
-use crate::rig::Armature;
+use crate::rig::{Armature, Skin};
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Default voxel resolution for geodesic auto-weighting (fast on both mobile & desktop).
+pub const DEFAULT_GEODESIC_RESOLUTION: usize = 48;
 
 // ---------------------------------------------------------------- markers
 
@@ -194,6 +198,28 @@ pub fn fit_human(markers: &Markers) -> Armature {
 /// Like [`lerp_pts`] but extends the last segment beyond the final knot.
 fn lerp_ext(x: f32, knots: &[f32], pts: &[Vec3]) -> Vec3 {
     lerp_pts(x.max(knots[0]), knots, pts)
+}
+
+/// Compute geodesic voxel auto-weights (Dionne & de Lasa, 2013) mapping `mesh` onto `arm`.
+pub fn auto_weights_geodesic(
+    mesh: &Mesh,
+    arm: &Armature,
+    mesh_to_arm: Mat4,
+    resolution: usize,
+) -> BTreeMap<String, Vec<f32>> {
+    Skin::automatic_geodesic_weights(mesh, arm, mesh_to_arm, resolution)
+}
+
+/// Build a [`Skin`] bound via Geodesic Voxel Binding in armature space.
+pub fn bind_geodesic(mesh: &Mesh, arm: &Armature, resolution: usize) -> Skin {
+    Skin::automatic_geodesic(mesh, arm, resolution)
+}
+
+/// Fit the standard humanoid armature to `markers` and bind `mesh` via Geodesic Voxel Binding.
+pub fn auto_rig_human(mesh: &Mesh, markers: &Markers, resolution: usize) -> (Armature, Skin) {
+    let arm = fit_human(markers);
+    let skin = Skin::automatic_geodesic(mesh, &arm, resolution);
+    (arm, skin)
 }
 
 // ---------------------------------------------------------------- bone names
@@ -518,5 +544,57 @@ mod tests {
         m.ankle.z = -9.0;
         let a = fit_human(&m);
         assert!(a.bones.iter().all(|b| b.head.is_finite() && b.tail.is_finite()));
+    }
+
+    #[test]
+    fn auto_rig_human_geodesic_separates_left_and_right_legs() {
+        // Simple humanoid with torso + two close parallel legs separated by a narrow gap.
+        let mut mesh = Mesh::default();
+        let mut add_part = |mut p: Mesh, t: Mat4| {
+            p.transform(t);
+            mesh.append(&p);
+        };
+        add_part(crate::primitives::cube(0.32), Mat4::from_translation(Vec3::new(0.0, 0.0, 1.25)));
+        add_part(crate::primitives::uv_sphere(8, 6, 0.12), Mat4::from_translation(Vec3::new(0.0, 0.0, 1.63)));
+        // Left (+X) and Right (-X) leg cylinders centered at x = +-0.09, radius = 0.055 (gap = 0.07).
+        add_part(crate::primitives::cylinder(10, 0.055, 0.90), Mat4::from_translation(Vec3::new(0.09, 0.0, 0.45)));
+        add_part(crate::primitives::cylinder(10, 0.055, 0.90), Mat4::from_translation(Vec3::new(-0.09, 0.0, 0.45)));
+
+        let markers = Markers::from_mesh(&mesh, Mat4::IDENTITY).unwrap();
+        let (arm, skin) = auto_rig_human(&mesh, &markers, DEFAULT_GEODESIC_RESOLUTION);
+        assert!(!arm.bones.is_empty());
+
+        for v in 0..mesh.verts.len() {
+            let sum: f32 = skin.weights.values().map(|c| c[v]).sum();
+            assert!((sum - 1.0).abs() < 1e-4, "vertex {v} weight sum = {sum}");
+        }
+
+        // Left-leg vertices (+X, low Z) must be driven almost exclusively by `.L` leg bones, not `.R`.
+        let mut left_leg_verts = 0;
+        let mut right_leg_verts = 0;
+        for (v, &p) in mesh.verts.iter().enumerate() {
+            if p.z < 0.75 {
+                let wl: f32 = skin
+                    .weights
+                    .iter()
+                    .filter(|(k, _)| k.ends_with(".L"))
+                    .map(|(_, c)| c[v])
+                    .sum();
+                let wr: f32 = skin
+                    .weights
+                    .iter()
+                    .filter(|(k, _)| k.ends_with(".R"))
+                    .map(|(_, c)| c[v])
+                    .sum();
+                if p.x > 0.02 {
+                    assert!(wl > 0.95, "left leg vert {v} ({p:?}) bled into right leg: L={wl}, R={wr}");
+                    left_leg_verts += 1;
+                } else if p.x < -0.02 {
+                    assert!(wr > 0.95, "right leg vert {v} ({p:?}) bled into left leg: L={wl}, R={wr}");
+                    right_leg_verts += 1;
+                }
+            }
+        }
+        assert!(left_leg_verts >= 10 && right_leg_verts >= 10);
     }
 }
