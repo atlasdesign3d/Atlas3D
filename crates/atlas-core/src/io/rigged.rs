@@ -103,16 +103,39 @@ pub fn armature_from_joints(joints: &[Joint]) -> Armature {
 /// [`crate::rig::Skin`], normalized so each vertex row sums to 1.
 pub fn weights_by_name(arm: &Armature, per_vertex: &[Vec<(usize, f32)>]) -> BTreeMap<String, Vec<f32>> {
     let n = per_vertex.len();
-    let mut out: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    let nb = arm.bones.len();
+    let mut cols: Vec<Vec<f32>> = vec![Vec::new(); nb];
     for (v, list) in per_vertex.iter().enumerate() {
-        let sum: f32 = list.iter().filter(|(b, w)| *b < arm.bones.len() && *w > 0.0).map(|(_, w)| w).sum();
+        let mut sum = 0.0f32;
+        for &(b, w) in list {
+            if b < nb && w > 0.0 {
+                sum += w;
+            }
+        }
         if sum <= 1e-6 {
             continue;
         }
+        let inv_sum = 1.0 / sum;
         for &(b, w) in list {
-            if b < arm.bones.len() && w > 0.0 {
-                out.entry(arm.bones[b].name.clone()).or_insert_with(|| vec![0.0; n])[v] += w / sum;
+            if b < nb && w > 0.0 {
+                let col = &mut cols[b];
+                if col.is_empty() {
+                    col.resize(n, 0.0);
+                }
+                col[v] += w * inv_sum;
             }
+        }
+    }
+    let mut out: BTreeMap<String, Vec<f32>> = BTreeMap::new();
+    for (b, col) in cols.into_iter().enumerate() {
+        if !col.is_empty() {
+            out.entry(arm.bones[b].name.clone())
+                .and_modify(|existing| {
+                    for (dst, src) in existing.iter_mut().zip(&col) {
+                        *dst += *src;
+                    }
+                })
+                .or_insert(col);
         }
     }
     out

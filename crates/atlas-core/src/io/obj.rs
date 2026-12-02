@@ -1,7 +1,7 @@
 //! Wavefront OBJ: reads groups/objects, `vt` UVs and MTL materials with
 //! texture maps; writes `vt` UVs plus an optional `.mtl` sidecar.
 
-use super::{y_up_to_z_up, z_up_to_y_up, Imported};
+use super::{parse_i64_ascii, push_f32_fixed6, push_usize, y_up_to_z_up, z_up_to_y_up, Imported};
 use crate::mesh::Mesh;
 use crate::scene::Material;
 use crate::texture::TextureSlot;
@@ -124,56 +124,91 @@ pub fn read_with_dir(text: &str, default_name: &str, dir: Option<&Path>) -> Resu
     let mut mats: HashMap<String, MtlMat> = HashMap::new();
     if let Some(dir) = dir {
         for line in text.lines() {
-            let mut it = line.split_whitespace();
-            if it.next() == Some("mtllib") {
-                for f in it {
-                    if let Ok(t) = std::fs::read_to_string(dir.join(f)) {
-                        mats.extend(parse_mtl(&t));
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("mtllib") {
+                let mut it = trimmed.split_ascii_whitespace();
+                if it.next() == Some("mtllib") {
+                    for f in it {
+                        if let Ok(t) = std::fs::read_to_string(dir.join(f)) {
+                            mats.extend(parse_mtl(&t));
+                        }
                     }
                 }
             }
         }
     }
-    let mut positions: Vec<Vec3> = Vec::new();
-    let mut texcoords: Vec<Vec2> = Vec::new();
+    let mut mat_cache: HashMap<String, Material> = HashMap::new();
+    let est = text.len() / 80;
+    let mut positions: Vec<Vec3> = Vec::with_capacity(est);
+    let mut texcoords: Vec<Vec2> = Vec::with_capacity(est);
     let mut out: Vec<Imported> = Vec::new();
     let mut cur_name = default_name.to_string();
     let mut cur = Mesh::default();
     let mut cur_mtl: Option<String> = None;
-    let mut remap: HashMap<usize, u32> = HashMap::new();
-    let flush = |name: &str, m: &mut Mesh, remap: &mut HashMap<usize, u32>, mtl: &mut Option<String>, out: &mut Vec<Imported>| {
+    let mut remap: Vec<u32> = Vec::new();
+    let mut touched: Vec<usize> = Vec::new();
+    let mut flush = |name: &str,
+                     m: &mut Mesh,
+                     remap: &mut [u32],
+                     touched: &mut Vec<usize>,
+                     mtl: &mut Option<String>,
+                     out: &mut Vec<Imported>| {
         if !m.faces.is_empty() {
             m.fix_uvs();
             let mut imp = Imported { name: name.to_string(), mesh: std::mem::take(m), matrix: Mat4::IDENTITY, color: None, material: None };
-            if let Some(mm) = mtl.as_ref().and_then(|n| mats.get(n)) {
-                imp.color = Some(mm.color);
-                imp.material = Some(mtl_material(dir, mm));
+            if let Some(mn) = mtl.as_ref() {
+                if let Some(mm) = mats.get(mn) {
+                    imp.color = Some(mm.color);
+                    let resolved = mat_cache.entry(mn.clone()).or_insert_with(|| mtl_material(dir, mm));
+                    imp.material = Some(resolved.clone());
+                }
             }
             out.push(imp);
         }
         *m = Mesh::default();
-        remap.clear();
+        for &gi in touched.iter() {
+            remap[gi] = u32::MAX;
+        }
+        touched.clear();
         *mtl = None;
     };
     for (ln, line) in text.lines().enumerate() {
-        let mut it = line.split_whitespace();
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut it = trimmed.split_ascii_whitespace();
         match it.next() {
             Some("v") => {
-                let c: Vec<f32> = it.take(3).filter_map(|s| s.parse().ok()).collect();
-                if c.len() < 3 {
+                let mut c = [0.0f32; 3];
+                let mut k = 0usize;
+                for tok in it.take(3) {
+                    if let Ok(v) = tok.parse::<f32>() {
+                        c[k] = v;
+                        k += 1;
+                    }
+                }
+                if k < 3 {
                     return Err(format!("line {}: bad vertex", ln + 1));
                 }
                 positions.push(y_up_to_z_up(Vec3::new(c[0], c[1], c[2])));
             }
             Some("vt") => {
-                let c: Vec<f32> = it.take(2).filter_map(|s| s.parse().ok()).collect();
-                if c.len() == 2 {
+                let mut c = [0.0f32; 2];
+                let mut k = 0usize;
+                for tok in it.take(2) {
+                    if let Ok(v) = tok.parse::<f32>() {
+                        c[k] = v;
+                        k += 1;
+                    }
+                }
+                if k == 2 {
                     texcoords.push(Vec2::new(c[0], c[1])); // OBJ V = 0 is the bottom, like us
                 }
             }
             Some("o") | Some("g") => {
                 let n = it.collect::<Vec<_>>().join(" ");
-                flush(&cur_name, &mut cur, &mut remap, &mut cur_mtl, &mut out);
+                flush(&cur_name, &mut cur, &mut remap, &mut touched, &mut cur_mtl, &mut out);
                 if !n.is_empty() {
                     cur_name = n;
                 }
@@ -183,35 +218,60 @@ pub fn read_with_dir(text: &str, default_name: &str, dir: Option<&Path>) -> Resu
                 if !cur.faces.is_empty() {
                     // New material: finish the current object so each part
                     // keeps its own (names are de-duplicated on import).
-                    flush(&cur_name, &mut cur, &mut remap, &mut cur_mtl, &mut out);
+                    flush(&cur_name, &mut cur, &mut remap, &mut touched, &mut cur_mtl, &mut out);
                 }
                 cur_mtl = Some(n);
             }
             Some("f") => {
-                let mut face = Vec::new();
-                let mut fuv = Vec::new();
+                if remap.len() < positions.len() {
+                    remap.resize(positions.len(), u32::MAX);
+                }
+                let mut face = Vec::with_capacity(4);
+                let mut fuv: Vec<Vec2> = if !cur.uvs.is_empty() || !texcoords.is_empty() {
+                    Vec::with_capacity(4)
+                } else {
+                    Vec::new()
+                };
                 let mut any_vt = false;
                 for tok in it {
-                    let mut parts = tok.split('/');
-                    let idx: i64 = parts.next().and_then(|s| s.parse().ok()).ok_or(format!("line {}: bad face", ln + 1))?;
-                    let vti: Option<i64> = parts.next().and_then(|s| if s.is_empty() { None } else { s.parse().ok() });
+                    let (v_str, vt_str) = match tok.find('/') {
+                        None => (tok, None),
+                        Some(s1) => {
+                            let rest = &tok[s1 + 1..];
+                            let vt = match rest.find('/') {
+                                Some(s2) => &rest[..s2],
+                                None => rest,
+                            };
+                            (&tok[..s1], if vt.is_empty() { None } else { Some(vt) })
+                        }
+                    };
+                    let idx: i64 = parse_i64_ascii(v_str).ok_or_else(|| format!("line {}: bad face", ln + 1))?;
+                    let vti: Option<i64> = vt_str.and_then(parse_i64_ascii);
                     let gi = if idx < 0 { positions.len() as i64 + idx } else { idx - 1 };
                     if gi < 0 || gi as usize >= positions.len() {
                         return Err(format!("line {}: face index out of range", ln + 1));
                     }
                     let gi = gi as usize;
-                    let li = *remap.entry(gi).or_insert_with(|| {
+                    let mut li = remap[gi];
+                    if li == u32::MAX {
+                        li = cur.verts.len() as u32;
                         cur.verts.push(positions[gi]);
-                        cur.verts.len() as u32 - 1
-                    });
+                        remap[gi] = li;
+                        touched.push(gi);
+                    }
                     face.push(li);
-                    // A bad/missing vt degrades to (0, 0) instead of failing the import.
-                    let uv = vti
-                        .map(|t| if t < 0 { texcoords.len() as i64 + t } else { t - 1 })
-                        .and_then(|t| texcoords.get(t as usize).copied())
-                        .unwrap_or(Vec2::ZERO);
-                    any_vt |= vti.is_some();
-                    fuv.push(uv);
+                    if !cur.uvs.is_empty() || !texcoords.is_empty() || vti.is_some() {
+                        // A bad/missing vt degrades to (0, 0) instead of failing the import.
+                        let uv = vti
+                            .map(|t| if t < 0 { texcoords.len() as i64 + t } else { t - 1 })
+                            .and_then(|t| if t >= 0 { texcoords.get(t as usize).copied() } else { None })
+                            .unwrap_or(Vec2::ZERO);
+                        if vti.is_some() && !any_vt && fuv.len() < face.len() - 1 {
+                            fuv.resize(face.len() - 1, Vec2::ZERO);
+                        }
+                        any_vt |= vti.is_some();
+                        fuv.push(uv);
+                    }
                 }
                 if face.len() >= 3 {
                     cur.faces.push(face);
@@ -219,7 +279,7 @@ pub fn read_with_dir(text: &str, default_name: &str, dir: Option<&Path>) -> Resu
                         // First textured face: pad the earlier faces, then push.
                         cur.uvs = vec![Vec::new(); cur.faces.len() - 1];
                         cur.uvs.push(fuv);
-                    } else {
+                    } else if !cur.uvs.is_empty() {
                         cur.push_face_uv(fuv);
                     }
                 }
@@ -228,7 +288,7 @@ pub fn read_with_dir(text: &str, default_name: &str, dir: Option<&Path>) -> Resu
             _ => {}
         }
     }
-    flush(&cur_name, &mut cur, &mut remap, &mut cur_mtl, &mut out);
+    flush(&cur_name, &mut cur, &mut remap, &mut touched, &mut cur_mtl, &mut out);
     Ok(out)
 }
 
@@ -252,45 +312,81 @@ pub fn write(objects: &[(String, Mesh)]) -> String {
 }
 
 pub fn write_obj(objects: &[ObjExport], mtl_file: Option<&str>) -> String {
-    let mut s = String::from("# ATLAS 3D\n");
+    let est_bytes: usize = 64
+        + objects
+            .iter()
+            .map(|o| {
+                let corners: usize = o.mesh.faces.iter().map(Vec::len).sum();
+                let uv_count: usize = if o.mesh.has_uvs() { corners } else { 0 };
+                o.mesh.verts.len() * 36 + uv_count * 24 + corners * 16 + o.mesh.faces.len() * 4 + 64
+            })
+            .sum::<usize>();
+    let mut s = String::with_capacity(est_bytes);
+    s.push_str("# ATLAS 3D\n");
     if let Some(m) = mtl_file {
-        let _ = writeln!(s, "mtllib {m}");
+        s.push_str("mtllib ");
+        s.push_str(m);
+        s.push('\n');
     }
     let mut base = 1;
     let mut tbase = 1;
     for (oi, o) in objects.iter().enumerate() {
-        let _ = writeln!(s, "o {}", o.name.replace(char::is_whitespace, "_"));
+        s.push_str("o ");
+        for c in o.name.chars() {
+            s.push(if c.is_whitespace() { '_' } else { c });
+        }
+        s.push('\n');
         for v in &o.mesh.verts {
             let p = z_up_to_y_up(*v);
-            let _ = writeln!(s, "v {:.6} {:.6} {:.6}", p.x, p.y, p.z);
+            s.push_str("v ");
+            push_f32_fixed6(&mut s, p.x);
+            s.push(' ');
+            push_f32_fixed6(&mut s, p.y);
+            s.push(' ');
+            push_f32_fixed6(&mut s, p.z);
+            s.push('\n');
         }
         let has_uv = o.mesh.has_uvs();
         if has_uv {
             for u in o.mesh.uvs.iter().flatten() {
-                let _ = writeln!(s, "vt {:.6} {:.6}", u.x, u.y);
+                s.push_str("vt ");
+                push_f32_fixed6(&mut s, u.x);
+                s.push(' ');
+                push_f32_fixed6(&mut s, u.y);
+                s.push('\n');
             }
         }
-        let _ = writeln!(s, "s {}", if o.mesh.smooth { 1 } else { 0 });
+        s.push_str(if o.mesh.smooth { "s 1\n" } else { "s 0\n" });
         if o.material.is_some() {
-            let _ = writeln!(s, "usemtl mat_{oi}");
-        }
-        let mut tc = 0;
-        for f in &o.mesh.faces {
-            s.push('f');
-            for i in f {
-                if has_uv {
-                    let _ = write!(s, " {}/{}", *i as usize + base, tbase + tc);
-                } else {
-                    let _ = write!(s, " {}", *i as usize + base);
-                }
-                tc += usize::from(has_uv);
-            }
+            s.push_str("usemtl mat_");
+            push_usize(&mut s, oi);
             s.push('\n');
         }
-        base += o.mesh.verts.len();
+        let mut tc = 0;
         if has_uv {
+            for f in &o.mesh.faces {
+                s.push('f');
+                for &i in f {
+                    s.push(' ');
+                    push_usize(&mut s, i as usize + base);
+                    s.push('/');
+                    push_usize(&mut s, tbase + tc);
+                    tc += 1;
+                }
+                s.push('\n');
+            }
             tbase += tc;
+        } else {
+            for f in &o.mesh.faces {
+                s.push('f');
+                for &i in f {
+                    s.push(' ');
+                    push_usize(&mut s, i as usize + base);
+                }
+                s.push('\n');
+            }
         }
+        base += o.mesh.verts.len();
     }
     s
 }

@@ -84,6 +84,30 @@ impl Prop {
             s => s.as_f64().map(|v| vec![v]),
         }
     }
+    fn as_f64s_cow(&self) -> Option<std::borrow::Cow<'_, [f64]>> {
+        use std::borrow::Cow;
+        match self {
+            Prop::F64A(v) => Some(Cow::Borrowed(v)),
+            _ => self.as_f64s().map(Cow::Owned),
+        }
+    }
+    fn as_i64s_cow(&self) -> Option<std::borrow::Cow<'_, [i64]>> {
+        use std::borrow::Cow;
+        match self {
+            Prop::I64A(v) => Some(Cow::Borrowed(v)),
+            _ => self.as_i64s().map(Cow::Owned),
+        }
+    }
+    fn numeric_len(&self) -> Option<usize> {
+        match self {
+            Prop::I32A(v) => Some(v.len()),
+            Prop::I64A(v) => Some(v.len()),
+            Prop::F32A(v) => Some(v.len()),
+            Prop::F64A(v) => Some(v.len()),
+            Prop::Bool(_) | Prop::I16(_) | Prop::I32(_) | Prop::I64(_) | Prop::F32(_) | Prop::F64(_) => Some(1),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -305,10 +329,13 @@ impl Bin<'_> {
         if o + 12 + clen > end {
             return Err("FBX property out of bounds".into());
         }
-        let data: Vec<u8> = if enc == 1 {
-            miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(raw, DECOMPRESS_LIMIT).map_err(|_| "FBX zlib data is corrupt".to_string())?
+        let data: std::borrow::Cow<'_, [u8]> = if enc == 1 {
+            std::borrow::Cow::Owned(
+                miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(raw, DECOMPRESS_LIMIT)
+                    .map_err(|_| "FBX zlib data is corrupt".to_string())?,
+            )
         } else if enc == 0 {
-            raw.to_vec()
+            std::borrow::Cow::Borrowed(raw)
         } else {
             return Err("unknown FBX array encoding".into());
         };
@@ -316,10 +343,10 @@ impl Bin<'_> {
             return Err("FBX array size mismatch".into());
         }
         let prop = match t {
-            b'f' => Prop::F32A(data.chunks(4).map(|s| f32::from_le_bytes(s.try_into().unwrap())).collect()),
-            b'd' => Prop::F64A(data.chunks(8).map(|s| f64::from_le_bytes(s.try_into().unwrap())).collect()),
-            b'l' => Prop::I64A(data.chunks(8).map(|s| i64::from_le_bytes(s.try_into().unwrap())).collect()),
-            b'i' => Prop::I32A(data.chunks(4).map(|s| i32::from_le_bytes(s.try_into().unwrap())).collect()),
+            b'f' => Prop::F32A(data.as_chunks::<4>().0.iter().map(|s| f32::from_le_bytes(*s)).collect()),
+            b'd' => Prop::F64A(data.as_chunks::<8>().0.iter().map(|s| f64::from_le_bytes(*s)).collect()),
+            b'l' => Prop::I64A(data.as_chunks::<8>().0.iter().map(|s| i64::from_le_bytes(*s)).collect()),
+            b'i' => Prop::I32A(data.as_chunks::<4>().0.iter().map(|s| i32::from_le_bytes(*s)).collect()),
             _ => Prop::I32A(data.iter().map(|&x| x as i32).collect()),
         };
         Ok((prop, o + 12 + clen))
@@ -459,7 +486,7 @@ impl Ascii<'_> {
             return Err("bad FBX array".into());
         }
         self.byte(b':')?;
-        let mut floats = Vec::new();
+        let mut floats = Vec::with_capacity(want.min(1_000_000));
         let mut all_int = true;
         loop {
             self.ws();
@@ -665,32 +692,76 @@ fn euler_mat(e: [f64; 3], order: i64) -> Mat4 {
     }
 }
 
+/// Pre-extracted static FBX transform chain so animated frames avoid
+/// re-parsing `Properties70` and re-multiplying constant pivot/offset matrices.
+#[derive(Clone, Copy)]
+struct ModelXform {
+    t: [f64; 3],
+    r: [f64; 3],
+    s: [f64; 3],
+    order: i64,
+    pre_chain: Mat4,
+    post_chain: Mat4,
+    sp_inv: Mat4,
+}
+
+impl ModelXform {
+    fn from_node(node: &FbxNode) -> Self {
+        let p = node.props70();
+        let v = |k: &str, d: [f64; 3]| node.prop_vec3(&p, k, d);
+        let t = v("Lcl Translation", [0.0; 3]);
+        let r = v("Lcl Rotation", [0.0; 3]);
+        let s = v("Lcl Scaling", [1.0; 3]);
+        let order = node.prop_i64(&p, "RotationOrder", 0);
+        let rp = v("RotationPivot", [0.0; 3]);
+        let ro = v("RotationOffset", [0.0; 3]);
+        let sp = v("ScalingPivot", [0.0; 3]);
+        let so = v("ScalingOffset", [0.0; 3]);
+        let pre = euler_mat(v("PreRotation", [0.0; 3]), 0);
+        let post = euler_mat(v("PostRotation", [0.0; 3]), 0);
+        let t3 = |a: [f64; 3]| Mat4::from_translation(Vec3::new(a[0] as f32, a[1] as f32, a[2] as f32));
+        Self {
+            t,
+            r,
+            s,
+            order,
+            pre_chain: t3(ro) * t3(rp) * pre,
+            post_chain: post.inverse() * t3([-rp[0], -rp[1], -rp[2]]) * t3(so) * t3(sp),
+            sp_inv: t3([-sp[0], -sp[1], -sp[2]]),
+        }
+    }
+
+    #[inline]
+    fn eval(&self, t: [f64; 3], r: [f64; 3], s: [f64; 3]) -> Mat4 {
+        Mat4::from_translation(Vec3::new(t[0] as f32, t[1] as f32, t[2] as f32))
+            * self.pre_chain
+            * euler_mat(r, self.order)
+            * self.post_chain
+            * Mat4::from_scale(Vec3::new(s[0] as f32, s[1] as f32, s[2] as f32))
+            * self.sp_inv
+    }
+}
+
 /// The FBX node chain: T·Roff·Rp·Rpre·R·Rpost⁻¹·Rp⁻¹·Soff·Sp·S·Sp⁻¹.
 /// (Scale inheritance and the rare SphericXYZ order are not handled.)
 fn node_local(node: &FbxNode) -> Mat4 {
-    animated_local(node, &[])
+    let xf = ModelXform::from_node(node);
+    xf.eval(xf.t, xf.r, xf.s)
 }
 
+#[cfg(test)]
 fn animated_local(node: &FbxNode, values: &[(&str, usize, f32)]) -> Mat4 {
-    let p = node.props70();
-    let v = |k: &str, d: [f64; 3]| node.prop_vec3(&p, k, d);
-    let mut t = v("Lcl Translation", [0.0; 3]);
-    let mut r = v("Lcl Rotation", [0.0; 3]);
-    let mut s = v("Lcl Scaling", [1.0; 3]);
+    let xf = ModelXform::from_node(node);
+    let (mut t, mut r, mut s) = (xf.t, xf.r, xf.s);
     for &(property, axis, value) in values {
-        match property { "Lcl Translation" => t[axis] = value as f64, "Lcl Rotation" => r[axis] = value as f64, "Lcl Scaling" => s[axis] = value as f64, _ => {} }
+        match property {
+            "Lcl Translation" => t[axis] = value as f64,
+            "Lcl Rotation" => r[axis] = value as f64,
+            "Lcl Scaling" => s[axis] = value as f64,
+            _ => {}
+        }
     }
-    let order = node.prop_i64(&p, "RotationOrder", 0);
-    let rp = v("RotationPivot", [0.0; 3]);
-    let ro = v("RotationOffset", [0.0; 3]);
-    let sp = v("ScalingPivot", [0.0; 3]);
-    let so = v("ScalingOffset", [0.0; 3]);
-    let pre = euler_mat(v("PreRotation", [0.0; 3]), 0);
-    let post = euler_mat(v("PostRotation", [0.0; 3]), 0);
-    let t3 = |a: [f64; 3]| Mat4::from_translation(Vec3::new(a[0] as f32, a[1] as f32, a[2] as f32));
-    t3(t) * t3(ro) * t3(rp) * pre * euler_mat(r, order) * post.inverse() * t3([-rp[0], -rp[1], -rp[2]]) * t3(so) * t3(sp)
-        * Mat4::from_scale(Vec3::new(s[0] as f32, s[1] as f32, s[2] as f32))
-        * t3([-sp[0], -sp[1], -sp[2]])
+    xf.eval(t, r, s)
 }
 
 fn geom_mat(node: &FbxNode) -> Mat4 {
@@ -744,6 +815,10 @@ fn child_f64s(node: &FbxNode, key: &str) -> Option<Vec<f64>> {
     node.child(key)?.props.first()?.as_f64s()
 }
 
+fn child_f64s_cow<'a>(node: &'a FbxNode, key: &str) -> Option<std::borrow::Cow<'a, [f64]>> {
+    node.child(key)?.props.first()?.as_f64s_cow()
+}
+
 fn child_i64s(node: &FbxNode, key: &str) -> Option<Vec<i64>> {
     node.child(key)?.props.first()?.as_i64s()
 }
@@ -755,6 +830,7 @@ fn child_str<'a>(node: &'a FbxNode, key: &str) -> Option<&'a str> {
 // ---------------------------------------------------------------- geometry
 
 /// One stored corner: control point + position in polygon order.
+#[derive(Clone, Copy)]
 struct Corner {
     cp: u32,
     kth: usize,
@@ -778,117 +854,213 @@ fn map_type(s: Option<&str>) -> Option<MapType> {
     }
 }
 
-/// A `LayerElement*` as (mapping, flat values, index or empty).
-fn read_layer(node: &FbxNode, val_key: &str, idx_key: &str) -> Option<(MapType, Vec<f64>, Vec<i64>)> {
-    let map = map_type(child_str(node, "MappingInformationType"))?;
-    let indexed = child_str(node, "ReferenceInformationType") == Some("IndexToDirect");
-    let vals = child_f64s(node, val_key)?;
-    let idx = if indexed { child_i64s(node, idx_key).unwrap_or_default() } else { Vec::new() };
-    if indexed && idx.is_empty() {
-        return None;
+fn has_3_distinct(poly: &[Corner], scratch: &mut Vec<u32>) -> bool {
+    match poly.len() {
+        0..=2 => false,
+        3 => {
+            let (a, b, c) = (poly[0].cp, poly[1].cp, poly[2].cp);
+            a != b && b != c && a != c
+        }
+        4 => {
+            let (a, b, c, d) = (poly[0].cp, poly[1].cp, poly[2].cp, poly[3].cp);
+            let mut n = 1u8;
+            if b != a { n += 1; }
+            if c != a && c != b { n += 1; }
+            if d != a && d != b && d != c { n += 1; }
+            n >= 3
+        }
+        _ => {
+            scratch.clear();
+            scratch.extend(poly.iter().map(|c| c.cp));
+            scratch.sort_unstable();
+            scratch.dedup();
+            scratch.len() >= 3
+        }
     }
-    Some((map, vals, idx))
 }
 
 fn build_geom(node: &FbxNode) -> Option<Geom> {
-    let v = child_f64s(node, "Vertices")?;
-    if v.is_empty() || v.len() % 3 != 0 {
+    let v = child_f64s_cow(node, "Vertices")?;
+    if v.is_empty() || !v.len().is_multiple_of(3) {
         return None;
     }
     let nv = v.len() / 3;
-    let verts: Vec<Vec3> = v.chunks(3).map(|p| Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32)).collect();
-    let pvi = child_i64s(node, "PolygonVertexIndex")?;
-    // Polygons as stored (degenerate ones dropped after UV/material lookup,
-    // so layer positions stay aligned).
-    let mut raw: Vec<Vec<Corner>> = Vec::new();
-    let mut cur = Vec::new();
-    for (kth, &i) in pvi.iter().enumerate() {
+    let mut verts = Vec::with_capacity(nv);
+    for p in v.as_chunks::<3>().0 {
+        verts.push(Vec3::new(p[0] as f32, p[1] as f32, p[2] as f32));
+    }
+    let pvi_prop = node.child("PolygonVertexIndex")?.props.first()?;
+    let pvi_len = pvi_prop.numeric_len()?;
+    // Polygons stored flat in `corners` + `poly_starts` (degenerate ones dropped
+    // after UV/material lookup, so layer positions stay aligned).
+    let mut corners: Vec<Corner> = Vec::with_capacity(pvi_len);
+    let mut poly_starts: Vec<usize> = Vec::with_capacity(pvi_len / 3 + 1);
+    poly_starts.push(0);
+    let mut poly_start = 0usize;
+    let push_pvi = |kth: usize, i: i64, corners: &mut Vec<Corner>, poly_starts: &mut Vec<usize>, poly_start: &mut usize| {
         if i < 0 {
             let cp = (!i).max(0) as u64;
             if cp < nv as u64 {
-                cur.push(Corner { cp: cp as u32, kth });
+                corners.push(Corner { cp: cp as u32, kth });
             }
-            if !cur.is_empty() {
-                raw.push(std::mem::take(&mut cur));
+            if corners.len() > *poly_start {
+                *poly_start = corners.len();
+                poly_starts.push(*poly_start);
             }
         } else if (i as u64) < nv as u64 {
-            cur.push(Corner { cp: i as u32, kth });
+            corners.push(Corner { cp: i as u32, kth });
+        }
+    };
+    match pvi_prop {
+        Prop::I32A(a) => {
+            for (kth, &i) in a.iter().enumerate() {
+                push_pvi(kth, i as i64, &mut corners, &mut poly_starts, &mut poly_start);
+            }
+        }
+        Prop::I64A(a) => {
+            for (kth, &i) in a.iter().enumerate() {
+                push_pvi(kth, i, &mut corners, &mut poly_starts, &mut poly_start);
+            }
+        }
+        _ => {
+            let pvi = pvi_prop.as_i64s()?;
+            for (kth, &i) in pvi.iter().enumerate() {
+                push_pvi(kth, i, &mut corners, &mut poly_starts, &mut poly_start);
+            }
         }
     }
-    if raw.is_empty() {
+    let npolys = poly_starts.len() - 1;
+    if npolys == 0 {
         return None;
     }
-    let keep: Vec<bool> = raw
-        .iter()
-        .map(|p| {
-            p.len() >= 3 && {
-                let mut u = p.iter().map(|c| c.cp).collect::<Vec<_>>();
-                u.sort_unstable();
-                u.dedup();
-                u.len() >= 3
-            }
-        })
-        .collect();
-    if !keep.iter().any(|&k| k) {
+    let mut keep = Vec::with_capacity(npolys);
+    let mut kept = 0usize;
+    let mut scratch = Vec::new();
+    for pi in 0..npolys {
+        let poly = &corners[poly_starts[pi]..poly_starts[pi + 1]];
+        let ok = has_3_distinct(poly, &mut scratch);
+        if ok {
+            kept += 1;
+        }
+        keep.push(ok);
+    }
+    if kept == 0 {
         return None;
     }
-    let smooth = has_normals(node, nv, pvi.len(), raw.len());
-    let uvs = resolve_uvs(node, nv, &raw, &keep);
-    let slots = mat_slots(node, raw.len());
-    let mut polys = Vec::new();
-    let mut mat_of_poly = Vec::new();
-    for (i, poly) in raw.iter().enumerate() {
-        if !keep[i] {
+    let smooth = has_normals(node, nv, pvi_len, npolys);
+    let uvs = resolve_uvs(node, nv, &corners, &poly_starts, &keep);
+    let slots = mat_slots(node, npolys);
+    let mut polys = Vec::with_capacity(kept);
+    let mut mat_of_poly = Vec::with_capacity(kept);
+    for pi in 0..npolys {
+        if !keep[pi] {
             continue;
         }
-        polys.push(poly.iter().map(|c| c.cp).collect());
-        mat_of_poly.push(slots.get(i).copied().unwrap_or(0));
+        let poly = &corners[poly_starts[pi]..poly_starts[pi + 1]];
+        let mut f = Vec::with_capacity(poly.len());
+        for c in poly {
+            f.push(c.cp);
+        }
+        polys.push(f);
+        mat_of_poly.push(slots.get(pi).copied().unwrap_or(0));
     }
     Some(Geom { verts, polys, mat_of_poly, smooth, uvs, skin: None })
 }
 
 fn has_normals(node: &FbxNode, nv: usize, ncorners: usize, npolys: usize) -> bool {
     let Some(layer) = node.children("LayerElementNormal").next() else { return false };
-    let Some((map, vals, idx)) = read_layer(layer, "Normals", "NormalIndex") else { return false };
-    let at = |i: usize| i * 3 + 2 < vals.len();
-    match map {
-        MapType::ByPolyVertex if idx.is_empty() => vals.len() == ncorners * 3,
-        MapType::ByPolyVertex => idx.len() == ncorners && idx.iter().all(|&i| i >= 0 && at(i as usize)),
-        MapType::ByControlPoint if idx.is_empty() => vals.len() == nv * 3,
-        MapType::ByControlPoint => idx.len() == nv && idx.iter().all(|&i| i >= 0 && at(i as usize)),
-        MapType::ByPolygon if idx.is_empty() => vals.len() == npolys * 3,
-        MapType::ByPolygon => idx.len() == npolys && idx.iter().all(|&i| i >= 0 && at(i as usize)),
-        MapType::AllSame => vals.len() >= 3,
+    let Some(map) = map_type(child_str(layer, "MappingInformationType")) else { return false };
+    let indexed = child_str(layer, "ReferenceInformationType") == Some("IndexToDirect");
+    let Some(val_len) = layer.child("Normals").and_then(|c| c.props.first()).and_then(Prop::numeric_len) else {
+        return false;
+    };
+    let at = |i: i64| i >= 0 && (i as usize) * 3 + 2 < val_len;
+    if !indexed {
+        return match map {
+            MapType::ByPolyVertex => val_len == ncorners * 3,
+            MapType::ByControlPoint => val_len == nv * 3,
+            MapType::ByPolygon => val_len == npolys * 3,
+            MapType::AllSame => val_len >= 3,
+        };
+    }
+    let Some(idx_prop) = layer.child("NormalIndex").and_then(|c| c.props.first()) else { return false };
+    let Some(idx_len) = idx_prop.numeric_len() else { return false };
+    if idx_len == 0 {
+        return false;
+    }
+    let expected = match map {
+        MapType::ByPolyVertex => ncorners,
+        MapType::ByControlPoint => nv,
+        MapType::ByPolygon => npolys,
+        MapType::AllSame => return val_len >= 3,
+    };
+    if idx_len != expected {
+        return false;
+    }
+    match idx_prop {
+        Prop::I32A(a) => a.iter().all(|&i| at(i as i64)),
+        Prop::I64A(a) => a.iter().all(|&i| at(i)),
+        _ => idx_prop.as_i64s().is_some_and(|v| v.iter().all(|&i| at(i))),
     }
 }
 
-fn resolve_uvs(node: &FbxNode, nv: usize, raw: &[Vec<Corner>], keep: &[bool]) -> Option<Vec<[f32; 2]>> {
+fn resolve_uvs(node: &FbxNode, nv: usize, corners: &[Corner], poly_starts: &[usize], keep: &[bool]) -> Option<Vec<[f32; 2]>> {
     let layer = node.children("LayerElementUV").next()?;
-    let (map, vals, idx) = read_layer(layer, "UV", "UVIndex")?;
-    let get = |i: usize| -> Option<[f32; 2]> {
-        let j = if idx.is_empty() { i } else { usize::try_from(*idx.get(i)?).ok()? };
-        let (u, v) = (*vals.get(j * 2)?, *vals.get(j * 2 + 1)?);
-        Some([u as f32, v as f32])
+    let map = map_type(child_str(layer, "MappingInformationType"))?;
+    let indexed = child_str(layer, "ReferenceInformationType") == Some("IndexToDirect");
+    let vals = child_f64s_cow(layer, "UV")?;
+    let idx_prop = if indexed { layer.child("UVIndex").and_then(|c| c.props.first()) } else { None };
+    let idx_i32 = match idx_prop {
+        Some(Prop::I32A(a)) => Some(a.as_slice()),
+        _ => None,
     };
+    let idx_owned: Option<std::borrow::Cow<'_, [i64]>> = if indexed && idx_i32.is_none() {
+        Some(idx_prop?.as_i64s_cow()?)
+    } else {
+        None
+    };
+    let idx_len = if let Some(a) = idx_i32 {
+        a.len()
+    } else if let Some(ref a) = idx_owned {
+        a.len()
+    } else {
+        0
+    };
+    if indexed && idx_len == 0 {
+        return None;
+    }
+    let npolys = poly_starts.len() - 1;
+    let total_corners = *poly_starts.last().unwrap_or(&0);
     // Validate counts first so a short layer cannot shift the rest.
     let ok = match map {
-        MapType::ByPolyVertex if idx.is_empty() => vals.len() / 2 >= raw.iter().map(|p| p.len()).sum::<usize>(),
-        MapType::ByPolyVertex => idx.len() >= raw.iter().map(|p| p.len()).sum::<usize>(),
-        MapType::ByControlPoint if idx.is_empty() => vals.len() / 2 >= nv,
-        MapType::ByControlPoint => idx.len() >= nv,
-        MapType::ByPolygon if idx.is_empty() => vals.len() / 2 >= raw.len(),
-        MapType::ByPolygon => idx.len() >= raw.len(),
+        MapType::ByPolyVertex if !indexed => vals.len() / 2 >= total_corners,
+        MapType::ByPolyVertex => idx_len >= total_corners,
+        MapType::ByControlPoint if !indexed => vals.len() / 2 >= nv,
+        MapType::ByControlPoint => idx_len >= nv,
+        MapType::ByPolygon if !indexed => vals.len() / 2 >= npolys,
+        MapType::ByPolygon => idx_len >= npolys,
         MapType::AllSame => vals.len() >= 2,
     };
     if !ok {
         return None;
     }
-    let mut out = Vec::new();
-    for (pi, poly) in raw.iter().enumerate() {
+    let get = |i: usize| -> Option<[f32; 2]> {
+        let j = if !indexed {
+            i
+        } else if let Some(a) = idx_i32 {
+            usize::try_from(*a.get(i)?).ok()?
+        } else {
+            usize::try_from(*idx_owned.as_deref()?.get(i)?).ok()?
+        };
+        let (u, v) = (*vals.get(j * 2)?, *vals.get(j * 2 + 1)?);
+        Some([u as f32, v as f32])
+    };
+    let mut out = Vec::with_capacity(total_corners);
+    for pi in 0..npolys {
         if !keep[pi] {
             continue;
         }
-        for c in poly {
+        for c in &corners[poly_starts[pi]..poly_starts[pi + 1]] {
             let i = match map {
                 MapType::ByPolyVertex => c.kth,
                 MapType::ByControlPoint => c.cp as usize,
@@ -902,16 +1074,19 @@ fn resolve_uvs(node: &FbxNode, nv: usize, raw: &[Vec<Corner>], keep: &[bool]) ->
 }
 
 fn mat_slots(node: &FbxNode, npolys: usize) -> Vec<usize> {
-    let slots = vec![0usize; npolys];
-    let Some(layer) = node.children("LayerElementMaterial").next() else { return slots };
+    let Some(layer) = node.children("LayerElementMaterial").next() else { return vec![0usize; npolys] };
     if child_str(layer, "MappingInformationType") != Some("ByPolygon") {
-        return slots;
+        return vec![0usize; npolys];
     }
-    let Some(m) = child_i64s(layer, "Materials") else { return slots };
-    if m.len() < npolys {
-        return slots;
+    let Some(prop) = layer.child("Materials").and_then(|c| c.props.first()) else { return vec![0usize; npolys] };
+    match prop {
+        Prop::I32A(m) if m.len() >= npolys => m.iter().take(npolys).map(|&x| x.max(0) as usize).collect(),
+        Prop::I64A(m) if m.len() >= npolys => m.iter().take(npolys).map(|&x| x.max(0) as usize).collect(),
+        _ => match prop.as_i64s() {
+            Some(m) if m.len() >= npolys => m.iter().take(npolys).map(|&x| x.max(0) as usize).collect(),
+            _ => vec![0usize; npolys],
+        },
     }
-    m.iter().take(npolys).map(|&x| x.max(0) as usize).collect()
 }
 
 // ---------------------------------------------------------------- materials & textures
@@ -1290,6 +1465,8 @@ fn scene_to_parts(scene: &Scene, name: &str) -> Result<Vec<Part>, String> {
     let c = y_to_z_matrix();
     let ci = c.inverse();
     let mut out = Vec::new();
+    let mut remap: Vec<u32> = Vec::new();
+    let mut touched: Vec<u32> = Vec::new();
     for (mi, m) in scene.models.iter().enumerate() {
         let Some(gi) = m.geom else { continue };
         let g = &scene.geoms[gi];
@@ -1298,36 +1475,71 @@ fn scene_to_parts(scene: &Scene, name: &str) -> Result<Vec<Part>, String> {
         // Mirrored instances (negative determinant, as in left-handed
         // files): reverse the faces so they still point out.
         let mirror = w.determinant() < 0.0;
-        let mut slots: Vec<usize> = g.mat_of_poly.to_vec();
-        slots.sort_unstable();
-        slots.dedup();
-        let multi = slots.len() > 1;
-        for slot in slots {
-            let mut remap = HashMap::new();
-            let mut mesh = Mesh::default();
-            let mut cps = Vec::new();
-            for (pi, poly) in g.polys.iter().enumerate() {
-                if g.mat_of_poly[pi] != slot {
-                    continue;
-                }
+        if remap.len() < g.verts.len() {
+            remap.resize(g.verts.len(), u32::MAX);
+        }
+        let first_slot = g.mat_of_poly.first().copied().unwrap_or(0);
+        let all_same = g.mat_of_poly.iter().all(|&s| s == first_slot);
+        let buckets: Vec<(usize, Vec<usize>)> = if all_same {
+            if g.polys.is_empty() {
+                Vec::new()
+            } else {
+                vec![(first_slot, Vec::new())]
+            }
+        } else {
+            let mut by_slot: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+            for (pi, &s) in g.mat_of_poly.iter().enumerate() {
+                by_slot.entry(s).or_default().push(pi);
+            }
+            by_slot.into_iter().collect()
+        };
+        let multi = buckets.len() > 1;
+        for (slot, poly_ids) in buckets {
+            let est_faces = if all_same { g.polys.len() } else { poly_ids.len() };
+            let mut mesh = Mesh {
+                verts: Vec::with_capacity(g.verts.len().min(est_faces * 4)),
+                faces: Vec::with_capacity(est_faces),
+                smooth: g.smooth,
+                ..Default::default()
+            };
+            let mut cps = Vec::with_capacity(mesh.verts.capacity());
+            let mut add_poly = |poly: &[u32]| {
                 let mut f = Vec::with_capacity(poly.len());
                 for &cp in poly {
-                    let li = *remap.entry(cp).or_insert_with(|| {
-                        mesh.verts.push(c.transform_point3(g.verts[cp as usize]));
+                    let slot_r = &mut remap[cp as usize];
+                    let li = if *slot_r != u32::MAX {
+                        *slot_r
+                    } else {
+                        let id = mesh.verts.len() as u32;
+                        mesh.verts.push(super::y_up_to_z_up(g.verts[cp as usize]));
                         cps.push(cp);
-                        mesh.verts.len() as u32 - 1
-                    });
+                        *slot_r = id;
+                        touched.push(cp);
+                        id
+                    };
                     f.push(li);
                 }
                 if mirror {
                     f.reverse();
                 }
                 mesh.faces.push(f);
+            };
+            if all_same {
+                for poly in &g.polys {
+                    add_poly(poly);
+                }
+            } else {
+                for pi in poly_ids {
+                    add_poly(&g.polys[pi]);
+                }
             }
+            for &cp in &touched {
+                remap[cp as usize] = u32::MAX;
+            }
+            touched.clear();
             if mesh.faces.is_empty() {
                 continue;
             }
-            mesh.smooth = g.smooth;
             let ti = m.mats.get(slot).copied();
             let color = ti.and_then(|t| scene.mats[t].color);
             let obj_name = if multi {
@@ -1443,9 +1655,9 @@ pub fn read_exchange(bytes: &[u8], dir: Option<&Path>, name: &str, tm: super::An
         objects.push(object);
     }
     let rig = fbx_rig(&scene, &parts, name);
-    let mut mesh_indices = Vec::new();
-    for part in &parts {
-        let mut object = Object::new(0, &part.imported.name, ObjKind::Mesh(MeshRef::new(part.imported.mesh.clone())));
+    let mut mesh_indices = Vec::with_capacity(parts.len());
+    for part in parts {
+        let mut object = Object::new(0, &part.imported.name, ObjKind::Mesh(MeshRef::new(part.imported.mesh)));
         object.parent = Some(part.model as crate::scene::ObjId);
         object.set_local_matrix(c * scene.models[part.model].geom_mat * ci);
         if let Some(color) = part.imported.color { object.material.base_color = color; }
@@ -1460,36 +1672,75 @@ pub fn read_exchange(bytes: &[u8], dir: Option<&Path>, name: &str, tm: super::An
         objects.push(Object::new(0, rig.name, ObjKind::Armature(rig.armature)));
     }
     let bones: Vec<usize> = scene.models.iter().enumerate().filter(|(i, m)| m.is_bone || scene.geoms.iter().flat_map(|g| g.skin.iter()).flat_map(|s| &s.clusters).any(|cl| cl.bone == Some(*i))).map(|(i, _)| i).collect();
+    let xforms: Vec<ModelXform> = scene.models.iter().map(|m| ModelXform::from_node(&m.source)).collect();
     let base_locals: Vec<Mat4> = scene.models.iter().map(|m| m.local).collect();
-    let mut clips = Vec::new();
+    let (bone_rest_inv, bone_prefixes): (Vec<Mat4>, Vec<String>) = if let Some(arm) = objects.get(arm_index).and_then(Object::armature) {
+        let rgs: Vec<Mat4> = (0..arm.bones.len()).map(|bi| arm.rest_global(bi)).collect();
+        let invs = arm
+            .bones
+            .iter()
+            .enumerate()
+            .map(|(bi, b)| b.parent.map_or(rgs[bi], |p| rgs[p].inverse() * rgs[bi]).inverse())
+            .collect();
+        let pref = (0..arm.bones.len()).map(|bi| format!("bone.{bi}.")).collect();
+        (invs, pref)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    let mut clips = Vec::with_capacity(scene.anims.len());
     for take in &scene.anims {
         let start = (tm.frame_start + take.begin as f32 * tm.fps).floor() as i64;
         let end = (tm.frame_start + take.end as f32 * tm.fps).ceil() as i64;
         if end.saturating_sub(start) > 100_000 { return Err("FBX take exceeds animation frame limit".into()); }
+        type ModelCurve<'a> = (u8, usize, &'a [(f64, f32)]);
+        let mut by_model: Vec<Vec<ModelCurve<'_>>> = vec![Vec::new(); scene.models.len()];
+        for curve in &take.curves {
+            let keys = &curve.keys;
+            if keys.iter().any(|(t, v)| !t.is_finite() || !v.is_finite()) || keys.windows(2).any(|w| w[0].0 > w[1].0) {
+                return Err("invalid FBX animation keys".into());
+            }
+            let prop_kind = match curve.property.as_str() {
+                "Lcl Translation" => 0,
+                "Lcl Rotation" => 1,
+                "Lcl Scaling" => 2,
+                _ => continue,
+            };
+            if curve.model < by_model.len() {
+                by_model[curve.model].push((prop_kind, curve.channel, keys.as_slice()));
+            }
+        }
         let mut actions = vec![crate::anim::Action::default(); objects.len()];
+        let mut bone_worlds = vec![Mat4::IDENTITY; bones.len()];
         for frame in start..=end {
             let time = (frame as f64 - tm.frame_start as f64) / tm.fps as f64;
             for (mi, model) in scene.models.iter_mut().enumerate() {
-                let mut values = Vec::new();
-                for curve in take.curves.iter().filter(|curve| curve.model == mi) {
-                    let keys = &curve.keys;
-                    if keys.iter().any(|(t, v)| !t.is_finite() || !v.is_finite()) || keys.windows(2).any(|w| w[0].0 > w[1].0) { return Err("invalid FBX animation keys".into()); }
-                    let k = keys.partition_point(|(t, _)| *t <= time).saturating_sub(1);
-                    let (t, a) = keys[k];
-                    let value = match keys.get(k + 1) { Some(&(tb, b)) if time > t && tb > t => a + (b - a) * ((time - t) / (tb - t)).clamp(0., 1.) as f32, _ => a };
-                    values.push((curve.property.as_str(), curve.channel, value));
+                let xf = &xforms[mi];
+                let (mut t, mut r, mut s) = (xf.t, xf.r, xf.s);
+                for &(prop_kind, axis, keys) in &by_model[mi] {
+                    let k = keys.partition_point(|(kt, _)| *kt <= time).saturating_sub(1);
+                    let (kt, a) = keys[k];
+                    let value = match keys.get(k + 1) {
+                        Some(&(tb, b)) if time > kt && tb > kt => a + (b - a) * ((time - kt) / (tb - kt)).clamp(0., 1.) as f32,
+                        _ => a,
+                    };
+                    match prop_kind {
+                        0 => t[axis] = value as f64,
+                        1 => r[axis] = value as f64,
+                        _ => s[axis] = value as f64,
+                    }
                 }
-                model.local = animated_local(&model.source, &values);
+                model.local = xf.eval(t, r, s);
                 let local = c * if model.parent.is_none() { scene.root * model.local } else { model.local } * ci;
                 super::insert_transform(&mut actions[mi], "", frame as f32, local);
             }
             if let Some(arm) = objects.get(arm_index).and_then(Object::armature) {
                 let worlds = model_worlds(&scene);
                 for (bi, &mi) in bones.iter().enumerate() {
-                    let world = c * scene.root * worlds[mi] * ci;
-                    let local = arm.bones[bi].parent.map_or(world, |p| (c * scene.root * worlds[bones[p]] * ci).inverse() * world);
-                    let rest = arm.bones[bi].parent.map_or(arm.rest_global(bi), |p| arm.rest_global(p).inverse() * arm.rest_global(bi));
-                    super::insert_transform(&mut actions[arm_index], &format!("bone.{bi}."), frame as f32, rest.inverse() * local);
+                    bone_worlds[bi] = c * scene.root * worlds[mi] * ci;
+                }
+                for (bi, bone) in arm.bones.iter().enumerate() {
+                    let local = bone.parent.map_or(bone_worlds[bi], |p| bone_worlds[p].inverse() * bone_worlds[bi]);
+                    super::insert_transform(&mut actions[arm_index], &bone_prefixes[bi], frame as f32, bone_rest_inv[bi] * local);
                 }
             }
         }
@@ -1548,16 +1799,19 @@ fn fbx_rig(scene: &Scene, parts: &[Part], name: &str) -> Option<ImportedRig> {
     for (pi, part) in parts.iter().enumerate() {
         let Some(gi) = scene.models[part.model].geom else { continue };
         let Some(skin) = &scene.geoms[gi].skin else { continue };
-        let mut per_cp: HashMap<u32, Vec<(usize, f32)>> = HashMap::new();
+        let nv = scene.geoms[gi].verts.len();
+        let mut per_cp: Vec<Vec<(usize, f32)>> = vec![Vec::new(); nv];
         for cl in &skin.clusters {
             let Some(&b) = cl.bone.and_then(|b| slot.get(&b)) else { continue };
             for (&i, &w) in cl.indexes.iter().zip(&cl.weights) {
-                if i >= 0 {
-                    per_cp.entry(i as u32).or_default().push((b, w));
+                if let Ok(idx) = usize::try_from(i) {
+                    if idx < nv {
+                        per_cp[idx].push((b, w));
+                    }
                 }
             }
         }
-        let rows: Vec<Vec<(usize, f32)>> = part.cps.iter().map(|cp| per_cp.get(cp).cloned().unwrap_or_default()).collect();
+        let rows: Vec<Vec<(usize, f32)>> = part.cps.iter().map(|&cp| per_cp.get(cp as usize).cloned().unwrap_or_default()).collect();
         let weights = weights_by_name(&armature, &rows);
         if !weights.is_empty() {
             skins.push((pi, weights));

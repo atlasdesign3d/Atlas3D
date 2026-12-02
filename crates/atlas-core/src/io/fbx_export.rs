@@ -69,7 +69,7 @@ fn array(out: &mut Vec<u8>, code: u8, count: usize, raw: &[u8]) {
     out.push(code);
     le32(out, count as u32);
     if raw.len() > 256 {
-        let z = miniz_oxide::deflate::compress_to_vec_zlib(raw, 6);
+        let z = miniz_oxide::deflate::compress_to_vec_zlib(raw, 1);
         le32(out, 1);
         le32(out, z.len() as u32);
         out.extend_from_slice(&z);
@@ -80,7 +80,7 @@ fn array(out: &mut Vec<u8>, code: u8, count: usize, raw: &[u8]) {
     }
 }
 
-fn write_prop(out: &mut Vec<u8>, v: &V) {
+fn write_prop(out: &mut Vec<u8>, v: &V, scratch: &mut Vec<u8>) {
     match v {
         V::I32(x) => {
             out.push(b'I');
@@ -104,25 +104,53 @@ fn write_prop(out: &mut Vec<u8>, v: &V) {
             le32(out, b.len() as u32);
             out.extend_from_slice(b);
         }
-        V::I32A(a) => array(out, b'i', a.len(), &a.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>()),
-        V::I64A(a) => array(out, b'l', a.len(), &a.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>()),
-        V::F64A(a) => array(out, b'd', a.len(), &a.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>()),
-        V::F32A(a) => array(out, b'f', a.len(), &a.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<_>>()),
+        V::I32A(a) => {
+            scratch.clear();
+            scratch.reserve(a.len() * 4);
+            for x in a {
+                scratch.extend_from_slice(&x.to_le_bytes());
+            }
+            array(out, b'i', a.len(), scratch);
+        }
+        V::I64A(a) => {
+            scratch.clear();
+            scratch.reserve(a.len() * 8);
+            for x in a {
+                scratch.extend_from_slice(&x.to_le_bytes());
+            }
+            array(out, b'l', a.len(), scratch);
+        }
+        V::F64A(a) => {
+            scratch.clear();
+            scratch.reserve(a.len() * 8);
+            for x in a {
+                scratch.extend_from_slice(&x.to_le_bytes());
+            }
+            array(out, b'd', a.len(), scratch);
+        }
+        V::F32A(a) => {
+            scratch.clear();
+            scratch.reserve(a.len() * 4);
+            for x in a {
+                scratch.extend_from_slice(&x.to_le_bytes());
+            }
+            array(out, b'f', a.len(), scratch);
+        }
     }
 }
 
-fn write_node(out: &mut Vec<u8>, node: &N) {
+fn write_node(out: &mut Vec<u8>, node: &N, scratch: &mut Vec<u8>) {
     let start = out.len();
     out.extend_from_slice(&[0u8; 12]);
     out.push(node.name.len() as u8);
     out.extend_from_slice(node.name.as_bytes());
     let props_at = out.len();
     for v in &node.props {
-        write_prop(out, v);
+        write_prop(out, v, scratch);
     }
     let props_len = out.len() - props_at;
     for k in &node.kids {
-        write_node(out, k);
+        write_node(out, k, scratch);
     }
     if !node.kids.is_empty() {
         out.extend_from_slice(&[0u8; 13]);
@@ -467,7 +495,8 @@ pub fn write(scene: &ExScene) -> Vec<u8> {
             n("Creator", vec![s("ATLAS 3D")], vec![]),
         ],
     );
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(4096);
+    let mut scratch = Vec::new();
     out.extend_from_slice(b"Kaydara FBX Binary  \0\x1a\0");
     le32(&mut out, 7400);
     for top in [
@@ -479,7 +508,7 @@ pub fn write(scene: &ExScene) -> Vec<u8> {
         n("Objects", vec![], objects),
         connections,
     ] {
-        write_node(&mut out, &top);
+        write_node(&mut out, &top, &mut scratch);
     }
     out.extend_from_slice(&[0u8; 13]);
     // Footer, as other exporters write it.
@@ -503,21 +532,41 @@ fn fbx_orient_fix(kind: &ExKind) -> Mat4 {
 }
 
 fn geometry(id: i64, name: &str, mesh: &crate::mesh::Mesh) -> N {
-    let verts: Vec<f64> = mesh.verts.iter().flat_map(|v| [v.x as f64, v.y as f64, v.z as f64]).collect();
-    let mut index: Vec<i32> = Vec::new();
-    let mut normals: Vec<f64> = Vec::new();
-    let vn = if mesh.smooth { mesh.vertex_normals() } else { Vec::new() };
-    let mut uv: Vec<f64> = Vec::new();
+    let mut verts = Vec::with_capacity(mesh.verts.len() * 3);
+    for v in &mesh.verts {
+        verts.extend_from_slice(&[v.x as f64, v.y as f64, v.z as f64]);
+    }
+    let corners: usize = mesh.faces.iter().map(Vec::len).sum();
     let has_uv = mesh.uvs.len() == mesh.faces.len() && mesh.uvs.iter().zip(&mesh.faces).all(|(u, f)| u.len() == f.len());
-    for (fi, f) in mesh.faces.iter().enumerate() {
-        let fnrm = if mesh.smooth { Vec3::ZERO } else { mesh.face_normal(f) };
-        for (k, &vi) in f.iter().enumerate() {
-            index.push(if k + 1 == f.len() { !(vi as i32) } else { vi as i32 });
-            let nrm = if mesh.smooth { vn[vi as usize] } else { fnrm };
-            normals.extend([nrm.x as f64, nrm.y as f64, nrm.z as f64]);
-            if has_uv {
-                let t = mesh.uvs[fi][k];
-                uv.extend([t.x as f64, t.y as f64]);
+    let mut index: Vec<i32> = Vec::with_capacity(corners);
+    let mut normals: Vec<f64> = Vec::with_capacity(corners * 3);
+    let mut uv: Vec<f64> = if has_uv { Vec::with_capacity(corners * 2) } else { Vec::new() };
+    if mesh.smooth {
+        let vn = mesh.vertex_normals();
+        for (fi, f) in mesh.faces.iter().enumerate() {
+            let last = f.len().saturating_sub(1);
+            for (k, &vi) in f.iter().enumerate() {
+                index.push(if k == last { !(vi as i32) } else { vi as i32 });
+                let nrm = vn[vi as usize];
+                normals.extend_from_slice(&[nrm.x as f64, nrm.y as f64, nrm.z as f64]);
+                if has_uv {
+                    let t = mesh.uvs[fi][k];
+                    uv.extend_from_slice(&[t.x as f64, t.y as f64]);
+                }
+            }
+        }
+    } else {
+        for (fi, f) in mesh.faces.iter().enumerate() {
+            let fnrm = mesh.face_normal(f);
+            let nrm = [fnrm.x as f64, fnrm.y as f64, fnrm.z as f64];
+            let last = f.len().saturating_sub(1);
+            for (k, &vi) in f.iter().enumerate() {
+                index.push(if k == last { !(vi as i32) } else { vi as i32 });
+                normals.extend_from_slice(&nrm);
+                if has_uv {
+                    let t = mesh.uvs[fi][k];
+                    uv.extend_from_slice(&[t.x as f64, t.y as f64]);
+                }
             }
         }
     }

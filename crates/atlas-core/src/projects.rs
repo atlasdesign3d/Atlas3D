@@ -84,7 +84,13 @@ pub fn list_projects(root: &Path) -> Vec<ProjectInfo> {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
+        let is_dir = match entry.file_type() {
+            Ok(ft) if ft.is_dir() => true,
+            Ok(ft) if ft.is_symlink() => path.is_dir(),
+            Ok(_) => false,
+            Err(_) => path.is_dir(),
+        };
+        if !is_dir {
             continue;
         }
         let name = path
@@ -96,7 +102,6 @@ pub fn list_projects(root: &Path) -> Vec<ProjectInfo> {
             continue;
         }
 
-        let scene_path = project_scene_file(&path);
         let thumb_path = path.join("thumb.png");
         let thumbnail = if thumb_path.exists() {
             Some(thumb_path)
@@ -104,10 +109,10 @@ pub fn list_projects(root: &Path) -> Vec<ProjectInfo> {
             None
         };
 
-        let modified = scene_path
-            .as_ref()
-            .and_then(|p| std::fs::metadata(p).ok())
-            .or_else(|| std::fs::metadata(&path).ok())
+        let modified = std::fs::metadata(path.join("scene.atlas"))
+            .or_else(|_| std::fs::metadata(path.join("scene.json")))
+            .or_else(|_| std::fs::metadata(&path))
+            .ok()
             .and_then(|m| m.modified().ok())
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs())
@@ -194,7 +199,8 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
     let entries = std::fs::read_dir(from).map_err(|e| e.to_string())?;
     for entry in entries.flatten() {
-        if entry.file_type().map_err(|e| e.to_string())?.is_symlink() {
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
+        if ft.is_symlink() {
             continue;
         }
         let p = entry.path();
@@ -203,7 +209,7 @@ fn copy_dir_recursive(from: &Path, to: &Path) -> Result<(), String> {
             None => continue,
         };
         let target = to.join(fname);
-        if p.is_dir() {
+        if ft.is_dir() {
             copy_dir_recursive(&p, &target)?;
         } else {
             std::fs::copy(&p, &target).map_err(|e| e.to_string())?;
@@ -401,10 +407,10 @@ pub fn list_versions(project_dir: &Path) -> Vec<VersionInfo> {
 
     let mut list = Vec::new();
     for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
             continue;
         }
+        let path = entry.path();
         let fname = path
             .file_name()
             .and_then(|n| n.to_str())
@@ -516,7 +522,8 @@ fn pack_dir_files(
     }
     let entries = std::fs::read_dir(dir).map_err(|e| e.to_string())?;
     for entry in entries.flatten() {
-        if entry.file_type().map_err(|e| e.to_string())?.is_symlink() {
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
+        if ft.is_symlink() {
             continue;
         }
         let p = entry.path();
@@ -525,7 +532,7 @@ fn pack_dir_files(
             None => continue,
         };
         let rel_name = format!("{prefix}/{fname}");
-        if p.is_dir() {
+        if ft.is_dir() {
             pack_dir_files(&p, &rel_name, out)?;
         } else {
             let bytes = std::fs::read(&p).map_err(|e| e.to_string())?;
@@ -536,62 +543,62 @@ fn pack_dir_files(
 }
 
 pub(crate) fn build_zip(files: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut central = Vec::new();
+    let raw_total: usize = files.iter().map(|(n, d)| n.len() + d.len()).sum();
+    let cd_est: usize = files.iter().map(|(n, _)| 46 + n.len()).sum();
+    let mut out = Vec::with_capacity(raw_total / 2 + cd_est + files.len() * 30 + 64);
+    let mut central = Vec::with_capacity(cd_est);
 
     for (name, data) in files {
         let local_offset = out.len();
         let comp = miniz_oxide::deflate::compress_to_vec(data, 6);
         let crc = crc32(data);
+        let name_bytes = name.as_bytes();
+        let comp_len = (comp.len() as u32).to_le_bytes();
+        let raw_len = (data.len() as u32).to_le_bytes();
+        let name_len = (name_bytes.len() as u16).to_le_bytes();
+        let crc_le = crc.to_le_bytes();
 
         // Local file header (PK\x03\x04)
-        out.extend(b"PK\x03\x04");
-        out.extend(20u16.to_le_bytes()); // version needed
-        out.extend(0x800u16.to_le_bytes()); // UTF-8 names
-        out.extend(8u16.to_le_bytes()); // deflate
-        out.extend(0u16.to_le_bytes()); // mod time
-        out.extend(0u16.to_le_bytes()); // mod date
-        out.extend(crc.to_le_bytes());
-        out.extend((comp.len() as u32).to_le_bytes());
-        out.extend((data.len() as u32).to_le_bytes());
-        out.extend((name.len() as u16).to_le_bytes());
-        out.extend(0u16.to_le_bytes()); // extra len
-        out.extend(name.as_bytes());
-        out.extend(&comp);
+        let mut lfh = [0u8; 30];
+        lfh[0..4].copy_from_slice(b"PK\x03\x04");
+        lfh[4..6].copy_from_slice(&20u16.to_le_bytes()); // version needed
+        lfh[6..8].copy_from_slice(&0x800u16.to_le_bytes()); // UTF-8 names
+        lfh[8..10].copy_from_slice(&8u16.to_le_bytes()); // deflate
+        lfh[14..18].copy_from_slice(&crc_le);
+        lfh[18..22].copy_from_slice(&comp_len);
+        lfh[22..26].copy_from_slice(&raw_len);
+        lfh[26..28].copy_from_slice(&name_len);
+        out.extend_from_slice(&lfh);
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(&comp);
 
         // Central directory entry (PK\x01\x02)
-        central.extend(b"PK\x01\x02");
-        central.extend(20u16.to_le_bytes()); // version made by
-        central.extend(20u16.to_le_bytes()); // version needed
-        central.extend(0x800u16.to_le_bytes()); // UTF-8 names
-        central.extend(8u16.to_le_bytes()); // deflate
-        central.extend(0u16.to_le_bytes()); // mod time
-        central.extend(0u16.to_le_bytes()); // mod date
-        central.extend(crc.to_le_bytes());
-        central.extend((comp.len() as u32).to_le_bytes());
-        central.extend((data.len() as u32).to_le_bytes());
-        central.extend((name.len() as u16).to_le_bytes());
-        central.extend(0u16.to_le_bytes()); // extra len
-        central.extend(0u16.to_le_bytes()); // comment len
-        central.extend(0u16.to_le_bytes()); // disk start
-        central.extend(0u16.to_le_bytes()); // internal attr
-        central.extend(0u32.to_le_bytes()); // external attr
-        central.extend((local_offset as u32).to_le_bytes());
-        central.extend(name.as_bytes());
+        let mut cdh = [0u8; 46];
+        cdh[0..4].copy_from_slice(b"PK\x01\x02");
+        cdh[4..6].copy_from_slice(&20u16.to_le_bytes()); // version made by
+        cdh[6..8].copy_from_slice(&20u16.to_le_bytes()); // version needed
+        cdh[8..10].copy_from_slice(&0x800u16.to_le_bytes()); // UTF-8 names
+        cdh[10..12].copy_from_slice(&8u16.to_le_bytes()); // deflate
+        cdh[16..20].copy_from_slice(&crc_le);
+        cdh[20..24].copy_from_slice(&comp_len);
+        cdh[24..28].copy_from_slice(&raw_len);
+        cdh[28..30].copy_from_slice(&name_len);
+        cdh[42..46].copy_from_slice(&(local_offset as u32).to_le_bytes());
+        central.extend_from_slice(&cdh);
+        central.extend_from_slice(name_bytes);
     }
 
     let cd_offset = out.len();
-    out.extend(&central);
+    out.extend_from_slice(&central);
 
     // End of central directory (PK\x05\x06)
-    out.extend(b"PK\x05\x06");
-    out.extend(0u16.to_le_bytes()); // disk number
-    out.extend(0u16.to_le_bytes()); // start disk
-    out.extend((files.len() as u16).to_le_bytes());
-    out.extend((files.len() as u16).to_le_bytes());
-    out.extend((central.len() as u32).to_le_bytes());
-    out.extend((cd_offset as u32).to_le_bytes());
-    out.extend(0u16.to_le_bytes()); // comment len
+    let mut eocd = [0u8; 22];
+    eocd[0..4].copy_from_slice(b"PK\x05\x06");
+    eocd[8..10].copy_from_slice(&(files.len() as u16).to_le_bytes());
+    eocd[10..12].copy_from_slice(&(files.len() as u16).to_le_bytes());
+    eocd[12..16].copy_from_slice(&(central.len() as u32).to_le_bytes());
+    eocd[16..20].copy_from_slice(&(cd_offset as u32).to_le_bytes());
+    out.extend_from_slice(&eocd);
 
     out
 }
@@ -609,9 +616,10 @@ pub fn restore_projects_from_zip(zip_data: &[u8], root: &Path) -> Result<(usize,
 
 /// Entry names of a ZIP after checking every entry's CRC and size.
 pub fn zip_entry_names(data: &[u8]) -> Result<Vec<String>, String> {
-    Ok(unpack_zip(data)?.into_iter().map(|(n, _)| n).collect())
+    crate::backup_import::verify_zip_entries(data, &crate::backup_import::Limits::default())
 }
 
+#[cfg(test)]
 fn unpack_zip(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     crate::backup_import::read_zip(data, &crate::backup_import::Limits::default())
 }
@@ -657,11 +665,13 @@ pub fn list_library_items(library_root: &Path) -> Vec<LibraryItem> {
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
-        let obj_json = path.join("objeto.json");
-        if !obj_json.exists() {
+        let is_dir = match entry.file_type() {
+            Ok(ft) if ft.is_dir() => true,
+            Ok(ft) if ft.is_symlink() => path.is_dir(),
+            Ok(_) => false,
+            Err(_) => path.is_dir(),
+        };
+        if !is_dir {
             continue;
         }
         let name = path
@@ -672,15 +682,17 @@ pub fn list_library_items(library_root: &Path) -> Vec<LibraryItem> {
         if name.starts_with('.') || name.is_empty() {
             continue;
         }
-
-        let meta = std::fs::metadata(&obj_json).ok();
+        let obj_json = path.join("objeto.json");
+        let Ok(meta) = std::fs::metadata(&obj_json) else {
+            continue;
+        };
         let modified = meta
-            .as_ref()
-            .and_then(|m| m.modified().ok())
+            .modified()
+            .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let size_bytes = meta.map(|m| m.len()).unwrap_or(0);
+        let size_bytes = meta.len();
 
         list.push(LibraryItem {
             name,

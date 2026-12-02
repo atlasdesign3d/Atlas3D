@@ -153,7 +153,9 @@ pub fn build(
             Mat4::from_scale(Vec3::splat(scale)) * c
         }
     };
-    let only: Vec<ObjId> = if opts.selection_only { selection.to_vec() } else { Vec::new() };
+    let only: std::collections::HashSet<ObjId> = if opts.selection_only { selection.iter().copied().collect() } else { Default::default() };
+    let by_id: HashMap<ObjId, usize> = scene.objects.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
+    let obj_of = |id: ObjId| -> Option<&crate::scene::Object> { by_id.get(&id).map(|&i| &scene.objects[i]) };
     let included = |o: &crate::scene::Object| -> bool {
         if matches!(o.kind, ObjKind::Emitter(_)) {
             return false;
@@ -167,24 +169,24 @@ pub fn build(
     // Parents first: order by hierarchy depth, keeping scene order inside.
     let depth = |id: ObjId| -> usize {
         let mut d = 0;
-        let mut cur = scene.get(id).and_then(|o| o.parent);
+        let mut cur = obj_of(id).and_then(|o| o.parent);
         while let Some(p) = cur {
             d += 1;
             if d > 64 {
                 break;
             }
-            cur = scene.get(p).and_then(|o| o.parent);
+            cur = obj_of(p).and_then(|o| o.parent);
         }
         d
     };
     let mut ids: Vec<ObjId> = scene.objects.iter().filter(|o| included(o)).map(|o| o.id).collect();
-    ids.sort_by_key(|&id| depth(id));
+    ids.sort_by_cached_key(|&id| depth(id));
     let index: HashMap<ObjId, usize> = ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
 
     // Nearest exported ancestor, and the objects skipped on the way up.
     let parent_info = |id: ObjId| -> (Option<usize>, Vec<ObjId>) {
         let mut skipped = Vec::new();
-        let mut cur = scene.get(id).and_then(|o| o.parent);
+        let mut cur = obj_of(id).and_then(|o| o.parent);
         let mut guard = 0;
         while let Some(p) = cur {
             if let Some(&i) = index.get(&p) {
@@ -195,7 +197,7 @@ pub fn build(
             if guard > 64 {
                 break;
             }
-            cur = scene.get(p).and_then(|o| o.parent);
+            cur = obj_of(p).and_then(|o| o.parent);
         }
         (None, skipped)
     };
@@ -212,11 +214,11 @@ pub fn build(
 
     let current = at_frame(frame);
     let mut materials: Vec<ExMaterial> = Vec::new();
-    let mut nodes: Vec<ExNode> = Vec::new();
+    let mut nodes: Vec<ExNode> = Vec::with_capacity(ids.len());
     let mut anim_plan: Vec<(usize, ObjId, Option<usize>, i64, i64)> = Vec::new();
     let evaluated_motion = scene.objects.iter().any(|o| !o.attachments.is_empty() || !o.strips.is_empty() || !o.constraints.is_empty() || !o.drivers.is_empty() || o.follow.is_some());
     for (ni, &id) in ids.iter().enumerate() {
-        let o = scene.get(id).unwrap();
+        let o = obj_of(id).unwrap();
         let (parent, skipped) = parent_info(id);
         let local = local_in(&current, id, parent);
         let kind = match &o.kind {
@@ -241,14 +243,18 @@ pub fn build(
         };
         nodes.push(ExNode { name: o.name.clone(), parent, kind, local, anim: Vec::new() });
         if opts.animation {
-            let chain: Vec<&crate::scene::Object> = std::iter::once(o).chain(skipped.iter().filter_map(|&p| scene.get(p))).collect();
             if evaluated_motion {
                 let lo = scene.frame_start as i64;
                 let hi = scene.frame_end as i64;
                 if lo < hi { anim_plan.push((ni, id, parent, lo, hi)); }
-            } else if chain.iter().any(|c| has_transform_curves(c)) {
+            } else {
                 let (mut lo, mut hi) = (i64::MAX, i64::MIN);
-                for c in chain.iter().filter(|c| has_transform_curves(c)) {
+                let mut any_curve = false;
+                for c in std::iter::once(o).chain(skipped.iter().filter_map(|&p| obj_of(p))) {
+                    if !has_transform_curves(c) {
+                        continue;
+                    }
+                    any_curve = true;
                     for (k, cu) in &c.action.curves {
                         if !(k.starts_with("location") || k.starts_with("rotation") || k.starts_with("scale")) {
                             continue;
@@ -259,7 +265,7 @@ pub fn build(
                         }
                     }
                 }
-                if lo < hi {
+                if any_curve && lo < hi {
                     anim_plan.push((ni, id, parent, lo, hi));
                 }
             }

@@ -27,9 +27,9 @@ pub fn read(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<Vec<Imported
         return read_gma(bytes, name);
     }
     let base = name.to_string();
-    let load = |ext: &str| -> Option<Vec<u8>> { load_beside(dir, &base, ext) };
+    let load = |ext: &str| -> Option<std::borrow::Cow<'static, [u8]>> { load_beside(dir, &base, ext).map(std::borrow::Cow::Owned) };
     let vfs = DiskVfs::build(dir, &base);
-    read_mdl(bytes, &load, &vfs, name)
+    read_mdl_cow(bytes, load, &vfs, name)
 }
 
 /// A loose `.mdl` with its skeleton and per-vertex weights (issue #1).
@@ -38,9 +38,9 @@ pub fn read_rigged(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<Impor
         return Ok(ImportedScene { meshes: read_gma(bytes, name)?, rigs: Vec::new() });
     }
     let base = name.to_string();
-    let load = |ext: &str| -> Option<Vec<u8>> { load_beside(dir, &base, ext) };
+    let load = |ext: &str| -> Option<std::borrow::Cow<'static, [u8]>> { load_beside(dir, &base, ext).map(std::borrow::Cow::Owned) };
     let vfs = DiskVfs::build(dir, &base);
-    let scene = mdl_scene(bytes, &load, &vfs, name)?;
+    let scene = mdl_scene_cow(bytes, load, &vfs, name)?;
     let parts = scene_to_parts(&scene)?;
     let rig = mdl_rig(&scene, &parts, name);
     Ok(ImportedScene { meshes: parts.into_iter().map(|p| p.0).collect(), rigs: rig.into_iter().collect() })
@@ -182,11 +182,16 @@ struct MdlScene {
 
 // ---------------------------------------------------------------- .mdl
 
+#[cfg(test)]
 fn read_mdl(mdl: &[u8], load: &dyn Fn(&str) -> Option<Vec<u8>>, vfs: &dyn Vfs, base: &str) -> Result<Vec<Imported>, String> {
-    scene_to_imported(&mdl_scene(mdl, load, vfs, base)?)
+    read_mdl_cow(mdl, |ext| load(ext).map(std::borrow::Cow::Owned), vfs, base)
 }
 
-fn mdl_scene(mdl: &[u8], load: &dyn Fn(&str) -> Option<Vec<u8>>, vfs: &dyn Vfs, base: &str) -> Result<MdlScene, String> {
+fn read_mdl_cow<'a>(mdl: &[u8], load: impl Fn(&str) -> Option<std::borrow::Cow<'a, [u8]>>, vfs: &dyn Vfs, base: &str) -> Result<Vec<Imported>, String> {
+    scene_to_imported(&mdl_scene_cow(mdl, load, vfs, base)?)
+}
+
+fn mdl_scene_cow<'a>(mdl: &[u8], load: impl Fn(&str) -> Option<std::borrow::Cow<'a, [u8]>>, vfs: &dyn Vfs, base: &str) -> Result<MdlScene, String> {
     if mdl.len() < 408 || &mdl[0..4] != b"IDST" {
         return Err("not a Source model (.mdl)".into());
     }
@@ -655,34 +660,35 @@ fn add_vertex(
 /// Triangles far bigger than the model's normal ones are reading mistakes
 /// (long dark slivers across the model): they go.
 fn drop_stretched(parts: &mut [MdlPart], pos: &[f32]) {
-    let len = |a: u32, b: u32| {
+    let len_sq = |a: u32, b: u32| {
         let (a, b) = (a as usize * 3, b as usize * 3);
-        ((pos[a] - pos[b]).powi(2) + (pos[a + 1] - pos[b + 1]).powi(2) + (pos[a + 2] - pos[b + 2]).powi(2)).sqrt()
+        let dx = pos[a] - pos[b];
+        let dy = pos[a + 1] - pos[b + 1];
+        let dz = pos[a + 2] - pos[b + 2];
+        dx * dx + dy * dy + dz * dz
     };
     let mut edges = Vec::new();
     for p in parts.iter() {
         let step = 3 * (p.tris.len() / 30000).max(1);
         let mut i = 0;
         while i + 2 < p.tris.len() {
-            edges.push(len(p.tris[i], p.tris[i + 1]).max(len(p.tris[i + 1], p.tris[i + 2]).max(len(p.tris[i], p.tris[i + 2]))));
+            edges.push(len_sq(p.tris[i], p.tris[i + 1]).max(len_sq(p.tris[i + 1], p.tris[i + 2]).max(len_sq(p.tris[i], p.tris[i + 2]))));
             i += step;
         }
     }
     if edges.len() < 20 {
         return;
     }
-    edges.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    let limit = (edges[edges.len() / 2] * 30.0).max(edges[edges.len() * 99 / 100] * 3.0);
+    edges.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    let limit = (edges[edges.len() / 2].sqrt() * 30.0).max(edges[edges.len() * 99 / 100].sqrt() * 3.0);
+    let limit_sq = limit * limit;
     for p in parts.iter_mut() {
         let mut keep = Vec::with_capacity(p.tris.len());
-        for t in p.tris.chunks(3) {
-            if t.len() < 3 {
+        for t in p.tris.as_chunks::<3>().0 {
+            if len_sq(t[0], t[1]).max(len_sq(t[1], t[2]).max(len_sq(t[0], t[2]))) > limit_sq {
                 continue;
             }
-            if len(t[0], t[1]).max(len(t[1], t[2]).max(len(t[0], t[2]))) > limit {
-                continue;
-            }
-            keep.extend(t);
+            keep.extend_from_slice(t);
         }
         p.tris = keep;
     }
@@ -715,31 +721,49 @@ fn scene_to_imported(scene: &MdlScene) -> Result<Vec<Imported>, String> {
 /// Imported meshes with their source mesh and original vertex indices.
 fn scene_to_parts(scene: &MdlScene) -> Result<Vec<(Imported, usize, Vec<u32>)>, String> {
     let mut out = Vec::new();
+    let mut remap: Vec<u32> = Vec::new();
+    let mut touched: Vec<usize> = Vec::new();
     for (mi, mesh) in scene.meshes.iter().enumerate() {
         let multi = mesh.parts.len() > 1;
+        let nv = mesh.pos.len() / 3;
+        if remap.len() < nv {
+            remap.resize(nv, u32::MAX);
+        }
         for part in &mesh.parts {
-            let mut remap: HashMap<u32, u32> = HashMap::new();
-            let mut m = Mesh::default();
-            let mut src = Vec::new();
-            for t in part.tris.chunks(3) {
-                if t.len() < 3 {
-                    continue;
-                }
+            let tri_n = part.tris.len() / 3;
+            let mut m = Mesh {
+                verts: Vec::with_capacity(nv.min(tri_n * 3)),
+                faces: Vec::with_capacity(tri_n),
+                smooth: true,
+                ..Default::default()
+            };
+            let mut src = Vec::with_capacity(m.verts.capacity());
+            for t in part.tris.as_chunks::<3>().0 {
                 let mut f = Vec::with_capacity(3);
                 for &v in t {
-                    let li = *remap.entry(v).or_insert_with(|| {
-                        m.verts.push(Vec3::new(mesh.pos[v as usize * 3], mesh.pos[v as usize * 3 + 1], mesh.pos[v as usize * 3 + 2]));
+                    let vi = v as usize;
+                    let slot = &mut remap[vi];
+                    let li = if *slot != u32::MAX {
+                        *slot
+                    } else {
+                        let id = m.verts.len() as u32;
+                        m.verts.push(Vec3::new(mesh.pos[vi * 3], mesh.pos[vi * 3 + 1], mesh.pos[vi * 3 + 2]));
                         src.push(v);
-                        m.verts.len() as u32 - 1
-                    });
+                        *slot = id;
+                        touched.push(vi);
+                        id
+                    };
                     f.push(li);
                 }
                 m.faces.push(f);
             }
+            for &vi in &touched {
+                remap[vi] = u32::MAX;
+            }
+            touched.clear();
             if m.faces.is_empty() {
                 continue;
             }
-            m.smooth = true;
             let mat = &scene.mats[part.mat];
             let name =
                 if multi { format!("{} [{}]", mesh.name, mat.name) } else if mesh.name.is_empty() { "Mesh".into() } else { mesh.name.clone() };
@@ -755,7 +779,7 @@ fn scene_to_parts(scene: &MdlScene) -> Result<Vec<(Imported, usize, Vec<u32>)>, 
 // ---------------------------------------------------------------- materials: .vmt -> $basetexture -> .vtf
 
 trait Vfs {
-    fn get(&self, key: &str) -> Option<Vec<u8>>;
+    fn get(&self, key: &str) -> Option<std::borrow::Cow<'_, [u8]>>;
 }
 
 /// Files on disk: `materials/` folders above the model (addon / SFM
@@ -811,7 +835,13 @@ impl DiskVfs {
                     return;
                 }
                 let p = e.path();
-                if p.is_dir() {
+                let is_dir = match e.file_type() {
+                    Ok(ft) if ft.is_dir() => true,
+                    Ok(ft) if ft.is_symlink() => p.is_dir(),
+                    Ok(_) => false,
+                    Err(_) => p.is_dir(),
+                };
+                if is_dir {
                     if stack.len() < 64 {
                         stack.push(p);
                     }
@@ -832,22 +862,48 @@ impl DiskVfs {
 }
 
 impl Vfs for DiskVfs {
-    fn get(&self, key: &str) -> Option<Vec<u8>> {
+    fn get(&self, key: &str) -> Option<std::borrow::Cow<'_, [u8]>> {
         let p = self.files.get(key)?;
-        std::fs::read(p).ok()
+        std::fs::read(p).ok().map(std::borrow::Cow::Owned)
     }
 }
 
-/// Files already in memory (unpacked `.gma`, unit tests).
+/// Zero-copy VFS borrowing slices from an in-memory `.gma` archive.
+struct SliceVfs<'a> {
+    files: HashMap<String, &'a [u8]>,
+    bare: HashMap<String, &'a [u8]>,
+}
+
+impl<'a> SliceVfs<'a> {
+    fn new(files: &[(String, &'a [u8])]) -> Self {
+        let mut full = HashMap::with_capacity(files.len());
+        let mut bare = HashMap::with_capacity(files.len());
+        for &(ref n, d) in files {
+            full.entry(n.to_lowercase()).or_insert(d);
+            bare.entry(format!("@{}", n.rsplit('/').next().unwrap_or("").to_lowercase())).or_insert(d);
+        }
+        Self { files: full, bare }
+    }
+}
+
+impl Vfs for SliceVfs<'_> {
+    fn get(&self, key: &str) -> Option<std::borrow::Cow<'_, [u8]>> {
+        self.files.get(key).or_else(|| self.bare.get(key)).copied().map(std::borrow::Cow::Borrowed)
+    }
+}
+
+/// Files already in memory (unit tests).
+#[cfg(test)]
 struct MemVfs {
     files: HashMap<String, Vec<u8>>,
     bare: HashMap<String, Vec<u8>>,
 }
 
+#[cfg(test)]
 impl MemVfs {
     fn new(files: &[(String, Vec<u8>)]) -> Self {
-        let mut full = HashMap::new();
-        let mut bare = HashMap::new();
+        let mut full = HashMap::with_capacity(files.len());
+        let mut bare = HashMap::with_capacity(files.len());
         for (n, d) in files {
             full.entry(n.to_lowercase()).or_insert_with(|| d.clone());
             bare.entry(format!("@{}", n.rsplit('/').next().unwrap_or("").to_lowercase())).or_insert_with(|| d.clone());
@@ -856,9 +912,10 @@ impl MemVfs {
     }
 }
 
+#[cfg(test)]
 impl Vfs for MemVfs {
-    fn get(&self, key: &str) -> Option<Vec<u8>> {
-        self.files.get(key).or_else(|| self.bare.get(key)).cloned()
+    fn get(&self, key: &str) -> Option<std::borrow::Cow<'_, [u8]>> {
+        self.files.get(key).or_else(|| self.bare.get(key)).map(|v| std::borrow::Cow::Borrowed(v.as_slice()))
     }
 }
 
@@ -879,7 +936,7 @@ impl<'a> Materials<'a> {
         self.mats
     }
 
-    fn find(&self, rel: &str) -> Option<Vec<u8>> {
+    fn find(&self, rel: &str) -> Option<std::borrow::Cow<'_, [u8]>> {
         let r = rel.replace('\\', "/").trim_start_matches('/').to_lowercase();
         if let Some(b) = self.vfs.get(&r) {
             return Some(b);
@@ -1250,13 +1307,13 @@ fn vtf_dxt(b: &[u8], o: usize, fmt: i32, w: usize, h: usize, px: &mut [u8]) -> O
 // ---------------------------------------------------------------- Garry's Mod addons (.gma)
 
 fn read_gma(gma: &[u8], _name: &str) -> Result<Vec<Imported>, String> {
-    let files = unpack_gma(gma)?;
+    let files = unpack_gma_slices(gma)?;
     // The main model: the biggest .mdl (characters are bigger than their
     // arms, gibs or props).
     let mut best: Option<usize> = None;
     let mut best_size = -1i64;
     for (i, (name, data)) in files.iter().enumerate() {
-        if !name.to_lowercase().ends_with(".mdl") {
+        if !(name.len() >= 4 && name.as_bytes()[name.len() - 4..].eq_ignore_ascii_case(b".mdl")) {
             continue;
         }
         let n = name.to_lowercase();
@@ -1271,16 +1328,18 @@ fn read_gma(gma: &[u8], _name: &str) -> Result<Vec<Imported>, String> {
     }
     let Some(bi) = best else { return Err("the .gma has no Source model".into()) };
     let base = files[bi].0.rsplit('/').next().unwrap_or("model").trim_end_matches(".mdl").trim_end_matches(".MDL").to_string();
-    let load = |ext: &str| -> Option<Vec<u8>> {
-        let want = format!("{base}.{ext}").to_lowercase();
-        files.iter().find(|(n, _)| n.rsplit('/').next().unwrap_or("").to_lowercase() == want).map(|(_, d)| d.clone())
+    let load = |ext: &str| -> Option<std::borrow::Cow<'_, [u8]>> {
+        let want = format!("{base}.{ext}");
+        files
+            .iter()
+            .find(|(n, _)| n.rsplit('/').next().unwrap_or("").eq_ignore_ascii_case(&want))
+            .map(|&(_, d)| std::borrow::Cow::Borrowed(d))
     };
-    let vfs = MemVfs::new(&files);
-    let mdl = files[bi].1.clone();
-    read_mdl(&mdl, &load, &vfs, &base)
+    let vfs = SliceVfs::new(&files);
+    read_mdl_cow(files[bi].1, load, &vfs, &base)
 }
 
-fn unpack_gma(gma: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+fn unpack_gma_slices(gma: &[u8]) -> Result<Vec<(String, &[u8])>, String> {
     if gma.len() < 4 || &gma[0..4] != b"GMAD" {
         return Err("not a Garry's Mod addon (.gma)".into());
     }
@@ -1317,18 +1376,23 @@ fn unpack_gma(gma: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
             return Err("the .gma has too many files".into());
         }
     }
-    let mut out = Vec::new();
-    for (name, size) in names.iter().zip(sizes) {
+    let mut out = Vec::with_capacity(names.len());
+    for (name, size) in names.into_iter().zip(sizes) {
         if size < 0 || p + size as usize > gma.len() {
             break;
         }
-        let rel = name.replace('\\', "/");
+        let rel = if name.contains('\\') { name.replace('\\', "/") } else { name };
         if !rel.contains("..") && !rel.starts_with('/') {
-            out.push((rel, gma[p..p + size as usize].to_vec()));
+            out.push((rel, &gma[p..p + size as usize]));
         }
         p += size as usize;
     }
     Ok(out)
+}
+
+#[cfg(test)]
+fn unpack_gma(gma: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    Ok(unpack_gma_slices(gma)?.into_iter().map(|(n, d)| (n, d.to_vec())).collect())
 }
 
 fn gma_str(gma: &[u8], p: &mut usize) -> Result<String, String> {

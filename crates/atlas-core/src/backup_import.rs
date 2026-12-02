@@ -14,6 +14,8 @@
 
 use crate::projects::{clean_project_name, unique_project_name};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -53,9 +55,9 @@ pub fn safe_components(name: &str) -> Option<Vec<String>> {
     if name.is_empty() || name.contains('\0') || name.chars().any(|c| c.is_control()) {
         return None;
     }
-    let name = name.replace('\\', "/");
+    let name: Cow<'_, str> = if name.contains('\\') { Cow::Owned(name.replace('\\', "/")) } else { Cow::Borrowed(name) };
     let mut out = Vec::new();
-    for c in Path::new(&name).components() {
+    for c in Path::new(name.as_ref()).components() {
         match c {
             // `:` also catches `C:` on every OS, not only where `Prefix` exists.
             Component::Normal(s) => {
@@ -71,13 +73,39 @@ pub fn safe_components(name: &str) -> Option<Vec<String>> {
     (!out.is_empty()).then_some(out)
 }
 
+/// Fast path validation when only checking safety (no `Vec<String>` allocation).
+fn is_safe_path(name: &str) -> bool {
+    if name.is_empty() || name.contains('\0') || name.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let name: Cow<'_, str> = if name.contains('\\') { Cow::Owned(name.replace('\\', "/")) } else { Cow::Borrowed(name) };
+    let mut any = false;
+    for c in Path::new(name.as_ref()).components() {
+        match c {
+            Component::Normal(s) => {
+                let Some(s) = s.to_str() else { return false };
+                if s.contains(':') || s.ends_with(' ') || s.ends_with('.') {
+                    return false;
+                }
+                any = true;
+            }
+            _ => return false,
+        }
+    }
+    any
+}
+
 // ---------------------------------------------------------------------------
 // ZIP reading
 // ---------------------------------------------------------------------------
 
-/// Reads and verifies every entry. Directory entries are skipped. Any unsafe
-/// path or exceeded limit refuses the whole archive.
-pub fn read_zip(data: &[u8], lim: &Limits) -> Result<Vec<(String, Vec<u8>)>, String> {
+/// Walks and verifies every entry in a ZIP archive, passing each `(normalized_name, bytes)`
+/// to `on_entry` after size and CRC32 checks.
+fn walk_zip(
+    data: &[u8],
+    lim: &Limits,
+    mut on_entry: impl FnMut(String, Vec<u8>),
+) -> Result<(), String> {
     if data.len() < 22 {
         return Err("corrupt ZIP: too short".into());
     }
@@ -98,8 +126,7 @@ pub fn read_zip(data: &[u8], lim: &Limits) -> Result<Vec<(String, Vec<u8>)>, Str
         return Err("ZIP has too many files".into());
     }
 
-    let mut out = Vec::new();
-    let mut names = std::collections::HashSet::new();
+    let mut names = HashSet::with_capacity(count.min(4096));
     let mut total = 0usize;
     let mut p = cd_off;
     for _ in 0..count {
@@ -130,18 +157,19 @@ pub fn read_zip(data: &[u8], lim: &Limits) -> Result<Vec<(String, Vec<u8>)>, Str
         if p + nl + el + cl > data.len() {
             return Err("corrupt ZIP filename".into());
         }
-        let name = String::from_utf8_lossy(&data[p..p + nl]).into_owned();
+        let raw_name = String::from_utf8_lossy(&data[p..p + nl]);
         p += nl + el + cl;
 
-        let is_dir = name.ends_with('/') || name.ends_with('\\');
-        if safe_components(&name).is_none() {
-            return Err(format!("unsafe path inside the ZIP: {name:?}"));
+        let is_dir = raw_name.ends_with('/') || raw_name.ends_with('\\');
+        if !is_safe_path(&raw_name) {
+            return Err(format!("unsafe path inside the ZIP: {raw_name:?}"));
         }
         if is_dir {
             continue;
         }
-        if !names.insert(name.replace('\\', "/")) {
-            return Err(format!("the ZIP lists {name:?} twice"));
+        let norm = if raw_name.contains('\\') { raw_name.replace('\\', "/") } else { raw_name.into_owned() };
+        if !names.insert(norm.clone()) {
+            return Err(format!("the ZIP lists {norm:?} twice"));
         }
         if local > data.len().saturating_sub(30) || &data[local..local + 4] != b"PK\x03\x04" {
             return Err("corrupt ZIP local header".into());
@@ -160,18 +188,70 @@ pub fn read_zip(data: &[u8], lim: &Limits) -> Result<Vec<(String, Vec<u8>)>, Str
         if bytes.len() != uncomp || crc32(&bytes) != expected_crc {
             return Err("corrupt ZIP checksum or size".into());
         }
-        out.push((name.replace('\\', "/"), bytes));
+        on_entry(norm, bytes);
     }
+    Ok(())
+}
+
+/// Reads and verifies every entry. Directory entries are skipped. Any unsafe
+/// path or exceeded limit refuses the whole archive.
+pub fn read_zip(data: &[u8], lim: &Limits) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut out = Vec::new();
+    walk_zip(data, lim, |name, bytes| out.push((name, bytes)))?;
     Ok(out)
 }
 
+/// Verifies every entry's path, limits, decompressed size, and CRC32 without
+/// retaining all decompressed file bodies in memory simultaneously.
+pub(crate) fn verify_zip_entries(data: &[u8], lim: &Limits) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    walk_zip(data, lim, |name, _bytes| names.push(name))?;
+    Ok(names)
+}
+
+const CRC32_TABLES: [[u32; 256]; 8] = {
+    let mut t = [[0u32; 256]; 8];
+    let mut i = 0usize;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut b = 0;
+        while b < 8 {
+            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            b += 1;
+        }
+        t[0][i] = c;
+        i += 1;
+    }
+    let mut k = 1usize;
+    while k < 8 {
+        let mut i = 0usize;
+        while i < 256 {
+            let prev = t[k - 1][i];
+            t[k][i] = (prev >> 8) ^ t[0][(prev & 0xFF) as usize];
+            i += 1;
+        }
+        k += 1;
+    }
+    t
+};
+
 pub fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xFFFF_FFFFu32;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0xEDB8_8320 & 0u32.wrapping_sub(crc & 1));
-        }
+    let (chunks, rem) = data.as_chunks::<8>();
+    for c in chunks {
+        let lo = crc ^ u32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+        let hi = u32::from_le_bytes([c[4], c[5], c[6], c[7]]);
+        crc = CRC32_TABLES[7][(lo & 0xFF) as usize]
+            ^ CRC32_TABLES[6][((lo >> 8) & 0xFF) as usize]
+            ^ CRC32_TABLES[5][((lo >> 16) & 0xFF) as usize]
+            ^ CRC32_TABLES[4][((lo >> 24) & 0xFF) as usize]
+            ^ CRC32_TABLES[3][(hi & 0xFF) as usize]
+            ^ CRC32_TABLES[2][((hi >> 8) & 0xFF) as usize]
+            ^ CRC32_TABLES[1][((hi >> 16) & 0xFF) as usize]
+            ^ CRC32_TABLES[0][((hi >> 24) & 0xFF) as usize];
+    }
+    for &b in rem {
+        crc = CRC32_TABLES[0][((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
     }
     !crc
 }
@@ -231,21 +311,25 @@ fn check_manifest(m: &Manifest, files: &[(String, &[u8])]) -> Result<Vec<String>
             m.format, m.atlas_version
         ));
     }
-    let mut seen = std::collections::HashSet::new();
+    let by_path: HashMap<&str, &[u8]> = files.iter().map(|(p, b)| (p.as_str(), *b)).collect();
+    let mut seen = HashSet::with_capacity(m.files.len());
     for f in &m.files {
-        if safe_components(&f.path).is_none() {
+        if !is_safe_path(&f.path) {
             return Err(format!("manifest lists an unsafe path: {:?}", f.path));
         }
         if !seen.insert(f.path.as_str()) {
             return Err(format!("manifest lists {} twice", f.path));
         }
-        let Some((_, bytes)) = files.iter().find(|(p, _)| *p == f.path) else {
+        let Some(&bytes) = by_path.get(f.path.as_str()) else {
             return Err(format!("backup is incomplete: {} is missing", f.path));
         };
         if bytes.len() as u64 != f.size {
             return Err(format!("{} has a different size than the manifest says", f.path));
         }
-        if format!("{:08x}", crc32(bytes)) != f.crc32.to_ascii_lowercase() {
+        let expected_crc = (f.crc32.len() == 8 && f.crc32.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| u32::from_str_radix(&f.crc32, 16).ok())
+            .flatten();
+        if expected_crc != Some(crc32(bytes)) {
             return Err(format!("{} does not match its checksum (modified or corrupt)", f.path));
         }
     }
@@ -334,11 +418,19 @@ fn extract(root: &Path, wanted: &str, files: &[(String, &[u8])]) -> Result<Strin
         let _ = std::fs::remove_dir_all(&tmp);
         let written = (|| -> Result<(), String> {
             std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+            let mut created_dirs: HashSet<PathBuf> = HashSet::new();
+            created_dirs.insert(tmp.clone());
             for (rel, bytes) in files {
                 let parts = safe_components(rel).ok_or("unsafe path")?;
-                let out: PathBuf = parts.iter().fold(tmp.clone(), |p, c| p.join(c));
+                let mut out = tmp.clone();
+                for c in &parts {
+                    out.push(c);
+                }
                 if let Some(parent) = out.parent() {
-                    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    if !created_dirs.contains(parent) {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                        created_dirs.insert(parent.to_path_buf());
+                    }
                 }
                 std::fs::write(&out, bytes).map_err(|e| format!("{rel}: {e}"))?;
             }
@@ -769,5 +861,30 @@ mod tests {
         clean_stale(&t);
         assert!(t.join(".X.importando").exists()); // fresh: might be a running import
         let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn slicing_by_8_crc32_matches_bit_by_bit_reference() {
+        fn ref_crc32(data: &[u8]) -> u32 {
+            let mut c = 0xFFFF_FFFFu32;
+            for &b in data {
+                c ^= b as u32;
+                for _ in 0..8 {
+                    c = if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 };
+                }
+            }
+            !c
+        }
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+        let mut buf = Vec::with_capacity(4096);
+        let mut x = 0x1234_5678u32;
+        for _ in 0..4096 {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            buf.push((x >> 24) as u8);
+        }
+        for len in 0..=128 {
+            assert_eq!(crc32(&buf[..len]), ref_crc32(&buf[..len]), "len={len}");
+        }
+        assert_eq!(crc32(&buf[3..]), ref_crc32(&buf[3..]));
     }
 }

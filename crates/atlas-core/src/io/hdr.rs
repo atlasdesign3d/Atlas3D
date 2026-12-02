@@ -2,6 +2,49 @@
 //! 360° sky: the app shows 8-bit images, so `to_sky_rgba8` squeezes the
 //! brightness range instead of clipping the sun and the bright sky.
 
+use std::sync::OnceLock;
+
+/// Precomputed `2f32.powi(e as i32 - 136)` for RGBE exponent bytes `0..=255`.
+const EXP_TABLE: [f32; 256] = {
+    let mut t = [0.0f32; 256];
+    let mut e = 1usize;
+    while e <= 9 {
+        // Subnormals: 2^(e - 136) for e in 1..=9 (exp = -135..=-127).
+        t[e] = f32::from_bits(1u32 << (e + 13));
+        e += 1;
+    }
+    while e < 256 {
+        // Normals: biased exponent = (e - 136) + 127 = e - 9.
+        t[e] = f32::from_bits(((e - 9) as u32) << 23);
+        e += 1;
+    }
+    t
+};
+
+struct GammaLut {
+    /// Lower-bound output byte for each `sqrt(t)` bucket in `0..4096`.
+    base: [u8; 4096],
+    /// Exact `t` threshold where output byte steps from `b` to `b + 1`.
+    thresh: [f32; 256],
+}
+
+fn gamma_lut() -> &'static GammaLut {
+    static LUT: OnceLock<GammaLut> = OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut base = [0u8; 4096];
+        for (i, slot) in base.iter_mut().enumerate() {
+            let u = i as f32 / 4095.0;
+            let t = u * u;
+            *slot = (t.powf(1.0 / 2.2) * 255.0 + 0.5) as u8;
+        }
+        let mut thresh = [f32::INFINITY; 256];
+        for (b, slot) in thresh.iter_mut().enumerate().take(255) {
+            *slot = ((b as f32 + 0.5) / 255.0).powf(2.2);
+        }
+        GammaLut { base, thresh }
+    })
+}
+
 pub struct HdrImage {
     pub width: u32,
     pub height: u32,
@@ -44,12 +87,15 @@ pub fn decode(bytes: &[u8]) -> Result<HdrImage, String> {
         return Err("image size not supported".into());
     }
     let mut rgb = vec![0.0f32; w * h * 3];
-    let mut scan = vec![0u8; w * 4];
+    // Planar scanline buffer for RLE lines: [R: w][G: w][B: w][E: w].
+    let mut planar = vec![0u8; w * 4];
     for y in 0..h {
         let rle = (8..32768).contains(&w) && bytes.len() >= pos + 4 && bytes[pos] == 2 && bytes[pos + 1] == 2 && (bytes[pos + 2] & 0x80) == 0 && ((bytes[pos + 2] as usize) << 8 | bytes[pos + 3] as usize) == w;
+        let row_rgb = &mut rgb[y * w * 3..(y + 1) * w * 3];
         if rle {
             pos += 4;
             for ch in 0..4 {
+                let plane = &mut planar[ch * w..(ch + 1) * w];
                 let mut x = 0;
                 while x < w {
                     let n = *bytes.get(pos).ok_or("truncated data")?;
@@ -61,39 +107,42 @@ pub fn decode(bytes: &[u8]) -> Result<HdrImage, String> {
                         if x + len > w {
                             return Err("corrupt run".into());
                         }
-                        for i in 0..len {
-                            scan[(x + i) * 4 + ch] = v;
-                        }
+                        plane[x..x + len].fill(v);
                         x += len;
                     } else {
                         let len = n as usize;
                         if len == 0 || x + len > w || pos + len > bytes.len() {
                             return Err("corrupt run".into());
                         }
-                        for i in 0..len {
-                            scan[(x + i) * 4 + ch] = bytes[pos + i];
-                        }
+                        plane[x..x + len].copy_from_slice(&bytes[pos..pos + len]);
                         pos += len;
                         x += len;
                     }
                 }
             }
+            let (rp, rest) = planar.split_at(w);
+            let (gp, rest) = rest.split_at(w);
+            let (bp, ep) = rest.split_at(w);
+            for (x, dst) in row_rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+                let e = ep[x];
+                if e != 0 {
+                    let f = EXP_TABLE[e as usize];
+                    dst[0] = rp[x] as f32 * f;
+                    dst[1] = gp[x] as f32 * f;
+                    dst[2] = bp[x] as f32 * f;
+                }
+            }
         } else {
             let need = w * 4;
-            if bytes.len() < pos + need {
-                return Err("truncated data".into());
-            }
-            scan.copy_from_slice(&bytes[pos..pos + need]);
+            let src = bytes.get(pos..pos + need).ok_or("truncated data")?;
             pos += need;
-        }
-        for x in 0..w {
-            let p = &scan[x * 4..x * 4 + 4];
-            let o = (y * w + x) * 3;
-            if p[3] != 0 {
-                let f = 2f32.powi(p[3] as i32 - 136);
-                rgb[o] = p[0] as f32 * f;
-                rgb[o + 1] = p[1] as f32 * f;
-                rgb[o + 2] = p[2] as f32 * f;
+            for (p, dst) in src.as_chunks::<4>().0.iter().zip(row_rgb.as_chunks_mut::<3>().0) {
+                if p[3] != 0 {
+                    let f = EXP_TABLE[p[3] as usize];
+                    dst[0] = p[0] as f32 * f;
+                    dst[1] = p[1] as f32 * f;
+                    dst[2] = p[2] as f32 * f;
+                }
             }
         }
     }
@@ -104,16 +153,27 @@ impl HdrImage {
     /// sRGB RGBA8 for the sky. Reinhard curve with a white point, so the
     /// bright parts keep some shape; dim areas stay almost unchanged.
     pub fn to_sky_rgba8(&self) -> Vec<u8> {
-        let max = self.rgb.iter().cloned().fold(1.0f32, f32::max).min(16.0);
-        let w2 = max * max;
-        let enc = |v: f32| {
-            let v = v.max(0.0);
-            let t = v * (1.0 + v / w2) / (1.0 + v);
-            (t.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5) as u8
+        let max = self.rgb.iter().copied().fold(1.0f32, f32::max).min(16.0);
+        let inv_w2 = 1.0 / (max * max);
+        let lut = gamma_lut();
+        let enc = |v: f32| -> u8 {
+            if v <= 0.0 {
+                return 0;
+            }
+            let t = v * (1.0 + v * inv_w2) / (1.0 + v);
+            if t >= 1.0 {
+                return 255;
+            }
+            let idx = (t.sqrt() * 4095.0) as usize;
+            let g = lut.base[idx.min(4095)];
+            g + u8::from(t >= lut.thresh[g as usize])
         };
-        let mut out = Vec::with_capacity(self.rgb.len() / 3 * 4);
-        for p in self.rgb.as_chunks::<3>().0 {
-            out.extend_from_slice(&[enc(p[0]), enc(p[1]), enc(p[2]), 255]);
+        let mut out = vec![0u8; self.rgb.len() / 3 * 4];
+        for (p, dst) in self.rgb.as_chunks::<3>().0.iter().zip(out.as_chunks_mut::<4>().0) {
+            dst[0] = enc(p[0]);
+            dst[1] = enc(p[1]);
+            dst[2] = enc(p[2]);
+            dst[3] = 255;
         }
         out
     }
@@ -164,5 +224,38 @@ mod tests {
         let mut rle = header(8, 1);
         rle.extend_from_slice(&[2, 2, 0, 8, 200]);
         assert!(decode(&rle).is_err());
+    }
+
+    #[test]
+    fn exp_table_and_gamma_lut_match_exact_reference() {
+        assert_eq!(EXP_TABLE[0], 0.0);
+        for (e, &v) in EXP_TABLE.iter().enumerate().skip(1) {
+            let expected = 2.0f64.powi(e as i32 - 136) as f32;
+            assert_eq!(v.to_bits(), expected.to_bits(), "EXP_TABLE[{e}] mismatch");
+            if e >= 9 {
+                assert_eq!(v.to_bits(), 2.0f32.powi(e as i32 - 136).to_bits());
+            }
+        }
+        let samples = 2000usize;
+        let mut rgb = Vec::with_capacity(samples * 3);
+        for i in 0..samples {
+            let t = i as f32 / (samples - 1) as f32;
+            rgb.push(t * t * 32.0);
+            rgb.push(t * 2.5);
+            rgb.push(if i == 0 { -0.1 } else { (i as f32 * 0.00037).powi(3) });
+        }
+        let img = HdrImage { width: samples as u32, height: 1, rgb: rgb.clone() };
+        let got = img.to_sky_rgba8();
+        let max = rgb.iter().copied().fold(1.0f32, f32::max).min(16.0);
+        let w2 = max * max;
+        for (i, p) in rgb.as_chunks::<3>().0.iter().enumerate() {
+            for k in 0..3 {
+                let c = p[k].max(0.0);
+                let tm = (c * (1.0 + c / w2)) / (1.0 + c);
+                let want = (tm.clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0 + 0.5) as u8;
+                assert_eq!(got[i * 4 + k], want, "sample {i} ch {k} c={c}");
+            }
+            assert_eq!(got[i * 4 + 3], 255);
+        }
     }
 }

@@ -30,7 +30,7 @@ fn k_mat() -> Mat4 {
 pub fn read(bytes: &[u8], dir: Option<&Path>, _name: &str) -> Result<Vec<Imported>, String> {
     if is_altered_zip(bytes) || is_zip(bytes) {
         let files = unzip(bytes)?;
-        return build_mem(&files);
+        return build_mem(files);
     }
     if !is_project_file(bytes) {
         return Err("not a Prisma3D project (.prisma, .proj, .pobject)".into());
@@ -500,10 +500,15 @@ fn lz4_block(src: &[u8], si: usize, slen: usize, dst: &mut [u8]) -> Option<()> {
         if di + ml > dst.len() {
             return None;
         }
-        for _ in 0..ml {
-            let v = dst[di - off];
-            dst[di] = v;
-            di += 1;
+        if off >= ml {
+            dst.copy_within(di - off..di - off + ml, di);
+            di += ml;
+        } else {
+            for _ in 0..ml {
+                let v = dst[di - off];
+                dst[di] = v;
+                di += 1;
+            }
         }
     }
     if di != dst.len() {
@@ -583,10 +588,7 @@ fn jvec3(raw: &Mp, dx: f64, dy: f64, dz: f64) -> [f64; 3] {
 
 /// Unpack a zip (or repaired altered zip) into (name, bytes), in memory.
 fn unzip(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
-    let mut b = data.to_vec();
-    if !b.is_empty() {
-        b[0] = 0x50; // repair the altered signature
-    }
+    let b = data;
     // End of central directory (last 64 KiB + 22).
     if b.len() < 22 {
         return Err("the .prisma zip is corrupt".into());
@@ -610,7 +612,7 @@ fn unzip(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
     if count > MAX_ZIP_FILES {
         return Err("the .prisma has too many files".into());
     }
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(count);
     let mut total = 0usize;
     let mut p = cd_off;
     for _ in 0..count {
@@ -628,7 +630,9 @@ fn unzip(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
         }
         let name = String::from_utf8_lossy(&b[p..p + nl]).replace('\\', "/");
         p += nl + el + cl;
-        if local + 30 > b.len() || &b[local..local + 4] != b"PK\x03\x04" {
+        // Altered .prisma zips mutate byte 0 (normally 'P' of the first local header).
+        let local_sig_ok = local + 30 <= b.len() && (&b[local..local + 4] == b"PK\x03\x04" || (local == 0 && &b[1..4] == b"K\x03\x04"));
+        if !local_sig_ok {
             return Err("the .prisma zip is corrupt".into());
         }
         let data_at = local + 30 + u16_at(local + 26) + u16_at(local + 28);
@@ -718,29 +722,31 @@ enum PrismaFiles {
 }
 
 impl PrismaFiles {
-    fn find_pobject(&self, sub: &str, file: &str) -> Option<Vec<u8>> {
+    fn find_pobject(&self, sub: &str, file: &str) -> Option<std::borrow::Cow<'_, [u8]>> {
+        use std::borrow::Cow;
         match self {
             PrismaFiles::Mem(files) => {
-                let want = format!("{sub}/{file}").to_lowercase();
-                if let Some((_, d)) = files.iter().find(|(n, _)| n.to_lowercase() == want) {
-                    return Some(d.clone());
+                let want = format!("{sub}/{file}");
+                if let Some((_, d)) = files.iter().find(|(n, _)| n.eq_ignore_ascii_case(&want)) {
+                    return Some(Cow::Borrowed(d));
                 }
-                let want = file.to_lowercase();
-                if let Some((_, d)) = files.iter().find(|(n, _)| n.to_lowercase() == want) {
-                    return Some(d.clone());
+                if let Some((_, d)) = files.iter().find(|(n, _)| n.eq_ignore_ascii_case(file)) {
+                    return Some(Cow::Borrowed(d));
                 }
-                files.iter().find(|(n, _)| n.rsplit('/').next().unwrap_or("").to_lowercase() == want).map(|(_, d)| d.clone())
+                files
+                    .iter()
+                    .find(|(n, _)| n.rsplit('/').next().unwrap_or("").eq_ignore_ascii_case(file))
+                    .map(|(_, d)| Cow::Borrowed(d.as_slice()))
             }
             PrismaFiles::Disk { root } => {
                 for c in [root.join(sub).join(file), root.join(file)] {
                     if let Ok(b) = std::fs::read(&c) {
-                        return Some(b);
+                        return Some(Cow::Owned(b));
                     }
                 }
-                let want = file.to_lowercase();
                 super::files_below(root, 32768).iter().find_map(|f| {
-                    if f.file_name().and_then(|s| s.to_str()).unwrap_or("").to_lowercase() == want {
-                        std::fs::read(f).ok()
+                    if f.file_name().and_then(|s| s.to_str()).is_some_and(|n| n.eq_ignore_ascii_case(file)) {
+                        std::fs::read(f).ok().map(Cow::Owned)
                     } else {
                         None
                     }
@@ -759,8 +765,8 @@ impl PrismaFiles {
                     if d.len() > 300 * 1024 * 1024 {
                         continue;
                     }
-                    let lower = n.to_lowercase();
-                    if !(lower.ends_with(".pobject") || !lower.contains('.')) {
+                    let is_pobj = (n.len() >= 8 && n.as_bytes()[n.len() - 8..].eq_ignore_ascii_case(b".pobject")) || !n.contains('.');
+                    if !is_pobj {
                         continue;
                     }
                     if let Some(c) = decode(d) {
@@ -777,8 +783,8 @@ impl PrismaFiles {
             }
             PrismaFiles::Disk { root } => {
                 for f in super::files_below(root, 32768) {
-                    let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-                    if ext != "pobject" && !ext.is_empty() {
+                    let ext = f.extension().and_then(|e| e.to_str()).unwrap_or("");
+                    if !ext.eq_ignore_ascii_case("pobject") && !ext.is_empty() {
                         continue;
                     }
                     let Ok(d) = std::fs::read(&f) else { continue };
@@ -801,11 +807,15 @@ impl PrismaFiles {
     fn find_texture(&self, tex: &str) -> Option<(Vec<u8>, String)> {
         let tex = tex.replace('\\', "/");
         let tex = tex.strip_prefix("./").unwrap_or(&tex);
-        let base = tex.rsplit('/').next().unwrap_or("").to_string();
+        let base = tex.rsplit('/').next().unwrap_or("");
         match self {
             PrismaFiles::Mem(files) => {
-                for want in [tex.to_lowercase(), format!("res/{base}").to_lowercase(), base.to_lowercase()] {
-                    if let Some((n, d)) = files.iter().find(|(n, _)| n.to_lowercase() == want || n.rsplit('/').next().unwrap_or("").to_lowercase() == want) {
+                let res_base = format!("res/{base}");
+                for want in [tex, res_base.as_str(), base] {
+                    if let Some((n, d)) = files
+                        .iter()
+                        .find(|(n, _)| n.eq_ignore_ascii_case(want) || n.rsplit('/').next().unwrap_or("").eq_ignore_ascii_case(want))
+                    {
                         return Some((d.clone(), n.clone()));
                     }
                 }
@@ -815,7 +825,7 @@ impl PrismaFiles {
                 let rel = format!("res/{base}");
                 let full = root.join(tex).to_string_lossy().into_owned();
                 find_image_bytes(Some(root), &full, &rel).map(|d| {
-                    let n = full.rsplit(['/', '\\']).next().unwrap_or(&base).to_string();
+                    let n = full.rsplit(['/', '\\']).next().unwrap_or(base).to_string();
                     (d, n)
                 })
             }
@@ -979,7 +989,7 @@ fn build_material(
 // ---------------------------------------------------------------- meshes
 
 /// Mesh data layout check (ids, faces, corners, vertices, skin).
-fn mesh_ok(md: &mut [Mp]) -> bool {
+fn mesh_ok(md: &[Mp]) -> bool {
     if md.len() < 10 {
         return false;
     }
@@ -987,12 +997,6 @@ fn mesh_ok(md: &mut [Mp]) -> bool {
         if mp_arr(&md[k]).is_none() {
             return false;
         }
-    }
-    if mp_arr(&md[5]).is_none() {
-        md[5] = Mp::Arr(Vec::new());
-    }
-    if mp_arr(&md[9]).is_none() {
-        md[9] = Mp::Arr(Vec::new());
     }
     let face_n = mp_arr(&md[2]).unwrap();
     let corners: i64 = face_n.iter().map(|n| mp_int(n, 0)).sum();
@@ -1023,9 +1027,9 @@ fn build_mesh(md: &[Mp], mats: &[Option<usize>], skinned: bool) -> Option<Prisma
     let face_sub = mp_arr(&md[1])?;
     let face_n = mp_arr(&md[2])?;
     let corner_v = mp_arr(&md[4])?;
-    let corner_uv = mp_arr(&md[5])?;
+    let corner_uv: &[Mp] = md.get(5).and_then(mp_arr).map(Vec::as_slice).unwrap_or(&[]);
     let verts = mp_arr(&md[8])?;
-    let skin = mp_arr(&md[9])?;
+    let skin: &[Mp] = md.get(9).and_then(mp_arr).map(Vec::as_slice).unwrap_or(&[]);
     let nf = face_n.len();
     let mut starts = vec![0usize; nf];
     let mut c = 0usize;
@@ -1044,13 +1048,21 @@ fn build_mesh(md: &[Mp], mats: &[Option<usize>], skinned: bool) -> Option<Prisma
             Vec::new()
         }).push(f);
     }
-    let k = k_mat();
-    let mut subs = Vec::new();
+    let mut subs = Vec::with_capacity(order.len());
+    let mut remap = vec![u32::MAX; verts.len()];
+    let mut touched: Vec<usize> = Vec::new();
     for sub in order {
         let mat = mats.get(sub).copied().flatten().or_else(|| mats.first().copied().flatten());
-        let mut remap: HashMap<usize, u32> = HashMap::new();
-        let mut sm = SubMesh { mat, verts: Vec::new(), faces: Vec::new(), uv: Vec::new(), joints: Vec::new(), weights: Vec::new() };
-        for &f in &by_sub[&sub] {
+        let sub_faces = &by_sub[&sub];
+        let mut sm = SubMesh {
+            mat,
+            verts: Vec::with_capacity(verts.len().min(sub_faces.len() * 4)),
+            faces: Vec::with_capacity(sub_faces.len()),
+            uv: if has_uv { Vec::with_capacity(sub_faces.len() * 4) } else { Vec::new() },
+            joints: Vec::new(),
+            weights: Vec::new(),
+        };
+        for &f in sub_faces {
             let n = mp_int(&face_n[f], 0).max(0) as usize;
             if n < 3 {
                 continue;
@@ -1060,10 +1072,15 @@ fn build_mesh(md: &[Mp], mats: &[Option<usize>], skinned: bool) -> Option<Prisma
             for kk in 0..n {
                 let ci = starts[f] + (n - kk) % n;
                 let vi = mp_int(&corner_v[ci], 0) as usize;
-                let li = *remap.entry(vi).or_insert_with(|| {
+                let slot = &mut remap[vi];
+                let li = if *slot != u32::MAX {
+                    *slot
+                } else {
                     let p = mp_arr(&verts[vi]).unwrap();
-                    let v = k.transform_point3(Vec3::new(mp_num(&p[0], 0.0) as f32, mp_num(&p[1], 0.0) as f32, mp_num(&p[2], 0.0) as f32));
-                    sm.verts.push(v);
+                    let (px, py, pz) = (mp_num(&p[0], 0.0) as f32, mp_num(&p[1], 0.0) as f32, mp_num(&p[2], 0.0) as f32);
+                    // k_mat(): (x, y, z) -> (-x, -z, y)
+                    let id = sm.verts.len() as u32;
+                    sm.verts.push(Vec3::new(-px, -pz, py));
                     if skinned {
                         let (mut wv, mut jv) = ([0f32; 4], [0u16; 4]);
                         let mut sum = 0f32;
@@ -1081,8 +1098,9 @@ fn build_mesh(md: &[Mp], mats: &[Option<usize>], skinned: bool) -> Option<Prisma
                             sum = 1.0;
                             jv[0] = 0;
                         }
+                        let inv_sum = 1.0 / sum;
                         for j in 0..4 {
-                            wv[j] /= sum;
+                            wv[j] *= inv_sum;
                             if wv[j] <= 0.0 {
                                 jv[j] = 0;
                             }
@@ -1090,8 +1108,10 @@ fn build_mesh(md: &[Mp], mats: &[Option<usize>], skinned: bool) -> Option<Prisma
                         sm.joints.push(jv);
                         sm.weights.push(wv);
                     }
-                    sm.verts.len() as u32 - 1
-                });
+                    *slot = id;
+                    touched.push(vi);
+                    id
+                };
                 face.push(li);
                 if has_uv {
                     let (mut u, mut v) = (0f32, 0f32);
@@ -1106,6 +1126,10 @@ fn build_mesh(md: &[Mp], mats: &[Option<usize>], skinned: bool) -> Option<Prisma
             }
             sm.faces.push(face);
         }
+        for &vi in &touched {
+            remap[vi] = u32::MAX;
+        }
+        touched.clear();
         if !sm.faces.is_empty() {
             subs.push(sm);
         }
@@ -1146,18 +1170,23 @@ fn is_embedded(e: &[Mp]) -> bool {
     }
 }
 
-fn build_mem(files: &[(String, Vec<u8>)]) -> Result<Vec<Imported>, String> {
-    let mut projs: Vec<&(String, Vec<u8>)> = files.iter().filter(|(n, _)| n.to_lowercase().ends_with(".proj")).collect();
-    projs.sort_by(|a, b| a.0.cmp(&b.0));
-    let Some((_, proj)) = projs.first() else { return Err("the .prisma has no project (.proj)".into()) };
-    let scene = build_scene(proj, &PrismaFiles::Mem(files.to_vec()))?;
-    scene_to_imported(&scene)
+fn build_mem(files: Vec<(String, Vec<u8>)>) -> Result<Vec<Imported>, String> {
+    let proj_idx = files
+        .iter()
+        .enumerate()
+        .filter(|(_, (n, _))| n.len() >= 5 && n.as_bytes()[n.len() - 5..].eq_ignore_ascii_case(b".proj"))
+        .min_by(|(_, a), (_, b)| a.0.cmp(&b.0))
+        .map(|(i, _)| i)
+        .ok_or_else(|| "the .prisma has no project (.proj)".to_string())?;
+    let proj = files[proj_idx].1.clone();
+    let scene = build_scene(&proj, &PrismaFiles::Mem(files))?;
+    into_imported(scene)
 }
 
 fn build_disk(proj_bytes: &[u8], dir: Option<&Path>) -> Result<Vec<Imported>, String> {
     let root = dir.map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
     let scene = build_scene(proj_bytes, &PrismaFiles::Disk { root })?;
-    scene_to_imported(&scene)
+    into_imported(scene)
 }
 
 fn build_scene(proj_bytes: &[u8], files: &PrismaFiles) -> Result<PrismaScene, String> {
@@ -1282,15 +1311,12 @@ fn build_scene(proj_bytes: &[u8], files: &PrismaFiles) -> Result<PrismaScene, St
                 }
             }
         }
-        let mut mesh_data: HashMap<String, Vec<Mp>> = HashMap::new();
+        let mut mesh_data: HashMap<String, &[Mp]> = HashMap::new();
         if let Some(md_list) = c.get(2).and_then(mp_arr) {
             for md0 in md_list {
                 if let Some(md) = mp_arr(md0) {
-                    if md.len() >= 10 {
-                        let mut owned = md.clone();
-                        if mesh_ok(&mut owned) {
-                            mesh_data.insert(sid(&md[0]), owned);
-                        }
+                    if md.len() >= 10 && mesh_ok(md) {
+                        mesh_data.insert(sid(&md[0]), md.as_slice());
                     }
                 }
             }
@@ -1463,6 +1489,31 @@ fn global(ni: usize, locals: &[Mat4], parents: &[Option<usize>], glob: &mut [Opt
     g
 }
 
+fn into_imported(scene: PrismaScene) -> Result<Vec<Imported>, String> {
+    let mut out = Vec::with_capacity(scene.meshes.len());
+    for mesh in scene.meshes {
+        let multi = mesh.subs.len() > 1;
+        for sm in mesh.subs {
+            if sm.faces.is_empty() {
+                continue;
+            }
+            let m = Mesh { verts: sm.verts, faces: sm.faces, smooth: true, ..Mesh::default() };
+            let (name, color) = match sm.mat.and_then(|i| scene.mats.get(i)) {
+                Some(mat) if multi => (format!("{} [{}]", mesh.name, mat.name), Some(mat.color)),
+                Some(mat) => (mesh.name.clone(), Some(mat.color)),
+                None if multi => (format!("{} [?]", mesh.name), None),
+                None => (mesh.name.clone(), None),
+            };
+            out.push(Imported { name, mesh: m, matrix: mesh.matrix, color, material: None });
+        }
+    }
+    if out.is_empty() {
+        return Err("the Prisma3D project has no meshes ATLAS can read".into());
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
 fn scene_to_imported(scene: &PrismaScene) -> Result<Vec<Imported>, String> {
     let mut out = Vec::new();
     for mesh in &scene.meshes {

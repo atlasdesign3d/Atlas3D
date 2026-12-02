@@ -14,10 +14,10 @@ use std::{
 
 const LIMIT: u64 = 64 * 1024 * 1024;
 fn read(path: &Path) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)
-        .map_err(|e| e.to_string())?
-        .take(LIMIT + 1)
+    let f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let cap = f.metadata().map(|m| m.len().min(LIMIT) as usize).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(cap);
+    f.take(LIMIT + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
     if bytes.len() as u64 > LIMIT {
@@ -35,12 +35,55 @@ fn safe(s: &str) -> Result<&Path, String> {
     }
     Ok(p)
 }
+fn copy_file_bounded(src: &Path, dst: &Path, total: &mut u64, buf: &mut [u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut reader = std::fs::File::open(src).map_err(|e| e.to_string())?;
+    if let Ok(meta) = reader.metadata() {
+        if meta.len() > LIMIT {
+            return Err("Unity file exceeds 64 MiB".into());
+        }
+        if total.saturating_add(meta.len()) > 512 * 1024 * 1024 {
+            return Err("Unity project exceeds 512 MiB".into());
+        }
+    }
+    let mut writer = std::fs::File::create(dst).map_err(|e| e.to_string())?;
+    let mut file_bytes = 0u64;
+    loop {
+        let n = reader.read(buf).map_err(|e| e.to_string())?;
+        if n == 0 {
+            break;
+        }
+        file_bytes += n as u64;
+        if file_bytes > LIMIT {
+            let _ = std::fs::remove_file(dst);
+            return Err("Unity file exceeds 64 MiB".into());
+        }
+        *total += n as u64;
+        if *total > 512 * 1024 * 1024 {
+            let _ = std::fs::remove_file(dst);
+            return Err("Unity project exceeds 512 MiB".into());
+        }
+        writer.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
 fn copy_tree(
     src: &Path,
     dst: &Path,
     depth: usize,
     count: &mut usize,
     total: &mut u64,
+) -> Result<(), String> {
+    let mut buf = vec![0u8; 64 * 1024];
+    copy_tree_with_buf(src, dst, depth, count, total, &mut buf)
+}
+fn copy_tree_with_buf(
+    src: &Path,
+    dst: &Path,
+    depth: usize,
+    count: &mut usize,
+    total: &mut u64,
+    buf: &mut [u8],
 ) -> Result<(), String> {
     if depth > 24 {
         return Err("Unity folder nesting limit".into());
@@ -55,14 +98,9 @@ fn copy_tree(
         let ty = entry.file_type().map_err(|e| e.to_string())?;
         let target = dst.join(entry.file_name());
         if ty.is_dir() {
-            copy_tree(&entry.path(), &target, depth + 1, count, total)?;
+            copy_tree_with_buf(&entry.path(), &target, depth + 1, count, total, buf)?;
         } else if ty.is_file() {
-            let bytes = read(&entry.path())?;
-            *total += bytes.len() as u64;
-            if *total > 512 * 1024 * 1024 {
-                return Err("Unity project exceeds 512 MiB".into());
-            }
-            std::fs::write(target, bytes).map_err(|e| e.to_string())?;
+            copy_file_bounded(&entry.path(), &target, total, buf)?;
         } else {
             return Err("Unity project contains a symlink or special file".into());
         }
@@ -147,18 +185,22 @@ fn mesh(bytes: &[u8], report: &mut Vec<String>) -> Result<Mesh, String> {
     if !(1..=4).contains(&version) {
         return Err("Unsupported AMSH version".into());
     }
-    let mut m = Mesh::default();
-    for _ in 0..b.count()? {
+    let vcount = b.count()?;
+    let mut m = Mesh { verts: Vec::with_capacity(vcount), ..Default::default() };
+    for _ in 0..vcount {
         m.verts
             .push(axes(Vec3::new(b.float()?, b.float()?, b.float()?)));
     }
-    for _ in 0..b.count()? {
+    let fcount = b.count()?;
+    m.faces.reserve(fcount);
+    m.uvs.reserve(fcount);
+    for _ in 0..fcount {
         let n = b.count()?;
         if n < 3 {
             return Err("Invalid AMSH polygon".into());
         }
-        let mut face = Vec::new();
-        let mut uv = Vec::new();
+        let mut face = Vec::with_capacity(n);
+        let mut uv = Vec::with_capacity(n);
         for _ in 0..n {
             let i = b.word()?;
             if i as usize >= m.verts.len() {

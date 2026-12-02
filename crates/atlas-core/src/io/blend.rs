@@ -58,10 +58,26 @@ struct StructDef {
 }
 
 struct Block {
-    code: String,
+    code: [u8; 4],
     sdna: usize,
     nr: usize,
     off: usize,
+}
+
+impl Block {
+    #[inline]
+    fn code_eq(&self, tag: &[u8]) -> bool {
+        let mut n = 4;
+        while n > 0 && self.code[n - 1] == 0 {
+            n -= 1;
+        }
+        &self.code[..n] == tag
+    }
+}
+
+enum PtrBlocks {
+    One(usize),
+    Many(Vec<usize>),
 }
 
 #[derive(Clone, Copy)]
@@ -75,7 +91,7 @@ struct BlendFile<'a> {
     b: Cow<'a, [u8]>,
     ptr: usize,
     blocks: Vec<Block>,
-    by_ptr_all: HashMap<u64, Vec<usize>>,
+    by_ptr_all: super::FastMap<u64, PtrBlocks>,
     defs: Vec<StructDef>,
     def_of: HashMap<String, usize>,
     sdna_def: Vec<usize>, // sdna index -> def (usize::MAX when unknown)
@@ -156,7 +172,7 @@ impl<'a> BlendFile<'a> {
             b,
             ptr: if bytes[7] == 0x2D { 8 } else { 4 },
             blocks: Vec::new(),
-            by_ptr_all: HashMap::new(),
+            by_ptr_all: super::FastMap::default(),
             defs: Vec::new(),
             def_of: HashMap::new(),
             sdna_def: Vec::new(),
@@ -208,12 +224,12 @@ impl<'a> BlendFile<'a> {
         let mut p = 12;
         let hsize = 16 + self.ptr;
         while p + hsize <= self.b.len() {
-            let code = String::from_utf8_lossy(&self.b[p..p + 4]).trim_end_matches('\0').to_string();
+            let code: [u8; 4] = self.b[p..p + 4].try_into().unwrap();
             let length = self.s32(p + 4);
             let old = self.ptr_at(p + 8);
             let sdna = self.s32(p + 8 + self.ptr);
             let nr = self.s32(p + 12 + self.ptr);
-            if code == "ENDB" {
+            if &code == b"ENDB" {
                 break;
             }
             if length < 0 || p + hsize + length as usize > self.b.len() {
@@ -222,7 +238,19 @@ impl<'a> BlendFile<'a> {
             if self.blocks.len() >= MAX_BLOCKS {
                 return Err("the .blend has too many blocks".into());
             }
-            self.by_ptr_all.entry(old).or_default().push(self.blocks.len());
+            let bi = self.blocks.len();
+            match self.by_ptr_all.entry(old) {
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    e.insert(PtrBlocks::One(bi));
+                }
+                std::collections::hash_map::Entry::Occupied(mut e) => match e.get_mut() {
+                    PtrBlocks::One(prev) => {
+                        let first = *prev;
+                        *e.get_mut() = PtrBlocks::Many(vec![first, bi]);
+                    }
+                    PtrBlocks::Many(v) => v.push(bi),
+                },
+            }
             self.blocks.push(Block { code, sdna: sdna.max(0) as usize, nr: nr.max(0) as usize, off: p + hsize });
             p += hsize + length as usize;
         }
@@ -230,7 +258,7 @@ impl<'a> BlendFile<'a> {
     }
 
     fn read_sdna(&mut self) -> Result<(), String> {
-        let dna = self.blocks.iter().find(|b| b.code == "DNA1").map(|b| b.off).ok_or_else(|| "the .blend does not describe its contents (no DNA1)".to_string())?;
+        let dna = self.blocks.iter().find(|b| b.code_eq(b"DNA1")).map(|b| b.off).ok_or_else(|| "the .blend does not describe its contents (no DNA1)".to_string())?;
         if self.b.get(dna..dna + 4) != Some(b"SDNA".as_slice()) {
             return Err("invalid .blend description".into());
         }
@@ -367,12 +395,14 @@ impl<'a> BlendFile<'a> {
         if p == 0 {
             return None;
         }
-        let all = self.by_ptr_all.get(&p)?;
-        if all.len() == 1 || ctx.is_none() {
-            return all.last().copied();
+        match self.by_ptr_all.get(&p)? {
+            PtrBlocks::One(bi) => Some(*bi),
+            PtrBlocks::Many(all) => {
+                let Some(ctx) = ctx else { return all.last().copied() };
+                let pos = all.partition_point(|&i| i <= ctx);
+                all.get(pos).copied().or_else(|| all.last().copied())
+            }
         }
-        let ctx = ctx.unwrap_or(0);
-        all.iter().copied().find(|&i| i > ctx).or_else(|| all.last().copied())
     }
 
     fn struct_at(&self, bi: usize, idx: usize) -> View {
@@ -405,6 +435,28 @@ impl<'a> BlendFile<'a> {
         match self.field(st, name) {
             Some((f, o)) if f.ptr => self.ptr_at(o),
             _ => 0,
+        }
+    }
+
+    fn read_field_int(&self, base_off: usize, field: Option<&Field>, def: i64) -> i64 {
+        let Some(f) = field else { return def };
+        let o = base_off + f.off;
+        if o + f.size.min(8) > self.b.len() {
+            return def;
+        }
+        if f.ptr {
+            return self.ptr_at(o) as i64;
+        }
+        let b = &self.b;
+        match f.prim {
+            Prim::Byte => b.get(o).copied().unwrap_or(0) as i64,
+            Prim::Short => b.get(o..o + 2).map(|s| i16::from_le_bytes([s[0], s[1]]) as i64).unwrap_or(def),
+            Prim::UShort => b.get(o..o + 2).map(|s| u16::from_le_bytes([s[0], s[1]]) as i64).unwrap_or(def),
+            Prim::Int => b.get(o..o + 4).map(|s| i32::from_le_bytes(s.try_into().unwrap()) as i64).unwrap_or(def),
+            Prim::UInt => b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap()) as i64).unwrap_or(def),
+            Prim::Long => b.get(o..o + 8).map(|s| i64::from_le_bytes(s.try_into().unwrap())).unwrap_or(def),
+            Prim::Float => b.get(o..o + 4).map(|s| f32::from_le_bytes(s.try_into().unwrap()) as i64).unwrap_or(def),
+            Prim::Other => def,
         }
     }
 
@@ -534,7 +586,7 @@ impl<'a> BlendFile<'a> {
                 }
             }
         }
-        let Some(sc) = self.blocks.iter().position(|b| b.code == "SC") else { return r };
+        let Some(sc) = self.blocks.iter().position(|b| b.code_eq(b"SC")) else { return r };
         let scene = self.struct_at(sc, 0);
         let Some(vlb) = self.block_of(self.ptr_of(&self.sub(&scene, "view_layers"), "first"), Some(sc)) else { return r };
         let vl = self.struct_at(vlb, 0);
@@ -555,7 +607,7 @@ impl<'a> BlendFile<'a> {
     /// Object blocks in the first scene's collections, skipping
     /// collections that are hidden or excluded; `None` when not found.
     fn scene_objects(&self) -> Option<HashSet<usize>> {
-        let sc = self.blocks.iter().position(|b| b.code == "SC")?;
+        let sc = self.blocks.iter().position(|b| b.code_eq(b"SC"))?;
         let scene = self.struct_at(sc, 0);
         let master = self.block_of(self.ptr_of(&scene, "master_collection"), None)?;
         // Collections excluded or hidden in the view layer.
@@ -677,10 +729,22 @@ impl<'a> BlendFile<'a> {
                 mv = find(&vl, CD_MVERT, "").and_then(|l| self.block_of(l.data, ctx));
             }
             let Some(mv) = mv else { return Vec::new() };
-            for i in 0..nv {
-                let co = self.floats_of(&self.struct_at(mv, i), "co");
-                if co.len() >= 3 {
-                    pos[i * 3..i * 3 + 3].copy_from_slice(&co[..3]);
+            let mv_bl = &self.blocks[mv];
+            if let Some(&def) = self.sdna_def.get(mv_bl.sdna).filter(|&&d| d < self.defs.len()) {
+                let stride = self.defs[def].size;
+                if let Some(co_f) = self.defs[def].fields.get("co").filter(|f| f.prim == Prim::Float && f.size >= 12) {
+                    let co_off = co_f.off;
+                    let base = mv_bl.off;
+                    for i in 0..nv {
+                        let st_off = base + i.saturating_mul(stride);
+                        if st_off + stride > self.b.len() {
+                            break;
+                        }
+                        let o = st_off + co_off;
+                        pos[i * 3] = self.f32(o);
+                        pos[i * 3 + 1] = self.f32(o + 4);
+                        pos[i * 3 + 2] = self.f32(o + 8);
+                    }
                 }
             }
         }
@@ -697,14 +761,20 @@ impl<'a> BlendFile<'a> {
             }
             if let Some(mil) = find(&fl, CD_PROP_INT32, "material_index") {
                 if let Some(mb) = self.block_of(mil.data, ctx) {
+                    let mb_off = self.blocks[mb].off;
                     for (i, m) in mat_of.iter_mut().enumerate() {
-                        *m = self.s32(self.blocks[mb].off + i * 4) as i64;
+                        *m = self.s32(mb_off + i * 4) as i64;
                     }
                 }
             }
             let sharp = find(&fl, CD_PROP_BOOL, "sharp_face").and_then(|l| self.block_of(l.data, ctx));
-            for (i, s) in smooth.iter_mut().enumerate() {
-                *s = sharp.is_none_or(|sb| self.b.get(self.blocks[sb].off + i).copied().unwrap_or(1) == 0);
+            if let Some(sb) = sharp {
+                let sb_off = self.blocks[sb].off;
+                for (i, s) in smooth.iter_mut().enumerate() {
+                    *s = self.b.get(sb_off + i).copied().unwrap_or(1) == 0;
+                }
+            } else {
+                smooth.fill(true);
             }
         } else {
             let mut mp = self.block_of(self.ptr_of(&me, "mpoly"), ctx);
@@ -712,19 +782,32 @@ impl<'a> BlendFile<'a> {
                 mp = find(&fl, CD_MPOLY, "").and_then(|l| self.block_of(l.data, ctx));
             }
             let Some(mp) = mp else { return Vec::new() };
-            for i in 0..nf {
-                let p = self.struct_at(mp, i);
-                starts[i] = self.int_of(&p, "loopstart", 0);
-                counts[i] = self.int_of(&p, "totloop", 0);
-                mat_of[i] = self.int_of(&p, "mat_nr", 0);
-                smooth[i] = self.int_of(&p, "flag", 0) & 1 != 0;
+            let mp_bl = &self.blocks[mp];
+            if let Some(&def) = self.sdna_def.get(mp_bl.sdna).filter(|&&d| d < self.defs.len()) {
+                let stride = self.defs[def].size;
+                let base = mp_bl.off;
+                let f_ls = self.defs[def].fields.get("loopstart");
+                let f_tl = self.defs[def].fields.get("totloop");
+                let f_mn = self.defs[def].fields.get("mat_nr");
+                let f_fl = self.defs[def].fields.get("flag");
+                for i in 0..nf {
+                    let st_off = base + i.saturating_mul(stride);
+                    if st_off + stride > self.b.len() {
+                        break;
+                    }
+                    starts[i] = self.read_field_int(st_off, f_ls, 0);
+                    counts[i] = self.read_field_int(st_off, f_tl, 0);
+                    mat_of[i] = self.read_field_int(st_off, f_mn, 0);
+                    smooth[i] = self.read_field_int(st_off, f_fl, 0) & 1 != 0;
+                }
             }
         }
         // Corners -> vertex.
         let mut corner_vert = vec![0i64; nl];
         if let Some(cv) = find(&ll, CD_PROP_INT32, ".corner_vert").and_then(|l| self.block_of(l.data, ctx)) {
+            let cv_off = self.blocks[cv].off;
             for (i, c) in corner_vert.iter_mut().enumerate() {
-                *c = self.s32(self.blocks[cv].off + i * 4) as i64;
+                *c = self.s32(cv_off + i * 4) as i64;
             }
         } else {
             let mut ml = self.block_of(self.ptr_of(&me, "mloop"), ctx);
@@ -732,26 +815,48 @@ impl<'a> BlendFile<'a> {
                 ml = find(&ll, CD_MLOOP, "").and_then(|l| self.block_of(l.data, ctx));
             }
             let Some(ml) = ml else { return Vec::new() };
-            for (i, c) in corner_vert.iter_mut().enumerate() {
-                *c = self.int_of(&self.struct_at(ml, i), "v", 0);
+            let ml_bl = &self.blocks[ml];
+            if let Some(&def) = self.sdna_def.get(ml_bl.sdna).filter(|&&d| d < self.defs.len()) {
+                let stride = self.defs[def].size;
+                let base = ml_bl.off;
+                let f_v = self.defs[def].fields.get("v");
+                for (i, c) in corner_vert.iter_mut().enumerate() {
+                    let st_off = base + i.saturating_mul(stride);
+                    if st_off + stride > self.b.len() {
+                        break;
+                    }
+                    *c = self.read_field_int(st_off, f_v, 0);
+                }
             }
         }
         // UVs (first map).
         let mut uv = None;
         if let Some(ul) = ll.iter().find(|l| l.layer_type == CD_PROP_FLOAT2 && !l.name.starts_with('.')) {
             if let Some(ub) = self.block_of(ul.data, ctx) {
+                let ub_off = self.blocks[ub].off;
                 let mut u = vec![0f32; nl * 2];
                 for (i, x) in u.iter_mut().enumerate() {
-                    *x = self.f32(self.blocks[ub].off + i * 4);
+                    *x = self.f32(ub_off + i * 4);
                 }
                 uv = Some(u);
             }
         } else if let Some(lub) = find(&ll, CD_MLOOPUV, "").and_then(|l| self.block_of(l.data, ctx)) {
             let mut u = vec![0f32; nl * 2];
-            for i in 0..nl {
-                let v = self.floats_of(&self.struct_at(lub, i), "uv");
-                if v.len() >= 2 {
-                    u[i * 2..i * 2 + 2].copy_from_slice(&v[..2]);
+            let lub_bl = &self.blocks[lub];
+            if let Some(&def) = self.sdna_def.get(lub_bl.sdna).filter(|&&d| d < self.defs.len()) {
+                let stride = self.defs[def].size;
+                if let Some(uv_f) = self.defs[def].fields.get("uv").filter(|f| f.prim == Prim::Float && f.size >= 8) {
+                    let uv_off = uv_f.off;
+                    let base = lub_bl.off;
+                    for i in 0..nl {
+                        let st_off = base + i.saturating_mul(stride);
+                        if st_off + stride > self.b.len() {
+                            break;
+                        }
+                        let o = st_off + uv_off;
+                        u[i * 2] = self.f32(o);
+                        u[i * 2 + 1] = self.f32(o + 4);
+                    }
                 }
             }
             uv = Some(u);
@@ -787,26 +892,49 @@ impl<'a> BlendFile<'a> {
         let smooth = smooth_n * 2 >= poly.starts.len().max(1);
         let multi = by_mat.iter().filter(|f| !f.is_empty()).count() > 1;
         let mut out = Vec::new();
+        let mut remap = vec![u32::MAX; nvp];
+        let mut touched: Vec<usize> = Vec::new();
         for (mi, faces) in by_mat.into_iter().enumerate() {
             if faces.is_empty() {
                 continue;
             }
-            let mut remap = HashMap::new();
-            let mut mesh = Mesh { smooth, ..Default::default() };
+            let mut mesh = Mesh {
+                verts: Vec::with_capacity(nvp.min(faces.len() * 4)),
+                faces: Vec::with_capacity(faces.len()),
+                smooth,
+                ..Default::default()
+            };
             for fi in faces {
-                let (s, n) = (poly.starts[fi], poly.counts[fi]);
-                let mut f = Vec::with_capacity(n as usize);
-                let corners: Vec<i64> = if flip { (0..n).rev().map(|k| poly.corner[(s + k) as usize]).collect() } else { (0..n).map(|k| poly.corner[(s + k) as usize]).collect() };
-                for vi in corners {
-                    let li = *remap.entry(vi).or_insert_with(|| {
-                        let vi = vi as usize;
+                let (s, n) = (poly.starts[fi] as usize, poly.counts[fi] as usize);
+                let mut f = Vec::with_capacity(n);
+                let mut push_corner = |vi: usize| {
+                    let slot = &mut remap[vi];
+                    let li = if *slot != u32::MAX {
+                        *slot
+                    } else {
+                        let id = mesh.verts.len() as u32;
                         mesh.verts.push(Vec3::new(poly.pos[vi * 3], poly.pos[vi * 3 + 1], poly.pos[vi * 3 + 2]));
-                        mesh.verts.len() as u32 - 1
-                    });
+                        *slot = id;
+                        touched.push(vi);
+                        id
+                    };
                     f.push(li);
+                };
+                if flip {
+                    for k in (0..n).rev() {
+                        push_corner(poly.corner[s + k] as usize);
+                    }
+                } else {
+                    for k in 0..n {
+                        push_corner(poly.corner[s + k] as usize);
+                    }
                 }
                 mesh.faces.push(f);
             }
+            for &vi in &touched {
+                remap[vi] = u32::MAX;
+            }
+            touched.clear();
             let (name, color) = if multi {
                 let bm = &mats[mi];
                 (format!(" [{}]", bm.name), bm.color)
@@ -815,7 +943,8 @@ impl<'a> BlendFile<'a> {
             } else {
                 (String::new(), mats[mi].color)
             };
-            out.push(BlendMesh { name, mesh, matrix: *m, color, uvs: poly.uv.clone() });
+            let uvs = if multi { poly.uv.clone() } else { poly.uv.take() };
+            out.push(BlendMesh { name, mesh, matrix: *m, color, uvs });
         }
         out
     }
@@ -989,9 +1118,9 @@ impl<'a> BlendFile<'a> {
             return;
         }
         let (nv, nf) = (p.pos.len() / 3, p.starts.len());
-        let mut edges: HashMap<i64, usize> = HashMap::new();
-        let (mut e_a, mut e_b, mut e_faces) = (Vec::new(), Vec::new(), Vec::new());
-        let mut e_sum = Vec::new();
+        let mut edges: super::FastMap<i64, usize> = super::FastMap::with_capacity_and_hasher(nf * 2, Default::default());
+        let (mut e_a, mut e_b, mut e_faces) = (Vec::with_capacity(nf * 2), Vec::with_capacity(nf * 2), Vec::with_capacity(nf * 2));
+        let mut e_sum = Vec::with_capacity(nf * 2);
         let mut fp = vec![0f32; nf * 3];
         for f in 0..nf {
             let (n, s) = (p.counts[f] as usize, p.starts[f] as usize);
@@ -1263,7 +1392,7 @@ impl<'a> BlendFile<'a> {
         let helpers = self.helper_objects();
         let mut out = Vec::new();
         for bi in 0..self.blocks.len() {
-            if self.blocks[bi].code != "OB" {
+            if !self.blocks[bi].code_eq(b"OB") {
                 continue;
             }
             if let Some(shown) = &shown {
@@ -1737,8 +1866,8 @@ mod tests {
         assert!((t - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-6, "{t}");
         // UVs parsed (kept for #3).
         let mut f = BlendFile::parse(&b, None).unwrap();
-        let me_bi = f.blocks.iter().position(|x| x.code == "ME").unwrap();
-        let ob_bi = f.blocks.iter().position(|x| x.code == "OB").unwrap();
+        let me_bi = f.blocks.iter().position(|x| x.code_eq(b"ME")).unwrap();
+        let ob_bi = f.blocks.iter().position(|x| x.code_eq(b"OB")).unwrap();
         let ob = f.struct_at(ob_bi, 0);
         let meshes = f.mesh_data(me_bi, &Mat4::IDENTITY, &ob, Some(ob_bi));
         assert_eq!(meshes.len(), 1);
