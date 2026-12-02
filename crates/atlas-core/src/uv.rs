@@ -12,6 +12,9 @@ use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
 
 mod advanced;
+pub mod ldlt;
+pub mod pack;
+pub mod slim;
 
 impl Mesh {
     /// True when every face has exactly one UV per corner.
@@ -500,68 +503,18 @@ impl Mesh {
         self.pack_islands(islands);
     }
 
-    /// Pack world-scale islands into 0..1 (shelf packing, shared density).
+    /// Pack world-scale islands into 0..1 using Skyline + Rotating Calipers
+    /// (shared texel density across islands).
     fn pack_islands(&mut self, islands: Vec<(usize, Vec<Vec2>)>) {
         if islands.is_empty() {
             return;
         }
-        let margin = 0.015;
-        let mut items: Vec<(usize, Vec<Vec2>, f32, f32)> = Vec::with_capacity(islands.len());
-        let mut max_side = 1e-6f32;
-        for (fi, mut pts) in islands {
-            let (mut lo, mut hi) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-            for &q in &pts {
-                lo = lo.min(q);
-                hi = hi.max(q);
-            }
-            let s = (hi - lo).max(Vec2::ZERO);
-            max_side = max_side.max(s.x.max(s.y));
-            for q in &mut pts {
-                *q -= lo;
-            }
-            items.push((fi, pts, s.x, s.y));
-        }
-        let inv_max = 1.0 / max_side;
-        let mut area = 0.0f32;
-        let mut max_w = 0.0f32;
-        for (_, pts, w, h) in &mut items {
-            for q in pts.iter_mut() {
-                *q *= inv_max;
-            }
-            *w *= inv_max;
-            *h *= inv_max;
-            area += (*w + margin) * (*h + margin);
-            max_w = max_w.max(*w);
-        }
-        items.sort_by(|a, b| b.3.total_cmp(&a.3));
-        // Shelf width: about a square for the total area, so many equal
-        // islands (a cube's faces) do not end up in one thin column.
-        let shelf = (area.sqrt() * 1.1).max(max_w);
-        let mut placed: Vec<(usize, Vec<Vec2>, f32, f32)> = Vec::with_capacity(items.len());
-        let (mut x, mut y, mut row_h, mut used_w) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for (fi, pts, w, h) in items {
-            let (w, h) = (w.max(1e-4), h.max(1e-4));
-            if x + w > shelf && x > 0.0 {
-                used_w = used_w.max(x);
-                x = 0.0;
-                y += row_h + margin;
-                row_h = 0.0;
-            }
-            placed.push((fi, pts, x, y));
-            x += w + margin;
-            row_h = row_h.max(h);
-        }
-        used_w = used_w.max(x - margin).max(1e-6);
-        let total_h = (y + row_h).max(1e-6);
-        let s = 1.0 / used_w.max(total_h);
+        let (face_ids, mut charts): (Vec<usize>, Vec<Vec<Vec2>>) = islands.into_iter().unzip();
+        pack::pack_uv_charts(&mut charts, 0.008);
         if self.uvs.len() != self.faces.len() {
             self.uvs.resize(self.faces.len(), Vec::new());
         }
-        for (fi, mut pts, px, py) in placed {
-            let off = Vec2::new(px, py);
-            for q in &mut pts {
-                *q = (*q + off) * s;
-            }
+        for (fi, pts) in face_ids.into_iter().zip(charts) {
             self.set_face_uvs_owned(fi, pts);
         }
     }
