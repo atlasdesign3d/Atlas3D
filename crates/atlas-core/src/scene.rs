@@ -2653,6 +2653,67 @@ impl Scene {
         serde_json::to_string(self).expect("scene serializes")
     }
 
+    /// Encode the scene into the hybrid binary `.atlas` v2 container format.
+    pub fn to_bytes_v2(&self) -> Result<Vec<u8>, String> {
+        crate::atlas_v2::encode_scene_v2(self)
+    }
+
+    /// Encode the scene into `.atlas` v2, reusing pre-compressed binary chunks
+    /// from `cache` for unmodified `Arc`-shared meshes, textures, skins, shapes
+    /// and simulation caches.
+    pub fn to_bytes_v2_cached(&self, cache: &mut crate::atlas_v2::SaveCache) -> Result<Vec<u8>, String> {
+        crate::atlas_v2::encode_scene_v2_cached(self, cache)
+    }
+
+    /// Load a scene transparently from either `.atlas` v2 binary bytes or
+    /// legacy `.atlas` v1 UTF-8 JSON bytes.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
+        if crate::atlas_v2::is_v2_bytes(bytes) {
+            return crate::atlas_v2::decode_scene_v2(bytes);
+        }
+        if bytes.starts_with(b"ATLS") {
+            return Err("unsupported binary .atlas container version".to_string());
+        }
+        let s = std::str::from_utf8(bytes).map_err(|e| format!("invalid UTF-8 scene data: {e}"))?;
+        Self::from_json(s)
+    }
+
+    pub(crate) fn finalize_v2_loaded(&mut self) -> Result<(), String> {
+        if self.version > FILE_VERSION {
+            return Err(format!("file version {} is newer than this app ({FILE_VERSION})", self.version));
+        }
+        self.version = FILE_VERSION;
+        self.render_queue.reset_stale();
+        self.next_id = self.next_id.max(self.objects.iter().map(|o| o.id.saturating_add(1)).max().unwrap_or(1));
+        for o in &mut self.objects {
+            if let Some(m) = o.mesh() {
+                let uvs_ragged = !m.uvs.is_empty()
+                    && (m.uvs.len() != m.faces.len()
+                        || m.uvs.iter().zip(&m.faces).any(|(u, f)| u.len() != f.len())
+                        || m.uvs.iter().all(Vec::is_empty));
+                let mask_bad = !m.sculpt_mask.is_empty() && m.sculpt_mask.len() != m.verts.len();
+                let vcol_bad = !m.vcolors.is_empty() && m.vcolors.len() != m.verts.len();
+                let fm_bad = !m.face_materials.is_empty() && m.face_materials.len() != m.faces.len();
+                if uvs_ragged || mask_bad || vcol_bad || fm_bad {
+                    if let Some(mm) = o.mesh_mut() {
+                        mm.fix_layers();
+                        if !mm.face_materials.is_empty() && mm.face_materials.len() != mm.faces.len() {
+                            mm.face_materials.resize(mm.faces.len(), 0);
+                            mm.compact_face_materials();
+                        }
+                    }
+                }
+            }
+        }
+        for o in &self.objects {
+            if !o.collection.is_empty() && !self.collections.iter().any(|c| c.name == o.collection) {
+                self.collections.push(Collection::new(&o.collection));
+            }
+        }
+        self.id_index.rebuild(&self.objects);
+        Ok(())
+    }
+
     pub fn from_json(s: &str) -> Result<Self, String> {
         let mut sc: Scene = serde_json::from_str(s).map_err(|e| e.to_string())?;
         if sc.version > FILE_VERSION {
@@ -3657,5 +3718,40 @@ mod nla_name_tests {
         // Changing armature id also changes the hash.
         skin_obj.skin.as_mut().unwrap().armature = 20;
         assert_ne!(hskin1, eval_hash(&skin_obj));
+    }
+
+    #[test]
+    fn scene_bytes_v1_and_v2_api_roundtrip() {
+        let mut s = Scene::startup();
+        s.objects[0].key_props(&KEY_LOC, 1.0, Interp::Bezier);
+        s.render_queue.add(crate::cinema::QueueJob {
+            name: "Job1".into(),
+            width: 320,
+            height: 180,
+            samples: 1,
+            passes: 2,
+            frame_start: 1,
+            frame_end: 5,
+            format: crate::cinema::JobFormat::Gif,
+            status: crate::cinema::JobStatus::Running,
+            transparent: false,
+            note: String::new(),
+        });
+
+        let v1 = s.to_json().into_bytes();
+        let v2 = s.to_bytes_v2().unwrap();
+        assert!(crate::atlas_v2::is_v2_bytes(&v2));
+        let mut cache = crate::atlas_v2::SaveCache::new();
+        let v2_cached = s.to_bytes_v2_cached(&mut cache).unwrap();
+
+        let from_v1 = Scene::from_bytes(&v1).unwrap();
+        let from_v2 = Scene::from_bytes(&v2).unwrap();
+        let from_v2_cached = Scene::from_bytes(&v2_cached).unwrap();
+        assert_eq!(from_v2, from_v1);
+        assert_eq!(from_v2_cached, from_v1);
+        assert_eq!(from_v2.render_queue.jobs[0].status, crate::cinema::JobStatus::Waiting);
+        // Verify O(1) id_index was rebuilt cleanly on v2 load.
+        let cube_id = from_v2.objects[0].id;
+        assert_eq!(from_v2.get(cube_id).unwrap().name, "Cube");
     }
 }
