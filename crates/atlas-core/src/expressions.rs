@@ -58,45 +58,72 @@ impl Scene {
             return vec!["model".into()];
         };
         let arm_id = object.skin.as_ref().map_or(id, |s| s.armature);
-        for (name, pose) in &expression.bones {
-            let arm = self.get_mut(arm_id).and_then(Object::armature_mut);
-            if let Some(arm) = arm {
-                let names: Vec<_> = arm.bones.iter().map(|b| b.name.as_str()).collect();
-                if let Some(i) = channel(&names, name) {
-                    let b = &mut arm.bones[i];
-                    [b.loc, b.rot, b.scale] = *pose;
-                    continue;
+        if !expression.bones.is_empty() {
+            if let Some(arm) = self.get_mut(arm_id).and_then(Object::armature_mut) {
+                let resolved: Vec<Option<usize>> = {
+                    let lookup = ChannelLookup::new(arm.bones.iter().map(|b| b.name.as_str()));
+                    expression.bones.keys().map(|name| lookup.find(name)).collect()
+                };
+                for ((name, pose), idx) in expression.bones.iter().zip(resolved) {
+                    if let Some(i) = idx {
+                        let b = &mut arm.bones[i];
+                        [b.loc, b.rot, b.scale] = *pose;
+                    } else {
+                        missing.push(format!("bone: {name}"));
+                    }
+                }
+            } else {
+                for name in expression.bones.keys() {
+                    missing.push(format!("bone: {name}"));
                 }
             }
-            missing.push(format!("bone: {name}"));
         }
-        let object = self.get_mut(id).unwrap();
-        for (name, value) in &expression.shapes {
-            let names: Vec<_> = object
-                .shape_keys
-                .keys
-                .iter()
-                .map(|s| s.name.as_str())
-                .collect();
-            if let Some(i) = channel(&names, name) {
-                object.shape_keys.keys[i].value = *value;
-            } else {
-                missing.push(format!("shape: {name}"));
+        if !expression.shapes.is_empty() {
+            let object = self.get_mut(id).unwrap();
+            let resolved: Vec<Option<usize>> = {
+                let lookup = ChannelLookup::new(object.shape_keys.keys.iter().map(|s| s.name.as_str()));
+                expression.shapes.keys().map(|name| lookup.find(name)).collect()
+            };
+            for ((name, value), idx) in expression.shapes.iter().zip(resolved) {
+                if let Some(i) = idx {
+                    object.shape_keys.keys[i].value = *value;
+                } else {
+                    missing.push(format!("shape: {name}"));
+                }
             }
         }
         missing
     }
 }
 
-fn channel(names: &[&str], name: &str) -> Option<usize> {
-    if let Some(i) = names.iter().position(|n| *n == name) {
-        return Some(i);
+struct ChannelLookup<'a> {
+    exact: std::collections::HashMap<&'a str, usize>,
+    /// `Some(idx)` = unique leaf match; `None` = ambiguous (multiple channels share leaf).
+    leaf: std::collections::HashMap<String, Option<usize>>,
+}
+
+impl<'a> ChannelLookup<'a> {
+    fn new(names: impl Iterator<Item = &'a str>) -> Self {
+        let mut exact = std::collections::HashMap::new();
+        let mut leaf: std::collections::HashMap<String, Option<usize>> = std::collections::HashMap::new();
+        for (i, n) in names.enumerate() {
+            exact.entry(n).or_insert(i);
+            let k = leaf_key(n);
+            leaf.entry(k).and_modify(|slot| *slot = None).or_insert(Some(i));
+        }
+        Self { exact, leaf }
     }
-    let leaf = |s: &str| s.rsplit([':', '/', '|']).next().unwrap_or(s).to_lowercase();
-    let key = leaf(name);
-    let mut matches = names.iter().enumerate().filter(|(_, n)| leaf(n) == key);
-    let first = matches.next()?.0;
-    matches.next().is_none().then_some(first)
+
+    fn find(&self, name: &str) -> Option<usize> {
+        if let Some(&i) = self.exact.get(name) {
+            return Some(i);
+        }
+        self.leaf.get(&leaf_key(name)).copied().flatten()
+    }
+}
+
+fn leaf_key(s: &str) -> String {
+    s.rsplit([':', '/', '|']).next().unwrap_or(s).to_lowercase()
 }
 
 #[cfg(test)]

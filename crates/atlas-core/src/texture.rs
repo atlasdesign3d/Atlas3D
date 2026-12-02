@@ -87,48 +87,119 @@ impl TextureSlot {
 
 /// MIME type guess from a file name (PNG unless it ends in .jpg/.jpeg).
 pub fn mime_for_path(name: &str) -> &'static str {
-    let l = name.to_lowercase();
-    if l.ends_with(".jpg") || l.ends_with(".jpeg") { "image/jpeg" } else if l.ends_with(".hdr") { "image/vnd.radiance" } else { "image/png" }
+    let bytes = name.as_bytes();
+    let ends = |sfx: &[u8]| bytes.len() >= sfx.len() && bytes[bytes.len() - sfx.len()..].eq_ignore_ascii_case(sfx);
+    if ends(b".jpg") || ends(b".jpeg") {
+        "image/jpeg"
+    } else if ends(b".hdr") {
+        "image/vnd.radiance"
+    } else {
+        "image/png"
+    }
 }
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-pub fn base64_encode(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for c in bytes.chunks(3) {
-        let n = ((c[0] as u32) << 16) | ((c.get(1).copied().unwrap_or(0) as u32) << 8) | (c.get(2).copied().unwrap_or(0) as u32);
-        out.push(B64[(n >> 18) as usize & 63] as char);
-        out.push(B64[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { B64[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { B64[n as usize & 63] as char } else { '=' });
+const B64_SKIP: u8 = 254;
+const B64_INVALID: u8 = 255;
+
+const B64_DEC: [u8; 256] = {
+    let mut t = [B64_INVALID; 256];
+    let mut i = 0usize;
+    while i < 26 {
+        t[b'A' as usize + i] = i as u8;
+        t[b'a' as usize + i] = (i + 26) as u8;
+        i += 1;
     }
-    out
+    let mut d = 0usize;
+    while d < 10 {
+        t[b'0' as usize + d] = (d + 52) as u8;
+        d += 1;
+    }
+    t[b'+' as usize] = 62;
+    t[b'-' as usize] = 62;
+    t[b'/' as usize] = 63;
+    t[b'_' as usize] = 63;
+    t[b'=' as usize] = B64_SKIP;
+    t[b' ' as usize] = B64_SKIP;
+    t[b'\t' as usize] = B64_SKIP;
+    t[b'\n' as usize] = B64_SKIP;
+    t[b'\r' as usize] = B64_SKIP;
+    t[0x0c] = B64_SKIP;
+    t
+};
+
+pub fn base64_encode(bytes: &[u8]) -> String {
+    let mut out = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
+    let (chunks, rem) = bytes.as_chunks::<3>();
+    for c in chunks {
+        let n = ((c[0] as u32) << 16) | ((c[1] as u32) << 8) | (c[2] as u32);
+        out.push(B64[(n >> 18) as usize & 63]);
+        out.push(B64[(n >> 12) as usize & 63]);
+        out.push(B64[(n >> 6) as usize & 63]);
+        out.push(B64[n as usize & 63]);
+    }
+    if !rem.is_empty() {
+        let n = ((rem[0] as u32) << 16) | ((rem.get(1).copied().unwrap_or(0) as u32) << 8);
+        out.push(B64[(n >> 18) as usize & 63]);
+        out.push(B64[(n >> 12) as usize & 63]);
+        out.push(if rem.len() > 1 { B64[(n >> 6) as usize & 63] } else { b'=' });
+        out.push(b'=');
+    }
+    String::from_utf8(out).expect("base64 output is ASCII")
 }
 
 /// Base64 decode (standard and URL-safe alphabets, whitespace tolerated).
 pub fn base64_decode(s: &str) -> Option<Vec<u8>> {
-    let val = |c: u8| -> Option<u32> {
-        Some(match c {
-            b'A'..=b'Z' => c - b'A',
-            b'a'..=b'z' => c - b'a' + 26,
-            b'0'..=b'9' => c - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
-            _ => return None,
-        } as u32)
-    };
-    let clean: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace() && *c != b'=').collect();
-    let mut out = Vec::with_capacity(clean.len() * 3 / 4);
-    for chunk in clean.chunks(4) {
-        let mut n = 0u32;
-        for (i, &c) in chunk.iter().enumerate() {
-            n |= val(c)? << (18 - 6 * i);
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3 + 3);
+    let mut i = 0usize;
+    let len = bytes.len();
+    // Fast path: 4 valid base64 bytes at a time without whitespace/padding.
+    while i + 4 <= len {
+        let v0 = B64_DEC[bytes[i] as usize];
+        let v1 = B64_DEC[bytes[i + 1] as usize];
+        let v2 = B64_DEC[bytes[i + 2] as usize];
+        let v3 = B64_DEC[bytes[i + 3] as usize];
+        if (v0 | v1 | v2 | v3) < 64 {
+            let n = ((v0 as u32) << 18) | ((v1 as u32) << 12) | ((v2 as u32) << 6) | (v3 as u32);
+            out.push((n >> 16) as u8);
+            out.push((n >> 8) as u8);
+            out.push(n as u8);
+            i += 4;
+        } else {
+            break;
         }
+    }
+    // Streaming tail / whitespace-tolerant path (zero intermediate allocation).
+    let mut acc = 0u32;
+    let mut count = 0u32;
+    while i < len {
+        let v = B64_DEC[bytes[i] as usize];
+        i += 1;
+        if v < 64 {
+            acc = (acc << 6) | (v as u32);
+            count += 1;
+            if count == 4 {
+                out.push((acc >> 16) as u8);
+                out.push((acc >> 8) as u8);
+                out.push(acc as u8);
+                acc = 0;
+                count = 0;
+            }
+        } else if v == B64_SKIP {
+            continue;
+        } else {
+            return None;
+        }
+    }
+    if count > 0 {
+        let n = acc << ((4 - count) * 6);
         out.push((n >> 16) as u8);
-        if chunk.len() > 2 {
+        if count > 2 {
             out.push((n >> 8) as u8);
         }
-        if chunk.len() > 3 {
+        if count > 3 {
             out.push(n as u8);
         }
     }
@@ -159,5 +230,12 @@ mod tests {
         assert_eq!(base64_encode(b""), "");
         assert_eq!(base64_encode(b"Hello"), "SGVsbG8=");
         assert_eq!(base64_decode(&base64_encode(b"\x00\xff\x10\x80abc")), Some(b"\x00\xff\x10\x80abc".to_vec()));
+        assert_eq!(base64_decode("SGVs\n bG8="), Some(b"Hello".to_vec()));
+        assert_eq!(base64_decode("SGVsbG8"), Some(b"Hello".to_vec()));
+        assert_eq!(base64_decode("-_8="), Some(vec![0xfb, 0xff]));
+        assert_eq!(base64_decode("SGVs!G8="), None);
+        assert_eq!(mime_for_path("Photo.JPG"), "image/jpeg");
+        assert_eq!(mime_for_path("sky.HDR"), "image/vnd.radiance");
+        assert_eq!(mime_for_path("tex.png"), "image/png");
     }
 }

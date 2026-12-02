@@ -10,9 +10,9 @@
 
 use crate::mesh::Mesh;
 use crate::primitives::Primitive;
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Domain {
@@ -68,6 +68,7 @@ pub enum NodeKind {
     Join,
 }
 
+#[derive(Clone, Copy, Debug)]
 pub struct SockDef {
     pub name: &'static str,
     pub ty: SockTy,
@@ -163,70 +164,121 @@ impl NodeKind {
             v.push(k.name());
             v.push(k.category());
             v.extend(k.modes());
-            v.extend(k.inputs().iter().map(|s| s.name));
-            v.extend(k.outputs().iter().map(|s| s.0));
+            v.extend(k.input_defs().iter().map(|s| s.name));
+            v.extend(k.output_defs().iter().map(|s| s.0));
         }
         v
     }
 
-    pub fn inputs(self) -> Vec<SockDef> {
+    pub fn input_defs(self) -> &'static [SockDef] {
         use SockTy::*;
+        const EMPTY: &[SockDef] = &[];
+        const NOISE: &[SockDef] = &[
+            sd("Vector", Vector, G),
+            sd("Scale", Float, [5.0, 0.0, 0.0, 1.0]),
+            sd("Detail", Float, [2.0, 0.0, 0.0, 1.0]),
+        ];
+        const TEXTURE: &[SockDef] = &[
+            sd("Vector", Vector, G),
+            sd("Scale", Float, [5.0, 0.0, 0.0, 1.0]),
+            sd("Color 1", Color, [0.05, 0.05, 0.05, 1.0]),
+            sd("Color 2", Color, [0.95, 0.95, 0.95, 1.0]),
+        ];
+        const MIX: &[SockDef] = &[
+            sd("Factor", Float, [0.5, 0.0, 0.0, 1.0]),
+            sd("A", Color, [0.5, 0.5, 0.5, 1.0]),
+            sd("B", Color, [0.5, 0.5, 0.5, 1.0]),
+        ];
+        const RAMP: &[SockDef] = &[sd("Factor", Float, [0.5, 0.0, 0.0, 1.0])];
+        const VALUE: &[SockDef] = &[sd("Value", Float, [1.0, 0.0, 0.0, 1.0])];
+        const RGB: &[SockDef] = &[sd("Color", Color, [0.8, 0.8, 0.8, 1.0])];
+        const PRINCIPLED: &[SockDef] = &[
+            sd("Base Color", Color, [0.8, 0.8, 0.8, 1.0]),
+            sd("Metallic", Float, G),
+            sd("Roughness", Float, [0.5, 0.0, 0.0, 1.0]),
+            sd("Emission", Color, G),
+            sd("Emission Strength", Float, [1.0, 0.0, 0.0, 1.0]),
+            // Added later: files saved before have no values for these (defaults apply).
+            sd("Transmission", Float, G),
+            sd("IOR", Float, [1.5, 0.0, 0.0, 1.0]),
+            sd("Subsurface", Float, G),
+            sd("Clearcoat", Float, G),
+            sd("Sheen", Float, G),
+            sd("Specular", Float, [0.5, 0.0, 0.0, 1.0]),
+        ];
+        const MAT_OUT: &[SockDef] = &[sd("Surface", Shader, G)];
+        const GRP_OUT: &[SockDef] = &[sd("Geometry", Geometry, G)];
+        const PRIM: &[SockDef] = &[sd("Size", Float, [1.0, 0.0, 0.0, 1.0])];
+        const XFORM: &[SockDef] = &[
+            sd("Geometry", Geometry, G),
+            sd("Translation", Vector, G),
+            sd("Rotation", Vector, G),
+            sd("Scale", Vector, [1.0, 1.0, 1.0, 1.0]),
+        ];
+        const DIST: &[SockDef] = &[
+            sd("Mesh", Geometry, G),
+            sd("Density", Float, [10.0, 0.0, 0.0, 1.0]),
+            sd("Seed", Float, G),
+        ];
+        const INST: &[SockDef] = &[
+            sd("Points", Geometry, G),
+            sd("Instance", Geometry, G),
+            sd("Scale", Float, [0.2, 0.0, 0.0, 1.0]),
+        ];
+        const JOIN: &[SockDef] = &[
+            sd("Geometry A", Geometry, G),
+            sd("Geometry B", Geometry, G),
+            sd("Geometry C", Geometry, G),
+        ];
         match self {
-            NodeKind::TexCoord | NodeKind::GroupInput => vec![],
-            NodeKind::Noise => vec![sd("Vector", Vector, G), sd("Scale", Float, [5.0, 0.0, 0.0, 1.0]), sd("Detail", Float, [2.0, 0.0, 0.0, 1.0])],
-            NodeKind::Texture => vec![
-                sd("Vector", Vector, G),
-                sd("Scale", Float, [5.0, 0.0, 0.0, 1.0]),
-                sd("Color 1", Color, [0.05, 0.05, 0.05, 1.0]),
-                sd("Color 2", Color, [0.95, 0.95, 0.95, 1.0]),
-            ],
-            NodeKind::Mix => vec![sd("Factor", Float, [0.5, 0.0, 0.0, 1.0]), sd("A", Color, [0.5, 0.5, 0.5, 1.0]), sd("B", Color, [0.5, 0.5, 0.5, 1.0])],
-            NodeKind::ColorRamp => vec![sd("Factor", Float, [0.5, 0.0, 0.0, 1.0])],
-            NodeKind::Value => vec![sd("Value", Float, [1.0, 0.0, 0.0, 1.0])],
-            NodeKind::Rgb => vec![sd("Color", Color, [0.8, 0.8, 0.8, 1.0])],
-            NodeKind::Principled => vec![
-                sd("Base Color", Color, [0.8, 0.8, 0.8, 1.0]),
-                sd("Metallic", Float, G),
-                sd("Roughness", Float, [0.5, 0.0, 0.0, 1.0]),
-                sd("Emission", Color, G),
-                sd("Emission Strength", Float, [1.0, 0.0, 0.0, 1.0]),
-                // Added later: files saved before have no values for these (defaults apply).
-                sd("Transmission", Float, G),
-                sd("IOR", Float, [1.5, 0.0, 0.0, 1.0]),
-                sd("Subsurface", Float, G),
-                sd("Clearcoat", Float, G),
-                sd("Sheen", Float, G),
-                sd("Specular", Float, [0.5, 0.0, 0.0, 1.0]),
-            ],
-            NodeKind::MaterialOutput => vec![sd("Surface", Shader, G)],
-            NodeKind::GroupOutput => vec![sd("Geometry", Geometry, G)],
-            NodeKind::PrimitiveNode => vec![sd("Size", Float, [1.0, 0.0, 0.0, 1.0])],
-            NodeKind::Transform => vec![
-                sd("Geometry", Geometry, G),
-                sd("Translation", Vector, G),
-                sd("Rotation", Vector, G),
-                sd("Scale", Vector, [1.0, 1.0, 1.0, 1.0]),
-            ],
-            NodeKind::DistributePoints => vec![sd("Mesh", Geometry, G), sd("Density", Float, [10.0, 0.0, 0.0, 1.0]), sd("Seed", Float, G)],
-            NodeKind::InstanceOnPoints => vec![sd("Points", Geometry, G), sd("Instance", Geometry, G), sd("Scale", Float, [0.2, 0.0, 0.0, 1.0])],
-            NodeKind::Join => vec![sd("Geometry A", Geometry, G), sd("Geometry B", Geometry, G), sd("Geometry C", Geometry, G)],
+            NodeKind::TexCoord | NodeKind::GroupInput => EMPTY,
+            NodeKind::Noise => NOISE,
+            NodeKind::Texture => TEXTURE,
+            NodeKind::Mix => MIX,
+            NodeKind::ColorRamp => RAMP,
+            NodeKind::Value => VALUE,
+            NodeKind::Rgb => RGB,
+            NodeKind::Principled => PRINCIPLED,
+            NodeKind::MaterialOutput => MAT_OUT,
+            NodeKind::GroupOutput => GRP_OUT,
+            NodeKind::PrimitiveNode => PRIM,
+            NodeKind::Transform => XFORM,
+            NodeKind::DistributePoints => DIST,
+            NodeKind::InstanceOnPoints => INST,
+            NodeKind::Join => JOIN,
         }
     }
 
-    pub fn outputs(self) -> Vec<(&'static str, SockTy)> {
+    pub fn output_defs(self) -> &'static [(&'static str, SockTy)] {
         use SockTy::*;
+        const EMPTY: &[(&str, SockTy)] = &[];
+        const UV: &[(&str, SockTy)] = &[("UV", Vector)];
+        const NOISE: &[(&str, SockTy)] = &[("Factor", Float), ("Color", Color)];
+        const TEX: &[(&str, SockTy)] = &[("Color", Color), ("Factor", Float)];
+        const COL: &[(&str, SockTy)] = &[("Color", Color)];
+        const VAL: &[(&str, SockTy)] = &[("Value", Float)];
+        const BSDF: &[(&str, SockTy)] = &[("BSDF", Shader)];
+        const GEO: &[(&str, SockTy)] = &[("Geometry", Geometry)];
+        const PTS: &[(&str, SockTy)] = &[("Points", Geometry)];
         match self {
-            NodeKind::TexCoord => vec![("UV", Vector)],
-            NodeKind::Noise => vec![("Factor", Float), ("Color", Color)],
-            NodeKind::Texture => vec![("Color", Color), ("Factor", Float)],
-            NodeKind::Mix | NodeKind::ColorRamp | NodeKind::Rgb => vec![("Color", Color)],
-            NodeKind::Value => vec![("Value", Float)],
-            NodeKind::Principled => vec![("BSDF", Shader)],
-            NodeKind::MaterialOutput | NodeKind::GroupOutput => vec![],
-            NodeKind::GroupInput => vec![("Geometry", Geometry)],
-            NodeKind::PrimitiveNode | NodeKind::Transform | NodeKind::InstanceOnPoints | NodeKind::Join => vec![("Geometry", Geometry)],
-            NodeKind::DistributePoints => vec![("Points", Geometry)],
+            NodeKind::TexCoord => UV,
+            NodeKind::Noise => NOISE,
+            NodeKind::Texture => TEX,
+            NodeKind::Mix | NodeKind::ColorRamp | NodeKind::Rgb => COL,
+            NodeKind::Value => VAL,
+            NodeKind::Principled => BSDF,
+            NodeKind::MaterialOutput | NodeKind::GroupOutput => EMPTY,
+            NodeKind::GroupInput | NodeKind::PrimitiveNode | NodeKind::Transform | NodeKind::InstanceOnPoints | NodeKind::Join => GEO,
+            NodeKind::DistributePoints => PTS,
         }
+    }
+
+    pub fn inputs(self) -> Vec<SockDef> {
+        self.input_defs().to_vec()
+    }
+
+    pub fn outputs(self) -> Vec<(&'static str, SockTy)> {
+        self.output_defs().to_vec()
     }
 }
 
@@ -296,6 +348,9 @@ fn conv(v: Val, from: SockTy, to: SockTy) -> Val {
 
 // ---------------------------------------------------------------- noise
 
+const INV_24: f32 = 1.0 / 16777215.0;
+
+#[inline]
 fn hash3(x: i32, y: i32, z: i32) -> f32 {
     let mut h = (x as u32)
         .wrapping_mul(374761393)
@@ -303,15 +358,19 @@ fn hash3(x: i32, y: i32, z: i32) -> f32 {
         .wrapping_add((z as u32).wrapping_mul(2246822519));
     h = (h ^ (h >> 13)).wrapping_mul(1274126177);
     h ^= h >> 16;
-    (h & 0xffffff) as f32 / 16777215.0
+    (h & 0xffffff) as f32 * INV_24
 }
 
+#[inline]
 fn vnoise(p: [f32; 3]) -> f32 {
-    let f = p.map(|v| v.floor());
-    let i = f.map(|v| v as i32);
-    let t = [p[0] - f[0], p[1] - f[1], p[2] - f[2]].map(|t| t * t * (3.0 - 2.0 * t));
+    let f = [p[0].floor(), p[1].floor(), p[2].floor()];
+    let i = [f[0] as i32, f[1] as i32, f[2] as i32];
+    let tx = p[0] - f[0];
+    let ty = p[1] - f[1];
+    let tz = p[2] - f[2];
+    let t = [tx * tx * (3.0 - 2.0 * tx), ty * ty * (3.0 - 2.0 * ty), tz * tz * (3.0 - 2.0 * tz)];
     let h = |dx, dy, dz| hash3(i[0] + dx, i[1] + dy, i[2] + dz);
-    let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let l = |a: f32, b: f32, k: f32| a + (b - a) * k;
     let x00 = l(h(0, 0, 0), h(1, 0, 0), t[0]);
     let x10 = l(h(0, 1, 0), h(1, 1, 0), t[0]);
     let x01 = l(h(0, 0, 1), h(1, 0, 1), t[0]);
@@ -320,6 +379,7 @@ fn vnoise(p: [f32; 3]) -> f32 {
 }
 
 /// Fractal value noise in 0..1; `detail` is the number of extra octaves.
+#[inline]
 pub fn fbm(p: [f32; 3], detail: f32) -> f32 {
     let octaves = detail.clamp(0.0, 8.0).round() as i32 + 1;
     let (mut sum, mut amp, mut norm, mut q) = (0.0, 0.5, 0.0, p);
@@ -327,7 +387,7 @@ pub fn fbm(p: [f32; 3], detail: f32) -> f32 {
         sum += amp * vnoise(q);
         norm += amp;
         amp *= 0.5;
-        q = q.map(|v| v * 2.0);
+        q = [q[0] * 2.0, q[1] * 2.0, q[2] * 2.0];
     }
     sum / norm
 }
@@ -436,7 +496,7 @@ impl NodeGraph {
         } else {
             vec![]
         };
-        self.nodes.push(Node { id, kind, pos, mode: 0, values: kind.inputs().iter().map(|s| s.default).collect(), ramp });
+        self.nodes.push(Node { id, kind, pos, mode: 0, values: kind.input_defs().iter().map(|s| s.default).collect(), ramp });
         Some(id)
     }
 
@@ -476,9 +536,9 @@ impl NodeGraph {
     pub fn socket_ty(&self, node: u32, input: bool, sock: usize) -> Option<SockTy> {
         let k = self.node(node)?.kind;
         if input {
-            k.inputs().get(sock).map(|s| s.ty)
+            k.input_defs().get(sock).map(|s| s.ty)
         } else {
-            k.outputs().get(sock).map(|s| s.1)
+            k.output_defs().get(sock).map(|s| s.1)
         }
     }
 
@@ -541,7 +601,7 @@ impl NodeGraph {
     // ------------------------------------------------------- material
 
     fn input_val(&self, n: &Node, i: usize, uv: [f32; 2], depth: usize) -> Val {
-        let def = n.kind.inputs();
+        let def = n.kind.input_defs();
         match self.link_into(n.id, i) {
             Some(l) if depth < 64 => {
                 let from_ty = self.socket_ty(l.from, false, l.from_sock).unwrap_or(SockTy::Float);
@@ -626,37 +686,145 @@ impl NodeGraph {
     /// emission color. Also returns the average metallic/roughness/emission
     /// strength to store in the plain material.
     pub fn bake(&self, size: u32) -> Option<Baked> {
-        self.principled()?;
+        let compiled = CompiledMaterial::compile(self)?;
         let size = size.clamp(2, 1024);
-        let n = (size * size) as usize;
-        let (mut base, mut emit) = (Vec::with_capacity(n * 4), Vec::with_capacity(n * 4));
-        let (mut met, mut rough, mut stren) = (0.0, 0.0, 0.0);
-        let mut layers = [0.0f32; 6];
-        let mut any_emit = false;
+        let side = size as usize;
+        let n = side * side;
         let b8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        for y in 0..size {
-            for x in 0..size {
-                let s = self.sample_material([(x as f32 + 0.5) / size as f32, 1.0 - (y as f32 + 0.5) / size as f32])?;
-                base.extend_from_slice(&[b8(s.base[0]), b8(s.base[1]), b8(s.base[2]), b8(s.base[3])]);
-                emit.extend_from_slice(&[b8(s.emission[0]), b8(s.emission[1]), b8(s.emission[2]), 255]);
-                any_emit |= s.emission.iter().any(|c| *c > 0.0);
-                met += s.metallic;
-                rough += s.roughness;
-                stren += s.emission_strength;
-                for (a, v) in layers.iter_mut().zip(s.layers) {
-                    *a += v;
+
+        // Fast path: pure constant material (no UV-dependent ops at all).
+        if compiled.ops.is_empty() && !compiled.uses_uv {
+            let s = compiled.eval([0.5, 0.5], &mut []);
+            let bpx = [b8(s.base[0]), b8(s.base[1]), b8(s.base[2]), b8(s.base[3])];
+            let mut base = vec![0u8; n * 4];
+            for px in base.as_chunks_mut::<4>().0 {
+                *px = bpx;
+            }
+            let any_emit = s.emission.iter().any(|c| *c > 0.0);
+            let emission = if any_emit {
+                let epx = [b8(s.emission[0]), b8(s.emission[1]), b8(s.emission[2]), 255];
+                let mut emit = vec![0u8; n * 4];
+                for px in emit.as_chunks_mut::<4>().0 {
+                    *px = epx;
+                }
+                Some(emit)
+            } else {
+                None
+            };
+            return Some(Baked {
+                size,
+                base,
+                emission,
+                metallic: s.metallic,
+                roughness: s.roughness,
+                emission_strength: if any_emit { s.emission_strength } else { 0.0 },
+                layers: s.layers,
+            });
+        }
+
+        let need_emit_buf = !compiled.emit_const_zero;
+        let mut base = vec![0u8; n * 4];
+        let mut emit = if need_emit_buf { vec![0u8; n * 4] } else { Vec::new() };
+        let inv_size = 1.0 / size as f32;
+        let n_regs = compiled.ops.len();
+
+        #[derive(Default)]
+        struct ChunkAcc {
+            met: f64,
+            rough: f64,
+            stren: f64,
+            layers: [f64; 6],
+            any_emit: bool,
+        }
+
+        let eval_rows = |y0: usize, base_slice: &mut [u8], mut emit_slice: Option<&mut [u8]>| -> ChunkAcc {
+            let rows = base_slice.len() / (side * 4);
+            let mut regs = vec![G; n_regs];
+            let mut acc = ChunkAcc::default();
+            for dy in 0..rows {
+                let y = y0 + dy;
+                let v = 1.0 - (y as f32 + 0.5) * inv_size;
+                let brow = &mut base_slice[dy * side * 4..(dy + 1) * side * 4];
+                let mut erow = emit_slice
+                    .as_deref_mut()
+                    .map(|e| &mut e[dy * side * 4..(dy + 1) * side * 4]);
+                for x in 0..side {
+                    let u = (x as f32 + 0.5) * inv_size;
+                    let s = compiled.eval([u, v], &mut regs);
+                    let o = x * 4;
+                    brow[o] = b8(s.base[0]);
+                    brow[o + 1] = b8(s.base[1]);
+                    brow[o + 2] = b8(s.base[2]);
+                    brow[o + 3] = b8(s.base[3]);
+                    if let Some(er) = erow.as_deref_mut() {
+                        er[o] = b8(s.emission[0]);
+                        er[o + 1] = b8(s.emission[1]);
+                        er[o + 2] = b8(s.emission[2]);
+                        er[o + 3] = 255;
+                        acc.any_emit |= s.emission[0] > 0.0 || s.emission[1] > 0.0 || s.emission[2] > 0.0;
+                    }
+                    acc.met += s.metallic as f64;
+                    acc.rough += s.roughness as f64;
+                    acc.stren += s.emission_strength as f64;
+                    for (dst, &val) in acc.layers.iter_mut().zip(&s.layers) {
+                        *dst += val as f64;
+                    }
                 }
             }
-        }
-        let k = n as f32;
+            acc
+        };
+
+        let acc = if side >= 64 {
+            let threads = std::thread::available_parallelism().map(|t| t.get()).unwrap_or(2).min(8).min(side);
+            let chunk_rows = side.div_ceil(threads);
+            let mut results: Vec<ChunkAcc> = Vec::with_capacity(threads);
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(threads);
+                let mut b_rem = base.as_mut_slice();
+                let mut e_rem = if need_emit_buf { Some(emit.as_mut_slice()) } else { None };
+                let mut y = 0usize;
+                while y < side {
+                    let rows = chunk_rows.min(side - y);
+                    let (b_cur, b_rest) = b_rem.split_at_mut(rows * side * 4);
+                    b_rem = b_rest;
+                    let e_cur = e_rem.take().map(|slice| {
+                        let (c, r) = slice.split_at_mut(rows * side * 4);
+                        e_rem = Some(r);
+                        c
+                    });
+                    let y0 = y;
+                    handles.push(scope.spawn(move || eval_rows(y0, b_cur, e_cur)));
+                    y += rows;
+                }
+                for h in handles {
+                    results.push(h.join().unwrap());
+                }
+            });
+            let mut total = ChunkAcc::default();
+            for r in results {
+                total.met += r.met;
+                total.rough += r.rough;
+                total.stren += r.stren;
+                total.any_emit |= r.any_emit;
+                for (dst, &src) in total.layers.iter_mut().zip(&r.layers) {
+                    *dst += src;
+                }
+            }
+            total
+        } else {
+            let e_opt = if need_emit_buf { Some(emit.as_mut_slice()) } else { None };
+            eval_rows(0, &mut base, e_opt)
+        };
+
+        let k = n as f64;
         Some(Baked {
             size,
             base,
-            emission: any_emit.then_some(emit),
-            metallic: met / k,
-            roughness: rough / k,
-            emission_strength: if any_emit { stren / k } else { 0.0 },
-            layers: layers.map(|v| v / k),
+            emission: acc.any_emit.then_some(emit),
+            metallic: (acc.met / k) as f32,
+            roughness: (acc.rough / k) as f32,
+            emission_strength: if acc.any_emit { (acc.stren / k) as f32 } else { 0.0 },
+            layers: acc.layers.map(|v| (v / k) as f32),
         })
     }
 
@@ -706,7 +874,7 @@ impl NodeGraph {
     fn num(&self, n: &Node, i: usize) -> [f32; 4] {
         // Numeric inputs of geometry nodes are fields (a link to a material
         // value is not possible across domains).
-        n.values.get(i).copied().unwrap_or_else(|| n.kind.inputs()[i].default)
+        n.values.get(i).copied().unwrap_or_else(|| n.kind.input_defs()[i].default)
     }
 
     fn geo_out(&self, id: u32, input: &Mesh, depth: usize) -> Mesh {
@@ -747,6 +915,251 @@ impl NodeGraph {
                 m
             }
             _ => Mesh::default(),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum OpSrc {
+    Const(Val),
+    /// `conv_mode`: 0 = raw `[u, v, 0, 1]`, 2 = vec->float `[(u+v)/3, 0, 0, 1]`.
+    Uv(u8),
+    /// `conv_mode`: 0 = raw, 1 = float->vec, 2 = vec->float.
+    Reg { slot: usize, conv_mode: u8 },
+}
+
+enum MatOp {
+    NoiseFac { vec: OpSrc, scale: OpSrc, detail: OpSrc },
+    NoiseColor { vec: OpSrc, scale: OpSrc, detail: OpSrc, fac_reg: Option<usize> },
+    TextureColor { mode: u32, vec: OpSrc, scale: OpSrc, col_a: OpSrc, col_b: OpSrc },
+    TextureFac { mode: u32, vec: OpSrc, scale: OpSrc },
+    Mix { mode: u32, fac: OpSrc, a: OpSrc, b: OpSrc },
+    ColorRamp { fac: OpSrc, stops: Vec<(f32, [f32; 4])> },
+    Value { v: OpSrc },
+    Rgb { v: OpSrc },
+}
+
+struct CompiledMaterial {
+    ops: Vec<MatOp>,
+    inputs: [OpSrc; 11],
+    uses_uv: bool,
+    emit_const_zero: bool,
+}
+
+#[inline]
+fn conv_mode(from: SockTy, to: SockTy) -> u8 {
+    match (from, to) {
+        (SockTy::Float, SockTy::Color | SockTy::Vector) => 1,
+        (SockTy::Color | SockTy::Vector, SockTy::Float) => 2,
+        _ => 0,
+    }
+}
+
+#[inline]
+fn apply_conv(v: Val, mode: u8) -> Val {
+    match mode {
+        1 => [v[0], v[0], v[0], 1.0],
+        2 => [(v[0] + v[1] + v[2]) * (1.0 / 3.0), 0.0, 0.0, 1.0],
+        _ => v,
+    }
+}
+
+#[inline]
+fn eval_src(src: OpSrc, uv: [f32; 2], regs: &[Val]) -> Val {
+    match src {
+        OpSrc::Const(v) => v,
+        OpSrc::Uv(mode) => {
+            if mode == 2 {
+                [(uv[0] + uv[1]) * (1.0 / 3.0), 0.0, 0.0, 1.0]
+            } else {
+                [uv[0], uv[1], 0.0, 1.0]
+            }
+        }
+        OpSrc::Reg { slot, conv_mode } => apply_conv(regs[slot], conv_mode),
+    }
+}
+
+impl CompiledMaterial {
+    fn compile(g: &NodeGraph) -> Option<Self> {
+        let p = g.principled()?;
+        struct Compiler<'a> {
+            g: &'a NodeGraph,
+            ops: Vec<MatOp>,
+            cache: HashMap<(u32, usize), usize>,
+            visiting: HashSet<(u32, usize)>,
+            uses_uv: bool,
+        }
+        impl<'a> Compiler<'a> {
+            fn input(&mut self, n: &Node, i: usize, depth: usize) -> OpSrc {
+                let def = n.kind.input_defs();
+                if let Some(l) = self.g.link_into(n.id, i) {
+                    if depth < 64 {
+                        let from_ty = self.g.socket_ty(l.from, false, l.from_sock).unwrap_or(SockTy::Float);
+                        let cm = conv_mode(from_ty, def[i].ty);
+                        if let Some(src_node) = self.g.node(l.from) {
+                            if src_node.kind == NodeKind::TexCoord {
+                                self.uses_uv = true;
+                                return OpSrc::Uv(cm);
+                            }
+                        }
+                        return match self.output(l.from, l.from_sock, depth + 1) {
+                            Some(slot) => OpSrc::Reg { slot, conv_mode: cm },
+                            None => OpSrc::Const(apply_conv(G, cm)),
+                        };
+                    }
+                }
+                if def[i].name == "Vector" && matches!(n.kind, NodeKind::Noise | NodeKind::Texture) {
+                    self.uses_uv = true;
+                    OpSrc::Uv(0)
+                } else {
+                    OpSrc::Const(n.values.get(i).copied().unwrap_or(def[i].default))
+                }
+            }
+
+            fn output(&mut self, id: u32, sock: usize, depth: usize) -> Option<usize> {
+                if let Some(&slot) = self.cache.get(&(id, sock)) {
+                    return Some(slot);
+                }
+                let n = self.g.node(id)?;
+                if !self.visiting.insert((id, sock)) {
+                    return None;
+                }
+                let op = match n.kind {
+                    NodeKind::Noise => {
+                        let vec = self.input(n, 0, depth);
+                        let scale = self.input(n, 1, depth);
+                        let detail = self.input(n, 2, depth);
+                        if sock == 0 {
+                            MatOp::NoiseFac { vec, scale, detail }
+                        } else {
+                            let fac_reg = self.cache.get(&(id, 0)).copied();
+                            MatOp::NoiseColor { vec, scale, detail, fac_reg }
+                        }
+                    }
+                    NodeKind::Texture => {
+                        let vec = self.input(n, 0, depth);
+                        let scale = self.input(n, 1, depth);
+                        if sock == 1 {
+                            MatOp::TextureFac { mode: n.mode, vec, scale }
+                        } else {
+                            let col_a = self.input(n, 2, depth);
+                            let col_b = self.input(n, 3, depth);
+                            MatOp::TextureColor { mode: n.mode, vec, scale, col_a, col_b }
+                        }
+                    }
+                    NodeKind::Mix => {
+                        let fac = self.input(n, 0, depth);
+                        let a = self.input(n, 1, depth);
+                        let b = self.input(n, 2, depth);
+                        MatOp::Mix { mode: n.mode, fac, a, b }
+                    }
+                    NodeKind::ColorRamp => {
+                        let fac = self.input(n, 0, depth);
+                        MatOp::ColorRamp { fac, stops: n.ramp.clone() }
+                    }
+                    NodeKind::Value => {
+                        let v = self.input(n, 0, depth);
+                        MatOp::Value { v }
+                    }
+                    NodeKind::Rgb => {
+                        let v = self.input(n, 0, depth);
+                        MatOp::Rgb { v }
+                    }
+                    _ => {
+                        self.visiting.remove(&(id, sock));
+                        return None;
+                    }
+                };
+                self.visiting.remove(&(id, sock));
+                let slot = self.ops.len();
+                self.ops.push(op);
+                self.cache.insert((id, sock), slot);
+                Some(slot)
+            }
+        }
+        let mut c = Compiler {
+            g,
+            ops: Vec::new(),
+            cache: HashMap::new(),
+            visiting: HashSet::new(),
+            uses_uv: false,
+        };
+        let mut inputs = [OpSrc::Const(G); 11];
+        for (i, slot) in inputs.iter_mut().enumerate() {
+            *slot = c.input(p, i, 0);
+        }
+        let emit_const_zero = matches!(inputs[3], OpSrc::Const(e) if e[0] <= 0.0 && e[1] <= 0.0 && e[2] <= 0.0);
+        Some(Self { ops: c.ops, inputs, uses_uv: c.uses_uv, emit_const_zero })
+    }
+
+    #[inline]
+    fn eval(&self, uv: [f32; 2], regs: &mut [Val]) -> MatSample {
+        for (slot, op) in self.ops.iter().enumerate() {
+            regs[slot] = match op {
+                MatOp::NoiseFac { vec, scale, detail } => {
+                    let v = eval_src(*vec, uv, regs);
+                    let s = eval_src(*scale, uv, regs)[0];
+                    let d = eval_src(*detail, uv, regs)[0];
+                    let f = fbm([v[0] * s, v[1] * s, v[2] * s], d);
+                    [f, f, f, 1.0]
+                }
+                MatOp::NoiseColor { vec, scale, detail, fac_reg } => {
+                    let v = eval_src(*vec, uv, regs);
+                    let s = eval_src(*scale, uv, regs)[0];
+                    let d = eval_src(*detail, uv, regs)[0];
+                    let (vx, vy, vz) = (v[0] * s, v[1] * s, v[2] * s);
+                    let f = match fac_reg {
+                        Some(r) => regs[*r][0],
+                        None => fbm([vx, vy, vz], d),
+                    };
+                    let g1 = fbm([vx + 17.3, vy + 17.3 * 0.7, vz + 17.3 * 1.3], d);
+                    let g2 = fbm([vx + 41.9, vy + 41.9 * 0.7, vz + 41.9 * 1.3], d);
+                    [f, g1, g2, 1.0]
+                }
+                MatOp::TextureFac { mode, vec, scale } => {
+                    let v = eval_src(*vec, uv, regs);
+                    let s = eval_src(*scale, uv, regs)[0];
+                    let f = pattern_fac(*mode, v[0] * s, v[1] * s);
+                    [f, f, f, 1.0]
+                }
+                MatOp::TextureColor { mode, vec, scale, col_a, col_b } => {
+                    let v = eval_src(*vec, uv, regs);
+                    let s = eval_src(*scale, uv, regs)[0];
+                    let a = eval_src(*col_a, uv, regs);
+                    let b = eval_src(*col_b, uv, regs);
+                    let f = pattern_fac(*mode, v[0] * s, v[1] * s);
+                    [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, 1.0]
+                }
+                MatOp::Mix { mode, fac, a, b } => {
+                    let f = eval_src(*fac, uv, regs)[0].clamp(0.0, 1.0);
+                    let av = eval_src(*a, uv, regs);
+                    let bv = eval_src(*b, uv, regs);
+                    let r = blend(*mode, av, bv);
+                    [av[0] + (r[0] - av[0]) * f, av[1] + (r[1] - av[1]) * f, av[2] + (r[2] - av[2]) * f, 1.0]
+                }
+                MatOp::ColorRamp { fac, stops } => ramp_color(stops, eval_src(*fac, uv, regs)[0]),
+                MatOp::Value { v } => {
+                    let x = eval_src(*v, uv, regs)[0];
+                    [x, x, x, 1.0]
+                }
+                MatOp::Rgb { v } => eval_src(*v, uv, regs),
+            };
+        }
+        let e = eval_src(self.inputs[3], uv, regs);
+        MatSample {
+            base: eval_src(self.inputs[0], uv, regs),
+            metallic: eval_src(self.inputs[1], uv, regs)[0].clamp(0.0, 1.0),
+            roughness: eval_src(self.inputs[2], uv, regs)[0].clamp(0.0, 1.0),
+            emission: [e[0], e[1], e[2]],
+            emission_strength: eval_src(self.inputs[4], uv, regs)[0].max(0.0),
+            layers: [
+                eval_src(self.inputs[5], uv, regs)[0].clamp(0.0, 1.0),
+                eval_src(self.inputs[6], uv, regs)[0].clamp(1.0, 3.0),
+                eval_src(self.inputs[7], uv, regs)[0].clamp(0.0, 1.0),
+                eval_src(self.inputs[8], uv, regs)[0].clamp(0.0, 1.0),
+                eval_src(self.inputs[9], uv, regs)[0].clamp(0.0, 1.0),
+                eval_src(self.inputs[10], uv, regs)[0].clamp(0.0, 1.0),
+            ],
         }
     }
 }
@@ -801,19 +1214,52 @@ pub fn distribute_points(m: &Mesh, density: f32, seed: u32) -> Mesh {
 
 /// Copy `inst` (scaled by `scale`) to every vertex of `points`.
 pub fn instance_on_points(points: &Mesh, inst: &Mesh, scale: f32) -> Mesh {
-    let mut out = Mesh::default();
-    if inst.faces.is_empty() {
+    let mut out = Mesh { smooth: inst.smooth, ..Mesh::default() };
+    if inst.faces.is_empty() || points.verts.is_empty() {
         return out;
     }
-    for p in &points.verts {
-        if out.faces.len() + inst.faces.len() > MAX_FACES {
-            break;
-        }
-        let mut c = inst.clone();
-        c.transform(Mat4::from_scale_rotation_translation(Vec3::splat(scale), Quat::IDENTITY, *p));
-        out.append(&c);
+    let count = points.verts.len().min(MAX_FACES / inst.faces.len());
+    if count == 0 {
+        return out;
     }
-    out.smooth = inst.smooth;
+    // Scale (and flip winding if negative scale) the template once.
+    let mut tmpl = inst.clone();
+    tmpl.transform(Mat4::from_scale(Vec3::splat(scale)));
+    let has_uvs = !tmpl.uvs.is_empty();
+    let tmpl_uvs: Vec<Vec<Vec2>> = if has_uvs {
+        tmpl.faces
+            .iter()
+            .enumerate()
+            .map(|(k, f)| {
+                let mut u = tmpl.uvs.get(k).cloned().unwrap_or_default();
+                u.resize(f.len(), Vec2::ZERO);
+                u.truncate(f.len());
+                u
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    out.verts.reserve(count * tmpl.verts.len());
+    out.faces.reserve(count * tmpl.faces.len());
+    if has_uvs {
+        out.uvs.reserve(count * tmpl.faces.len());
+    }
+    for &p in &points.verts[..count] {
+        let base = out.verts.len() as u32;
+        for &v in &tmpl.verts {
+            out.verts.push(v + p);
+        }
+        for f in &tmpl.faces {
+            out.faces.push(f.iter().map(|&i| i + base).collect());
+        }
+        if has_uvs {
+            for u in &tmpl_uvs {
+                out.uvs.push(u.clone());
+            }
+        }
+    }
     out
 }
 
@@ -868,7 +1314,7 @@ struct Glsl<'a> {
 impl Glsl<'_> {
     /// Expression (a `vec4`) for input `i` of node `n`.
     fn input(&mut self, n: &Node, i: usize) -> String {
-        let def = n.kind.inputs();
+        let def = n.kind.input_defs();
         match self.g.link_into(n.id, i) {
             Some(l) if self.done.len() < 256 => {
                 self.emit(l.from);
@@ -896,7 +1342,7 @@ impl Glsl<'_> {
         }
         let Some(n) = self.g.node(id) else { return };
         let mut a = vec![];
-        for i in 0..n.kind.inputs().len() {
+        for i in 0..n.kind.input_defs().len() {
             a.push(self.input(n, i));
         }
         let v = |k: usize| format!("n{id}_{k}");
@@ -1154,5 +1600,45 @@ mod tests {
         let s = serde_json::to_string(&g).unwrap();
         let back: NodeGraph = serde_json::from_str(&s).unwrap();
         assert_eq!(g, back);
+    }
+
+    #[test]
+    fn compiled_bake_matches_sample_material_and_negative_scale_instancing() {
+        let g = big_material();
+        let size = 64u32;
+        let baked = g.bake(size).unwrap();
+        let b8 = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+        let mut met = 0.0f64;
+        let mut rough = 0.0f64;
+        for y in 0..size {
+            for x in 0..size {
+                let s = g
+                    .sample_material([(x as f32 + 0.5) / size as f32, 1.0 - (y as f32 + 0.5) / size as f32])
+                    .unwrap();
+                let o = ((y * size + x) * 4) as usize;
+                assert_eq!(
+                    &baked.base[o..o + 4],
+                    &[b8(s.base[0]), b8(s.base[1]), b8(s.base[2]), b8(s.base[3])]
+                );
+                met += s.metallic as f64;
+                rough += s.roughness as f64;
+            }
+        }
+        let n = (size * size) as f64;
+        assert!((baked.metallic - (met / n) as f32).abs() < 1e-6);
+        assert!((baked.roughness - (rough / n) as f32).abs() < 1e-6);
+
+        // Negative scale must flip face winding identically to Mesh::transform.
+        let pts = Mesh::new(vec![Vec3::new(1.0, 2.0, 3.0), Vec3::new(-1.0, 0.0, 0.5)], vec![]);
+        let cube = crate::primitives::cube(1.0);
+        let inst = instance_on_points(&pts, &cube, -0.5);
+        let mut expected = cube.clone();
+        expected.transform(Mat4::from_scale_rotation_translation(Vec3::splat(-0.5), Quat::IDENTITY, pts.verts[0]));
+        let mut expected2 = cube.clone();
+        expected2.transform(Mat4::from_scale_rotation_translation(Vec3::splat(-0.5), Quat::IDENTITY, pts.verts[1]));
+        expected.append(&expected2);
+        assert_eq!(inst.verts, expected.verts);
+        assert_eq!(inst.faces, expected.faces);
+        assert_eq!(inst.uvs, expected.uvs);
     }
 }

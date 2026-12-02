@@ -1,8 +1,8 @@
 //! Onion skinning: which other frames to show as ghosts, and where an
 //! object is on those frames, without touching the scene.
 
-use crate::glam::Mat4;
-use crate::scene::{ObjId, ObjKind, Object, Scene, KEY_LOC, KEY_ROT, KEY_SCALE};
+use crate::glam::{EulerRot, Mat4, Quat};
+use crate::scene::{ObjId, Object, Scene, KEY_LOC, KEY_ROT, KEY_SCALE};
 use serde::{Deserialize, Serialize};
 
 /// Warm tint for frames before the current one, cool for frames after.
@@ -44,11 +44,13 @@ impl OnionSettings {
     /// Frames to show around `current`. `keys` (sorted) are used in
     /// keyframe mode.
     pub fn ghost_frames(&self, current: f32, keys: &[f32]) -> Vec<GhostFrame> {
-        let mut v = Vec::new();
+        let mut v = Vec::with_capacity((self.before + self.after) as usize);
         if self.keyframes {
-            let before = keys.iter().rev().filter(|&&k| k < current - 0.5);
+            let b_end = keys.partition_point(|&k| k < current - 0.5);
+            let before = keys[..b_end].iter().rev();
             v.extend(before.take(self.before as usize).enumerate().map(|(i, &k)| GhostFrame { offset: -(i as i32 + 1), frame: k }));
-            let after = keys.iter().filter(|&&k| k > current + 0.5);
+            let a_start = keys.partition_point(|&k| k <= current + 0.5);
+            let after = keys[a_start..].iter();
             v.extend(after.take(self.after as usize).enumerate().map(|(i, &k)| GhostFrame { offset: i as i32 + 1, frame: k }));
         } else {
             let step = self.step.max(1) as f32;
@@ -68,16 +70,29 @@ impl OnionSettings {
 
 /// Local transform of `o` at `frame`, from its location/rotation/scale curves.
 pub fn local_matrix_at(o: &Object, frame: f32) -> Mat4 {
-    let mut t = Object::new(o.id, String::new(), ObjKind::Empty);
-    t.location = o.location;
-    t.rotation = o.rotation;
-    t.scale = o.scale;
-    for p in KEY_LOC.iter().chain(&KEY_ROT).chain(&KEY_SCALE) {
+    if o.action.curves.is_empty() {
+        return o.local_matrix();
+    }
+    let mut loc = o.location;
+    let mut rot = o.rotation;
+    let mut scale = o.scale;
+    for (i, p) in KEY_LOC.iter().enumerate() {
         if let Some(v) = o.action.curves.get(*p).and_then(|c| c.eval(frame)) {
-            t.set_prop(p, v);
+            loc[i] = v;
         }
     }
-    t.local_matrix()
+    for (i, p) in KEY_ROT.iter().enumerate() {
+        if let Some(v) = o.action.curves.get(*p).and_then(|c| c.eval(frame)) {
+            rot[i] = v;
+        }
+    }
+    for (i, p) in KEY_SCALE.iter().enumerate() {
+        if let Some(v) = o.action.curves.get(*p).and_then(|c| c.eval(frame)) {
+            scale[i] = v;
+        }
+    }
+    let r = rot * (std::f32::consts::PI / 180.0);
+    Mat4::from_scale_rotation_translation(scale, Quat::from_euler(EulerRot::ZYX, r.z, r.y, r.x), loc)
 }
 
 /// World transform of object `id` at `frame` (parents animate too).
@@ -118,6 +133,7 @@ mod tests {
     use super::*;
     use crate::anim::Interp;
     use crate::glam::Vec3;
+    use crate::scene::ObjKind;
 
     #[test]
     fn frames_every_step() {

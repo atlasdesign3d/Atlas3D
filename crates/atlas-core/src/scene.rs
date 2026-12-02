@@ -571,166 +571,35 @@ impl Object {
 
     // ---- Animation: property paths --------------------------------------
 
+    #[inline]
     pub fn get_prop(&self, path: &str) -> Option<f32> {
-        if let Some(rest) = path.strip_prefix("lp.") {
-            let (i, c) = lattice_path(rest)?;
-            return match &self.kind {
-                ObjKind::Lattice(l) => l.points.get(i).map(|p| p[c]),
-                _ => None,
-            };
-        }
-        if let Some(v) = self.get_rig_prop(path) {
-            return v;
-        }
-        match path {
-            crate::camera_fx::KEY_SHAKE_INTENSITY => return Some(self.shake.intensity),
-            crate::camera_fx::KEY_SHAKE_SPEED => return Some(self.shake.speed),
-            _ => {}
-        }
-        let (name, idx) = path.split_once('.').unwrap_or((path, "0"));
-        let i: usize = idx.parse().ok()?;
-        Some(match name {
-            "location" => self.location[i],
-            "rotation" => self.rotation[i],
-            "scale" => self.scale[i],
-            "color" => self.material.base_color[i],
-            "emission" => self.material.emission,
-            "opacity" => self.opacity,
-            "uv" if i < 4 => self.material.uv_transform[i],
-            "metallic" => self.material.metallic,
-            "roughness" => self.material.roughness,
-            "power" => match &self.kind {
-                ObjKind::Light(l) => l.power,
-                _ => return None,
-            },
-            "fov" => match &self.kind {
-                ObjKind::Camera(c) => c.fov_deg,
-                _ => return None,
-            },
-            _ => return None,
-        })
+        get_prop_fields(
+            &self.kind,
+            &self.shape_keys,
+            &self.shake,
+            &self.location,
+            &self.rotation,
+            &self.scale,
+            &self.material,
+            self.opacity,
+            path,
+        )
     }
 
-    /// Rig paths, all animated through the same F-Curves: bones
-    /// (`bone.{index}.location|rotation|scale.{0..2}`), shape keys
-    /// (`shape.{index}`) and IK targets (`ik.{index}.target.{0..2}`).
-    /// Returns `Some` (even `Some(None)`) when the path is a rig path.
-    fn get_rig_prop(&self, path: &str) -> Option<Option<f32>> {
-        if let Some(rest) = path.strip_prefix("bone.") {
-            let mut it = rest.split('.');
-            let b: usize = it.next()?.parse().ok()?;
-            let prop = it.next()?;
-            let c: usize = it.next()?.parse().ok()?;
-            let bone = self.armature()?.bones.get(b)?;
-            return Some(match (prop, c) {
-                ("location", i) if i < 3 => Some(bone.loc[i]),
-                ("rotation", i) if i < 3 => Some(bone.rot[i]),
-                ("scale", i) if i < 3 => Some(bone.scale[i]),
-                _ => None,
-            });
-        }
-        if let Some(rest) = path.strip_prefix("shape.") {
-            let i: usize = rest.parse().ok()?;
-            return Some(self.shape_keys.keys.get(i).map(|k| k.value));
-        }
-        if let Some(rest) = path.strip_prefix("ik.") {
-            let mut it = rest.split('.');
-            let k: usize = it.next()?.parse().ok()?;
-            if it.next()? != "target" {
-                return Some(None);
-            }
-            let c: usize = it.next()?.parse().ok()?;
-            let chain = self.armature()?.ik.get(k)?;
-            return Some(if c < 3 { Some(chain.target[c]) } else { None });
-        }
-        None
-    }
-
-    fn set_rig_prop(&mut self, path: &str, v: f32) -> bool {
-        if let Some(rest) = path.strip_prefix("bone.") {
-            let mut it = rest.split('.');
-            let (Ok(b), Some(prop), Ok(c)) =
-                (it.next().map(str::parse::<usize>).unwrap_or(Ok(usize::MAX)), it.next(), it.next().map(str::parse::<usize>).unwrap_or(Ok(usize::MAX)))
-            else {
-                return true;
-            };
-            if let Some(bone) = self.armature_mut().and_then(|a| a.bones.get_mut(b)) {
-                match (prop, c) {
-                    ("location", i) if i < 3 => bone.loc[i] = v,
-                    ("rotation", i) if i < 3 => bone.rot[i] = v,
-                    ("scale", i) if i < 3 => bone.scale[i] = v,
-                    _ => {}
-                }
-            }
-            return true;
-        }
-        if let Some(rest) = path.strip_prefix("shape.") {
-            if let Ok(i) = rest.parse::<usize>() {
-                if let Some(k) = self.shape_keys.keys.get_mut(i) {
-                    k.value = v;
-                }
-            }
-            return true;
-        }
-        if let Some(rest) = path.strip_prefix("ik.") {
-            let mut it = rest.split('.');
-            if let (Some(t), Some(p), Some(c)) = (it.next(), it.next(), it.next()) {
-                if p == "target" {
-                    if let (Ok(k), Ok(c)) = (t.parse::<usize>(), c.parse::<usize>()) {
-                        if c < 3 {
-                            if let Some(chain) = self.armature_mut().and_then(|a| a.ik.get_mut(k)) {
-                                chain.target[c] = v;
-                            }
-                        }
-                    }
-                }
-            }
-            return true;
-        }
-        false
-    }
-
+    #[inline]
     pub fn set_prop(&mut self, path: &str, v: f32) {
-        if let Some(rest) = path.strip_prefix("lp.") {
-            if let (Some((i, c)), ObjKind::Lattice(l)) = (lattice_path(rest), &mut self.kind) {
-                if let Some(p) = l.points.get_mut(i) {
-                    p[c] = v;
-                }
-            }
-            return;
-        }
-        if self.set_rig_prop(path, v) {
-            return;
-        }
-        match path {
-            crate::camera_fx::KEY_SHAKE_INTENSITY => return self.shake.intensity = v,
-            crate::camera_fx::KEY_SHAKE_SPEED => return self.shake.speed = v,
-            _ => {}
-        }
-        let (name, idx) = path.split_once('.').unwrap_or((path, "0"));
-        let Ok(i) = idx.parse::<usize>() else { return };
-        match name {
-            "location" if i < 3 => self.location[i] = v,
-            "rotation" if i < 3 => self.rotation[i] = v,
-            "scale" if i < 3 => self.scale[i] = v,
-            "color" if i < 4 => self.material.base_color[i] = v,
-            "emission" => self.material.emission = v,
-            "opacity" => self.opacity = v.clamp(0.0, 1.0),
-            "uv" if i < 4 => self.material.uv_transform[i] = v,
-            "metallic" => self.material.metallic = v,
-            "roughness" => self.material.roughness = v,
-            "power" => {
-                if let ObjKind::Light(l) = &mut self.kind {
-                    l.power = v
-                }
-            }
-            "fov" => {
-                if let ObjKind::Camera(c) = &mut self.kind {
-                    c.fov_deg = v
-                }
-            }
-            _ => {}
-        }
+        set_prop_fields(
+            &mut self.kind,
+            &mut self.shape_keys,
+            &mut self.shake,
+            &mut self.location,
+            &mut self.rotation,
+            &mut self.scale,
+            &mut self.material,
+            &mut self.opacity,
+            path,
+            v,
+        );
     }
 
     /// Insert keys for the given properties at `frame` (Blender's "I").
@@ -763,15 +632,227 @@ impl Object {
     }
 
     pub fn apply_animation(&mut self, frame: f32) {
-        let values: Vec<(String, f32)> = self
-            .action
-            .curves
-            .iter()
-            .filter_map(|(p, c)| c.eval(frame).map(|v| (p.clone(), v)))
-            .collect();
-        for (p, v) in values {
-            self.set_prop(&p, v);
+        if self.action.curves.is_empty() {
+            return;
         }
+        for (p, c) in &self.action.curves {
+            if let Some(v) = c.eval(frame) {
+                set_prop_fields(
+                    &mut self.kind,
+                    &mut self.shape_keys,
+                    &mut self.shake,
+                    &mut self.location,
+                    &mut self.rotation,
+                    &mut self.scale,
+                    &mut self.material,
+                    &mut self.opacity,
+                    p,
+                    v,
+                );
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn get_prop_fields(
+    kind: &ObjKind,
+    shape_keys: &ShapeKeyData,
+    shake: &crate::camera_fx::Shake,
+    location: &Vec3,
+    rotation: &Vec3,
+    scale: &Vec3,
+    material: &Material,
+    opacity: f32,
+    path: &str,
+) -> Option<f32> {
+    match path {
+        "location.0" => return Some(location.x),
+        "location.1" => return Some(location.y),
+        "location.2" => return Some(location.z),
+        "rotation.0" => return Some(rotation.x),
+        "rotation.1" => return Some(rotation.y),
+        "rotation.2" => return Some(rotation.z),
+        "scale.0" => return Some(scale.x),
+        "scale.1" => return Some(scale.y),
+        "scale.2" => return Some(scale.z),
+        "emission" => return Some(material.emission),
+        "opacity" => return Some(opacity),
+        "metallic" => return Some(material.metallic),
+        "roughness" => return Some(material.roughness),
+        crate::camera_fx::KEY_SHAKE_INTENSITY => return Some(shake.intensity),
+        crate::camera_fx::KEY_SHAKE_SPEED => return Some(shake.speed),
+        _ => {}
+    }
+    if let Some(rest) = path.strip_prefix("lp.") {
+        let (i, c) = lattice_path(rest)?;
+        return match kind {
+            ObjKind::Lattice(l) => l.points.get(i).map(|p| p[c]),
+            _ => None,
+        };
+    }
+    if let Some(rest) = path.strip_prefix("bone.") {
+        let mut it = rest.split('.');
+        let b: usize = it.next()?.parse().ok()?;
+        let prop = it.next()?;
+        let c: usize = it.next()?.parse().ok()?;
+        let ObjKind::Armature(arm) = kind else { return None };
+        let bone = arm.bones.get(b)?;
+        return match (prop, c) {
+            ("location", i) if i < 3 => Some(bone.loc[i]),
+            ("rotation", i) if i < 3 => Some(bone.rot[i]),
+            ("scale", i) if i < 3 => Some(bone.scale[i]),
+            _ => None,
+        };
+    }
+    if let Some(rest) = path.strip_prefix("shape.") {
+        let i: usize = rest.parse().ok()?;
+        return shape_keys.keys.get(i).map(|k| k.value);
+    }
+    if let Some(rest) = path.strip_prefix("ik.") {
+        let mut it = rest.split('.');
+        let k: usize = it.next()?.parse().ok()?;
+        if it.next()? != "target" {
+            return None;
+        }
+        let c: usize = it.next()?.parse().ok()?;
+        let ObjKind::Armature(arm) = kind else { return None };
+        let chain = arm.ik.get(k)?;
+        return (c < 3).then(|| chain.target[c]);
+    }
+    let (name, idx) = path.split_once('.').unwrap_or((path, "0"));
+    let i: usize = idx.parse().ok()?;
+    Some(match name {
+        "location" if i < 3 => location[i],
+        "rotation" if i < 3 => rotation[i],
+        "scale" if i < 3 => scale[i],
+        "color" if i < 4 => material.base_color[i],
+        "emission" => material.emission,
+        "opacity" => opacity,
+        "uv" if i < 4 => material.uv_transform[i],
+        "metallic" => material.metallic,
+        "roughness" => material.roughness,
+        "power" => match kind {
+            ObjKind::Light(l) => l.power,
+            _ => return None,
+        },
+        "fov" => match kind {
+            ObjKind::Camera(c) => c.fov_deg,
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn set_prop_fields(
+    kind: &mut ObjKind,
+    shape_keys: &mut ShapeKeyData,
+    shake: &mut crate::camera_fx::Shake,
+    location: &mut Vec3,
+    rotation: &mut Vec3,
+    scale: &mut Vec3,
+    material: &mut Material,
+    opacity: &mut f32,
+    path: &str,
+    v: f32,
+) {
+    match path {
+        "location.0" => return location.x = v,
+        "location.1" => return location.y = v,
+        "location.2" => return location.z = v,
+        "rotation.0" => return rotation.x = v,
+        "rotation.1" => return rotation.y = v,
+        "rotation.2" => return rotation.z = v,
+        "scale.0" => return scale.x = v,
+        "scale.1" => return scale.y = v,
+        "scale.2" => return scale.z = v,
+        "emission" => return material.emission = v,
+        "opacity" => return *opacity = v.clamp(0.0, 1.0),
+        "metallic" => return material.metallic = v,
+        "roughness" => return material.roughness = v,
+        crate::camera_fx::KEY_SHAKE_INTENSITY => return shake.intensity = v,
+        crate::camera_fx::KEY_SHAKE_SPEED => return shake.speed = v,
+        _ => {}
+    }
+    if let Some(rest) = path.strip_prefix("lp.") {
+        if let (Some((i, c)), ObjKind::Lattice(l)) = (lattice_path(rest), kind) {
+            if let Some(p) = l.points.get_mut(i) {
+                p[c] = v;
+            }
+        }
+        return;
+    }
+    if let Some(rest) = path.strip_prefix("bone.") {
+        let mut it = rest.split('.');
+        if let (Some(bs), Some(prop), Some(cs)) = (it.next(), it.next(), it.next()) {
+            if let (Ok(b), Ok(c)) = (bs.parse::<usize>(), cs.parse::<usize>()) {
+                if c < 3 {
+                    if let ObjKind::Armature(a) = kind {
+                        if let Some(bone) = a.bones.get_mut(b) {
+                            match prop {
+                                "location" => bone.loc[c] = v,
+                                "rotation" => bone.rot[c] = v,
+                                "scale" => bone.scale[c] = v,
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+    if let Some(rest) = path.strip_prefix("shape.") {
+        if let Ok(i) = rest.parse::<usize>() {
+            if let Some(k) = shape_keys.keys.get_mut(i) {
+                k.value = v;
+            }
+        }
+        return;
+    }
+    if let Some(rest) = path.strip_prefix("ik.") {
+        let mut it = rest.split('.');
+        if let (Some(t), Some(p), Some(c)) = (it.next(), it.next(), it.next()) {
+            if p == "target" {
+                if let (Ok(k), Ok(c)) = (t.parse::<usize>(), c.parse::<usize>()) {
+                    if c < 3 {
+                        if let ObjKind::Armature(a) = kind {
+                            if let Some(chain) = a.ik.get_mut(k) {
+                                chain.target[c] = v;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return;
+    }
+    let (name, idx) = path.split_once('.').unwrap_or((path, "0"));
+    let Ok(i) = idx.parse::<usize>() else { return };
+    match name {
+        "location" if i < 3 => location[i] = v,
+        "rotation" if i < 3 => rotation[i] = v,
+        "scale" if i < 3 => scale[i] = v,
+        "color" if i < 4 => material.base_color[i] = v,
+        "emission" => material.emission = v,
+        "opacity" => *opacity = v.clamp(0.0, 1.0),
+        "uv" if i < 4 => material.uv_transform[i] = v,
+        "metallic" => material.metallic = v,
+        "roughness" => material.roughness = v,
+        "power" => {
+            if let ObjKind::Light(l) = kind {
+                l.power = v
+            }
+        }
+        "fov" => {
+            if let ObjKind::Camera(c) = kind {
+                c.fov_deg = v
+            }
+        }
+        _ => {}
     }
 }
 
@@ -857,6 +938,10 @@ pub struct Scene {
     /// Frame the scene was last evaluated at (drives the camera shake).
     #[serde(skip)]
     pub clock: EvalClock,
+    /// Runtime O(1) lookup index from `ObjId` to position in `objects`.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub id_index: IdIndex,
     /// Hierarchical collections of objects.
     #[serde(default)]
     pub collections: Vec<Collection>,
@@ -902,6 +987,76 @@ impl PartialEq for EvalClock {
     }
 }
 
+/// Dense verified `ObjId -> index` table for O(1) scene lookups even after
+/// object deletions. Always verified against `objects[pos].id == id`, so
+/// external direct mutations to `Scene::objects` stay 100% safe.
+#[derive(Clone, Debug, Default)]
+pub struct IdIndex {
+    slots: Vec<u32>,
+}
+
+impl PartialEq for IdIndex {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl IdIndex {
+    const MAX_SLOTS: usize = 1_048_576;
+
+    #[inline]
+    fn insert(&mut self, id: ObjId, idx: usize) {
+        let Ok(uid) = usize::try_from(id) else { return };
+        let cap = idx.saturating_mul(4).saturating_add(256).min(Self::MAX_SLOTS);
+        if uid >= cap {
+            return;
+        }
+        if uid >= self.slots.len() {
+            self.slots.resize(uid + 1, u32::MAX);
+        }
+        self.slots[uid] = idx as u32;
+    }
+
+    fn rebuild(&mut self, objects: &[Object]) {
+        self.slots.clear();
+        if objects.is_empty() {
+            return;
+        }
+        let cap = objects.len().saturating_mul(4).saturating_add(256).min(Self::MAX_SLOTS);
+        let max_id = objects
+            .iter()
+            .filter_map(|o| usize::try_from(o.id).ok().filter(|&id| id < cap))
+            .max();
+        let Some(max_id) = max_id else { return };
+        self.slots.resize(max_id + 1, u32::MAX);
+        for (idx, o) in objects.iter().enumerate() {
+            if let Ok(uid) = usize::try_from(o.id) {
+                if uid < self.slots.len() {
+                    self.slots[uid] = idx as u32;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn get(&self, id: ObjId) -> Option<usize> {
+        let uid = usize::try_from(id).ok()?;
+        let &pos = self.slots.get(uid)?;
+        (pos != u32::MAX).then_some(pos as usize)
+    }
+}
+
+/// Zero-allocation `fmt::Write` adapter that feeds formatted debug output
+/// straight into a `Hasher` (avoids `format!("{:?}", ...)` heap Strings).
+struct HashWriter<'a, H: std::hash::Hasher>(&'a mut H);
+
+impl<H: std::hash::Hasher> std::fmt::Write for HashWriter<'_, H> {
+    fn write_str(&mut self, s: &str) -> std::fmt::Result {
+        self.0.write(s.as_bytes());
+        Ok(())
+    }
+}
+
 /// Ids being evaluated, to stop parent/constraint loops (fixed size: no
 /// allocation per call).
 struct Chain {
@@ -939,6 +1094,7 @@ impl Default for Scene {
             physics_ground: true,
             look: crate::look::Look::new_scene(),
             clock: EvalClock::default(),
+            id_index: IdIndex::default(),
             collections: Vec::new(),
             annotations: Vec::new(),
             markers: Vec::new(),
@@ -961,14 +1117,27 @@ impl Scene {
         if ids.len() < 2 {
             return None;
         }
+        let id_set: std::collections::HashSet<ObjId> = ids.iter().copied().collect();
+        let existing_groups: std::collections::HashSet<&str> =
+            self.objects.iter().filter(|o| !o.group.is_empty()).map(|o| o.group.as_str()).collect();
         let mut number = 1u64;
-        while self.objects.iter().any(|o| o.group == number.to_string()) {
+        let mut gid = String::new();
+        loop {
+            gid.clear();
+            let _ = std::fmt::Write::write_fmt(&mut gid, format_args!("{number}"));
+            if !existing_groups.contains(gid.as_str()) {
+                break;
+            }
             number += 1;
         }
-        let gid = number.to_string();
-        let old: Vec<String> = self.objects.iter().filter(|o| ids.contains(&o.id) && !o.group.is_empty()).map(|o| o.group.clone()).collect();
+        let old: std::collections::HashSet<String> = self
+            .objects
+            .iter()
+            .filter(|o| id_set.contains(&o.id) && !o.group.is_empty())
+            .map(|o| o.group.clone())
+            .collect();
         for o in &mut self.objects {
-            if ids.contains(&o.id) || (!o.group.is_empty() && old.contains(&o.group)) {
+            if id_set.contains(&o.id) || (!o.group.is_empty() && old.contains(&o.group)) {
                 o.group = gid.clone();
             }
         }
@@ -999,7 +1168,13 @@ impl Scene {
         if let Some(verts) = o.soft_verts(frame) {
             base.verts = verts;
         }
-        base = crate::decimate::decimate(&base, 1.0-o.reduction.clamp(0.0,0.95));
+        let keep = 1.0 - o.reduction.clamp(0.0, 0.95);
+        if keep < 1.0 {
+            base = crate::decimate::decimate(&base, keep);
+        }
+        if mods.is_empty() {
+            return Some(base);
+        }
         let mut path = path.to_vec();
         path.push(id);
         let t = |target| if target == id || path.contains(&target) { None } else { self.target_data(target) };
@@ -1015,10 +1190,11 @@ impl Scene {
     }
 
     pub fn evaluated_mesh(&self, id: ObjId, frame: f32) -> Option<Mesh> {
-        if matches!(self.get(id)?.kind, ObjKind::Meta(_)) {
+        let o = self.get(id)?;
+        if matches!(o.kind, ObjKind::Meta(_)) {
             return Some(self.metaball_mesh(id));
         }
-        self.evaluate_modifiers(id, &self.get(id)?.modifiers, frame)
+        self.evaluate_modifiers(id, &o.modifiers, frame)
     }
 
     /// Blender's startup scene: a cube, a light and a camera.
@@ -1050,7 +1226,9 @@ impl Scene {
         self.next_id += 1;
         o.name = self.unique_name(&o.name);
         let id = o.id;
+        let idx = self.objects.len();
         self.objects.push(o);
+        self.id_index.insert(id, idx);
         id
     }
 
@@ -1058,22 +1236,45 @@ impl Scene {
         if !self.objects.iter().any(|o| o.name == base) {
             return base.to_string();
         }
-        let stem = match base.rsplit_once('.') {
-            Some((s, n)) if n.len() == 3 && n.chars().all(|c| c.is_ascii_digit()) => s,
-            _ => base,
-        };
-        (1..)
-            .map(|i| format!("{stem}.{i:03}"))
-            .find(|n| !self.objects.iter().any(|o| &o.name == n))
-            .unwrap()
+        first_free_numbered_name(base, self.objects.iter().map(|o| o.name.as_str()), self.objects.len())
     }
 
+    #[inline]
+    pub(crate) fn index_of(&self, id: ObjId) -> Option<usize> {
+        let len = self.objects.len();
+        if len == 0 {
+            return None;
+        }
+        // Fast path 1: contiguous 1-based ids (no deletions before `id`).
+        if id > 0 {
+            let direct = (id - 1) as usize;
+            if direct < len && self.objects[direct].id == id {
+                return Some(direct);
+            }
+        }
+        // Fast path 2: verified O(1) dense index table.
+        if let Some(pos) = self.id_index.get(id) {
+            if pos < len && self.objects[pos].id == id {
+                return Some(pos);
+            }
+        }
+        // Fast path 3: `add`/`remove`/`from_json` keep ids strictly ascending.
+        if len > 16 {
+            if let Ok(idx) = self.objects.binary_search_by_key(&id, |o| o.id) {
+                return Some(idx);
+            }
+        }
+        self.objects.iter().position(|o| o.id == id)
+    }
+
+    #[inline]
     pub fn get(&self, id: ObjId) -> Option<&Object> {
-        self.objects.iter().find(|o| o.id == id)
+        self.index_of(id).map(|i| &self.objects[i])
     }
 
+    #[inline]
     pub fn get_mut(&mut self, id: ObjId) -> Option<&mut Object> {
-        self.objects.iter_mut().find(|o| o.id == id)
+        self.index_of(id).map(|i| &mut self.objects[i])
     }
 
     /// Evaluated world matrix: parents, then Follow / Look At / shake
@@ -1102,36 +1303,57 @@ impl Scene {
     }
 
     pub fn world_matrix(&self, id: ObjId) -> Mat4 {
-        self.eval_world(id, &mut Chain { ids: [0; 64], n: 0 })
+        let Some(o) = self.get(id) else { return Mat4::IDENTITY };
+        // Common leaf fast path: unparented object without rig or attachments.
+        if o.parent.is_none() && !crate::constraints::has_rig(o) && o.attachments.is_empty() {
+            return o.local_matrix();
+        }
+        self.eval_world_obj(o, &mut Chain { ids: [0; 64], n: 0 })
     }
 
     fn eval_world(&self, id: ObjId, chain: &mut Chain) -> Mat4 {
         let Some(o) = self.get(id) else { return Mat4::IDENTITY };
-        if !chain.push(id) {
+        self.eval_world_obj(o, chain)
+    }
+
+    fn eval_world_obj(&self, o: &Object, chain: &mut Chain) -> Mat4 {
+        if !chain.push(o.id) {
             return Mat4::IDENTITY; // broken parent cycle
         }
-        let parent = o.parent.filter(|p| self.get(*p).is_some()).map(|p| self.eval_world(p, chain)).unwrap_or(Mat4::IDENTITY);
-        let mut m = parent * o.local_matrix();
+        let mut m = match o.parent {
+            Some(p) => self.eval_world(p, chain) * o.local_matrix(),
+            None => o.local_matrix(),
+        };
         if crate::constraints::has_rig(o) {
             let fps = self.fps.max(1) as f32;
             m = crate::constraints::apply(o, m, self.clock.frame, fps, |t| {
-                (self.get(t).is_some() && !chain.ids[..chain.n].contains(&t)).then(|| self.eval_world(t, chain))
+                if chain.ids[..chain.n].contains(&t) {
+                    return None;
+                }
+                let to = self.get(t)?;
+                Some(self.eval_world_obj(to, chain))
             });
         }
-        if let Some(event) = o.attachments.iter().filter(|e| e.frame <= self.clock.frame).max_by(|a, b| a.frame.total_cmp(&b.frame)) {
-            m = if let Some(target) = event.target {
-                if !chain.ids[..chain.n].contains(&target) {
-                    let mut anchor = self.eval_world(target, chain);
-                    if let Some(bone) = &event.bone {
-                        if let Some(arm) = self.get(target).and_then(|o| o.armature()) {
-                            if let Some(index) = arm.bones.iter().position(|b| &b.name == bone) {
-                                anchor *= arm.solved_globals()[index];
+        if !o.attachments.is_empty() {
+            if let Some(event) = o.attachments.iter().filter(|e| e.frame <= self.clock.frame).max_by(|a, b| a.frame.total_cmp(&b.frame)) {
+                m = if let Some(target) = event.target {
+                    if !chain.ids[..chain.n].contains(&target) {
+                        if let Some(to) = self.get(target) {
+                            let mut anchor = self.eval_world_obj(to, chain);
+                            if let Some(bone) = &event.bone {
+                                if let Some(arm) = to.armature() {
+                                    if let Some(index) = arm.bones.iter().position(|b| &b.name == bone) {
+                                        anchor *= arm.solved_globals()[index];
+                                    }
+                                }
                             }
+                            anchor * event.offset
+                        } else {
+                            event.offset
                         }
-                    }
-                    anchor * event.offset
-                } else { m }
-            } else { event.offset };
+                    } else { m }
+                } else { event.offset };
+            }
         }
         chain.n -= 1;
         m
@@ -1140,7 +1362,11 @@ impl Scene {
     /// World matrix from the object's own transform and parents only,
     /// without its Follow / Look At / shake.
     pub fn base_world_matrix(&self, id: ObjId) -> Mat4 {
-        self.parent_matrix(id) * self.get(id).map(|o| o.local_matrix()).unwrap_or(Mat4::IDENTITY)
+        let Some(o) = self.get(id) else { return Mat4::IDENTITY };
+        match o.parent {
+            Some(p) => self.world_matrix(p) * o.local_matrix(),
+            None => o.local_matrix(),
+        }
     }
 
     /// What a modifier may read from another object.
@@ -1160,6 +1386,7 @@ impl Scene {
     }
 
     pub fn dependency_key(&self, id: ObjId, h: &mut impl std::hash::Hasher) {
+        use std::fmt::Write as _;
         use std::hash::Hash;
         let Some(o) = self.get(id) else { return };
         let mat = |h: &mut dyn std::hash::Hasher, m: Mat4| {
@@ -1180,7 +1407,7 @@ impl Scene {
                         ObjKind::Mesh(m) => {
                             m.ptr().hash(h);
                             // Target's own modifiers can change its shape too.
-                            format!("{:?}", to.modifiers).hash(h);
+                            let _ = write!(HashWriter(h), "{:?}", to.modifiers);
                         }
                         ObjKind::Lattice(l) => {
                             l.res.hash(h);
@@ -1199,7 +1426,7 @@ impl Scene {
                     let Some(bo) = self.get(b) else { continue };
                     b.hash(h);
                     mat(h, self.world_matrix(b));
-                    format!("{:?}", bo.kind).hash(h);
+                    let _ = write!(HashWriter(h), "{:?}", bo.kind);
                 }
                 mat(h, self.world_matrix(id));
             }
@@ -1298,29 +1525,42 @@ impl Scene {
     }
 
     pub fn remove(&mut self, ids: &[ObjId]) {
-        // Children keep their world transform.
-        for id in ids {
-            let kids: Vec<ObjId> = self.objects.iter().filter(|o| o.parent == Some(*id)).map(|o| o.id).collect();
-            for k in kids {
-                let w = self.world_matrix(k);
-                if let Some(o) = self.get_mut(k) {
-                    o.parent = None;
-                    o.set_local_matrix(w);
-                }
+        if ids.is_empty() {
+            return;
+        }
+        let id_set: Option<std::collections::HashSet<ObjId>> =
+            (ids.len() > 8).then(|| ids.iter().copied().collect());
+        let has = |id: ObjId| match &id_set {
+            Some(set) => set.contains(&id),
+            None => ids.contains(&id),
+        };
+        // Children keep their world transform (single pass to collect all affected kids).
+        let kids: Vec<ObjId> = self
+            .objects
+            .iter()
+            .filter(|o| o.parent.is_some_and(&has))
+            .map(|o| o.id)
+            .collect();
+        for k in kids {
+            let w = self.world_matrix(k);
+            if let Some(o) = self.get_mut(k) {
+                o.parent = None;
+                o.set_local_matrix(w);
             }
         }
-        self.objects.retain(|o| !ids.contains(&o.id));
+        self.objects.retain(|o| !has(o.id));
         for o in &mut self.objects {
-            if o.look_at.is_some_and(|t| ids.contains(&t)) {
+            if o.look_at.is_some_and(&has) {
                 o.look_at = None;
             }
-            if o.follow.is_some_and(|f| ids.contains(&f.target)) {
+            if o.follow.is_some_and(|f| has(f.target)) {
                 o.follow = None;
             }
         }
-        if self.active_camera.is_some_and(|c| ids.contains(&c)) {
+        if self.active_camera.is_some_and(&has) {
             self.active_camera = self.objects.iter().find(|o| matches!(o.kind, ObjKind::Camera(_))).map(|o| o.id);
         }
+        self.id_index.rebuild(&self.objects);
     }
 
     /// Bake onto a new object, preserving the source and its strips.
@@ -1385,16 +1625,31 @@ impl Scene {
             copy.strips.clear();
             copy.nla_base.clear();
         }
+        let copy_paths: Vec<Vec<String>> = copies
+            .iter()
+            .map(|copy| {
+                let Some(src) = sampling.get(copy.id) else { return Vec::new() };
+                let mut paths: Vec<String> = src.action.curves.keys().cloned().collect();
+                if let Some(arm) = src.armature() {
+                    for bone in 0..arm.bones.len() {
+                        for prop in ["location", "rotation", "scale"] {
+                            for axis in 0..3 {
+                                paths.push(format!("bone.{bone}.{prop}.{axis}"));
+                            }
+                        }
+                    }
+                }
+                paths
+            })
+            .collect();
         for frame in 0..=last.ceil() as i32 {
             let sampled = sampling.sample_animation(frame as f32);
-            for copy in &mut copies {
+            for (copy, paths) in copies.iter_mut().zip(&copy_paths) {
                 let object = sampled.get(copy.id)?;
-                let mut paths: Vec<String> = sampling.get(copy.id)?.action.curves.keys().cloned().collect();
-                if let Some(arm) = object.armature() {
-                    for bone in 0..arm.bones.len() { for prop in ["location", "rotation", "scale"] { for axis in 0..3 { paths.push(format!("bone.{bone}.{prop}.{axis}")); } } }
-                }
                 for path in paths {
-                    if let Some(value) = object.get_prop(&path) { copy.action.curves.entry(path).or_default().insert(frame as f32, value, Interp::Linear); }
+                    if let Some(value) = object.get_prop(path) {
+                        copy.action.curves.entry(path.clone()).or_default().insert(frame as f32, value, Interp::Linear);
+                    }
                 }
             }
         }
@@ -1481,21 +1736,96 @@ impl Scene {
         if let Some(cam) = self.marker_camera(frame) {
             self.active_camera = Some(cam);
         }
+        let actions = &self.actions;
         for o in &mut self.objects {
             // Restore the authored pose before every sample, including outside strips.
-            for (path, value) in o.nla_base.clone() { o.set_prop(&path, value); }
-            if o.strips.is_empty() { o.nla_base.clear(); }
+            if !o.nla_base.is_empty() {
+                for (path, &value) in &o.nla_base {
+                    set_prop_fields(
+                        &mut o.kind,
+                        &mut o.shape_keys,
+                        &mut o.shake,
+                        &mut o.location,
+                        &mut o.rotation,
+                        &mut o.scale,
+                        &mut o.material,
+                        &mut o.opacity,
+                        path,
+                        value,
+                    );
+                }
+                if o.strips.is_empty() {
+                    o.nla_base.clear();
+                }
+            }
             o.apply_animation(frame);
-            for strip in o.strips.clone() {
-                let Some(action) = self.actions.iter().find(|a| a.name == strip.action) else { continue };
-                let Some((time, weight)) = strip.sample(action, frame) else { continue };
-                for (path, curve) in &action.animation.curves {
-                    let Some(path) = o.nla_path(action, path) else { continue };
-                    let (Some(value), Some(base)) = (curve.eval(time), o.get_prop(&path)) else { continue };
-                    let value = if strip.additive {
-                        base + (value - curve.eval(0.).unwrap_or(value)) * weight
-                    } else { base + (value - base) * weight };
-                    o.set_prop(&path, value);
+            if !o.strips.is_empty() {
+                for strip in &o.strips {
+                    let Some(action) = actions.iter().find(|a| a.name == strip.action) else { continue };
+                    let Some((time, weight)) = strip.sample(action, frame) else { continue };
+                    for (raw_path, curve) in &action.animation.curves {
+                        let Some(value) = curve.eval(time) else { continue };
+                        let blend = |base: f32| {
+                            if strip.additive {
+                                base + (value - curve.eval(0.).unwrap_or(value)) * weight
+                            } else {
+                                base + (value - base) * weight
+                            }
+                        };
+                        if let Some(rest) = raw_path.strip_prefix("bone.") {
+                            if !action.bone_names.is_empty() {
+                                let mut it = rest.split('.');
+                                let (Some(idx_s), Some(prop), Some(axis_s)) = (it.next(), it.next(), it.next()) else { continue };
+                                let (Ok(idx), Ok(c)) = (idx_s.parse::<usize>(), axis_s.parse::<usize>()) else { continue };
+                                if c >= 3 { continue; }
+                                let Some(bname) = action.bone_names.get(idx) else { continue };
+                                if let ObjKind::Armature(arm) = &mut o.kind {
+                                    if let Some(bone) = arm.bones.iter_mut().find(|b| &b.name == bname) {
+                                        match prop {
+                                            "location" => bone.loc[c] = blend(bone.loc[c]),
+                                            "rotation" => bone.rot[c] = blend(bone.rot[c]),
+                                            "scale" => bone.scale[c] = blend(bone.scale[c]),
+                                            _ => {}
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                        }
+                        if let Some(idx_s) = raw_path.strip_prefix("shape.") {
+                            if !action.shape_names.is_empty() {
+                                let Ok(idx) = idx_s.parse::<usize>() else { continue };
+                                let Some(sname) = action.shape_names.get(idx) else { continue };
+                                if let Some(key) = o.shape_keys.keys.iter_mut().find(|k| &k.name == sname) {
+                                    key.value = blend(key.value);
+                                }
+                                continue;
+                            }
+                        }
+                        let Some(base) = get_prop_fields(
+                            &o.kind,
+                            &o.shape_keys,
+                            &o.shake,
+                            &o.location,
+                            &o.rotation,
+                            &o.scale,
+                            &o.material,
+                            o.opacity,
+                            raw_path,
+                        ) else { continue };
+                        set_prop_fields(
+                            &mut o.kind,
+                            &mut o.shape_keys,
+                            &mut o.shake,
+                            &mut o.location,
+                            &mut o.rotation,
+                            &mut o.scale,
+                            &mut o.material,
+                            &mut o.opacity,
+                            raw_path,
+                            blend(base),
+                        );
+                    }
                 }
             }
         }
@@ -1589,14 +1919,7 @@ impl Scene {
         if !self.collections.iter().any(|c| c.name == base) {
             return base.to_string();
         }
-        let stem = match base.rsplit_once('.') {
-            Some((s, n)) if n.len() == 3 && n.chars().all(|c| c.is_ascii_digit()) => s,
-            _ => base,
-        };
-        (1..)
-            .map(|i| format!("{stem}.{i:03}"))
-            .find(|n| !self.collections.iter().any(|c| &c.name == n))
-            .unwrap()
+        first_free_numbered_name(base, self.collections.iter().map(|c| c.name.as_str()), self.collections.len())
     }
 
     pub fn add_collection(&mut self, name: &str, parent: Option<String>) -> String {
@@ -1746,20 +2069,48 @@ impl Scene {
         if !o.visible {
             return false;
         }
-        if o.collection.is_empty() {
+        if o.collection.is_empty() || !self.collections.iter().any(|c| !c.visible || c.excluded) {
             return true;
         }
-        !self.is_collection_excluded(&o.collection) && self.is_collection_visible(&o.collection)
+        let mut cur = Some(o.collection.as_str());
+        let mut guard = 0;
+        while let Some(cname) = cur {
+            if let Some(col) = self.collection(cname) {
+                if col.excluded || !col.visible {
+                    return false;
+                }
+                cur = col.parent.as_deref();
+            } else {
+                break;
+            }
+            guard += 1;
+            if guard > 64 { break; }
+        }
+        true
     }
 
     pub fn is_obj_rendered(&self, o: &Object) -> bool {
         if !o.render {
             return false;
         }
-        if o.collection.is_empty() {
+        if o.collection.is_empty() || !self.collections.iter().any(|c| !c.render || c.excluded) {
             return true;
         }
-        !self.is_collection_excluded(&o.collection) && self.is_collection_render(&o.collection)
+        let mut cur = Some(o.collection.as_str());
+        let mut guard = 0;
+        while let Some(cname) = cur {
+            if let Some(col) = self.collection(cname) {
+                if col.excluded || !col.render {
+                    return false;
+                }
+                cur = col.parent.as_deref();
+            } else {
+                break;
+            }
+            guard += 1;
+            if guard > 64 { break; }
+        }
+        true
     }
 
     /// Linked duplicate (Alt+D): a copy that shares the mesh data (same `Arc`),
@@ -1853,15 +2204,51 @@ impl Scene {
 
     /// Children, grandchildren, … of an object.
     pub fn descendants(&self, id: ObjId) -> Vec<ObjId> {
-        let mut out = self.children_of(id);
-        let mut i = 0;
-        while i < out.len() && out.len() < 100_000 {
-            for k in self.children_of(out[i]) {
-                if !out.contains(&k) && k != id {
-                    out.push(k);
+        let Some(root_idx) = self.index_of(id) else {
+            return Vec::new();
+        };
+        let n = self.objects.len();
+        let mut first_child = vec![u32::MAX; n];
+        let mut next_sib = vec![u32::MAX; n];
+        for i in (0..n).rev() {
+            if let Some(p) = self.objects[i].parent {
+                if let Some(pi) = self.index_of(p) {
+                    next_sib[i] = first_child[pi];
+                    first_child[pi] = i as u32;
                 }
             }
-            i += 1;
+        }
+        if first_child[root_idx] == u32::MAX {
+            return Vec::new();
+        }
+        let mut seen = vec![false; n];
+        seen[root_idx] = true;
+        let mut queue = Vec::new();
+        let mut out = Vec::new();
+        let mut c = first_child[root_idx];
+        while c != u32::MAX && out.len() < 100_000 {
+            let ci = c as usize;
+            if !seen[ci] {
+                seen[ci] = true;
+                queue.push(ci);
+                out.push(self.objects[ci].id);
+            }
+            c = next_sib[ci];
+        }
+        let mut head = 0;
+        while head < queue.len() && out.len() < 100_000 {
+            let cur = queue[head];
+            head += 1;
+            let mut c = first_child[cur];
+            while c != u32::MAX && out.len() < 100_000 {
+                let ci = c as usize;
+                if !seen[ci] {
+                    seen[ci] = true;
+                    queue.push(ci);
+                    out.push(self.objects[ci].id);
+                }
+                c = next_sib[ci];
+            }
         }
         out
     }
@@ -1925,8 +2312,34 @@ impl Scene {
                 sc.collections.push(Collection::new(&o.collection));
             }
         }
+        sc.id_index.rebuild(&sc.objects);
         Ok(sc)
     }
+}
+
+/// Finds the smallest unused `{stem}.{i:03}` (`i >= 1`) in a single O(N) pass
+/// via the pigeonhole principle (at most `count` numbers can be taken in `1..=count+1`).
+fn first_free_numbered_name<'a>(base: &str, existing: impl Iterator<Item = &'a str>, count: usize) -> String {
+    let stem = match base.rsplit_once('.') {
+        Some((s, n)) if n.len() == 3 && n.bytes().all(|b| b.is_ascii_digit()) => s,
+        _ => base,
+    };
+    let limit = count + 2;
+    let mut used = vec![false; limit];
+    for name in existing {
+        if let Some(rest) = name.strip_prefix(stem).and_then(|s| s.strip_prefix('.')) {
+            if rest.len() >= 3 && rest.bytes().all(|b| b.is_ascii_digit()) {
+                if let Ok(num) = rest.parse::<usize>() {
+                    let canonical = if num < 1000 { rest.len() == 3 } else { !rest.starts_with('0') };
+                    if canonical && num >= 1 && num < limit {
+                        used[num] = true;
+                    }
+                }
+            }
+        }
+    }
+    let idx = (1..limit).find(|&i| !used[i]).unwrap();
+    format!("{stem}.{idx:03}")
 }
 
 #[cfg(test)]
@@ -2566,5 +2979,36 @@ mod nla_name_tests {
         let sampled = scene.sample_animation(6.);
         assert_eq!(sampled.get(target).unwrap().get_prop("bone.1.rotation.1"), Some(25.));
         assert_eq!(sampled.get(target).unwrap().get_prop("bone.0.rotation.1"), Some(0.));
+    }
+
+    #[test]
+    fn id_index_survives_deletions_and_direct_vec_mutations() {
+        let mut s = Scene::default();
+        let mut ids = Vec::new();
+        for i in 0..40 {
+            let mut o = Object::new(0, "Cube", ObjKind::Empty);
+            o.location.x = i as f32;
+            ids.push(s.add(o));
+        }
+        assert_eq!(s.get(ids[0]).unwrap().name, "Cube");
+        assert_eq!(s.get(ids[1]).unwrap().name, "Cube.001");
+        assert_eq!(s.get(ids[39]).unwrap().name, "Cube.039");
+
+        // Remove a gap of objects and verify O(1) lookup + unique_name gap reuse.
+        s.remove(&[ids[2], ids[10], ids[11]]);
+        assert!(s.get(ids[2]).is_none());
+        assert_eq!(s.get(ids[39]).unwrap().location.x, 39.0);
+        let reused = s.add(Object::new(0, "Cube", ObjKind::Empty));
+        assert_eq!(s.get(reused).unwrap().name, "Cube.002");
+
+        // Direct external mutation of `scene.objects` must still resolve accurately.
+        s.objects.retain(|o| o.id != ids[5]);
+        assert!(s.get(ids[5]).is_none());
+        assert_eq!(s.get(ids[6]).unwrap().location.x, 6.0);
+        let manual = Object::new(999, "Manual", ObjKind::Empty);
+        s.objects.push(manual);
+        assert_eq!(s.get(999).unwrap().name, "Manual");
+        s.objects.swap(0, 10);
+        assert_eq!(s.get(ids[0]).unwrap().location.x, 0.0);
     }
 }

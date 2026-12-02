@@ -130,11 +130,10 @@ fn piecewise(x: f32, knots: &[f32], values: &[f32]) -> f32 {
 }
 
 fn lerp_pts(x: f32, knots: &[f32], pts: &[Vec3]) -> Vec3 {
-    Vec3::new(
-        piecewise(x, knots, &pts.iter().map(|p| p.x).collect::<Vec<_>>()),
-        piecewise(x, knots, &pts.iter().map(|p| p.y).collect::<Vec<_>>()),
-        piecewise(x, knots, &pts.iter().map(|p| p.z).collect::<Vec<_>>()),
-    )
+    let n = knots.len();
+    let seg = (1..n - 1).find(|&i| x < knots[i]).unwrap_or(n - 1) - 1;
+    let t = (x - knots[seg]) / (knots[seg + 1] - knots[seg]);
+    pts[seg].lerp(pts[seg + 1], t)
 }
 
 /// The standard humanoid skeleton fitted to the markers. All bones keep the
@@ -168,7 +167,7 @@ pub fn fit_human(markers: &Markers) -> Armature {
     let spine_v = [m.groin.z, m.neck.z, m.chin.z, m.top];
 
     for b in &mut arm.bones {
-        let name = b.name.clone();
+        let name = b.name.as_str();
         let right = name.ends_with(".R");
         let sign = if right { -1.0 } else { 1.0 };
         let is_leg = ["UpperLeg", "LowerLeg", "Foot", "Toe"].iter().any(|p| name.starts_with(p));
@@ -351,9 +350,10 @@ fn depth(arm: &Armature, mut i: usize) -> usize {
 /// closest to the root wins and the others are left out.
 pub fn standard_names(arm: &Armature) -> Vec<Option<String>> {
     let mut out: Vec<Option<String>> = arm.bones.iter().map(|b| standard_name(&b.name)).collect();
+    let depths: Vec<usize> = (0..arm.bones.len()).map(|i| depth(arm, i)).collect();
     let mut order: Vec<usize> = (0..arm.bones.len()).collect();
-    order.sort_by_key(|&i| (depth(arm, i), i));
-    let mut seen = std::collections::HashSet::new();
+    order.sort_unstable_by_key(|&i| (depths[i], i));
+    let mut seen = std::collections::HashSet::with_capacity(arm.bones.len());
     for i in order {
         if let Some(n) = &out[i] {
             if !seen.insert(n.clone()) {
@@ -368,24 +368,38 @@ pub fn standard_names(arm: &Armature) -> Vec<Option<String>> {
 /// the standard names, then by identical names for the rest.
 pub fn map_bones(src: &Armature, dst: &Armature) -> Vec<(usize, usize)> {
     let (sn, dn) = (standard_names(src), standard_names(dst));
-    let mut out = Vec::new();
-    let mut used = vec![false; dst.bones.len()];
+    let mut dn_by_name: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(dst.bones.len());
+    for (j, d) in dn.iter().enumerate() {
+        if let Some(name) = d.as_deref() {
+            dn_by_name.entry(name).or_insert(j);
+        }
+    }
+    let mut dst_by_name: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(dst.bones.len());
+    for (j, b) in dst.bones.iter().enumerate() {
+        dst_by_name.entry(b.name.as_str()).or_insert(j);
+    }
+    let mut out = Vec::with_capacity(src.bones.len().min(dst.bones.len()));
+    let mut src_used = vec![false; src.bones.len()];
+    let mut dst_used = vec![false; dst.bones.len()];
     for (i, n) in sn.iter().enumerate() {
-        if let Some(n) = n {
-            if let Some(j) = dn.iter().position(|d| d.as_deref() == Some(n.as_str())) {
+        if let Some(n) = n.as_deref() {
+            if let Some(&j) = dn_by_name.get(n) {
                 out.push((i, j));
-                used[j] = true;
+                src_used[i] = true;
+                dst_used[j] = true;
             }
         }
     }
     for (i, b) in src.bones.iter().enumerate() {
-        if out.iter().any(|p| p.0 == i) {
+        if src_used[i] {
             continue;
         }
-        if let Some(j) = dst.find(&b.name) {
-            if !used[j] {
+        if let Some(&j) = dst_by_name.get(b.name.as_str()) {
+            if !dst_used[j] {
                 out.push((i, j));
-                used[j] = true;
+                dst_used[j] = true;
             }
         }
     }

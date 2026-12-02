@@ -8,10 +8,11 @@
 //! with short steps instead of sliding. Both skeletons are expected to rest
 //! in a similar pose (T or A pose, like most characters).
 
-use crate::anim::{Action, Interp};
+use crate::anim::{Action, FCurve, Interp};
 use crate::autorig::{map_bones, standard_names};
 use crate::rig::Armature;
-use glam::{Mat4, Quat};
+use glam::{Mat4, Quat, Vec3};
+use std::collections::HashMap;
 
 pub struct Retargeted {
     pub action: Action,
@@ -47,10 +48,16 @@ pub fn pose_at(arm: &mut Armature, action: &Action, frame: f32) {
 /// matches the bone order of `arm`.
 pub fn remap_bones(action: &Action, bone_names: &[String], arm: &Armature) -> Action {
     let mut out = Action::default();
+    let by_name: HashMap<&str, usize> = arm
+        .bones
+        .iter()
+        .enumerate()
+        .map(|(i, b)| (b.name.as_str(), i))
+        .collect();
     for (path, curve) in &action.curves {
         let Some((b, prop, c)) = parse_path(path) else { continue };
         let Some(name) = bone_names.get(b) else { continue };
-        if let Some(i) = arm.find(name) {
+        if let Some(&i) = by_name.get(name.as_str()) {
             out.curves.insert(format!("bone.{i}.{prop}.{c}"), curve.clone());
         }
     }
@@ -106,55 +113,115 @@ pub fn retarget(src: &Armature, action: &Action, dst: &Armature) -> Option<Retar
     for (i, j) in &pairs {
         src_of[*j] = Some(*i);
     }
-    let src_rest: Vec<Quat> = (0..src.bones.len()).map(|i| rot3(&src.rest_global(i))).collect();
+    let src_rest_inv: Vec<Quat> = (0..src.bones.len()).map(|i| rot3(&src.rest_global(i)).inverse()).collect();
+    let src_rest_pos: Vec<Vec3> = (0..src.bones.len()).map(|i| src.rest_global(i).w_axis.truncate()).collect();
+    let dst_rest_locals: Vec<Mat4> = (0..dst.bones.len()).map(|j| dst.rest_local(j)).collect();
+    let dst_rest_rots: Vec<Quat> = (0..dst.bones.len()).map(|j| rot3(&dst.rest_global(j))).collect();
+    let dst_rest_pos: Vec<Vec3> = (0..dst.bones.len()).map(|j| dst.rest_global(j).w_axis.truncate()).collect();
+    let depths: Vec<usize> = (0..dst.bones.len()).map(|i| depth(dst, i)).collect();
     let mut order: Vec<usize> = (0..dst.bones.len()).collect();
-    order.sort_by_key(|&i| (depth(dst, i), i));
+    order.sort_unstable_by_key(|&i| (depths[i], i));
+
+    // Pre-parse source curves once instead of reparsing strings on every frame.
+    let parsed_curves: Vec<(usize, u8, usize, &FCurve)> = action
+        .curves
+        .iter()
+        .filter_map(|(path, curve)| {
+            let (b, prop, c) = parse_path(path)?;
+            if b >= src.bones.len() {
+                return None;
+            }
+            let kind = match prop {
+                "location" => 0,
+                "rotation" => 1,
+                "scale" => 2,
+                _ => return None,
+            };
+            Some((b, kind, c, curve))
+        })
+        .collect();
+
+    let nframes = (end - start + 1) as usize;
+    // Map dst bone index -> output curve slot for O(1) curve appends without formatting per frame.
+    let mut rot_slot = vec![usize::MAX; dst.bones.len()];
+    let mut rot_curves: Vec<(usize, [FCurve; 3])> = Vec::with_capacity(pairs.len());
+    for &j in &order {
+        if src_of[j].is_some() {
+            rot_slot[j] = rot_curves.len();
+            rot_curves.push((j, [FCurve::default(), FCurve::default(), FCurve::default()]));
+        }
+    }
+    let mut hips_loc_curves: Option<[FCurve; 3]> = dst_hips
+        .filter(|&j| src_of[j].is_some())
+        .map(|_| [FCurve::default(), FCurve::default(), FCurve::default()]);
 
     let mut s = src.clone();
     let mut d = dst.clone();
     for b in &mut d.bones {
         b.clear_pose();
     }
-    let mut out = Action::default();
-    let mut key = |path: String, frame: i32, v: f32| {
-        out.curves.entry(path).or_default().insert(frame as f32, v, Interp::Linear);
-    };
+    let mut globals = vec![Mat4::IDENTITY; d.bones.len()];
+
     for frame in start..=end {
+        let ff = frame as f32;
         for b in &mut s.bones {
             b.clear_pose();
         }
-        pose_at(&mut s, action, frame as f32);
+        for &(b, kind, c, curve) in &parsed_curves {
+            if let Some(v) = curve.eval(ff) {
+                match kind {
+                    0 => s.bones[b].loc[c] = v,
+                    1 => s.bones[b].rot[c] = v,
+                    _ => s.bones[b].scale[c] = v,
+                }
+            }
+        }
         let sg = s.pose_globals();
-        let mut globals = vec![Mat4::IDENTITY; d.bones.len()];
         for &j in &order {
             let gp = d.bones[j].parent.map_or(Mat4::IDENTITY, |p| globals[p]);
-            let base = gp * d.rest_local(j);
+            let base = gp * dst_rest_locals[j];
             if let Some(i) = src_of[j] {
-                let delta = rot3(&sg[i]) * src_rest[i].inverse();
-                let target = delta * rot3(&d.rest_global(j));
+                let delta = rot3(&sg[i]) * src_rest_inv[i];
+                let target = delta * dst_rest_rots[j];
                 let q = rot3(&base).inverse() * target;
                 d.bones[j].set_quat(q);
                 if Some(j) == dst_hips {
-                    let moved = sg[i].w_axis.truncate() - src.rest_global(i).w_axis.truncate();
-                    let goal = d.rest_global(j).w_axis.truncate() + moved * ratio;
+                    let moved = sg[i].w_axis.truncate() - src_rest_pos[i];
+                    let goal = dst_rest_pos[j] + moved * ratio;
                     d.bones[j].loc = base.inverse().transform_point3(goal);
                 }
             }
-            globals[j] = gp * d.pose_local(j);
-            if src_of[j].is_some() {
-                let b = &d.bones[j];
+            let b = &d.bones[j];
+            globals[j] = base * Mat4::from_scale_rotation_translation(b.scale, b.quat(), b.loc);
+            let slot = rot_slot[j];
+            if slot != usize::MAX {
+                let curves = &mut rot_curves[slot].1;
                 for c in 0..3 {
-                    key(format!("bone.{j}.rotation.{c}"), frame, b.rot[c]);
+                    curves[c].insert(ff, b.rot[c], Interp::Linear);
                 }
                 if Some(j) == dst_hips {
-                    for c in 0..3 {
-                        key(format!("bone.{j}.location.{c}"), frame, b.loc[c]);
+                    if let Some(loc_curves) = hips_loc_curves.as_mut() {
+                        for c in 0..3 {
+                            loc_curves[c].insert(ff, b.loc[c], Interp::Linear);
+                        }
                     }
                 }
             }
         }
     }
-    Some(Retargeted { action: out, mapped: pairs.len(), frames: (end - start + 1) as usize })
+
+    let mut out = Action::default();
+    for (j, curves) in rot_curves {
+        for (c, curve) in curves.into_iter().enumerate() {
+            out.curves.insert(format!("bone.{j}.rotation.{c}"), curve);
+        }
+    }
+    if let (Some(j), Some(loc_curves)) = (dst_hips, hips_loc_curves) {
+        for (c, curve) in loc_curves.into_iter().enumerate() {
+            out.curves.insert(format!("bone.{j}.location.{c}"), curve);
+        }
+    }
+    Some(Retargeted { action: out, mapped: pairs.len(), frames: nframes })
 }
 
 #[cfg(test)]

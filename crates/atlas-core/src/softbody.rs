@@ -11,7 +11,6 @@ use crate::physics::Collider;
 use crate::sim::Obstacle;
 use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 
 /// More vertices than this make baking too slow for a phone.
 pub const MAX_VERTS: usize = 4000;
@@ -48,6 +47,9 @@ pub struct SoftSim {
     q: Vec<Vec3>,
     edges: Vec<(u32, u32, f32)>,
     rot: Quat,
+    // Reusable scratch buffers to avoid per-step heap allocations.
+    pred: Vec<Vec3>,
+    hit_ground: Vec<bool>,
 }
 
 const ITERS: usize = 4;
@@ -55,19 +57,35 @@ const ITERS: usize = 4;
 impl SoftSim {
     /// `world` are the vertex positions at the start.
     pub fn new(world: Vec<Vec3>, faces: &[Vec<u32>]) -> Self {
-        let n = world.len().max(1) as f32;
+        let len = world.len();
+        let n = len.max(1) as f32;
         let cm = world.iter().copied().sum::<Vec3>() / n;
-        let mut set = BTreeSet::new();
+        let mut raw_edges = Vec::with_capacity(faces.len() * 4);
         for f in faces {
-            for i in 0..f.len() {
-                let (a, b) = ekey(f[i], f[(i + 1) % f.len()]);
+            let fl = f.len();
+            for i in 0..fl {
+                let (a, b) = ekey(f[i], f[(i + 1) % fl]);
                 if a != b {
-                    set.insert((a, b));
+                    raw_edges.push((a, b));
                 }
             }
         }
-        let edges = set.into_iter().map(|(a, b)| (a, b, (world[a as usize] - world[b as usize]).length())).collect();
-        Self { v: vec![Vec3::ZERO; world.len()], q: world.iter().map(|p| *p - cm).collect(), x: world, edges, rot: Quat::IDENTITY }
+        raw_edges.sort_unstable();
+        raw_edges.dedup();
+        let edges = raw_edges
+            .into_iter()
+            .map(|(a, b)| (a, b, (world[a as usize] - world[b as usize]).length()))
+            .collect();
+        let q = world.iter().map(|p| *p - cm).collect();
+        Self {
+            v: vec![Vec3::ZERO; len],
+            q,
+            x: world,
+            edges,
+            rot: Quat::IDENTITY,
+            pred: vec![Vec3::ZERO; len],
+            hit_ground: vec![false; len],
+        }
     }
 
     pub fn center(&self) -> Vec3 {
@@ -79,51 +97,74 @@ impl SoftSim {
         if n == 0 {
             return;
         }
-        let stiff = p.stiffness.powi(3).clamp(0.001, 1.0);
-        let mut pred: Vec<Vec3> = Vec::with_capacity(n);
-        for i in 0..n {
-            let mut a = env.gravity;
-            if !env.fields.is_empty() {
-                a += forces::accel(env.fields, self.x[i], env.time);
-            }
-            self.v[i] += a * dt;
-            pred.push(self.x[i] + self.v[i] * dt);
+        if self.pred.len() != n {
+            self.pred.resize(n, Vec3::ZERO);
+            self.hit_ground.resize(n, false);
         }
-        let mut hit_ground = vec![false; n];
+        let stiff = p.stiffness.powi(3).clamp(0.001, 1.0);
+        let half_stiff = 0.5 * stiff;
+        let has_fields = !env.fields.is_empty();
+        let g_dt = env.gravity * dt;
+        for i in 0..n {
+            if has_fields {
+                self.v[i] += (env.gravity + forces::accel(env.fields, self.x[i], env.time)) * dt;
+            } else {
+                self.v[i] += g_dt;
+            }
+            self.pred[i] = self.x[i] + self.v[i] * dt;
+            self.hit_ground[i] = false;
+        }
+        let inv_n = 1.0 / n as f32;
+        let k_fric = 1.0 - env.friction.clamp(0.0, 1.0);
+        let has_obs = !env.obstacles.is_empty();
         for _ in 0..ITERS {
             // Edges keep their length.
             for &(a, b, l) in &self.edges {
-                let d = pred[b as usize] - pred[a as usize];
-                let len = d.length();
-                if len > 1e-9 {
-                    let c = d * ((len - l) / len * 0.5 * stiff);
-                    pred[a as usize] += c;
-                    pred[b as usize] -= c;
+                let pa = self.pred[a as usize];
+                let pb = self.pred[b as usize];
+                let d = pb - pa;
+                let len2 = d.length_squared();
+                if len2 > 1e-18 {
+                    let len = len2.sqrt();
+                    let c = d * ((len - l) / len * half_stiff);
+                    self.pred[a as usize] = pa + c;
+                    self.pred[b as usize] = pb - c;
                 }
             }
             // Shape matching: pull toward the best rigid fit.
-            let cm = pred.iter().copied().sum::<Vec3>() / n as f32;
+            let mut cm = Vec3::ZERO;
+            for &pos in &self.pred {
+                cm += pos;
+            }
+            cm *= inv_n;
             let mut a = Mat3::ZERO;
-            for (p, q) in pred.iter().zip(&self.q) {
-                let r = *p - cm;
-                a += Mat3::from_cols(r * q.x, r * q.y, r * q.z);
+            for (&pos, &q) in self.pred.iter().zip(&self.q) {
+                let r = pos - cm;
+                a.x_axis += r * q.x;
+                a.y_axis += r * q.y;
+                a.z_axis += r * q.z;
             }
             self.rot = extract_rotation(a, self.rot);
-            for (p, q) in pred.iter_mut().zip(&self.q) {
-                let goal = cm + self.rot * *q;
-                *p += (goal - *p) * stiff;
+            let r_mat = Mat3::from_quat(self.rot);
+            for (pos, &q) in self.pred.iter_mut().zip(&self.q) {
+                let goal = cm + r_mat * q;
+                *pos += (goal - *pos) * stiff;
             }
             // Collisions.
-            for (i, p) in pred.iter_mut().enumerate() {
-                if env.ground && p.z < 0.0 {
-                    p.z = 0.0;
-                    let k = 1.0 - env.friction.clamp(0.0, 1.0);
-                    p.x = self.x[i].x + (p.x - self.x[i].x) * k;
-                    p.y = self.x[i].y + (p.y - self.x[i].y) * k;
-                    hit_ground[i] = true;
-                }
-                for o in env.obstacles {
-                    push_out(p, o);
+            if env.ground || has_obs {
+                for (i, pos) in self.pred.iter_mut().enumerate() {
+                    if env.ground && pos.z < 0.0 {
+                        pos.z = 0.0;
+                        let xi = self.x[i];
+                        pos.x = xi.x + (pos.x - xi.x) * k_fric;
+                        pos.y = xi.y + (pos.y - xi.y) * k_fric;
+                        self.hit_ground[i] = true;
+                    }
+                    if has_obs {
+                        for o in env.obstacles {
+                            push_out(pos, o);
+                        }
+                    }
                 }
             }
         }
@@ -131,19 +172,21 @@ impl SoftSim {
         // movement (so a falling blob keeps falling).
         let inv = 1.0 / dt;
         let mut vcm = Vec3::ZERO;
+        let bounce_k = env.bounce * 0.5;
         for i in 0..n {
             let pre = self.v[i];
-            self.v[i] = (pred[i] - self.x[i]) * inv;
-            if hit_ground[i] && pre.z < -1.0 && env.bounce > 0.0 {
-                self.v[i].z = self.v[i].z.max(-pre.z * env.bounce * 0.5);
+            let mut nv = (self.pred[i] - self.x[i]) * inv;
+            if self.hit_ground[i] && pre.z < -1.0 && env.bounce > 0.0 {
+                nv.z = nv.z.max(-pre.z * bounce_k);
             }
-            vcm += self.v[i];
+            self.v[i] = nv;
+            vcm += nv;
         }
-        vcm /= n as f32;
+        vcm *= inv_n;
         let keep = 1.0 - p.damping.clamp(0.0, 1.0) * 0.5;
-        for ((v, x), p) in self.v.iter_mut().zip(self.x.iter_mut()).zip(&pred) {
+        for ((v, x), &pos) in self.v.iter_mut().zip(self.x.iter_mut()).zip(&self.pred) {
             *v = vcm + (*v - vcm) * keep;
-            *x = *p;
+            *x = pos;
         }
     }
 }
@@ -156,27 +199,30 @@ fn extract_rotation(a: Mat3, start: Quat) -> Quat {
         let omega = r.x_axis.cross(a.x_axis) + r.y_axis.cross(a.y_axis) + r.z_axis.cross(a.z_axis);
         let denom = (r.x_axis.dot(a.x_axis) + r.y_axis.dot(a.y_axis) + r.z_axis.dot(a.z_axis)).abs() + 1e-9;
         let omega = omega / denom;
-        let w = omega.length();
-        if w < 1e-9 {
+        let w2 = omega.length_squared();
+        if w2 < 1e-18 {
             break;
         }
+        let w = w2.sqrt();
         q = (Quat::from_axis_angle(omega / w, w) * q).normalize();
     }
     q
 }
 
 /// Move `p` out of the obstacle (the surface it was pushed to).
+#[inline]
 pub fn push_out(p: &mut Vec3, o: &Obstacle) {
     match o.collider {
         Collider::Sphere { r } => {
             let d = *p - o.pos;
-            let dist = d.length();
-            if dist < r {
-                *p = o.pos + if dist > 1e-6 { d / dist } else { Vec3::Z } * r;
+            let d2 = d.length_squared();
+            if d2 < r * r {
+                let dir = if d2 > 1e-12 { d * d2.sqrt().recip() } else { Vec3::Z };
+                *p = o.pos + dir * r;
             }
         }
         Collider::Box { half } => {
-            let local = o.quat.inverse() * (*p - o.pos);
+            let local = o.quat.conjugate() * (*p - o.pos);
             let depth = half - local.abs();
             if depth.x < 0.0 || depth.y < 0.0 || depth.z < 0.0 {
                 return;

@@ -1,12 +1,13 @@
 //! Issue #22: bounded, start-frame replay; never carries state between samples.
 use crate::{
+    anim::{FCurve, Interp},
     rig::Armature,
     scene::{ObjId, Scene},
     sim::{CacheKind, SimCache},
 };
-use glam::{Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -67,7 +68,19 @@ fn unit(x: f32, default: f32) -> f32 {
         default
     }
 }
-fn collide(p: &mut Vec3, scene: &Scene) {
+#[derive(Clone, Copy)]
+struct WorldCapsule {
+    a: Vec3,
+    ab: Vec3,
+    inv_ab_len_sq: f32,
+    r: f32,
+    r_sq: f32,
+    aabb_min: Vec3,
+    aabb_max: Vec3,
+}
+
+fn collect_colliders(scene: &Scene, out: &mut Vec<WorldCapsule>) {
+    out.clear();
     for o in &scene.objects {
         if let Some(c) = &o.sim.secondary_collider {
             let w = scene.world_matrix(o.id);
@@ -76,17 +89,106 @@ fn collide(p: &mut Vec3, scene: &Scene) {
             let r = c.radius.clamp(0.0, 100.0)
                 * w.to_scale_rotation_translation().0.abs().max_element();
             let ab = b - a;
-            let q = a + ab * ((*p - a).dot(ab) / ab.length_squared().max(1e-10)).clamp(0.0, 1.0);
-            let d = *p - q;
-            if d.length_squared() < r * r {
-                *p = q + d.normalize_or(Vec3::X) * r;
-            }
+            let inv_ab_len_sq = 1.0 / ab.length_squared().max(1e-10);
+            let ext = Vec3::splat(r);
+            out.push(WorldCapsule {
+                a,
+                ab,
+                inv_ab_len_sq,
+                r,
+                r_sq: r * r,
+                aabb_min: a.min(b) - ext,
+                aabb_max: a.max(b) + ext,
+            });
         }
     }
-    if scene.physics_ground {
-        p.z = p.z.max(0.0);
+}
+
+#[inline]
+fn collide_capsules(p: &mut Vec3, capsules: &[WorldCapsule], ground: bool) {
+    for c in capsules {
+        if p.x < c.aabb_min.x
+            || p.x > c.aabb_max.x
+            || p.y < c.aabb_min.y
+            || p.y > c.aabb_max.y
+            || p.z < c.aabb_min.z
+            || p.z > c.aabb_max.z
+        {
+            continue;
+        }
+        let t = ((*p - c.a).dot(c.ab) * c.inv_ab_len_sq).clamp(0.0, 1.0);
+        let q = c.a + c.ab * t;
+        let d = *p - q;
+        let d2 = d.length_squared();
+        if d2 < c.r_sq {
+            let dir = if d2 > 1e-12 {
+                d * d2.sqrt().recip()
+            } else {
+                Vec3::X
+            };
+            *p = q + dir * c.r;
+        }
+    }
+    if ground && p.z < 0.0 {
+        p.z = 0.0;
     }
 }
+
+#[cfg(test)]
+fn collide(p: &mut Vec3, scene: &Scene) {
+    let mut caps = Vec::new();
+    collect_colliders(scene, &mut caps);
+    collide_capsules(p, &caps, scene.physics_ground);
+}
+
+fn scene_is_static(scene: &Scene) -> bool {
+    scene.markers.is_empty()
+        && scene.objects.iter().all(|o| {
+            o.action.curves.is_empty()
+                && o.strips.is_empty()
+                && o.nla_base.is_empty()
+                && o.drivers.is_empty()
+                && o.constraints.is_empty()
+                && !o.constraint_state.applied
+                && o.attachments.is_empty()
+                && !crate::constraints::has_rig(o)
+                && o.shake.intensity == 0.0
+        })
+}
+
+fn bone_topo_order(arm: &Armature) -> Vec<usize> {
+    let n = arm.bones.len();
+    let mut depth = vec![0usize; n];
+    let mut state = vec![0u8; n];
+    let mut stack = Vec::new();
+    for i in 0..n {
+        if state[i] == 2 {
+            continue;
+        }
+        stack.clear();
+        let mut cur = Some(i);
+        while let Some(idx) = cur {
+            if state[idx] != 0 || stack.len() >= 256 {
+                break;
+            }
+            state[idx] = 1;
+            stack.push(idx);
+            cur = arm.bones[idx].parent;
+        }
+        let base_d = match cur {
+            Some(p) if state[p] == 2 => depth[p] + 1,
+            _ => 0,
+        };
+        for (d, &idx) in (base_d..).zip(stack.iter().rev()) {
+            depth[idx] = d;
+            state[idx] = 2;
+        }
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| depth[i]);
+    order
+}
+
 fn schedule(scene: &Scene, frame: f32) -> Result<(usize, f32), String> {
     let fps = scene.fps.clamp(1, 240) as f32;
     let dt = 1.0 / (fps * (120.0 / fps).ceil());
@@ -101,172 +203,403 @@ fn schedule(scene: &Scene, frame: f32) -> Result<(usize, f32), String> {
     }
     Ok((steps, dt))
 }
+
+struct SpringParam {
+    stiffness: f32,
+    damp_mul: f32,
+    grav: Vec3,
+    rest_vec: Vec3,
+    rest_dir: Vec3,
+}
+
+struct SpringStepper {
+    id: ObjId,
+    dt2: f32,
+    is_static: bool,
+    has_ik_or_rest_mat: bool,
+    posed: Scene,
+    static_world: Mat4,
+    static_base_pose: Vec<(Vec3, Vec3, Vec3)>,
+    order: Vec<usize>,
+    springs: Vec<Option<SpringParam>>,
+    tips: Vec<Vec3>,
+    prev: Vec<Vec3>,
+    result: Armature,
+    globals: Vec<Mat4>,
+}
+
+impl SpringStepper {
+    fn new(scene: &Scene, id: ObjId, dt: f32) -> Result<Self, String> {
+        let source = scene
+            .get(id)
+            .and_then(|o| o.armature())
+            .ok_or("Select an armature")?;
+        if source.bones.len() > 256 {
+            return Err("Spring bone limit is 256".into());
+        }
+        let is_static = scene_is_static(scene);
+        let mut posed = scene.clone();
+        posed.apply_animation(scene.frame_start as f32);
+        let initial = posed.get(id).unwrap().armature().unwrap();
+        let w = posed.world_matrix(id);
+        let tips: Vec<Vec3> = initial
+            .solved_endpoints()
+            .iter()
+            .map(|(_, t)| w.transform_point3(*t))
+            .collect();
+        let prev = tips.clone();
+        let result = initial.clone();
+        let order = bone_topo_order(source);
+        let has_ik_or_rest_mat = !source.ik.is_empty()
+            || source.bones.iter().any(|b| b.rest_matrix.is_some());
+        let dt_damp = dt * 60.0;
+        let springs: Vec<Option<SpringParam>> = source
+            .bones
+            .iter()
+            .map(|b| {
+                let p = b.spring.as_ref()?;
+                let stiffness = if p.stiffness.is_finite() {
+                    p.stiffness.clamp(0.0, 200.0)
+                } else {
+                    40.0
+                };
+                let gravity = if p.gravity.is_finite() {
+                    p.gravity.clamp(-10.0, 10.0)
+                } else {
+                    1.0
+                };
+                let rest_vec = b.tail - b.head;
+                Some(SpringParam {
+                    stiffness,
+                    damp_mul: (1.0 - unit(p.damping, 0.2)).powf(dt_damp),
+                    grav: scene.gravity * gravity,
+                    rest_vec,
+                    rest_dir: rest_vec.normalize_or(Vec3::Z),
+                })
+            })
+            .collect();
+        let static_base_pose = if is_static {
+            let mut base = initial.clone();
+            if has_ik_or_rest_mat {
+                let solved = base.solved_globals();
+                for &i in &order {
+                    let parent = base.bones[i]
+                        .parent
+                        .map(|p| solved[p])
+                        .unwrap_or(Mat4::IDENTITY);
+                    base.bones[i].set_quat(
+                        (parent.inverse() * solved[i])
+                            .to_scale_rotation_translation()
+                            .1,
+                    );
+                }
+            }
+            base.bones.iter().map(|b| (b.loc, b.rot, b.scale)).collect()
+        } else {
+            Vec::new()
+        };
+        let n = source.bones.len();
+        Ok(Self {
+            id,
+            dt2: dt * dt,
+            is_static,
+            has_ik_or_rest_mat,
+            posed,
+            static_world: w,
+            static_base_pose,
+            order,
+            springs,
+            tips,
+            prev,
+            result,
+            globals: vec![Mat4::IDENTITY; n],
+        })
+    }
+
+    fn step_at(&mut self, eval_frame: f32) {
+        let w = if self.is_static {
+            for (b, &(loc, rot, scale)) in
+                self.result.bones.iter_mut().zip(&self.static_base_pose)
+            {
+                b.loc = loc;
+                b.rot = rot;
+                b.scale = scale;
+            }
+            self.result.ik.clear();
+            self.static_world
+        } else {
+            self.posed.apply_animation(eval_frame);
+            let w = self.posed.world_matrix(self.id);
+            let posed_arm = self.posed.get(self.id).unwrap().armature().unwrap();
+            for (dst, src) in self.result.bones.iter_mut().zip(&posed_arm.bones) {
+                dst.loc = src.loc;
+                dst.rot = src.rot;
+                dst.scale = src.scale;
+            }
+            if self.has_ik_or_rest_mat {
+                self.result.ik.clone_from(&posed_arm.ik);
+                let solved = self.result.solved_globals();
+                for &i in &self.order {
+                    let parent = self.result.bones[i]
+                        .parent
+                        .map(|p| solved[p])
+                        .unwrap_or(Mat4::IDENTITY);
+                    self.result.bones[i].set_quat(
+                        (parent.inverse() * solved[i])
+                            .to_scale_rotation_translation()
+                            .1,
+                    );
+                }
+            }
+            self.result.ik.clear();
+            w
+        };
+        for &i in &self.order {
+            let gp = self.result.bones[i]
+                .parent
+                .map_or(Mat4::IDENTITY, |p| self.globals[p]);
+            let mut gi = gp * self.result.pose_local(i);
+            if let Some(sp) = &self.springs[i] {
+                let m = w * gi;
+                let head = m.w_axis.truncate();
+                let target = m.transform_point3(sp.rest_vec);
+                let len = target.distance(head);
+                let next = self.tips[i]
+                    + (self.tips[i] - self.prev[i]) * sp.damp_mul
+                    + ((target - self.tips[i]) * sp.stiffness + sp.grav) * self.dt2;
+                self.prev[i] = self.tips[i];
+                self.tips[i] =
+                    head + (next - head).normalize_or((target - head).normalize_or(Vec3::Z)) * len;
+                // Rotate about the existing head; loc, scale, rest and hierarchy stay intact.
+                let local = Mat3::from_mat4(m)
+                    .inverse()
+                    .mul_vec3(self.tips[i] - head)
+                    .normalize_or(Vec3::Z);
+                let q = self.result.bones[i].quat() * Quat::from_rotation_arc(sp.rest_dir, local);
+                self.result.bones[i].set_quat(q);
+                gi = gp * self.result.pose_local(i);
+            }
+            self.globals[i] = gi;
+        }
+    }
+}
+
 /// Animated targets are always derived from the unmodified source, including IK.
 pub fn spring_pose(scene: &Scene, id: ObjId, frame: f32) -> Result<Armature, String> {
-    let source = scene
-        .get(id)
-        .and_then(|o| o.armature())
-        .ok_or("Select an armature")?;
     let (steps, dt) = schedule(scene, frame)?;
-    if source.bones.len() > 256 {
-        return Err("Spring bone limit is 256".into());
-    }
-    let mut posed = scene.clone();
-    posed.apply_animation(scene.frame_start as f32);
-    let initial = posed.get(id).unwrap().armature().unwrap();
-    let w = posed.world_matrix(id);
-    let mut tips: Vec<Vec3> = initial
-        .solved_endpoints()
-        .iter()
-        .map(|(_, t)| w.transform_point3(*t))
-        .collect();
-    let mut prev = tips.clone();
-    let mut result = initial.clone();
-    // Depth order preserves chains even when parents follow children in storage.
-    let mut order: Vec<usize> = (0..source.bones.len()).collect();
-    order.sort_by_key(|&i| {
-        (0..source.bones.len())
-            .filter(|&p| source.is_ancestor(p, i))
-            .count()
-    });
+    let mut stepper = SpringStepper::new(scene, id, dt)?;
+    let fps = scene.fps.clamp(1, 240) as f32;
+    let start = scene.frame_start as f32;
     for step in 1..=steps {
-        let f = (scene.frame_start as f32 + step as f32 * dt * scene.fps.clamp(1, 240) as f32)
-            .min(frame);
-        posed.apply_animation(f);
-        let w = posed.world_matrix(id);
-        result = posed.get(id).unwrap().armature().unwrap().clone();
-        // Capture solved IK rotations before spring constraints.
-        let solved = result.solved_globals();
-        for &i in &order {
-            let parent = result.bones[i]
-                .parent
-                .map(|p| solved[p])
-                .unwrap_or(glam::Mat4::IDENTITY);
-            result.bones[i].set_quat(
-                (parent.inverse() * solved[i])
-                    .to_scale_rotation_translation()
-                    .1,
-            );
+        let f = (start + step as f32 * dt * fps).min(frame);
+        stepper.step_at(f);
+    }
+    Ok(stepper.result)
+}
+
+#[derive(Clone, Copy)]
+struct ClothEdge {
+    a: usize,
+    b: usize,
+    rest_len: f32,
+    /// `0` = both free (`wa=1, wb=1`), `1` = `a` pinned (`wb=1`), `2` = `b` pinned (`wa=1`).
+    pin_mode: u8,
+}
+
+struct ClothStepper {
+    id: ObjId,
+    is_static: bool,
+    has_colliders: bool,
+    ground: bool,
+    posed: Scene,
+    world: Mat4,
+    local_verts: Vec<Vec3>,
+    x: Vec<Vec3>,
+    prev: Vec<Vec3>,
+    pinned_indices: Vec<usize>,
+    unpinned_indices: Vec<usize>,
+    edges: Vec<ClothEdge>,
+    stiff: f32,
+    half_stiff: f32,
+    damp_mul: f32,
+    grav_dt2: Vec3,
+    colliders: Vec<WorldCapsule>,
+}
+
+impl ClothStepper {
+    fn new(scene: &Scene, id: ObjId, dt: f32) -> Result<Self, String> {
+        let o = scene.get(id).ok_or("Missing cloth")?;
+        let p = o.sim.cloth.as_ref().ok_or("Select cloth")?;
+        let mesh = o.mesh().ok_or("Cloth requires a mesh")?;
+        if o.skin.is_some() || o.sim.soft.is_some() || o.sim.fluid.is_some() {
+            return Err("Cloth requires a separate unskinned mesh without soft body or fluid".into());
         }
-        result.ik.clear();
-        for &i in &order {
-            let Some(p) = source.bones[i].spring.as_ref() else {
-                continue;
-            };
-            let g = result.pose_globals();
-            let m = w * g[i];
-            let head = m.transform_point3(Vec3::ZERO);
-            let target = m.transform_point3(source.bones[i].tail - source.bones[i].head);
-            let len = target.distance(head);
-            let stiffness = if p.stiffness.is_finite() {
-                p.stiffness.clamp(0.0, 200.0)
+        if mesh.verts.len() > MAX_VERTS {
+            return Err("Cloth limit is 2000 vertices".into());
+        }
+        let is_static = scene_is_static(scene);
+        let mut posed = scene.clone();
+        posed.apply_animation(scene.frame_start as f32);
+        let world = posed.world_matrix(id);
+        if !world.is_finite() || world.determinant().abs() < 1e-8 {
+            return Err("Cloth transform must be invertible".into());
+        }
+        let n = mesh.verts.len();
+        let rest: Vec<Vec3> = mesh.verts.iter().map(|v| world.transform_point3(*v)).collect();
+        let mut pinned = vec![false; n];
+        for &idx in &p.pins {
+            if idx < n {
+                pinned[idx] = true;
+            }
+        }
+        let mut pinned_indices = Vec::new();
+        let mut unpinned_indices = Vec::with_capacity(n);
+        for (i, &is_pin) in pinned.iter().enumerate() {
+            if is_pin {
+                pinned_indices.push(i);
             } else {
-                40.0
+                unpinned_indices.push(i);
+            }
+        }
+        let mut raw_edges: Vec<(usize, usize)> = Vec::with_capacity(mesh.faces.len() * 6);
+        for f in &mesh.faces {
+            for i in 0..f.len() {
+                for j in i + 1..f.len() {
+                    let (a, b) = crate::mesh::ekey(f[i], f[j]);
+                    if (b as usize) < n {
+                        raw_edges.push((a as usize, b as usize));
+                    }
+                }
+            }
+        }
+        raw_edges.sort_unstable();
+        raw_edges.dedup();
+        let mut edges = Vec::with_capacity(raw_edges.len());
+        for (a, b) in raw_edges {
+            let pin_mode = match (pinned[a], pinned[b]) {
+                (true, true) => continue,
+                (false, false) => 0,
+                (true, false) => 1,
+                (false, true) => 2,
             };
-            let gravity = if p.gravity.is_finite() {
-                p.gravity.clamp(-10.0, 10.0)
-            } else {
-                1.0
-            };
-            let next = tips[i]
-                + (tips[i] - prev[i]) * (1.0 - unit(p.damping, 0.2)).powf(dt * 60.0)
-                + ((target - tips[i]) * stiffness + scene.gravity * gravity) * dt * dt;
-            prev[i] = tips[i];
-            tips[i] =
-                head + (next - head).normalize_or((target - head).normalize_or(Vec3::Z)) * len;
-            // Rotate about the existing head; loc, scale, rest and hierarchy stay intact.
-            let local = m
-                .inverse()
-                .transform_vector3(tips[i] - head)
-                .normalize_or(Vec3::Z);
-            let rest = (source.bones[i].tail - source.bones[i].head).normalize_or(Vec3::Z);
-            let q = result.bones[i].quat() * Quat::from_rotation_arc(rest, local);
-            result.bones[i].set_quat(q);
+            edges.push(ClothEdge { a, b, rest_len: rest[a].distance(rest[b]), pin_mode });
+        }
+        let has_colliders = posed.objects.iter().any(|obj| obj.sim.secondary_collider.is_some());
+        let mut colliders = Vec::new();
+        if has_colliders {
+            collect_colliders(&posed, &mut colliders);
+        }
+        let stiff = unit(p.stiffness, 0.9);
+        Ok(Self {
+            id,
+            is_static,
+            has_colliders,
+            ground: scene.physics_ground,
+            posed,
+            world,
+            local_verts: mesh.verts.clone(),
+            prev: rest.clone(),
+            x: rest,
+            pinned_indices,
+            unpinned_indices,
+            edges,
+            stiff,
+            half_stiff: stiff * 0.5,
+            damp_mul: (1.0 - unit(p.damping, 0.1)).powf(dt * 60.0),
+            grav_dt2: scene.gravity * p.gravity.clamp(-10.0, 10.0) * dt * dt,
+            colliders,
+        })
+    }
+
+    fn step_at(&mut self, eval_frame: f32) {
+        if !self.is_static {
+            self.posed.apply_animation(eval_frame);
+            self.world = self.posed.world_matrix(self.id);
+            if self.has_colliders {
+                collect_colliders(&self.posed, &mut self.colliders);
+            }
+        }
+        let w = self.world;
+        let damp_mul = self.damp_mul;
+        let grav_dt2 = self.grav_dt2;
+        if self.is_static {
+            for &i in &self.pinned_indices {
+                self.prev[i] = self.x[i];
+            }
+        } else {
+            for &i in &self.pinned_indices {
+                let old = self.x[i];
+                self.x[i] = w.transform_point3(self.local_verts[i]);
+                self.prev[i] = old;
+            }
+        }
+        for &i in &self.unpinned_indices {
+            let old = self.x[i];
+            self.x[i] = old + (old - self.prev[i]) * damp_mul + grav_dt2;
+            self.prev[i] = old;
+        }
+        let need_collide = self.has_colliders || self.ground;
+        let stiff = self.stiff;
+        let half_stiff = self.half_stiff;
+        for _ in 0..8 {
+            for e in &self.edges {
+                let pa = self.x[e.a];
+                let pb = self.x[e.b];
+                let d = pb - pa;
+                let l2 = d.length_squared();
+                if l2 > 1e-16 {
+                    let l = l2.sqrt();
+                    let rel = (l - e.rest_len) / l;
+                    match e.pin_mode {
+                        0 => {
+                            let c = d * (rel * half_stiff);
+                            self.x[e.a] = pa + c;
+                            self.x[e.b] = pb - c;
+                        }
+                        1 => {
+                            self.x[e.b] = pb - d * (rel * stiff);
+                        }
+                        _ => {
+                            self.x[e.a] = pa + d * (rel * stiff);
+                        }
+                    }
+                }
+            }
+            if need_collide {
+                if self.has_colliders {
+                    for &i in &self.unpinned_indices {
+                        collide_capsules(&mut self.x[i], &self.colliders, self.ground);
+                    }
+                } else {
+                    for &i in &self.unpinned_indices {
+                        if self.x[i].z < 0.0 {
+                            self.x[i].z = 0.0;
+                        }
+                    }
+                }
+            }
         }
     }
-    Ok(result)
+
+    fn local_verts_now(&self) -> Result<Vec<Vec3>, String> {
+        let inv = self.world.inverse();
+        if self.x.iter().any(|v| !v.is_finite()) {
+            return Err("Nonfinite cloth result".into());
+        }
+        Ok(self.x.iter().map(|v| inv.transform_point3(*v)).collect())
+    }
 }
 
 pub fn cloth_vertices(scene: &Scene, id: ObjId, frame: f32) -> Result<Vec<Vec3>, String> {
-    let o = scene.get(id).ok_or("Missing cloth")?;
-    let p = o.sim.cloth.as_ref().ok_or("Select cloth")?;
-    let mesh = o.mesh().ok_or("Cloth requires a mesh")?;
-    if o.skin.is_some() || o.sim.soft.is_some() || o.sim.fluid.is_some() {
-        return Err("Cloth requires a separate unskinned mesh without soft body or fluid".into());
-    }
-    if mesh.verts.len() > MAX_VERTS {
-        return Err("Cloth limit is 2000 vertices".into());
-    }
     let (steps, dt) = schedule(scene, frame)?;
-    let mut posed = scene.clone();
-    posed.apply_animation(scene.frame_start as f32);
-    let world = posed.world_matrix(id);
-    if !world.is_finite() || world.determinant().abs() < 1e-8 {
-        return Err("Cloth transform must be invertible".into());
-    }
-    let rest: Vec<Vec3> = mesh
-        .verts
-        .iter()
-        .map(|v| world.transform_point3(*v))
-        .collect();
-    let mut x = rest.clone();
-    let mut prev = x.clone();
-    let pins: BTreeSet<usize> = p.pins.iter().copied().filter(|&i| i < x.len()).collect();
-    let mut edges = BTreeSet::new();
-    for f in &mesh.faces {
-        for i in 0..f.len() {
-            for j in i + 1..f.len() {
-                let (a, b) = crate::mesh::ekey(f[i], f[j]);
-                if (b as usize) < x.len() {
-                    edges.insert((a as usize, b as usize));
-                }
-            }
-        }
-    }
-    let edges: Vec<_> = edges
-        .into_iter()
-        .map(|(a, b)| (a, b, rest[a].distance(rest[b])))
-        .collect();
+    let mut stepper = ClothStepper::new(scene, id, dt)?;
+    let fps = scene.fps.clamp(1, 240) as f32;
+    let start = scene.frame_start as f32;
     for step in 1..=steps {
-        let f = (scene.frame_start as f32 + step as f32 * dt * scene.fps.clamp(1, 240) as f32)
-            .min(frame);
-        posed.apply_animation(f);
-        let w = posed.world_matrix(id);
-        for i in 0..x.len() {
-            let old = x[i];
-            if pins.contains(&i) {
-                x[i] = w.transform_point3(mesh.verts[i]);
-            } else {
-                x[i] = old
-                    + (old - prev[i]) * (1.0 - unit(p.damping, 0.1)).powf(dt * 60.0)
-                    + scene.gravity * p.gravity.clamp(-10.0, 10.0) * dt * dt;
-            }
-            prev[i] = old;
-        }
-        for _ in 0..8 {
-            for &(a, b, len) in &edges {
-                let d = x[b] - x[a];
-                let l = d.length();
-                let wa = if pins.contains(&a) { 0.0 } else { 1.0 };
-                let wb = if pins.contains(&b) { 0.0 } else { 1.0 };
-                if l > 1e-8 && wa + wb > 0.0 {
-                    let c = d * ((l - len) / l * unit(p.stiffness, 0.9) / (wa + wb));
-                    x[a] += c * wa;
-                    x[b] -= c * wb;
-                }
-            }
-            for (i, v) in x.iter_mut().enumerate() {
-                if !pins.contains(&i) {
-                    collide(v, &posed);
-                }
-            }
-        }
+        let f = (start + step as f32 * dt * fps).min(frame);
+        stepper.step_at(f);
     }
-    let inv = posed.world_matrix(id).inverse();
-    if x.iter().any(|v| !v.is_finite()) {
-        return Err("Nonfinite cloth result".into());
-    }
-    Ok(x.into_iter().map(|v| inv.transform_point3(v)).collect())
+    stepper.local_verts_now()
 }
 
 /// Build all results before adding any copies. The source scene is never edited.
@@ -275,6 +608,9 @@ pub fn bake_copies(scene: &mut Scene) -> Result<Vec<ObjId>, String> {
     if !(1..=600).contains(&count) {
         return Err("Bake range must contain 1 to 600 frames".into());
     }
+    let (_, dt) = schedule(scene, scene.frame_end as f32)?;
+    let fps = scene.fps.clamp(1, 240) as f32;
+    let start_f = scene.frame_start as f32;
     let mut copies = Vec::new();
     for o in &scene.objects {
         let spring = o
@@ -286,16 +622,49 @@ pub fn bake_copies(scene: &mut Scene) -> Result<Vec<ObjId>, String> {
         let mut copy = o.clone();
         copy.name = format!("{} · Secondary Bake", o.name);
         if spring {
+            let mut stepper = SpringStepper::new(scene, o.id, dt)?;
+            let nbones = stepper.result.bones.len();
+            let mut rot_curves: Vec<[FCurve; 3]> = (0..nbones)
+                .map(|_| [FCurve::default(), FCurve::default(), FCurve::default()])
+                .collect();
+            let mut cur_step = 0usize;
             for f in scene.frame_start..=scene.frame_end {
-                let a = spring_pose(scene, o.id, f as f32)?;
-                for (i, b) in a.bones.iter().enumerate() {
-                    for axis in 0..3 {
-                        copy.action
-                            .curves
-                            .entry(format!("bone.{i}.rotation.{axis}"))
-                            .or_default()
-                            .insert(f as f32, b.rot[axis], crate::anim::Interp::Linear);
+                let ff = f as f32;
+                let target_steps = schedule(scene, ff)?.0;
+                if target_steps > cur_step {
+                    for s in (cur_step + 1)..target_steps {
+                        stepper.step_at(start_f + s as f32 * dt * fps);
                     }
+                    let raw = start_f + target_steps as f32 * dt * fps;
+                    if !stepper.is_static && raw > ff {
+                        let saved_tips = stepper.tips.clone();
+                        let saved_prev = stepper.prev.clone();
+                        stepper.step_at(ff);
+                        for (i, b) in stepper.result.bones.iter().enumerate() {
+                            for axis in 0..3 {
+                                rot_curves[i][axis].insert(ff, b.rot[axis], Interp::Linear);
+                            }
+                        }
+                        stepper.tips = saved_tips;
+                        stepper.prev = saved_prev;
+                        stepper.step_at(raw);
+                        cur_step = target_steps;
+                        continue;
+                    }
+                    stepper.step_at(raw.min(ff));
+                    cur_step = target_steps;
+                }
+                for (i, b) in stepper.result.bones.iter().enumerate() {
+                    for axis in 0..3 {
+                        rot_curves[i][axis].insert(ff, b.rot[axis], Interp::Linear);
+                    }
+                }
+            }
+            for (i, curves) in rot_curves.into_iter().enumerate() {
+                for (axis, curve) in curves.into_iter().enumerate() {
+                    copy.action
+                        .curves
+                        .insert(format!("bone.{i}.rotation.{axis}"), curve);
                 }
             }
             for b in &mut copy.armature_mut().unwrap().bones {
@@ -303,19 +672,43 @@ pub fn bake_copies(scene: &mut Scene) -> Result<Vec<ObjId>, String> {
             }
             copy.armature_mut().unwrap().ik.clear();
         } else {
-            let mut data = Vec::new();
+            let mut stepper = ClothStepper::new(scene, o.id, dt)?;
+            let nverts = stepper.x.len();
+            let mut data = Vec::with_capacity(count as usize * nverts * 3);
+            let mut cur_step = 0usize;
             for f in scene.frame_start..=scene.frame_end {
-                data.extend(
-                    cloth_vertices(scene, o.id, f as f32)?
-                        .into_iter()
-                        .flat_map(|v| v.to_array()),
-                );
+                let ff = f as f32;
+                let target_steps = schedule(scene, ff)?.0;
+                if target_steps > cur_step {
+                    for s in (cur_step + 1)..target_steps {
+                        stepper.step_at(start_f + s as f32 * dt * fps);
+                    }
+                    let raw = start_f + target_steps as f32 * dt * fps;
+                    if !stepper.is_static && raw > ff {
+                        let saved_x = stepper.x.clone();
+                        let saved_prev = stepper.prev.clone();
+                        stepper.step_at(ff);
+                        for v in stepper.local_verts_now()? {
+                            data.extend_from_slice(&v.to_array());
+                        }
+                        stepper.x = saved_x;
+                        stepper.prev = saved_prev;
+                        stepper.step_at(raw);
+                        cur_step = target_steps;
+                        continue;
+                    }
+                    stepper.step_at(raw.min(ff));
+                    cur_step = target_steps;
+                }
+                for v in stepper.local_verts_now()? {
+                    data.extend_from_slice(&v.to_array());
+                }
             }
             copy.sim.cloth = None;
             copy.sim.cache = Some(SimCache {
                 kind: CacheKind::Verts,
                 start: scene.frame_start,
-                n: o.mesh().unwrap().verts.len() as u32,
+                n: nverts as u32,
                 size: 0.0,
                 data: Arc::new(data),
             });
@@ -521,5 +914,26 @@ mod tests {
             .unwrap()
             .cloth
             .is_none());
+    }
+
+    #[test]
+    fn animated_cloth_bake_matches_single_frame_replay() {
+        let (mut s, c, _) = fixture();
+        {
+            let obj = s.get_mut(c).unwrap();
+            obj.location = Vec3::ZERO;
+            obj.key_props(&crate::scene::KEY_LOC, 3.0, Interp::Linear);
+            obj.location = Vec3::new(2.5, 0.0, 0.5);
+            obj.key_props(&crate::scene::KEY_LOC, 15.0, Interp::Linear);
+        }
+        let before = s.clone();
+        let ids = bake_copies(&mut s).unwrap();
+        for f in [3.0, 4.0, 8.0, 12.0, 15.0] {
+            assert_eq!(
+                s.get(ids[0]).unwrap().soft_verts(f).unwrap(),
+                cloth_vertices(&before, c, f).unwrap(),
+                "mismatch at animated frame {f}"
+            );
+        }
     }
 }

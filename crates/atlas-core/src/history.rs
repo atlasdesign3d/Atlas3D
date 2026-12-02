@@ -2,16 +2,17 @@
 //! snapshot only copies what changed.
 
 use crate::scene::Scene;
+use std::collections::VecDeque;
 
 pub struct History {
-    undo: Vec<(Scene, String)>,
+    undo: VecDeque<(Scene, String)>,
     redo: Vec<(Scene, String)>,
     limit: usize,
 }
 
 impl Default for History {
     fn default() -> Self {
-        Self { undo: Vec::new(), redo: Vec::new(), limit: 64 }
+        Self { undo: VecDeque::new(), redo: Vec::new(), limit: 64 }
     }
 }
 
@@ -23,28 +24,28 @@ impl History {
     pub fn set_limit(&mut self, limit: usize) {
         self.limit = limit.max(1);
         while self.undo.len() > self.limit {
-            self.undo.remove(0);
+            self.undo.pop_front();
         }
     }
 
     /// Record the state *before* a change.
     pub fn push(&mut self, before: Scene, label: impl Into<String>) {
-        self.undo.push((before, label.into()));
+        self.undo.push_back((before, label.into()));
         if self.undo.len() > self.limit {
-            self.undo.remove(0);
+            self.undo.pop_front();
         }
         self.redo.clear();
     }
 
     pub fn undo(&mut self, current: &Scene) -> Option<(Scene, String)> {
-        let (s, l) = self.undo.pop()?;
+        let (s, l) = self.undo.pop_back()?;
         self.redo.push((current.clone(), l.clone()));
         Some((s, l))
     }
 
     pub fn redo(&mut self, current: &Scene) -> Option<(Scene, String)> {
         let (s, l) = self.redo.pop()?;
-        self.undo.push((current.clone(), l.clone()));
+        self.undo.push_back((current.clone(), l.clone()));
         Some((s, l))
     }
 

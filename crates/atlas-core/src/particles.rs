@@ -8,7 +8,7 @@
 //! from a short window instead of from time zero and still match.
 
 use crate::forces::{self, FieldSrc};
-use glam::{Mat4, Quat, Vec3};
+use glam::{DVec3, Mat4, Quat, Vec3};
 use crate::realism::{blackbody, ember};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::{PI, TAU};
@@ -799,11 +799,6 @@ fn spawn_seed(seed: u32, index: u64, salt: u64) -> u64 {
     splitmix(&mut s)
 }
 
-/// Birth time of continuous particle `i` (pure function of the index).
-fn birth_time(p: &EmitterParams, i: u64) -> f32 {
-    p.delay + p.rate_start + i as f32 / p.rate.max(1e-6)
-}
-
 /// How many continuous particles are born strictly before `t`.
 fn emitted_before(p: &EmitterParams, t: f32) -> u64 {
     if p.rate <= 0.0 {
@@ -857,113 +852,237 @@ pub fn step_to(state: &mut SysState, params: &EmitterParams, seed: u32, matrix: 
     step_to_fields(state, params, seed, matrix, size_k, target, &[]);
 }
 
+struct SpawnCtx {
+    rot: Quat,
+    matrix: Mat4,
+    size_k: f32,
+    spread_full: bool,
+    one_minus_cos_spread: f32,
+}
+
+#[inline]
+fn init_noise_sc(seed: u64, age: f32) -> (DVec3, DVec3) {
+    let a = age as f64;
+    let t1 = a * 3.1 + (hash01(seed ^ 0x1111) * TAU) as f64;
+    let t2 = a * 4.3 + (hash01(seed ^ 0x2222) * TAU) as f64;
+    let t3 = a * 5.7 + (hash01(seed ^ 0x3333) * TAU) as f64;
+    let (s1, c1) = t1.sin_cos();
+    let (s2, c2) = t2.sin_cos();
+    let (s3, c3) = t3.sin_cos();
+    (DVec3::new(s1, s2, s3), DVec3::new(c1, c2, c3))
+}
+
+#[inline]
+fn noise_step_sc(dt: f32) -> (DVec3, DVec3) {
+    let d = dt as f64;
+    let (s1, c1) = (d * 3.1).sin_cos();
+    let (s2, c2) = (d * 4.3).sin_cos();
+    let (s3, c3) = (d * 5.7).sin_cos();
+    (DVec3::new(s1, s2, s3), DVec3::new(c1, c2, c3))
+}
+
 /// Like `step_to`, with force fields (wind, vortex...) pushing the particles.
 pub fn step_to_fields(state: &mut SysState, params: &EmitterParams, seed: u32, matrix: Mat4, size_k: f32, target: f32, fields: &[FieldSrc]) {
-    let rot_inv = matrix.to_scale_rotation_translation().1.inverse();
+    if state.t >= target - 1e-6 {
+        return;
+    }
+    let rot = if !params.local || !fields.is_empty() {
+        matrix.to_scale_rotation_translation().1
+    } else {
+        Quat::IDENTITY
+    };
+    let rot_inv = rot.inverse();
     let max_p = params.max_particles.max(1) as usize;
+    let spread = params.spread_deg.to_radians().clamp(0.0, PI);
+    let spawn_ctx = SpawnCtx {
+        rot,
+        matrix,
+        size_k,
+        spread_full: spread >= PI - 0.02,
+        one_minus_cos_spread: 1.0 - spread.cos(),
+    };
+    let origin = if params.local { Vec3::ZERO } else { matrix.w_axis.truncate() };
+    let axis = if params.local { Vec3::Z } else { matrix.z_axis.truncate().normalize_or(Vec3::Z) };
+    let has_pull = params.pull > 0.0;
+    let has_noise = params.noise > 0.0;
+    let has_fields = !fields.is_empty();
+    let has_drag = params.drag > 0.0;
+    let has_twist = params.twist != 0.0;
+    let fast_simple = !has_pull && !has_noise && !has_fields && !has_drag && !has_twist;
+    let inv_rate = 1.0 / params.rate.max(1e-6);
+    let rate_base = params.delay + params.rate_start;
+    let rate_limit = rate_base + params.rate_duration + 1e-4;
+    let drag_step_mul = if has_drag { (-params.drag * STEP).exp() } else { 1.0 };
+    let twist_step_q = if has_twist { Quat::from_axis_angle(axis, params.twist * STEP) } else { Quat::IDENTITY };
+    let (step_ns, step_nc) = if has_noise { noise_step_sc(STEP) } else { (DVec3::ZERO, DVec3::ONE) };
+    let mut noise_sc: Vec<(DVec3, DVec3)> = if has_noise {
+        state.live.iter().map(|p| init_noise_sc(p.seed, p.age)).collect()
+    } else {
+        Vec::new()
+    };
+
     while state.t < target - 1e-6 {
         let dt = STEP.min(target - state.t);
+        let is_full_step = dt == STEP;
         let t1 = state.t + dt;
         // Continuous emission.
         if params.rate > 0.0 {
             loop {
-                let b = birth_time(params, state.next);
+                let b = rate_base + state.next as f32 * inv_rate;
                 if b > t1 + 1e-4 {
                     break;
                 }
-                if params.rate_duration <= 0.0 || b <= params.delay + params.rate_start + params.rate_duration + 1e-4 {
-                    state.live.push(spawn(params, seed, state.next, matrix, size_k));
+                if params.rate_duration <= 0.0 || b <= rate_limit {
+                    let p = spawn_fast(params, seed, state.next, &spawn_ctx);
+                    if has_noise {
+                        noise_sc.push(init_noise_sc(p.seed, 0.0));
+                    }
+                    state.live.push(p);
                 }
                 state.next += 1;
             }
         }
         // Bursts.
         if !state.burst_done && params.burst > 0 && params.delay + params.burst_time <= t1 + 1e-4 {
+            state.live.reserve(params.burst as usize);
+            if has_noise {
+                noise_sc.reserve(params.burst as usize);
+            }
             for k in 0..params.burst as u64 {
-                state.live.push(spawn(params, seed, BURST_FLAG | k, matrix, size_k));
+                let p = spawn_fast(params, seed, BURST_FLAG | k, &spawn_ctx);
+                if has_noise {
+                    noise_sc.push(init_noise_sc(p.seed, 0.0));
+                }
+                state.live.push(p);
             }
             state.burst_done = true;
         }
         if !state.burst2_done && params.burst2 > 0 && params.delay + params.burst2_time <= t1 + 1e-4 {
+            state.live.reserve(params.burst2 as usize);
+            if has_noise {
+                noise_sc.reserve(params.burst2 as usize);
+            }
             for k in 0..params.burst2 as u64 {
-                state.live.push(spawn(params, seed, BURST2_FLAG | k, matrix, size_k));
+                let p = spawn_fast(params, seed, BURST2_FLAG | k, &spawn_ctx);
+                if has_noise {
+                    noise_sc.push(init_noise_sc(p.seed, 0.0));
+                }
+                state.live.push(p);
             }
             state.burst2_done = true;
         }
         // Cap: drop the oldest first (deterministic: oldest age, then index).
         if state.live.len() > max_p {
-            state.live.sort_by(|a, b| b.age.total_cmp(&a.age).then(a.index.cmp(&b.index)));
+            state.live.sort_unstable_by(|a, b| b.age.total_cmp(&a.age).then(a.index.cmp(&b.index)));
             state.live.truncate(max_p);
+            if has_noise {
+                noise_sc.clear();
+                noise_sc.extend(state.live.iter().map(|p| init_noise_sc(p.seed, p.age)));
+            }
         }
-        // Integrate. Local systems live in emitter space, so pull and
-        // twist use the local origin and up axis; world systems use the
-        // emitter's world position and up axis.
-        let origin = if params.local { Vec3::ZERO } else { matrix.w_axis.truncate() };
-        let axis = if params.local { Vec3::Z } else { matrix.z_axis.truncate().normalize_or(Vec3::Z) };
-        let mut i = 0;
-        while i < state.live.len() {
-            let p = &mut state.live[i];
-            p.age += dt;
-            if p.age >= p.life {
-                state.live.swap_remove(i);
-                continue;
+        // Integrate.
+        if fast_simple {
+            let g_dt = params.gravity * dt;
+            let mut i = 0;
+            while i < state.live.len() {
+                let p = &mut state.live[i];
+                p.age += dt;
+                if p.age >= p.life {
+                    state.live.swap_remove(i);
+                    continue;
+                }
+                p.vel += g_dt;
+                p.pos += p.vel * dt;
+                i += 1;
             }
-            // Gravity + pull toward the emitter + wobble.
-            let to_center = origin - p.pos;
-            let dist = to_center.length();
-            let mut acc = params.gravity;
-            if params.pull > 0.0 && dist > 1e-6 {
-                acc += to_center / dist * params.pull;
+        } else {
+            let drag_mul = if has_drag {
+                if is_full_step { drag_step_mul } else { (-params.drag * dt).exp() }
+            } else {
+                1.0
+            };
+            let twist_q = if has_twist {
+                if is_full_step { twist_step_q } else { Quat::from_axis_angle(axis, params.twist * dt) }
+            } else {
+                Quat::IDENTITY
+            };
+            let (ns, nc) = if has_noise {
+                if is_full_step { (step_ns, step_nc) } else { noise_step_sc(dt) }
+            } else {
+                (DVec3::ZERO, DVec3::ONE)
+            };
+            let mut i = 0;
+            while i < state.live.len() {
+                let p = &mut state.live[i];
+                p.age += dt;
+                if p.age >= p.life {
+                    state.live.swap_remove(i);
+                    if has_noise {
+                        noise_sc.swap_remove(i);
+                    }
+                    continue;
+                }
+                let mut acc = params.gravity;
+                let (to_center, dist_sq) = if has_pull || has_twist {
+                    let tc = origin - p.pos;
+                    (tc, tc.length_squared())
+                } else {
+                    (Vec3::ZERO, 0.0)
+                };
+                if has_pull && dist_sq > 1e-12 {
+                    acc += to_center * (params.pull * dist_sq.sqrt().recip());
+                }
+                if has_noise {
+                    let (s, c) = noise_sc[i];
+                    let s_new = s * nc + c * ns;
+                    let c_new = c * nc - s * ns;
+                    noise_sc[i] = (s_new, c_new);
+                    let n = Vec3::new(s_new.x as f32, s_new.y as f32, s_new.z as f32);
+                    acc += n.normalize_or(Vec3::X) * params.noise;
+                }
+                if has_fields {
+                    let world_pos = if params.local { matrix.transform_point3(p.pos) } else { p.pos };
+                    let f = forces::accel(fields, world_pos, state.t);
+                    acc += if params.local { rot_inv * f } else { f };
+                }
+                p.vel += acc * dt;
+                if has_drag {
+                    p.vel *= drag_mul;
+                }
+                if has_twist && dist_sq > 1e-12 {
+                    p.pos = origin + twist_q * (-to_center);
+                    p.vel = twist_q * p.vel;
+                }
+                p.pos += p.vel * dt;
+                i += 1;
             }
-            if params.noise > 0.0 {
-                let h1 = hash01(p.seed ^ 0x1111) * TAU;
-                let h2 = hash01(p.seed ^ 0x2222) * TAU;
-                let h3 = hash01(p.seed ^ 0x3333) * TAU;
-                let n = Vec3::new((p.age * 3.1 + h1).sin(), (p.age * 4.3 + h2).sin(), (p.age * 5.7 + h3).sin());
-                acc += n.normalize_or(Vec3::X) * params.noise;
-            }
-            if !fields.is_empty() {
-                let world_pos = if params.local { matrix.transform_point3(p.pos) } else { p.pos };
-                let f = forces::accel(fields, world_pos, state.t);
-                acc += if params.local { rot_inv * f } else { f };
-            }
-            p.vel += acc * dt;
-            if params.drag > 0.0 {
-                p.vel *= (-params.drag * dt).exp();
-            }
-            if params.twist != 0.0 && dist > 1e-6 {
-                let q = Quat::from_axis_angle(axis, params.twist * dt);
-                p.pos = origin + q * to_center * -1.0;
-                p.vel = q * p.vel;
-            }
-            p.pos += p.vel * dt;
-            i += 1;
         }
         state.t = t1;
     }
 }
 
 /// Birth a particle: all randomness from hashes of (seed, index).
-fn spawn(params: &EmitterParams, seed: u32, index: u64, matrix: Mat4, size_k: f32) -> Live {
+fn spawn_fast(params: &EmitterParams, seed: u32, index: u64, ctx: &SpawnCtx) -> Live {
     let u = |salt: u64| hash01(spawn_seed(seed, index, salt));
     let life = lerp(params.life_min, params.life_max, u(1));
-    let speed = lerp(params.speed_min, params.speed_max, u(2)) * size_k;
+    let speed = lerp(params.speed_min, params.speed_max, u(2)) * ctx.size_k;
     // Direction: uniform within a cone around +Z (or the whole sphere).
-    let spread = params.spread_deg.to_radians().clamp(0.0, PI);
-    let (z, phi) = if spread >= PI - 0.02 {
+    let (z, phi) = if ctx.spread_full {
         (1.0 - 2.0 * u(3), TAU * u(4))
     } else {
-        (1.0 - u(3) * (1.0 - spread.cos()), TAU * u(4))
+        (1.0 - u(3) * ctx.one_minus_cos_spread, TAU * u(4))
     };
     let s = (1.0 - z * z).max(0.0).sqrt();
-    let cone_dir = Vec3::new(s * phi.cos(), s * phi.sin(), z);
+    let (sin_phi, cos_phi) = phi.sin_cos();
+    let cone_dir = Vec3::new(s * cos_phi, s * sin_phi, z);
     // Spawn offset in emitter space.
     let off = match params.shape {
         EmitShape::Point => Vec3::ZERO,
         EmitShape::Sphere { min_r, max_r } => {
             let (zz, pp) = (1.0 - 2.0 * u(5), TAU * u(6));
             let ss = (1.0 - zz * zz).max(0.0).sqrt();
-            Vec3::new(ss * pp.cos(), ss * pp.sin(), zz) * lerp(min_r, max_r, u(7))
+            let (sp, cp) = pp.sin_cos();
+            Vec3::new(ss * cp, ss * sp, zz) * lerp(min_r, max_r, u(7))
         }
         EmitShape::Box { half, center } => Vec3::new(
             center[0] + (2.0 * u(5) - 1.0) * half[0],
@@ -972,20 +1091,20 @@ fn spawn(params: &EmitterParams, seed: u32, index: u64, matrix: Mat4, size_k: f3
         ),
         EmitShape::Disc { radius } => {
             let (rr, pp) = (radius * u(5).sqrt(), TAU * u(6));
-            Vec3::new(rr * pp.cos(), rr * pp.sin(), 0.0)
+            let (sp, cp) = pp.sin_cos();
+            Vec3::new(rr * cp, rr * sp, 0.0)
         }
     };
     let vel_box = Vec3::new(
         lerp(params.vel_min[0], params.vel_max[0], u(8)),
         lerp(params.vel_min[1], params.vel_max[1], u(9)),
         lerp(params.vel_min[2], params.vel_max[2], u(10)),
-    ) * size_k;
+    ) * ctx.size_k;
     let dir = if params.radial { off.try_normalize().unwrap_or(cone_dir) } else { cone_dir };
-    let rot = matrix.to_scale_rotation_translation().1;
     let (pos, vel) = if params.local {
         (off, dir * speed + vel_box)
     } else {
-        (matrix.transform_point3(off), rot * (dir * speed + vel_box))
+        (ctx.matrix.transform_point3(off), ctx.rot * (dir * speed + vel_box))
     };
     Live {
         index,
@@ -1030,24 +1149,20 @@ pub struct ParticleView {
 /// Evaluate a live particle for rendering (color over life, size, spin).
 pub fn view(p: &Live, params: &EmitterParams, matrix: Mat4, size_k: f32) -> ParticleView {
     let age01 = (p.age / p.life).clamp(0.0, 1.0);
-    let mut rgb = if params.palette.is_empty() {
+    let (mut rgb, mut alpha) = if params.palette.is_empty() {
         let a = Vec3::from_slice(&params.color1[..3]);
         let b = Vec3::from_slice(&params.color2[..3]);
-        a.lerp(b, p.tint)
+        (a.lerp(b, p.tint), lerp(params.color1[3], params.color2[3], p.tint))
     } else {
         let i = ((p.tint * params.palette.len() as f32) as usize).min(params.palette.len() - 1);
-        Vec3::from_slice(&params.palette[i][..3])
-    };
-    let mut alpha = if params.palette.is_empty() {
-        lerp(params.color1[3], params.color2[3], p.tint)
-    } else {
-        let i = ((p.tint * params.palette.len() as f32) as usize).min(params.palette.len() - 1);
-        params.palette[i][3]
+        let c = params.palette[i];
+        (Vec3::new(c[0], c[1], c[2]), c[3])
     };
     if params.has_color_fade {
+        let fade_k = smoothstep(params.fade_start, params.fade_end, age01);
         let f = Vec3::from_slice(&params.color_fade[..3]);
-        rgb = rgb.lerp(f, smoothstep(params.fade_start, params.fade_end, age01));
-        alpha *= lerp(1.0, params.color_fade[3], smoothstep(params.fade_start, params.fade_end, age01));
+        rgb = rgb.lerp(f, fade_k);
+        alpha *= lerp(1.0, params.color_fade[3], fade_k);
     }
     if params.fade_in > 0.001 {
         alpha *= (age01 / params.fade_in).min(1.0);
@@ -1056,10 +1171,15 @@ pub fn view(p: &Live, params: &EmitterParams, matrix: Mat4, size_k: f32) -> Part
         alpha *= ((1.0 - age01) / params.fade_out).min(1.0);
     }
     let grow = lerp(params.size_start, params.size_end, (age01 / params.size_end_time.max(0.02)).min(1.0));
-    let rot = matrix.to_scale_rotation_translation().1;
+    let (pos, vel) = if params.local {
+        let rot = matrix.to_scale_rotation_translation().1;
+        (matrix.transform_point3(p.pos), rot * p.vel)
+    } else {
+        (p.pos, p.vel)
+    };
     ParticleView {
-        pos: if params.local { matrix.transform_point3(p.pos) } else { p.pos },
-        vel: if params.local { rot * p.vel } else { p.vel },
+        pos,
+        vel,
         size: (p.size * grow * size_k).max(0.0),
         rot: p.rot + p.spin * p.age,
         color: [rgb.x, rgb.y, rgb.z, alpha.clamp(0.0, 1.0)],

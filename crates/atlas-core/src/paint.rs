@@ -79,6 +79,9 @@ pub fn falloff(d: f32, r: f32, hardness: f32) -> f32 {
     0.5 + 0.5 * (t * std::f32::consts::PI).cos()
 }
 
+const INV_255: f32 = 1.0 / 255.0;
+
+#[inline]
 fn to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
@@ -90,23 +93,38 @@ pub fn encode_srgb(c: f32) -> f32 {
 }
 
 /// Blend `src` (straight alpha, weight `w`) over the straight-alpha `dst`.
+#[inline]
 fn over(dst: [u8; 4], src: [f32; 3], w: f32) -> [u8; 4] {
     let w = w.clamp(0.0, 1.0);
     if w <= 0.0 {
         return dst;
     }
-    let da = dst[3] as f32 / 255.0;
-    let oa = w + da * (1.0 - w);
+    let da = dst[3] as f32 * INV_255;
+    let one_m_w = 1.0 - w;
+    let oa = w + da * one_m_w;
     if oa <= 1e-6 {
         return [dst[0], dst[1], dst[2], 0];
     }
-    let mut out = [0u8; 4];
-    for i in 0..3 {
-        let d = dst[i] as f32 / 255.0;
-        out[i] = to_u8((src[i] * w + d * da * (1.0 - w)) / oa);
+    let inv_oa = 1.0 / oa;
+    let d_k = da * one_m_w * INV_255;
+    [
+        to_u8((src[0] * w + dst[0] as f32 * d_k) * inv_oa),
+        to_u8((src[1] * w + dst[1] as f32 * d_k) * inv_oa),
+        to_u8((src[2] * w + dst[2] as f32 * d_k) * inv_oa),
+        to_u8(oa),
+    ]
+}
+
+#[inline]
+fn falloff_d2(d2: f32, r_sq: f32, hard_r: f32, hard_r_sq: f32, inv_fade: f32) -> f32 {
+    if d2 >= r_sq {
+        return 0.0;
     }
-    out[3] = to_u8(oa);
-    out
+    if d2 <= hard_r_sq {
+        return 1.0;
+    }
+    let t = (d2.sqrt() - hard_r) * inv_fade;
+    0.5 + 0.5 * (t * std::f32::consts::PI).cos()
 }
 
 /// An editable RGBA8 image, rows top-first. UV (0,0) is the bottom-left.
@@ -127,9 +145,9 @@ impl Canvas {
         let w = width.clamp(Self::MIN_SIDE, Self::MAX_SIDE);
         let h = height.clamp(Self::MIN_SIDE, Self::MAX_SIDE);
         let px = [to_u8(color[0]), to_u8(color[1]), to_u8(color[2]), to_u8(color[3])];
-        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        for _ in 0..w * h {
-            rgba.extend_from_slice(&px);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for chunk in rgba.as_chunks_mut::<4>().0 {
+            *chunk = px;
         }
         Self { width: w, height: h, rgba }
     }
@@ -231,24 +249,189 @@ impl Canvas {
             return self.flood_fill(x, y, p.color, FILL_TOLERANCE);
         }
         let r = radius_uv * self.width as f32;
-        if r <= 0.0 {
+        if r <= 0.0 || p.strength <= 0.0 {
             return false;
         }
         let cx = uv.x * self.width as f32;
         let cy = (1.0 - uv.y) * self.height as f32;
-        let (x0, x1) = (((cx - r).floor() as i32).max(0), ((cx + r).ceil() as i32).min(self.width as i32 - 1));
-        let (y0, y1) = (((cy - r).floor() as i32).max(0), ((cy + r).ceil() as i32).min(self.height as i32 - 1));
-        let mut wts = HashMap::new();
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let d = Vec2::new(x as f32 + 0.5 - cx, y as f32 + 0.5 - cy).length();
-                let f = falloff(d, r, p.hardness);
-                if f > 0.0 {
-                    wts.insert(y as u32 * self.width + x as u32, f);
-                }
-            }
+        let w = self.width as i32;
+        let h = self.height as i32;
+        let (x0, x1) = (((cx - r).floor() as i32).max(0), ((cx + r).ceil() as i32).min(w - 1));
+        let (y0, y1) = (((cy - r).floor() as i32).max(0), ((cy + r).ceil() as i32).min(h - 1));
+        if x0 > x1 || y0 > y1 {
+            return false;
         }
-        self.apply(&wts, p, clone_off)
+        let r_sq = r * r;
+        let hard_r = p.hardness.clamp(0.0, 0.99) * r;
+        let hard_r_sq = hard_r * hard_r;
+        let inv_fade = 1.0 / (r - hard_r);
+        let width = self.width as usize;
+
+        match p.brush {
+            PaintBrush::Draw => {
+                let src = [p.color[0], p.color[1], p.color[2]];
+                let k = p.strength * p.color[3];
+                let mut changed = false;
+                for y in y0..=y1 {
+                    let dy = y as f32 + 0.5 - cy;
+                    let dy2 = dy * dy;
+                    let row = y as usize * width;
+                    for x in x0..=x1 {
+                        let dx = x as f32 + 0.5 - cx;
+                        let f = falloff_d2(dx * dx + dy2, r_sq, hard_r, hard_r_sq, inv_fade);
+                        if f > 0.0 {
+                            let i = (row + x as usize) * 4;
+                            let dst = [self.rgba[i], self.rgba[i + 1], self.rgba[i + 2], self.rgba[i + 3]];
+                            let new = over(dst, src, f * k);
+                            if new != dst {
+                                self.rgba[i..i + 4].copy_from_slice(&new);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                changed
+            }
+            PaintBrush::Erase => {
+                let mut changed = false;
+                for y in y0..=y1 {
+                    let dy = y as f32 + 0.5 - cy;
+                    let dy2 = dy * dy;
+                    let row = y as usize * width;
+                    for x in x0..=x1 {
+                        let dx = x as f32 + 0.5 - cx;
+                        let f = falloff_d2(dx * dx + dy2, r_sq, hard_r, hard_r_sq, inv_fade);
+                        if f > 0.0 {
+                            let i = (row + x as usize) * 4;
+                            let k = 1.0 - (f * p.strength).clamp(0.0, 1.0);
+                            let na = to_u8(self.rgba[i + 3] as f32 * INV_255 * k);
+                            if na != self.rgba[i + 3] {
+                                self.rgba[i + 3] = na;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                changed
+            }
+            PaintBrush::Blur => {
+                // Separable 5x5 premultiplied box filter over the brush bounding box.
+                let bw = (x1 - x0 + 1) as usize;
+                let bh = (y1 - y0 + 1) as usize;
+                let pw = bw + 4;
+                let ph = bh + 4;
+                let mut hsum = vec![[0.0f32; 4]; ph * bw];
+                let mut premul_row = vec![[0.0f32; 4]; pw];
+                for py in 0..ph {
+                    let sy = (y0 - 2 + py as i32).clamp(0, h - 1) as usize * width;
+                    for (px, slot) in premul_row.iter_mut().enumerate() {
+                        let sx = (x0 - 2 + px as i32).clamp(0, w - 1) as usize;
+                        let i = (sy + sx) * 4;
+                        let qa = self.rgba[i + 3] as f32 * INV_255;
+                        let k = qa * INV_255;
+                        *slot = [
+                            self.rgba[i] as f32 * k,
+                            self.rgba[i + 1] as f32 * k,
+                            self.rgba[i + 2] as f32 * k,
+                            qa,
+                        ];
+                    }
+                    let mut sum = [0.0f32; 4];
+                    for p0 in &premul_row[..5] {
+                        for c in 0..4 {
+                            sum[c] += p0[c];
+                        }
+                    }
+                    let hrow = &mut hsum[py * bw..(py + 1) * bw];
+                    hrow[0] = sum;
+                    for bx in 1..bw {
+                        let add = premul_row[bx + 4];
+                        let sub = premul_row[bx - 1];
+                        for c in 0..4 {
+                            sum[c] += add[c] - sub[c];
+                        }
+                        hrow[bx] = sum;
+                    }
+                }
+                let mut changed = false;
+                for by in 0..bh {
+                    let y = y0 + by as i32;
+                    let dy = y as f32 + 0.5 - cy;
+                    let dy2 = dy * dy;
+                    let row = y as usize * width;
+                    let r0 = &hsum[by * bw..(by + 1) * bw];
+                    let r1 = &hsum[(by + 1) * bw..(by + 2) * bw];
+                    let r2 = &hsum[(by + 2) * bw..(by + 3) * bw];
+                    let r3 = &hsum[(by + 3) * bw..(by + 4) * bw];
+                    let r4 = &hsum[(by + 4) * bw..(by + 5) * bw];
+                    for bx in 0..bw {
+                        let x = x0 + bx as i32;
+                        let dx = x as f32 + 0.5 - cx;
+                        let f = falloff_d2(dx * dx + dy2, r_sq, hard_r, hard_r_sq, inv_fade);
+                        if f > 0.0 {
+                            let aw = r0[bx][3] + r1[bx][3] + r2[bx][3] + r3[bx][3] + r4[bx][3];
+                            if aw <= 1e-6 {
+                                continue;
+                            }
+                            let inv_aw = 1.0 / aw;
+                            let avg = [
+                                (r0[bx][0] + r1[bx][0] + r2[bx][0] + r3[bx][0] + r4[bx][0]) * inv_aw,
+                                (r0[bx][1] + r1[bx][1] + r2[bx][1] + r3[bx][1] + r4[bx][1]) * inv_aw,
+                                (r0[bx][2] + r1[bx][2] + r2[bx][2] + r3[bx][2] + r4[bx][2]) * inv_aw,
+                            ];
+                            let aa = aw * (1.0 / 25.0);
+                            let a = f * p.strength;
+                            let i = (row + x as usize) * 4;
+                            let dst = [self.rgba[i], self.rgba[i + 1], self.rgba[i + 2], self.rgba[i + 3]];
+                            let mix = over(dst, avg, a);
+                            let da = dst[3] as f32 * INV_255;
+                            let new = [mix[0], mix[1], mix[2], to_u8(da + (aa - da) * a.clamp(0.0, 1.0))];
+                            if new != dst {
+                                self.rgba[i..i + 4].copy_from_slice(&new);
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                changed
+            }
+            PaintBrush::Clone => {
+                let Some((dx_off, dy_off)) = clone_off else { return false };
+                let mut out: Vec<(usize, [u8; 4])> = Vec::new();
+                for y in y0..=y1 {
+                    let dy = y as f32 + 0.5 - cy;
+                    let dy2 = dy * dy;
+                    let row = y as usize * width;
+                    let sy = (y - dy_off).clamp(0, h - 1) as usize * width;
+                    for x in x0..=x1 {
+                        let dx = x as f32 + 0.5 - cx;
+                        let f = falloff_d2(dx * dx + dy2, r_sq, hard_r, hard_r_sq, inv_fade);
+                        if f > 0.0 {
+                            let sx = (x - dx_off).clamp(0, w - 1) as usize;
+                            let si = (sy + sx) * 4;
+                            let sa = self.rgba[si + 3] as f32 * INV_255;
+                            let c = [
+                                self.rgba[si] as f32 * INV_255,
+                                self.rgba[si + 1] as f32 * INV_255,
+                                self.rgba[si + 2] as f32 * INV_255,
+                            ];
+                            let di = (row + x as usize) * 4;
+                            let dst = [self.rgba[di], self.rgba[di + 1], self.rgba[di + 2], self.rgba[di + 3]];
+                            let new = over(dst, c, f * p.strength * sa);
+                            if new != dst {
+                                out.push((di, new));
+                            }
+                        }
+                    }
+                }
+                let changed = !out.is_empty();
+                for (i, px) in out {
+                    self.rgba[i..i + 4].copy_from_slice(&px);
+                }
+                changed
+            }
+            PaintBrush::Fill => unreachable!(),
+        }
     }
 
     /// One dab on a mesh surface (mesh-local `center`/`normal`/`radius`).
@@ -271,6 +454,10 @@ impl Canvas {
         let n = normal.normalize_or(Vec3::Z);
         let mut wts: HashMap<u32, f32> = HashMap::new();
         let (w, h) = (self.width as f32, self.height as f32);
+        let r_sq = radius * radius;
+        let hard_r = p.hardness.clamp(0.0, 0.99) * radius;
+        let hard_r_sq = hard_r * hard_r;
+        let inv_fade = 1.0 / (radius - hard_r);
         for (fi, f) in mesh.faces.iter().enumerate() {
             if f.len() < 3 {
                 continue;
@@ -282,7 +469,7 @@ impl Canvas {
                 lo = lo.min(q);
                 hi = hi.max(q);
             }
-            if (center.clamp(lo, hi) - center).length_squared() > radius * radius {
+            if (center.clamp(lo, hi) - center).length_squared() > r_sq {
                 continue;
             }
             if mesh.face_normal(f).dot(n) < 0.05 {
@@ -298,7 +485,7 @@ impl Canvas {
                 });
                 raster_tri(t, self.width, self.height, |x, y, bary| {
                     let q = pos[0] * bary[0] + pos[1] * bary[1] + pos[2] * bary[2];
-                    let fo = falloff(q.distance(center), radius, p.hardness);
+                    let fo = falloff_d2(q.distance_squared(center), r_sq, hard_r, hard_r_sq, inv_fade);
                     if fo > 0.0 {
                         let e = wts.entry(y * self.width + x).or_insert(0.0);
                         *e = e.max(fo);
@@ -354,27 +541,31 @@ fn raster_tri(t: [Vec2; 3], width: u32, height: u32, mut visit: impl FnMut(u32, 
     if area.abs() < 1e-9 {
         return;
     }
+    let inv_area = 1.0 / area;
+    let abs_area = area.abs();
     let lo = t[0].min(t[1]).min(t[2]) - Vec2::ONE;
     let hi = t[0].max(t[1]).max(t[2]) + Vec2::ONE;
     let (x0, x1) = (lo.x.floor().max(0.0) as i64, (hi.x.ceil() as i64).min(width as i64 - 1));
     let (y0, y1) = (lo.y.floor().max(0.0) as i64, (hi.y.ceil() as i64).min(height as i64 - 1));
     let lens = [(t[1] - t[0]).length(), (t[2] - t[1]).length(), (t[0] - t[2]).length()];
+    let k0 = abs_area / lens[1].max(1e-9);
+    let k1 = abs_area / lens[2].max(1e-9);
+    let k2 = abs_area / lens[0].max(1e-9);
     for y in y0..=y1 {
+        let py = y as f32 + 0.5;
         for x in x0..=x1 {
-            let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-            let b0 = (t[1] - p).perp_dot(t[2] - p) / area;
-            let b1 = (t[2] - p).perp_dot(t[0] - p) / area;
+            let p = Vec2::new(x as f32 + 0.5, py);
+            let b0 = (t[1] - p).perp_dot(t[2] - p) * inv_area;
+            let b1 = (t[2] - p).perp_dot(t[0] - p) * inv_area;
             let b2 = 1.0 - b0 - b1;
             // Signed distance (texels) to each edge: b_i * area / edge length.
-            let d0 = b0 * area.abs() / lens[1].max(1e-9);
-            let d1 = b1 * area.abs() / lens[2].max(1e-9);
-            let d2 = b2 * area.abs() / lens[0].max(1e-9);
-            if d0 < -1.0 || d1 < -1.0 || d2 < -1.0 {
+            if b0 * k0 < -1.0 || b1 * k1 < -1.0 || b2 * k2 < -1.0 {
                 continue;
             }
             let (c0, c1, c2) = (b0.max(0.0), b1.max(0.0), b2.max(0.0));
             let s = (c0 + c1 + c2).max(1e-9);
-            visit(x as u32, y as u32, [c0 / s, c1 / s, c2 / s]);
+            let inv_s = 1.0 / s;
+            visit(x as u32, y as u32, [c0 * inv_s, c1 * inv_s, c2 * inv_s]);
         }
     }
 }
@@ -482,77 +673,181 @@ impl Mesh {
                 None => false,
             };
         }
-        let hits: Vec<(usize, f32)> = self
-            .verts
-            .iter()
-            .enumerate()
-            .filter_map(|(i, v)| {
-                let w = falloff(v.distance(center), radius, p.hardness) * p.strength;
-                (w > 0.0).then_some((i, w))
-            })
-            .collect();
-        if hits.is_empty() {
+        if p.strength <= 0.0 {
             return false;
         }
-        self.ensure_vcolors();
-        let prev = self.vcolors.clone();
+        let r_sq = radius * radius;
+        let hard_r = p.hardness.clamp(0.0, 0.99) * radius;
+        let hard_r_sq = hard_r * hard_r;
+        let inv_fade = 1.0 / (radius - hard_r);
         let mix = |a: [f32; 4], b: [f32; 4], t: f32| -> [f32; 4] {
             let t = t.clamp(0.0, 1.0);
             [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
         };
+
+        // In-place fast path for Draw and Erase: avoids allocating `hits` and cloning `vcolors`.
         match p.brush {
             PaintBrush::Draw => {
-                for (i, w) in hits {
-                    self.vcolors[i] = mix(prev[i], [p.color[0], p.color[1], p.color[2], 1.0], w * p.color[3]);
+                let target = [p.color[0], p.color[1], p.color[2], 1.0];
+                let k = p.strength * p.color[3];
+                let mut ensured = self.vcolors.len() == self.verts.len();
+                let mut changed = false;
+                for i in 0..self.verts.len() {
+                    let f = falloff_d2(self.verts[i].distance_squared(center), r_sq, hard_r, hard_r_sq, inv_fade);
+                    if f > 0.0 {
+                        if !ensured {
+                            self.ensure_vcolors();
+                            ensured = true;
+                        }
+                        let old = self.vcolors[i];
+                        let nv = mix(old, target, f * k);
+                        if nv != old {
+                            self.vcolors[i] = nv;
+                            changed = true;
+                        }
+                    }
                 }
+                return changed;
             }
             PaintBrush::Erase => {
-                for (i, w) in hits {
-                    self.vcolors[i] = mix(prev[i], [1.0; 4], w);
+                let mut ensured = self.vcolors.len() == self.verts.len();
+                let mut changed = false;
+                for i in 0..self.verts.len() {
+                    let f = falloff_d2(self.verts[i].distance_squared(center), r_sq, hard_r, hard_r_sq, inv_fade);
+                    if f > 0.0 {
+                        if !ensured {
+                            self.ensure_vcolors();
+                            ensured = true;
+                        }
+                        let old = self.vcolors[i];
+                        let nv = mix(old, [1.0; 4], f * p.strength);
+                        if nv != old {
+                            self.vcolors[i] = nv;
+                            changed = true;
+                        }
+                    }
                 }
+                return changed;
             }
+            _ => {}
+        }
+
+        let mut hits: Vec<(usize, f32)> = Vec::new();
+        for (i, v) in self.verts.iter().enumerate() {
+            let f = falloff_d2(v.distance_squared(center), r_sq, hard_r, hard_r_sq, inv_fade);
+            if f > 0.0 {
+                hits.push((i, f * p.strength));
+            }
+        }
+        if hits.is_empty() {
+            return false;
+        }
+        self.ensure_vcolors();
+        match p.brush {
             PaintBrush::Blur => {
-                let mut nb: Vec<Vec<u32>> = vec![Vec::new(); self.verts.len()];
-                for [a, b] in self.edges() {
-                    nb[a as usize].push(b);
-                    nb[b as usize].push(a);
+                // Build adjacency only for vertices hit by the brush (avoids full-mesh `edges()` HashSet).
+                let mut slot = vec![u32::MAX; self.verts.len()];
+                for (k, &(v, _)) in hits.iter().enumerate() {
+                    slot[v] = k as u32;
                 }
-                for (i, w) in hits {
-                    if nb[i].is_empty() {
+                let mut nb: Vec<Vec<u32>> = vec![Vec::new(); hits.len()];
+                for f in &self.faces {
+                    let fl = f.len();
+                    for k in 0..fl {
+                        let a = f[k];
+                        let b = f[(k + 1) % fl];
+                        let sa = slot[a as usize];
+                        if sa != u32::MAX {
+                            let list = &mut nb[sa as usize];
+                            if !list.contains(&b) {
+                                list.push(b);
+                            }
+                        }
+                        let sb = slot[b as usize];
+                        if sb != u32::MAX {
+                            let list = &mut nb[sb as usize];
+                            if !list.contains(&a) {
+                                list.push(a);
+                            }
+                        }
+                    }
+                }
+                let mut updates: Vec<(usize, [f32; 4])> = Vec::with_capacity(hits.len());
+                for (k, &(i, w)) in hits.iter().enumerate() {
+                    if nb[k].is_empty() {
                         continue;
                     }
-                    let mut avg = prev[i];
-                    for c in 0..4 {
-                        avg[c] = (prev[i][c] + nb[i].iter().map(|&j| prev[j as usize][c]).sum::<f32>()) / (nb[i].len() + 1) as f32;
+                    let old = self.vcolors[i];
+                    let inv_cnt = 1.0 / (nb[k].len() + 1) as f32;
+                    let mut sum = old;
+                    for &j in &nb[k] {
+                        let c = self.vcolors[j as usize];
+                        sum[0] += c[0];
+                        sum[1] += c[1];
+                        sum[2] += c[2];
+                        sum[3] += c[3];
                     }
-                    self.vcolors[i] = mix(prev[i], avg, w);
+                    let avg = [sum[0] * inv_cnt, sum[1] * inv_cnt, sum[2] * inv_cnt, sum[3] * inv_cnt];
+                    let nv = mix(old, avg, w);
+                    if nv != old {
+                        updates.push((i, nv));
+                    }
                 }
+                let changed = !updates.is_empty();
+                for (i, nv) in updates {
+                    self.vcolors[i] = nv;
+                }
+                changed
             }
             PaintBrush::Clone => {
                 let Some(off) = clone_off else { return false };
                 // Source vertices around (center - off), nearest one per hit.
                 let src_c = center - off;
-                let srcs: Vec<usize> = self.verts.iter().enumerate().filter(|(_, v)| v.distance(src_c) <= radius * 1.5).map(|(i, _)| i).collect();
+                let src_r_sq = (radius * 1.5) * (radius * 1.5);
+                let srcs: Vec<usize> = self
+                    .verts
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| v.distance_squared(src_c) <= src_r_sq)
+                    .map(|(i, _)| i)
+                    .collect();
                 if srcs.is_empty() {
                     return false;
                 }
+                let mut updates: Vec<(usize, [f32; 4])> = Vec::with_capacity(hits.len());
                 for (i, w) in hits {
                     let want = self.verts[i] - off;
-                    let j = *srcs.iter().min_by(|&&a, &&b| self.verts[a].distance_squared(want).total_cmp(&self.verts[b].distance_squared(want))).unwrap();
-                    self.vcolors[i] = mix(prev[i], prev[j], w);
+                    let j = *srcs
+                        .iter()
+                        .min_by(|&&a, &&b| {
+                            self.verts[a]
+                                .distance_squared(want)
+                                .total_cmp(&self.verts[b].distance_squared(want))
+                        })
+                        .unwrap();
+                    let old = self.vcolors[i];
+                    let nv = mix(old, self.vcolors[j], w);
+                    if nv != old {
+                        updates.push((i, nv));
+                    }
                 }
+                let changed = !updates.is_empty();
+                for (i, nv) in updates {
+                    self.vcolors[i] = nv;
+                }
+                changed
             }
-            PaintBrush::Fill => unreachable!(),
+            PaintBrush::Draw | PaintBrush::Erase | PaintBrush::Fill => unreachable!(),
         }
-        self.vcolors != prev
     }
 
     fn nearest_vertex(&self, point: Vec3, max_dist: f32) -> Option<usize> {
+        let max_d2 = max_dist * max_dist;
         self.verts
             .iter()
             .enumerate()
-            .map(|(i, v)| (i, v.distance(point)))
-            .filter(|(_, d)| *d <= max_dist)
+            .map(|(i, v)| (i, v.distance_squared(point)))
+            .filter(|(_, d2)| *d2 <= max_d2)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
     }

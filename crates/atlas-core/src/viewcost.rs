@@ -4,35 +4,70 @@
 //!
 //! Only the editing view uses this. Renders always draw everything.
 
-use glam::{Mat4, Vec3, Vec4};
+use glam::{Mat4, Vec3};
 
 /// Is a box (`lo`..`hi` in object space, placed by `model`) at least partly
 /// inside the view of `view_proj`? Works for perspective and orthographic
 /// views. Conservative: when unsure it says yes.
 pub fn box_visible(view_proj: &Mat4, model: &Mat4, lo: Vec3, hi: Vec3) -> bool {
     let m = *view_proj * *model;
-    let mut clip = [Vec4::ZERO; 8];
-    for (i, c) in clip.iter_mut().enumerate() {
-        let p = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
-        *c = m * p.extend(1.0);
+    let c0 = m * lo.extend(1.0);
+    let dx = m.x_axis * (hi.x - lo.x);
+    let dy = m.y_axis * (hi.y - lo.y);
+    let dz = m.z_axis * (hi.z - lo.z);
+    let corners = [
+        c0,
+        c0 + dx,
+        c0 + dy,
+        c0 + dx + dy,
+        c0 + dz,
+        c0 + dx + dz,
+        c0 + dy + dz,
+        c0 + dx + dy + dz,
+    ];
+    // Bitmask of clip planes that ALL corners tested so far lie outside of.
+    let mut all_out = 0b11_1111u8;
+    for c in corners {
+        let mut mask = 0u8;
+        if c.w + c.x < 0.0 { mask |= 1 << 0; }
+        if c.w - c.x < 0.0 { mask |= 1 << 1; }
+        if c.w + c.y < 0.0 { mask |= 1 << 2; }
+        if c.w - c.y < 0.0 { mask |= 1 << 3; }
+        if c.w + c.z < 0.0 { mask |= 1 << 4; }
+        if c.w - c.z < 0.0 { mask |= 1 << 5; }
+        all_out &= mask;
+        if all_out == 0 {
+            return true;
+        }
     }
-    // Outside when all eight corners are beyond the same plane.
-    let planes: [fn(Vec4) -> f32; 6] = [|c| c.w + c.x, |c| c.w - c.x, |c| c.w + c.y, |c| c.w - c.y, |c| c.w + c.z, |c| c.w - c.z];
-    !planes.iter().any(|d| clip.iter().all(|c| d(*c) < 0.0))
+    false
 }
 
 /// About how many pixels tall the box looks on screen (`viewport_h` pixels
 /// high). Boxes that cross the camera plane count as large.
 pub fn box_size_px(view_proj: &Mat4, model: &Mat4, lo: Vec3, hi: Vec3, viewport_h: f32) -> f32 {
     let m = *view_proj * *model;
+    let c0 = m * lo.extend(1.0);
+    let dx = m.x_axis * (hi.x - lo.x);
+    let dy = m.y_axis * (hi.y - lo.y);
+    let dz = m.z_axis * (hi.z - lo.z);
+    let corners = [
+        c0,
+        c0 + dx,
+        c0 + dy,
+        c0 + dx + dy,
+        c0 + dz,
+        c0 + dx + dz,
+        c0 + dy + dz,
+        c0 + dx + dy + dz,
+    ];
     let (mut min, mut max) = (glam::Vec2::splat(f32::INFINITY), glam::Vec2::splat(f32::NEG_INFINITY));
-    for i in 0..8 {
-        let p = Vec3::new(if i & 1 == 0 { lo.x } else { hi.x }, if i & 2 == 0 { lo.y } else { hi.y }, if i & 4 == 0 { lo.z } else { hi.z });
-        let c = m * p.extend(1.0);
+    for c in corners {
         if c.w <= 1e-6 {
             return f32::INFINITY;
         }
-        let n = glam::Vec2::new(c.x / c.w, c.y / c.w);
+        let inv_w = 1.0 / c.w;
+        let n = glam::Vec2::new(c.x * inv_w, c.y * inv_w);
         min = min.min(n);
         max = max.max(n);
     }
@@ -81,6 +116,7 @@ pub fn plan_moving_lod(items: &[LodItem], budget: u32) -> Vec<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Vec4;
 
     /// Camera 10 units in front of the origin (looking along +Y), OpenGL style.
     fn cam() -> Mat4 {

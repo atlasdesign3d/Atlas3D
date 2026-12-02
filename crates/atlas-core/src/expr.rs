@@ -43,14 +43,14 @@ impl Expr {
         if text.is_empty() {
             return Ok(Expr::VarX);
         }
-        if text.chars().count() > 200 {
+        if text.len() > 200 && text.chars().count() > 200 {
             return Err("formula too long (max 200 chars)".to_string());
         }
         let mut parser = Parser::new(text);
         let expr = parser.parse_expr()?;
         parser.skip_whitespace();
-        if parser.pos < parser.input.len() {
-            let rest: String = parser.input[parser.pos..].iter().collect();
+        if parser.pos < parser.src.len() {
+            let rest = &parser.src[parser.pos..];
             return Err(format!("unexpected input: \"{rest}\""));
         }
         Ok(expr)
@@ -132,35 +132,55 @@ impl Expr {
     }
 
     /// Evaluates using f32 values for convenient integration with 3D transforms.
+    #[inline]
     pub fn eval_f32(&self, x: f32, t: f32) -> f32 {
         self.eval(x as f64, t as f64) as f32
     }
 }
 
-struct Parser {
-    input: Vec<char>,
+struct Parser<'a> {
+    src: &'a str,
+    bytes: &'a [u8],
     pos: usize,
     depth: usize,
 }
 
-impl Parser {
-    fn new(text: &str) -> Self {
+impl<'a> Parser<'a> {
+    fn new(text: &'a str) -> Self {
         Self {
-            input: text.chars().collect(),
+            src: text,
+            bytes: text.as_bytes(),
             pos: 0,
             depth: 0,
         }
     }
 
+    #[inline]
     fn skip_whitespace(&mut self) {
-        while self.pos < self.input.len() && self.input[self.pos].is_whitespace() {
-            self.pos += 1;
+        while self.pos < self.bytes.len() {
+            let b = self.bytes[self.pos];
+            if b.is_ascii() {
+                if b.is_ascii_whitespace() {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            } else if let Some(ch) = self.src[self.pos..].chars().next() {
+                if ch.is_whitespace() {
+                    self.pos += ch.len_utf8();
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
         }
     }
 
+    #[inline]
     fn eat(&mut self, c: char) -> bool {
         self.skip_whitespace();
-        if self.pos < self.input.len() && self.input[self.pos] == c {
+        if self.pos < self.bytes.len() && c.is_ascii() && self.bytes[self.pos] == c as u8 {
             self.pos += 1;
             true
         } else {
@@ -168,9 +188,18 @@ impl Parser {
         }
     }
 
+    #[inline]
     fn peek(&mut self) -> Option<char> {
         self.skip_whitespace();
-        self.input.get(self.pos).copied()
+        if self.pos >= self.bytes.len() {
+            return None;
+        }
+        let b = self.bytes[self.pos];
+        if b.is_ascii() {
+            Some(b as char)
+        } else {
+            self.src[self.pos..].chars().next()
+        }
     }
 
     fn parse_expr(&mut self) -> Result<Expr, String> {
@@ -251,21 +280,21 @@ impl Parser {
         if c.is_ascii_digit() || c == '.' {
             let st = self.pos;
             let mut has_digit = false;
-            while self.pos < self.input.len() && (self.input[self.pos].is_ascii_digit() || self.input[self.pos] == '.') {
-                if self.input[self.pos].is_ascii_digit() {
+            while self.pos < self.bytes.len() && (self.bytes[self.pos].is_ascii_digit() || self.bytes[self.pos] == b'.') {
+                if self.bytes[self.pos].is_ascii_digit() {
                     has_digit = true;
                 }
                 self.pos += 1;
             }
             // Scientific notation (e.g. 1e-3)
-            if self.pos < self.input.len() && (self.input[self.pos] == 'e' || self.input[self.pos] == 'E') {
+            if self.pos < self.bytes.len() && (self.bytes[self.pos] == b'e' || self.bytes[self.pos] == b'E') {
                 let backup = self.pos;
                 self.pos += 1;
-                if self.pos < self.input.len() && (self.input[self.pos] == '+' || self.input[self.pos] == '-') {
+                if self.pos < self.bytes.len() && (self.bytes[self.pos] == b'+' || self.bytes[self.pos] == b'-') {
                     self.pos += 1;
                 }
                 let mut exp_digits = false;
-                while self.pos < self.input.len() && self.input[self.pos].is_ascii_digit() {
+                while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_digit() {
                     exp_digits = true;
                     self.pos += 1;
                 }
@@ -277,33 +306,55 @@ impl Parser {
             if !has_digit {
                 return Err("invalid number: lone decimal point".to_string());
             }
-            let s: String = self.input[st..self.pos].iter().collect();
+            let s = &self.src[st..self.pos];
             let val: f64 = s.parse().map_err(|_| format!("invalid number: \"{s}\""))?;
             return Ok(Expr::Num(val));
         }
 
         if c.is_alphabetic() {
             let st = self.pos;
-            while self.pos < self.input.len() && (self.input[self.pos].is_alphanumeric() || self.input[self.pos] == '_') {
-                self.pos += 1;
+            while self.pos < self.bytes.len() {
+                let b = self.bytes[self.pos];
+                if b.is_ascii() {
+                    if b.is_ascii_alphanumeric() || b == b'_' {
+                        self.pos += 1;
+                    } else {
+                        break;
+                    }
+                } else if let Some(ch) = self.src[self.pos..].chars().next() {
+                    if ch.is_alphanumeric() {
+                        self.pos += ch.len_utf8();
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
             }
-            let id: String = self.input[st..self.pos].iter().collect();
-            let lower = id.to_lowercase();
-            match lower.as_str() {
-                "x" => return Ok(Expr::VarX),
-                "t" => return Ok(Expr::VarT),
-                "pi" => return Ok(Expr::ConstPi),
-                _ => {}
+            let id = &self.src[st..self.pos];
+            if id.eq_ignore_ascii_case("x") {
+                return Ok(Expr::VarX);
+            }
+            if id.eq_ignore_ascii_case("t") {
+                return Ok(Expr::VarT);
+            }
+            if id.eq_ignore_ascii_case("pi") {
+                return Ok(Expr::ConstPi);
             }
 
             if !self.eat('(') {
                 return Err(format!("unknown identifier \"{id}\" (use x, t, pi or a function)"));
             }
 
-            let mut args = Vec::new();
+            let mut args: [Option<Expr>; 3] = [None, None, None];
+            let mut argc = 0usize;
             if !self.eat(')') {
                 loop {
-                    args.push(self.parse_expr()?);
+                    let arg = self.parse_expr()?;
+                    if argc < 3 {
+                        args[argc] = Some(arg);
+                    }
+                    argc += 1;
                     if self.eat(',') {
                         continue;
                     }
@@ -313,17 +364,18 @@ impl Parser {
                     return Err(format!("missing ')' in function {id}"));
                 }
             }
-            return Self::build_func(&lower, args);
+            return Self::build_func(id, args, argc);
         }
 
         Err(format!("unexpected character '{c}'"))
     }
 
-    fn build_func(id: &str, mut args: Vec<Expr>) -> Result<Expr, String> {
-        let need = |n: usize, args_len: usize| -> Result<(), String> {
-            if args_len != n {
+    fn build_func(id: &str, mut args: [Option<Expr>; 3], argc: usize) -> Result<Expr, String> {
+        let need = |n: usize| -> Result<(), String> {
+            if argc != n {
                 Err(format!(
-                    "function \"{id}\" requires {n} argument{}, got {args_len}",
+                    "function \"{}\" requires {n} argument{}, got {argc}",
+                    id.to_lowercase(),
                     if n > 1 { "s" } else { "" }
                 ))
             } else {
@@ -331,76 +383,58 @@ impl Parser {
             }
         };
 
-        match id {
-            "sin" => {
-                need(1, args.len())?;
-                Ok(Expr::Sin(Box::new(args.remove(0))))
-            }
-            "cos" => {
-                need(1, args.len())?;
-                Ok(Expr::Cos(Box::new(args.remove(0))))
-            }
-            "tan" => {
-                need(1, args.len())?;
-                Ok(Expr::Tan(Box::new(args.remove(0))))
-            }
-            "abs" => {
-                need(1, args.len())?;
-                Ok(Expr::Abs(Box::new(args.remove(0))))
-            }
-            "sqrt" => {
-                need(1, args.len())?;
-                Ok(Expr::Sqrt(Box::new(args.remove(0))))
-            }
-            "floor" => {
-                need(1, args.len())?;
-                Ok(Expr::Floor(Box::new(args.remove(0))))
-            }
-            "round" => {
-                need(1, args.len())?;
-                Ok(Expr::Round(Box::new(args.remove(0))))
-            }
-            "rad" => {
-                need(1, args.len())?;
-                Ok(Expr::Rad(Box::new(args.remove(0))))
-            }
-            "deg" => {
-                need(1, args.len())?;
-                Ok(Expr::Deg(Box::new(args.remove(0))))
-            }
-            "min" => {
-                need(2, args.len())?;
-                let b = args.pop().unwrap();
-                let a = args.pop().unwrap();
-                Ok(Expr::Min(Box::new(a), Box::new(b)))
-            }
-            "max" => {
-                need(2, args.len())?;
-                let b = args.pop().unwrap();
-                let a = args.pop().unwrap();
-                Ok(Expr::Max(Box::new(a), Box::new(b)))
-            }
-            "pow" => {
-                need(2, args.len())?;
-                let b = args.pop().unwrap();
-                let a = args.pop().unwrap();
-                Ok(Expr::PowFn(Box::new(a), Box::new(b)))
-            }
-            "clamp" => {
-                need(3, args.len())?;
-                let max = args.pop().unwrap();
-                let min = args.pop().unwrap();
-                let val = args.pop().unwrap();
-                Ok(Expr::Clamp(Box::new(val), Box::new(min), Box::new(max)))
-            }
-            "lerp" => {
-                need(3, args.len())?;
-                let factor = args.pop().unwrap();
-                let b = args.pop().unwrap();
-                let a = args.pop().unwrap();
-                Ok(Expr::Lerp(Box::new(a), Box::new(b), Box::new(factor)))
-            }
-            _ => Err(format!("unknown function \"{id}\"")),
+        if id.eq_ignore_ascii_case("sin") {
+            need(1)?;
+            Ok(Expr::Sin(Box::new(args[0].take().unwrap())))
+        } else if id.eq_ignore_ascii_case("cos") {
+            need(1)?;
+            Ok(Expr::Cos(Box::new(args[0].take().unwrap())))
+        } else if id.eq_ignore_ascii_case("tan") {
+            need(1)?;
+            Ok(Expr::Tan(Box::new(args[0].take().unwrap())))
+        } else if id.eq_ignore_ascii_case("abs") {
+            need(1)?;
+            Ok(Expr::Abs(Box::new(args[0].take().unwrap())))
+        } else if id.eq_ignore_ascii_case("sqrt") {
+            need(1)?;
+            Ok(Expr::Sqrt(Box::new(args[0].take().unwrap())))
+        } else if id.eq_ignore_ascii_case("floor") {
+            need(1)?;
+            Ok(Expr::Floor(Box::new(args[0].take().unwrap())))
+        } else if id.eq_ignore_ascii_case("round") {
+            need(1)?;
+            Ok(Expr::Round(Box::new(args[0].take().unwrap())))
+        } else if id.eq_ignore_ascii_case("rad") {
+            need(1)?;
+            Ok(Expr::Rad(Box::new(args[0].take().unwrap())))
+        } else if id.eq_ignore_ascii_case("deg") {
+            need(1)?;
+            Ok(Expr::Deg(Box::new(args[0].take().unwrap())))
+        } else if id.eq_ignore_ascii_case("min") {
+            need(2)?;
+            Ok(Expr::Min(Box::new(args[0].take().unwrap()), Box::new(args[1].take().unwrap())))
+        } else if id.eq_ignore_ascii_case("max") {
+            need(2)?;
+            Ok(Expr::Max(Box::new(args[0].take().unwrap()), Box::new(args[1].take().unwrap())))
+        } else if id.eq_ignore_ascii_case("pow") {
+            need(2)?;
+            Ok(Expr::PowFn(Box::new(args[0].take().unwrap()), Box::new(args[1].take().unwrap())))
+        } else if id.eq_ignore_ascii_case("clamp") {
+            need(3)?;
+            Ok(Expr::Clamp(
+                Box::new(args[0].take().unwrap()),
+                Box::new(args[1].take().unwrap()),
+                Box::new(args[2].take().unwrap()),
+            ))
+        } else if id.eq_ignore_ascii_case("lerp") {
+            need(3)?;
+            Ok(Expr::Lerp(
+                Box::new(args[0].take().unwrap()),
+                Box::new(args[1].take().unwrap()),
+                Box::new(args[2].take().unwrap()),
+            ))
+        } else {
+            Err(format!("unknown function \"{}\"", id.to_lowercase()))
         }
     }
 }

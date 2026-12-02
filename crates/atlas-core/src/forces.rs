@@ -84,10 +84,16 @@ pub fn sources(scene: &Scene) -> Vec<FieldSrc> {
 }
 
 /// Total acceleration at `p`, `t` seconds into the animation.
+#[inline]
 pub fn accel(fields: &[FieldSrc], p: Vec3, t: f32) -> Vec3 {
-    fields.iter().map(|f| f.accel(p, t)).sum()
+    let mut sum = Vec3::ZERO;
+    for f in fields {
+        sum += f.accel(p, t);
+    }
+    sum
 }
 
+#[inline]
 fn hash3(x: i32, y: i32, z: i32, salt: u32) -> f32 {
     let mut h = (x as u32).wrapping_mul(0x8da6b343) ^ (y as u32).wrapping_mul(0xd8163841) ^ (z as u32).wrapping_mul(0xcb1ab31f) ^ salt.wrapping_mul(0x9e3779b9);
     h ^= h >> 15;
@@ -95,10 +101,11 @@ fn hash3(x: i32, y: i32, z: i32, salt: u32) -> f32 {
     h ^= h >> 12;
     h = h.wrapping_mul(0x297a2d39);
     h ^= h >> 15;
-    (h & 0xffff) as f32 / 32767.5 - 1.0
+    (h & 0xffff) as f32 * (1.0 / 32767.5) - 1.0
 }
 
 /// Smooth value noise in [-1, 1].
+#[inline]
 fn noise(p: Vec3, salt: u32) -> f32 {
     let f = p.floor();
     let t = p - f;
@@ -114,42 +121,53 @@ fn noise(p: Vec3, salt: u32) -> f32 {
 }
 
 impl FieldSrc {
+    #[inline]
     pub fn accel(&self, p: Vec3, t: f32) -> Vec3 {
         let f = &self.field;
         let d = p - self.pos;
-        let dist = d.length();
-        // Fade to nothing at the edge of the reach.
+        let mut d2 = -1.0f32;
+        let mut dist = -1.0f32;
+        // Fade to nothing at the edge of the reach (avoid sqrt when radius == 0).
         let fade = if f.radius > 0.0 {
-            if dist >= f.radius {
+            d2 = d.length_squared();
+            if d2 >= f.radius * f.radius {
                 return Vec3::ZERO;
             }
+            dist = d2.sqrt();
             let k = 1.0 - dist / f.radius;
             k * k * (3.0 - 2.0 * k)
         } else {
             1.0
         };
         match f.kind {
-            FieldKind::Wind => self.axis * f.strength * fade,
+            FieldKind::Wind => self.axis * (f.strength * fade),
             FieldKind::Vortex => {
                 let along = self.axis * d.dot(self.axis);
                 let radial = d - along;
-                let rl = radial.length();
-                if rl < 1e-4 {
+                let rl2 = radial.length_squared();
+                if rl2 < 1e-8 {
                     return Vec3::ZERO;
                 }
-                let tangent = self.axis.cross(radial / rl);
-                (tangent * f.strength - radial / rl * f.strength * 0.25) * fade
+                let rn = radial * rl2.sqrt().recip();
+                let tangent = self.axis.cross(rn);
+                (tangent - rn * 0.25) * (f.strength * fade)
             }
             FieldKind::Turbulence => {
-                let q = p / f.scale.max(0.05) + Vec3::splat(t * 0.7);
-                Vec3::new(noise(q, 1), noise(q + Vec3::splat(31.4), 2), noise(q + Vec3::splat(77.7), 3)) * f.strength * fade
+                let q = p * (1.0 / f.scale.max(0.05)) + Vec3::splat(t * 0.7);
+                Vec3::new(noise(q, 1), noise(q + Vec3::splat(31.4), 2), noise(q + Vec3::splat(77.7), 3)) * (f.strength * fade)
             }
             FieldKind::Attractor => {
-                if dist < 1e-3 {
+                if d2 < 0.0 {
+                    d2 = d.length_squared();
+                }
+                if d2 < 1e-6 {
                     return Vec3::ZERO;
                 }
-                let falloff = if f.radius > 0.0 { 1.0 } else { 1.0 / (1.0 + dist * dist) };
-                -d / dist * f.strength * fade * falloff
+                if dist < 0.0 {
+                    dist = d2.sqrt();
+                }
+                let falloff = if f.radius > 0.0 { 1.0 } else { 1.0 / (1.0 + d2) };
+                d * (-f.strength * fade * falloff / dist)
             }
         }
     }

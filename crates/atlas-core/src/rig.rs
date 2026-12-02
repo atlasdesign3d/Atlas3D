@@ -53,9 +53,9 @@
 use crate::anim::Action;
 use crate::mesh::Mesh;
 use crate::scene::{ObjId, Object};
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use glam::{Affine3A, EulerRot, Mat4, Quat, Vec3, Vec3A};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 fn yes() -> bool {
     true
@@ -170,10 +170,26 @@ impl Armature {
             return base.to_string();
         }
         let stem = match base.rsplit_once('.') {
-            Some((s, n)) if n.len() == 3 && n.chars().all(|c| c.is_ascii_digit()) => s,
+            Some((s, n)) if n.len() == 3 && n.bytes().all(|c| c.is_ascii_digit()) => s,
             _ => base,
         };
-        (1..).map(|i| format!("{stem}.{i:03}")).find(|n| !self.bones.iter().any(|b| &b.name == n)).unwrap()
+        let n = self.bones.len();
+        let mut used = vec![false; n + 2];
+        for b in &self.bones {
+            if let Some(rest) = b.name.strip_prefix(stem) {
+                if let Some(digits) = rest.strip_prefix('.') {
+                    if digits.len() >= 3 && digits.bytes().all(|c| c.is_ascii_digit()) {
+                        if let Ok(idx) = digits.parse::<usize>() {
+                            if idx >= 1 && idx < used.len() && format!("{stem}.{idx:03}") == b.name {
+                                used[idx] = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let free = (1..used.len()).find(|&i| !used[i]).unwrap();
+        format!("{stem}.{free:03}")
     }
 
     pub fn find(&self, name: &str) -> Option<usize> {
@@ -291,65 +307,102 @@ impl Armature {
     }
 
     /// Rest matrix (armature space). Rest bones only translate.
+    #[inline]
     pub fn rest_global(&self, idx: usize) -> Mat4 {
         self.bones[idx].rest_matrix.unwrap_or_else(|| Mat4::from_translation(self.bones[idx].head))
     }
 
+    #[inline]
+    pub(crate) fn rest_global_inv(&self, idx: usize) -> Mat4 {
+        match self.bones[idx].rest_matrix {
+            Some(m) => m.inverse(),
+            None => Mat4::from_translation(-self.bones[idx].head),
+        }
+    }
+
+    #[inline]
     pub(crate) fn rest_local(&self, idx: usize) -> Mat4 {
-        match self.bones[idx].parent {
-            Some(p) => self.rest_global(p).inverse() * self.rest_global(idx),
+        let b = &self.bones[idx];
+        match b.parent {
+            Some(p) => {
+                let pb = &self.bones[p];
+                match (pb.rest_matrix, b.rest_matrix) {
+                    (None, None) => Mat4::from_translation(b.head - pb.head),
+                    _ => self.rest_global_inv(p) * self.rest_global(idx),
+                }
+            }
             None => self.rest_global(idx),
         }
     }
 
     /// Pose matrix relative to the parent (rotation about the head).
+    #[inline]
     pub fn pose_local(&self, idx: usize) -> Mat4 {
         let b = &self.bones[idx];
         self.rest_local(idx) * Mat4::from_scale_rotation_translation(b.scale, b.quat(), b.loc)
     }
 
-    fn globals_from_locals(&self, locals: &[Mat4]) -> Vec<Mat4> {
-        let mut out = vec![Mat4::IDENTITY; self.bones.len()];
-        // Bones usually come parents-first, but don't rely on it.
-        for (i, slot) in out.iter_mut().enumerate() {
-            *slot = self.global_from(i, locals);
-        }
-        out
-    }
-
-    fn global_from(&self, idx: usize, locals: &[Mat4]) -> Mat4 {
-        // Walk up to the root, then multiply down.
-        let mut chain = Vec::new();
-        let mut cur = Some(idx);
-        let mut guard = 0;
-        while let Some(i) = cur {
-            chain.push(i);
-            cur = self.bones[i].parent;
-            guard += 1;
-            if guard > 256 {
-                break;
+    fn globals_from_locals_into(&self, locals: &[Mat4], out: &mut [Mat4]) {
+        let n = self.bones.len();
+        // Fast path: parents precede children (true for almost every armature).
+        let mut ordered = true;
+        for (i, b) in self.bones.iter().enumerate() {
+            match b.parent {
+                None => out[i] = locals[i],
+                Some(p) if p < i => out[i] = out[p] * locals[i],
+                Some(_) => {
+                    ordered = false;
+                    break;
+                }
             }
         }
-        let mut m = Mat4::IDENTITY;
-        for i in chain.into_iter().rev() {
-            m *= locals[i];
+        if ordered {
+            return;
         }
-        m
+        // General O(B) memoized topological pass with cycle guard.
+        let mut state = vec![0u8; n];
+        let mut stack = [0usize; 257];
+        for i in 0..n {
+            if state[i] == 2 {
+                continue;
+            }
+            let mut depth = 0usize;
+            let mut cur = Some(i);
+            while let Some(idx) = cur {
+                if state[idx] == 2 || state[idx] == 1 || depth >= 256 {
+                    break;
+                }
+                state[idx] = 1;
+                stack[depth] = idx;
+                depth += 1;
+                cur = self.bones[idx].parent;
+            }
+            let mut acc = match cur {
+                Some(p) if state[p] == 2 => out[p],
+                _ => Mat4::IDENTITY,
+            };
+            for k in (0..depth).rev() {
+                let idx = stack[k];
+                acc *= locals[idx];
+                out[idx] = acc;
+                state[idx] = 2;
+            }
+        }
+    }
+
+    fn globals_from_locals(&self, locals: &[Mat4]) -> Vec<Mat4> {
+        let mut out = vec![Mat4::IDENTITY; self.bones.len()];
+        self.globals_from_locals_into(locals, &mut out);
+        out
     }
 
     /// Forward kinematics: every bone's matrix in armature space.
     pub fn pose_globals(&self) -> Vec<Mat4> {
-        let locals: Vec<Mat4> = (0..self.bones.len()).map(|i| self.pose_local(i)).collect();
-        self.globals_from_locals(&locals)
-    }
-
-    fn globals_with_rot(&self, rots: &[Quat]) -> Vec<Mat4> {
-        let locals: Vec<Mat4> = self
-            .bones
-            .iter()
-            .enumerate()
-            .map(|(i, b)| self.rest_local(i) * Mat4::from_scale_rotation_translation(b.scale, rots[i], b.loc))
-            .collect();
+        let n = self.bones.len();
+        let mut locals = Vec::with_capacity(n);
+        for i in 0..n {
+            locals.push(self.pose_local(i));
+        }
         self.globals_from_locals(&locals)
     }
 
@@ -369,7 +422,11 @@ impl Armature {
             .enumerate()
             .map(|(i, b)| {
                 let g = globals[i];
-                (g.transform_point3(Vec3::ZERO), g.transform_point3(self.rest_global(i).inverse().transform_point3(b.tail)))
+                let local_tail = match b.rest_matrix {
+                    Some(m) => m.inverse().transform_point3(b.tail),
+                    None => b.tail - b.head,
+                };
+                (g.w_axis.truncate(), g.transform_point3(local_tail))
             })
             .collect()
     }
@@ -381,7 +438,7 @@ impl Armature {
         self.bones
             .iter()
             .enumerate()
-            .map(|(i, _)| solved[i] * self.rest_global(i).inverse())
+            .map(|(i, _)| solved[i] * self.rest_global_inv(i))
             .collect()
     }
 
@@ -391,42 +448,87 @@ impl Armature {
     /// coordinate descent). The stored pose is untouched, so the result
     /// follows the animated pose and target every frame.
     pub fn solved_globals(&self) -> Vec<Mat4> {
-        let mut rots: Vec<Quat> = self.bones.iter().map(|b| b.quat()).collect();
-        for chain in self.ik.iter().filter(|c| c.enabled) {
-            self.solve_chain(chain, &mut rots);
+        if !self.ik.iter().any(|c| c.enabled) {
+            return self.pose_globals();
         }
-        self.globals_with_rot(&rots)
+        let n = self.bones.len();
+        let mut rest_locals = Vec::with_capacity(n);
+        let mut rots = Vec::with_capacity(n);
+        let mut locals = Vec::with_capacity(n);
+        for i in 0..n {
+            let rl = self.rest_local(i);
+            let b = &self.bones[i];
+            let q = b.quat();
+            rest_locals.push(rl);
+            rots.push(q);
+            locals.push(rl * Mat4::from_scale_rotation_translation(b.scale, q, b.loc));
+        }
+        let mut globals = vec![Mat4::IDENTITY; n];
+        self.globals_from_locals_into(&locals, &mut globals);
+        for chain in self.ik.iter().filter(|c| c.enabled) {
+            if self.solve_chain(chain, &rest_locals, &mut rots, &mut locals, &mut globals) {
+                // Propagate solved chain locals to any descendants outside the chain
+                // (or downstream IK chains).
+                self.globals_from_locals_into(&locals, &mut globals);
+            }
+        }
+        globals
     }
 
-    fn solve_chain(&self, chain: &IkChain, rots: &mut [Quat]) {
+    fn solve_chain(
+        &self,
+        chain: &IkChain,
+        rest_locals: &[Mat4],
+        rots: &mut [Quat],
+        locals: &mut [Mat4],
+        globals: &mut [Mat4],
+    ) -> bool {
         if chain.tip >= self.bones.len() {
-            return;
+            return false;
         }
         let joints = self.chain_bones(chain.tip, chain.chain_len);
         if joints.is_empty() {
-            return;
+            return false;
         }
-        let rest_tail = self.rest_global(chain.tip).inverse().transform_point3(self.bones[chain.tip].tail);
+        let tip_bone = &self.bones[chain.tip];
+        let rest_tail = match tip_bone.rest_matrix {
+            Some(m) => m.inverse().transform_point3(tip_bone.tail),
+            None => tip_bone.tail - tip_bone.head,
+        };
+        let mut changed = false;
         for _ in 0..12 {
-            let globals = self.globals_with_rot(rots);
             let eff = globals[chain.tip].transform_point3(rest_tail);
-            if eff.distance(chain.target) < 1e-4 {
-                return;
+            if eff.distance_squared(chain.target) < 1e-8 {
+                return changed;
             }
-            for &j in &joints {
-                let globals = self.globals_with_rot(rots);
-                let head = globals[j].transform_point3(Vec3::ZERO);
+            for (pos, &j) in joints.iter().enumerate() {
+                let head = globals[j].w_axis.truncate();
                 let eff = globals[chain.tip].transform_point3(rest_tail);
                 let (a, b) = (eff - head, chain.target - head);
-                if a.length_squared() < 1e-12 || b.length_squared() < 1e-12 {
+                let a2 = a.length_squared();
+                let b2 = b.length_squared();
+                if a2 < 1e-12 || b2 < 1e-12 {
                     continue;
                 }
-                let delta = Quat::from_rotation_arc(a.normalize(), b.normalize());
+                let delta = Quat::from_rotation_arc(a * a2.sqrt().recip(), b * b2.sqrt().recip());
                 // World-frame (armature-space) delta -> the joint's local rotation.
-                let (_, parent_rot, _) = self.pose_frame(j, &globals).to_scale_rotation_translation();
-                rots[j] = parent_rot.inverse() * delta * parent_rot * rots[j];
+                let parent_g = self.bones[j].parent.map_or(Mat4::IDENTITY, |p| globals[p]);
+                let (_, parent_rot, _) = (parent_g * rest_locals[j]).to_scale_rotation_translation();
+                let new_rot = parent_rot.inverse() * delta * parent_rot * rots[j];
+                rots[j] = new_rot;
+                let bone = &self.bones[j];
+                locals[j] = rest_locals[j] * Mat4::from_scale_rotation_translation(bone.scale, new_rot, bone.loc);
+                changed = true;
+                // Update only the affected suffix of this IK chain (j down to tip).
+                let mut cur_g = parent_g * locals[j];
+                globals[j] = cur_g;
+                for &child in joints[..pos].iter().rev() {
+                    cur_g *= locals[child];
+                    globals[child] = cur_g;
+                }
             }
         }
+        changed
     }
 
     /// Frame immediately before the pose delta, including imported rest orientation.
@@ -453,23 +555,42 @@ pub struct Skin {
 
 impl Skin {
     /// Bones actually used, with their indices (skips renamed/deleted ones).
-    fn bone_index(&self, arm: &Armature) -> Vec<(usize, &Vec<f32>)> {
-        self.weights.iter().filter_map(|(name, w)| arm.find(name).map(|i| (i, w))).collect()
+    fn bone_index(&self, arm: &Armature) -> Vec<(usize, &[f32])> {
+        if arm.bones.len() > 16 {
+            let mut by_name: HashMap<&str, usize> = HashMap::with_capacity(arm.bones.len());
+            for (i, b) in arm.bones.iter().enumerate() {
+                by_name.entry(b.name.as_str()).or_insert(i);
+            }
+            self.weights
+                .iter()
+                .filter_map(|(name, w)| by_name.get(name.as_str()).map(|&i| (i, w.as_slice())))
+                .collect()
+        } else {
+            self.weights
+                .iter()
+                .filter_map(|(name, w)| arm.find(name).map(|i| (i, w.as_slice())))
+                .collect()
+        }
     }
 
     /// Clamp every row to the known bones and make it sum to 1.
     pub fn normalize(&mut self, nverts: usize) {
+        if self.weights.is_empty() {
+            return;
+        }
+        let mut sums = vec![0.0f32; nverts];
         for w in self.weights.values_mut() {
             w.resize(nverts, 0.0);
-            for x in w.iter_mut() {
-                *x = x.clamp(0.0, 1.0);
+            for (x, s) in w.iter_mut().zip(&mut sums) {
+                let c = x.clamp(0.0, 1.0);
+                *x = c;
+                *s += c;
             }
         }
-        for v in 0..nverts {
-            let sum: f32 = self.weights.values().map(|w| w[v]).sum();
-            if sum > 1e-6 {
-                for w in self.weights.values_mut() {
-                    w[v] /= sum;
+        for w in self.weights.values_mut() {
+            for (x, &s) in w.iter_mut().zip(&sums) {
+                if s > 1e-6 {
+                    *x /= s;
                 }
             }
         }
@@ -480,17 +601,30 @@ impl Skin {
     /// bones per vertex are kept (like game engines do).
     pub fn automatic(mesh: &Mesh, arm: &Armature, mesh_to_arm: Mat4) -> BTreeMap<String, Vec<f32>> {
         let n = mesh.verts.len();
-        let mut out: BTreeMap<String, Vec<f32>> = arm.bones.iter().map(|b| (b.name.clone(), vec![0.0; n])).collect();
         if arm.bones.is_empty() {
-            return out;
+            return BTreeMap::new();
         }
+        let auto_bones = AutoBone::from_armature(arm);
+        let to_arm = Affine3A::from_mat4(mesh_to_arm);
+        let mut cols: Vec<Vec<f32>> = vec![vec![0.0; n]; arm.bones.len()];
         for (v, p) in mesh.verts.iter().enumerate() {
-            let pa = mesh_to_arm.transform_point3(*p);
-            for (i, w) in auto_row(arm, pa) {
-                if let Some(col) = out.get_mut(&arm.bones[i].name) {
-                    col[v] = w;
-                }
+            let pa = to_arm.transform_point3(*p);
+            let (row, count) = auto_row_fast(&auto_bones, pa);
+            for &(i, w) in &row[..count] {
+                cols[i][v] = w;
             }
+        }
+        let mut out = BTreeMap::new();
+        for (b, col) in arm.bones.iter().zip(cols) {
+            out.entry(b.name.clone())
+                .and_modify(|existing: &mut Vec<f32>| {
+                    for (dst, src) in existing.iter_mut().zip(&col) {
+                        if *src != 0.0 {
+                            *dst = *src;
+                        }
+                    }
+                })
+                .or_insert(col);
         }
         out
     }
@@ -522,74 +656,167 @@ impl Skin {
     }
 }
 
-/// Automatic weight row of one point (armature space): the 4 strongest bones
-/// by distance, normalised; the nearest bone alone when none is in range.
-fn auto_row(arm: &Armature, pa: Vec3) -> Vec<(usize, f32)> {
-    let mut ws: Vec<(usize, f32)> = Vec::with_capacity(arm.bones.len());
-    let mut nearest = (0, f32::MAX);
-    for (i, b) in arm.bones.iter().enumerate() {
-        let d = dist_to_segment(pa, b.head, b.tail);
-        if d < nearest.1 {
-            nearest = (i, d);
-        }
-        // Influence radius grows with the bone so big rigs work.
-        let r = (b.len() * 2.0 + 0.5).max(0.5);
-        let w = if d < r { let t = 1.0 - d / r; t * t } else { 0.0 };
-        ws.push((i, w));
-    }
-    ws.sort_by(|a, b| b.1.total_cmp(&a.1));
-    ws.truncate(4);
-    let sum: f32 = ws.iter().map(|w| w.1).sum();
-    if sum > 1e-6 {
-        ws.into_iter().map(|(i, w)| (i, w / sum)).collect()
-    } else if arm.bones.is_empty() {
-        Vec::new()
-    } else {
-        vec![(nearest.0, 1.0)]
+struct AutoBone {
+    head: Vec3,
+    ab: Vec3,
+    inv_ab_len_sq: f32,
+    r_sq: f32,
+    inv_r: f32,
+}
+
+impl AutoBone {
+    fn from_armature(arm: &Armature) -> Vec<Self> {
+        arm.bones
+            .iter()
+            .map(|b| {
+                let ab = b.tail - b.head;
+                let len_sq = ab.length_squared();
+                let r = (len_sq.sqrt() * 2.0 + 0.5).max(0.5);
+                Self {
+                    head: b.head,
+                    ab,
+                    inv_ab_len_sq: 1.0 / len_sq.max(1e-12),
+                    r_sq: r * r,
+                    inv_r: 1.0 / r,
+                }
+            })
+            .collect()
     }
 }
 
-fn dist_to_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {
-    let ab = b - a;
-    let t = ((p - a).dot(ab) / ab.length_squared().max(1e-12)).clamp(0.0, 1.0);
-    p.distance(a + ab * t)
+/// Automatic weight row of one point (armature space): the 4 strongest bones
+/// by distance, normalised; the nearest bone alone when none is in range.
+fn auto_row_fast(bones: &[AutoBone], pa: Vec3) -> ([(usize, f32); 4], usize) {
+    let mut top = [(0usize, 0.0f32); 4];
+    let mut count = 0usize;
+    let mut nearest = (0usize, f32::MAX);
+    for (i, b) in bones.iter().enumerate() {
+        let ap = pa - b.head;
+        let t = (ap.dot(b.ab) * b.inv_ab_len_sq).clamp(0.0, 1.0);
+        let d2 = (ap - b.ab * t).length_squared();
+        if d2 < nearest.1 {
+            nearest = (i, d2);
+        }
+        if d2 < b.r_sq {
+            let t_falloff = 1.0 - d2.sqrt() * b.inv_r;
+            let w = t_falloff * t_falloff;
+            if count < 4 || w > top[3].1 {
+                let mut pos = if count < 4 {
+                    let p = count;
+                    count += 1;
+                    p
+                } else {
+                    3
+                };
+                while pos > 0 && w > top[pos - 1].1 {
+                    top[pos] = top[pos - 1];
+                    pos -= 1;
+                }
+                top[pos] = (i, w);
+            }
+        }
+    }
+    let mut sum = 0.0f32;
+    for &(_, w) in &top[..count] {
+        sum += w;
+    }
+    if sum > 1e-6 {
+        let inv = 1.0 / sum;
+        for entry in &mut top[..count] {
+            entry.1 *= inv;
+        }
+        (top, count)
+    } else if bones.is_empty() {
+        (top, 0)
+    } else {
+        top[0] = (nearest.0, 1.0);
+        (top, 1)
+    }
 }
 
 /// CPU linear-blend skinning: every vertex follows its bones. Returns the
 /// deformed positions in the mesh's local space.
 pub fn skinning(mesh: &Mesh, skin: &Skin, arm: &Armature, mesh_world: Mat4, arm_world: Mat4) -> Vec<Vec3> {
-    let mats = if skin.inverse_bind.len() == arm.bones.len() {
+    let n = mesh.verts.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let has_inv_bind = skin.inverse_bind.len() == arm.bones.len();
+    let mats: Vec<Mat4> = if has_inv_bind {
         arm.solved_globals().iter().zip(&skin.inverse_bind).map(|(pose, bind)| *pose * *bind).collect()
-    } else { arm.skin_matrices() };
+    } else {
+        arm.skin_matrices()
+    };
     let to_arm = arm_world.inverse() * mesh_world;
     let to_mesh = mesh_world.inverse() * arm_world;
-    let cols = skin.bone_index(arm);
-    mesh.verts
+    let baked: Vec<Affine3A> = mats
         .iter()
-        .enumerate()
-        .map(|(v, p)| {
-            let pa = if skin.inverse_bind.len() == arm.bones.len() { *p } else { to_arm.transform_point3(*p) };
-            let mut acc = Vec3::ZERO;
-            let mut sum = 0.0;
-            for (i, w) in &cols {
-                let wv = w.get(v).copied().unwrap_or(0.0).clamp(0.0, 1.0);
-                if wv > 0.0 {
-                    acc += mats[*i].transform_point3(pa) * wv;
-                    sum += wv;
+        .map(|m| {
+            let combined = if has_inv_bind { to_mesh * *m } else { to_mesh * *m * to_arm };
+            Affine3A::from_mat4(combined)
+        })
+        .collect();
+
+    let cols = skin.bone_index(arm);
+    let mut acc = vec![Vec3A::ZERO; n];
+    let mut wsum = vec![0.0f32; n];
+    let verts = &mesh.verts;
+
+    for (bone_idx, wcol) in &cols {
+        let m = baked[*bone_idx];
+        let len = wcol.len().min(n);
+        let ws = &wcol[..len];
+        let mut base = 0;
+        while base + 16 <= len {
+            let chunk = &ws[base..base + 16];
+            if chunk.iter().any(|&w| w > 0.0) {
+                for (k, &w) in chunk.iter().enumerate() {
+                    if w > 0.0 {
+                        let wv = w.min(1.0);
+                        let v = base + k;
+                        acc[v] += m.transform_point3a(Vec3A::from(verts[v])) * wv;
+                        wsum[v] += wv;
+                    }
                 }
             }
-            if sum > 1e-6 {
-                to_mesh.transform_point3(acc / sum)
-            } else if skin.inverse_bind.is_empty() && !arm.bones.is_empty() {
-                // A vertex with no weights (added after the weights were made, or
-                // a short weight table): follow the nearest bones like automatic
-                // weights would, instead of staying behind while the body moves.
-                let row = auto_row(arm, pa);
-                let acc: Vec3 = row.iter().map(|(i, w)| mats[*i].transform_point3(pa) * *w).sum();
-                to_mesh.transform_point3(acc)
-            } else { *p }
-        })
-        .collect()
+            base += 16;
+        }
+        for (v, &w) in ws[base..].iter().enumerate() {
+            if w > 0.0 {
+                let wv = w.min(1.0);
+                let idx = base + v;
+                acc[idx] += m.transform_point3a(Vec3A::from(verts[idx])) * wv;
+                wsum[idx] += wv;
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(n);
+    let can_auto = skin.inverse_bind.is_empty() && !arm.bones.is_empty();
+    let mut auto_bones: Option<Vec<AutoBone>> = None;
+    let to_arm_affine = Affine3A::from_mat4(to_arm);
+    for v in 0..n {
+        let s = wsum[v];
+        if s > 1e-6 {
+            out.push((acc[v] / s).into());
+        } else if can_auto {
+            // A vertex with no weights (added after the weights were made, or
+            // a short weight table): follow the nearest bones like automatic
+            // weights would, instead of staying behind while the body moves.
+            let ab = auto_bones.get_or_insert_with(|| AutoBone::from_armature(arm));
+            let pa = to_arm_affine.transform_point3(verts[v]);
+            let (row, count) = auto_row_fast(ab, pa);
+            let vp = Vec3A::from(verts[v]);
+            let mut a = Vec3A::ZERO;
+            for &(i, w) in &row[..count] {
+                a += baked[i].transform_point3a(vp) * w;
+            }
+            out.push(a.into());
+        } else {
+            out.push(verts[v]);
+        }
+    }
+    out
 }
 
 // ---------------------------------------------------------------- shape keys
@@ -964,6 +1191,43 @@ mod tests {
         s.assign("A", &[0], 0.0, 3);
         assert_eq!(s.weight("A", 0), 0.0);
         assert!((s.weight("C", 0) - 1.0).abs() < 1e-6, "removing a bone gives its share to the others");
+    }
+
+    #[test]
+    fn out_of_order_parents_and_ik_skinning_parity() {
+        // Child placed at index 0, parent at index 1 to exercise topological FK fallback.
+        let mut a = Armature { bones: Vec::new(), ik: Vec::new() };
+        let mut child = Bone::new("Child", Vec3::Z, Vec3::new(0.0, 0.0, 2.0));
+        child.parent = Some(1);
+        let mut root = Bone::new("Root", Vec3::ZERO, Vec3::Z);
+        root.rot = Vec3::new(0.0, 90.0, 0.0);
+        a.bones.push(child);
+        a.bones.push(root);
+        let ends = a.posed_endpoints();
+        assert!(ends[1].1.abs_diff_eq(Vec3::new(1.0, 0.0, 0.0), 1e-4));
+        assert!(ends[0].0.abs_diff_eq(Vec3::new(1.0, 0.0, 0.0), 1e-4));
+        assert!(ends[0].1.abs_diff_eq(Vec3::new(2.0, 0.0, 0.0), 1e-4));
+
+        // Top-4 automatic weights with >4 bones stay normalized and deterministic.
+        let mut many = Armature { bones: Vec::new(), ik: Vec::new() };
+        for i in 0..8 {
+            let z = i as f32 * 0.2;
+            many.bones.push(Bone::new(format!("B{i}"), Vec3::new(0.0, 0.0, z), Vec3::new(0.0, 0.0, z + 0.2)));
+        }
+        let mesh = primitives::cube(1.0);
+        let w = Skin::automatic(&mesh, &many, Mat4::IDENTITY);
+        for v in 0..mesh.verts.len() {
+            let mut nonzero = 0;
+            let mut sum = 0.0f32;
+            for col in w.values() {
+                if col[v] > 0.0 {
+                    nonzero += 1;
+                    sum += col[v];
+                }
+            }
+            assert!((1..=4).contains(&nonzero));
+            assert!((sum - 1.0).abs() < 1e-5, "{sum}");
+        }
     }
 
 }

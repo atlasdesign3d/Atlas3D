@@ -388,18 +388,22 @@ pub fn apply_hand(arm: &mut Armature, hm: &Humanoid, side: usize, p: &HandPose) 
         (!bases.is_empty()).then(|| bases.iter().map(|(_, h)| *h).sum::<Vec3>() / bases.len() as f32)
     });
     let sign_x = if side == 0 { 1.0 } else { -1.0 };
-    for fb in bones {
+    for fb in &bones {
         arm.bones[fb.bone].clear_pose();
+    }
+    let mut globals = arm.pose_globals();
+    for fb in bones {
         if fb.seg >= 3 {
             continue;
         }
-        let g = arm.pose_globals();
         let b = &arm.bones[fb.bone];
         let d_rest = b.dir();
         // Palm normal: down for a flat hand, toward the body for a hanging one.
         let n_rest = if d_rest.z.abs() < 0.7 { -Vec3::Z } else { Vec3::X * -sign_x };
-        let d = to_now(arm, fb.bone, &g, d_rest);
-        let n = to_now(arm, fb.bone, &g, n_rest);
+        let fr = frame(arm, fb.bone, &globals);
+        let ri_inv = rot3(&arm.rest_global(fb.bone)).inverse();
+        let d = fr * (ri_inv * d_rest);
+        let n = fr * (ri_inv * n_rest);
         let mut q = Quat::IDENTITY;
         if fb.seg == 0 {
             let lateral = n.cross(d);
@@ -410,7 +414,9 @@ pub fn apply_hand(arm: &mut Armature, hm: &Humanoid, side: usize, p: &HandPose) 
         let curl = p.curl(fb.finger) * MAX_CURL[fb.finger][fb.seg];
         q = rot_about(d.cross(n), curl) * q;
         if q != Quat::IDENTITY {
-            pose_world(arm, fb.bone, q);
+            arm.bones[fb.bone].set_quat(fr.inverse() * q * fr);
+            let gp = arm.bones[fb.bone].parent.map_or(Mat4::IDENTITY, |parent| globals[parent]);
+            globals[fb.bone] = gp * arm.pose_local(fb.bone);
         }
     }
 }
@@ -523,32 +529,31 @@ impl WalkParams {
 }
 
 /// Pose of every driven bone at `phase` (radians, 0..2π per cycle).
-fn walk_pose(arm: &mut Armature, hm: &Humanoid, p: &WalkParams, phase: f32, forward_dist: f32) {
+fn walk_pose(arm: &mut Armature, hm: &Humanoid, order: &[usize], p: &WalkParams, phase: f32, forward_dist: f32) {
     let axis = hm.swing_axis();
     let run = if p.run { 1.0 } else { 0.0 };
-    let order = {
-        let mut v: Vec<usize> = hm.hips.into_iter().chain(hm.spine.iter().copied()).collect();
-        for s in 0..2 {
-            v.extend([hm.thigh[s], hm.shin[s], hm.foot[s], hm.upper_arm[s], hm.fore_arm[s]].into_iter().flatten());
-        }
-        parents_first(arm, v)
-    };
     let yaw = 0.22 * p.stride * phase.sin();
     let lean = -(3.0 + 6.0 * run); // negative = forward
     let nspine = hm.spine.len().max(1) as f32;
-    for i in order {
+    let mut globals = arm.pose_globals();
+    let set_world = |arm: &mut Armature, globals: &mut [Mat4], i: usize, world_rot: Quat| {
+        let fr = frame(arm, i, globals);
+        arm.bones[i].set_quat(fr.inverse() * world_rot * fr);
+        let gp = arm.bones[i].parent.map_or(Mat4::IDENTITY, |parent| globals[parent]);
+        globals[i] = gp * arm.pose_local(i);
+    };
+    for &i in order {
         // Which role is this bone? (first match wins)
         if Some(i) == hm.hips {
-            let g = arm.pose_globals();
-            let fr = frame(arm, i, &g);
+            let fr = frame(arm, i, &globals);
             let up = p.bounce * (2.0 * phase).cos();
             let fwd = if p.travel { hm.forward * forward_dist } else { Vec3::ZERO };
             arm.bones[i].loc = fr.inverse() * (Vec3::Z * up + fwd);
-            pose_world(arm, i, rot_about(Vec3::Z, yaw) * rot_about(axis, lean * 0.4));
+            set_world(arm, &mut globals, i, rot_about(Vec3::Z, yaw) * rot_about(axis, lean * 0.4));
             continue;
         }
         if hm.spine.contains(&i) {
-            pose_world(arm, i, rot_about(Vec3::Z, -0.8 * yaw / nspine) * rot_about(axis, lean * 0.6 / nspine));
+            set_world(arm, &mut globals, i, rot_about(Vec3::Z, -0.8 * yaw / nspine) * rot_about(axis, lean * 0.6 / nspine));
             continue;
         }
         for s in 0..2 {
@@ -558,23 +563,21 @@ fn walk_pose(arm: &mut Armature, hm: &Humanoid, p: &WalkParams, phase: f32, forw
             let thigh = p.stride * leg;
             let knee = -p.stride * (1.0 + 0.6 * run) * 1.3 * leg_vel.max(0.0).powf(1.5) - p.stride * 0.15;
             if hm.thigh[s] == Some(i) {
-                pose_world(arm, i, rot_about(axis, thigh));
+                set_world(arm, &mut globals, i, rot_about(axis, thigh));
             } else if hm.shin[s] == Some(i) {
-                pose_world(arm, i, rot_about(axis, knee.min(0.0)));
+                set_world(arm, &mut globals, i, rot_about(axis, knee.min(0.0)));
             } else if hm.foot[s] == Some(i) {
-                pose_world(arm, i, rot_about(axis, -(thigh + knee.min(0.0)) * 0.6));
+                set_world(arm, &mut globals, i, rot_about(axis, -(thigh + knee.min(0.0)) * 0.6));
             } else if hm.upper_arm[s] == Some(i) {
-                let g = arm.pose_globals();
-                let d = to_now(arm, i, &g, arm.bones[i].dir()).normalize_or(-Vec3::Z);
+                let d = to_now(arm, i, &globals, arm.bones[i].dir()).normalize_or(-Vec3::Z);
                 let drop = Quat::from_rotation_arc(d, -Vec3::Z);
-                pose_world(arm, i, rot_about(axis, -p.arm_swing * leg) * drop);
+                set_world(arm, &mut globals, i, rot_about(axis, -p.arm_swing * leg) * drop);
             } else if hm.fore_arm[s] == Some(i) {
                 let fwd_swing = (-leg).max(0.0);
                 let bend = 12.0 + 55.0 * run + 0.5 * p.arm_swing * fwd_swing;
-                let g = arm.pose_globals();
-                let d = to_now(arm, i, &g, arm.bones[i].dir()).normalize_or(-Vec3::Z);
+                let d = to_now(arm, i, &globals, arm.bones[i].dir()).normalize_or(-Vec3::Z);
                 let drop = Quat::from_rotation_arc(d, -Vec3::Z);
-                pose_world(arm, i, rot_about(axis, bend) * drop);
+                set_world(arm, &mut globals, i, rot_about(axis, bend) * drop);
             }
         }
     }
@@ -606,6 +609,7 @@ pub fn generate_walk(obj: &mut Object, p: &WalkParams) -> Option<usize> {
     for &i in &driven {
         arm.bones[i].clear_pose();
     }
+    let order = parents_first(&arm, driven.clone());
     let cycle = p.cycle_frames();
     let end = (p.end as f32).max(p.start as f32 + cycle);
     let step = cycle / 8.0;
@@ -625,28 +629,62 @@ pub fn generate_walk(obj: &mut Object, p: &WalkParams) -> Option<usize> {
         k += 1;
     }
     frames.push(end.round());
-    let mut paths: Vec<String> = Vec::new();
+    let mut paths: Vec<String> = Vec::with_capacity(driven.len() * 3 + 3);
+    let mut path_set = std::collections::HashSet::with_capacity(driven.len() * 3 + 3);
     let mut keyed = std::collections::BTreeSet::new();
+    // Pre-format curve path strings once per driven bone instead of per frame.
+    let bone_paths: Vec<(usize, [String; 3], Option<[String; 3]>)> = driven
+        .iter()
+        .map(|&i| {
+            let rot = [
+                format!("bone.{i}.rotation.0"),
+                format!("bone.{i}.rotation.1"),
+                format!("bone.{i}.rotation.2"),
+            ];
+            let loc = (Some(i) == hm.hips).then(|| {
+                [
+                    format!("bone.{i}.location.0"),
+                    format!("bone.{i}.location.1"),
+                    format!("bone.{i}.location.2"),
+                ]
+            });
+            (i, rot, loc)
+        })
+        .collect();
     for &f in &frames {
         let t = f - p.start as f32;
-        walk_pose(&mut arm, &hm, p, std::f32::consts::TAU * t / cycle, per_frame * t);
-        for &i in &driven {
-            let b = &arm.bones[i];
-            let mut put = |path: String, v: f32| {
-                obj.action.curves.entry(path.clone()).or_default().insert(f, v, Interp::Bezier);
-                if !paths.contains(&path) {
-                    paths.push(path);
-                }
-            };
+        walk_pose(&mut arm, &hm, &order, p, std::f32::consts::TAU * t / cycle, per_frame * t);
+        for (i, rot_p, loc_p) in &bone_paths {
+            let b = &arm.bones[*i];
             for a in 0..3 {
-                put(format!("bone.{i}.rotation.{a}"), b.rot[a]);
-            }
-            if Some(i) == hm.hips {
-                for a in 0..3 {
-                    put(format!("bone.{i}.location.{a}"), b.loc[a]);
+                let path = &rot_p[a];
+                if let Some(curve) = obj.action.curves.get_mut(path) {
+                    curve.insert(f, b.rot[a], Interp::Bezier);
+                } else {
+                    let mut c = crate::anim::FCurve::default();
+                    c.insert(f, b.rot[a], Interp::Bezier);
+                    obj.action.curves.insert(path.clone(), c);
+                }
+                if path_set.insert(path.as_str()) {
+                    paths.push(path.clone());
                 }
             }
-            keyed.insert(i);
+            if let Some(loc_p) = loc_p {
+                for a in 0..3 {
+                    let path = &loc_p[a];
+                    if let Some(curve) = obj.action.curves.get_mut(path) {
+                        curve.insert(f, b.loc[a], Interp::Bezier);
+                    } else {
+                        let mut c = crate::anim::FCurve::default();
+                        c.insert(f, b.loc[a], Interp::Bezier);
+                        obj.action.curves.insert(path.clone(), c);
+                    }
+                    if path_set.insert(path.as_str()) {
+                        paths.push(path.clone());
+                    }
+                }
+            }
+            keyed.insert(*i);
         }
     }
     obj.quick.walk_paths = paths;
@@ -747,34 +785,40 @@ fn all_face_fragments() -> impl Iterator<Item = &'static str> {
     Face::ALL.into_iter().flat_map(|f| f.mix().iter().flat_map(|(frags, _)| frags.iter().copied()))
 }
 
-fn matches_any(name: &str, frags: &[&str]) -> bool {
-    let low = name.to_lowercase();
+fn matches_any_low(low: &str, frags: &[&str]) -> bool {
     frags.iter().any(|f| low.contains(f))
+}
+
+fn matches_any_face_low(low: &str) -> bool {
+    all_face_fragments().any(|f| low.contains(f))
 }
 
 impl Face {
     /// How many of this expression's shape keys exist (Neutral: any face key).
     pub fn available(self, keys: &ShapeKeyData) -> bool {
         if self == Self::Neutral {
-            let frags: Vec<&str> = all_face_fragments().collect();
-            return keys.keys.iter().any(|k| matches_any(&k.name, &frags));
+            return keys.keys.iter().any(|k| matches_any_face_low(&k.name.to_lowercase()));
         }
-        self.mix().iter().any(|(frags, _)| keys.keys.iter().any(|k| matches_any(&k.name, frags)))
+        let mix = self.mix();
+        keys.keys.iter().any(|k| {
+            let low = k.name.to_lowercase();
+            mix.iter().any(|(frags, _)| matches_any_low(&low, frags))
+        })
     }
 
     /// Set the matching keys and zero the other face keys. Returns the number
     /// of keys that received a value.
     pub fn apply(self, keys: &mut ShapeKeyData) -> usize {
-        let frags: Vec<&str> = all_face_fragments().collect();
         let mix = self.mix();
         let mut hits = 0;
         for k in &mut keys.keys {
-            if !matches_any(&k.name, &frags) {
+            let low = k.name.to_lowercase();
+            if !matches_any_face_low(&low) {
                 continue;
             }
             k.value = 0.0;
             // A key matching the wide fragments of another expression keeps priority order.
-            if let Some((_, v)) = mix.iter().find(|(f, _)| matches_any(&k.name, f)) {
+            if let Some((_, v)) = mix.iter().find(|(f, _)| matches_any_low(&low, f)) {
                 k.value = *v;
                 hits += 1;
             }

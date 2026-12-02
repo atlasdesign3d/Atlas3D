@@ -140,10 +140,14 @@ fn quat_of(bodies: &[Body], i: Option<usize>) -> Quat {
     i.map(|i| bodies[i].quat).unwrap_or(Quat::IDENTITY)
 }
 
-fn anchor(bodies: &[Body], i: Option<usize>, local: Vec3) -> Vec3 {
+#[inline]
+fn anchor_and_r(bodies: &[Body], i: Option<usize>, local: Vec3) -> (Vec3, Vec3) {
     match i {
-        Some(i) => bodies[i].pos + bodies[i].quat * local,
-        None => local,
+        Some(i) => {
+            let r = bodies[i].quat * local;
+            (bodies[i].pos + r, r)
+        }
+        None => (local, Vec3::ZERO),
     }
 }
 
@@ -238,11 +242,9 @@ fn perpendicular(n: Vec3) -> (Vec3, Vec3) {
 /// Springs are soft, so they are applied once per step (not per iteration).
 pub fn apply_springs(bodies: &mut [Body], joints: &[JointC], dt: f32) {
     for j in joints.iter().filter(|j| j.kind == JointKind::Spring && j.stiffness > 0.0) {
-        let ra = quat_of(bodies, j.a) * j.la;
-        let rb = quat_of(bodies, j.b) * j.lb;
-        let ra = if j.a.is_some() { ra } else { Vec3::ZERO };
-        let rb = if j.b.is_some() { rb } else { Vec3::ZERO };
-        let d = anchor(bodies, j.b, j.lb) - anchor(bodies, j.a, j.la);
+        let (pa, ra) = anchor_and_r(bodies, j.a, j.la);
+        let (pb, rb) = anchor_and_r(bodies, j.b, j.lb);
+        let d = pb - pa;
         let len = d.length();
         if len < 1e-5 {
             continue;
@@ -280,9 +282,9 @@ pub fn apply_springs(bodies: &mut [Body], joints: &[JointC], dt: f32) {
 pub fn solve(bodies: &mut [Body], joints: &[JointC], dt: f32) {
     let k = BETA / dt;
     for j in joints {
-        let ra = if j.a.is_some() { quat_of(bodies, j.a) * j.la } else { Vec3::ZERO };
-        let rb = if j.b.is_some() { quat_of(bodies, j.b) * j.lb } else { Vec3::ZERO };
-        let err = anchor(bodies, j.b, j.lb) - anchor(bodies, j.a, j.la);
+        let (pa, ra) = anchor_and_r(bodies, j.a, j.la);
+        let (pb, rb) = anchor_and_r(bodies, j.b, j.lb);
+        let err = pb - pa;
         match j.kind {
             JointKind::Spring => {
                 if j.limits {
