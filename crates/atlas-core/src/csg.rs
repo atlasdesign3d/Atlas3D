@@ -81,12 +81,13 @@ impl Pl {
 struct Poly {
     pub v: Vec<V>,
     pub plane: Pl,
+    pub mat: u16,
 }
 
 impl Poly {
     #[inline]
-    pub fn new(v: Vec<V>, plane: Pl) -> Self {
-        Self { v, plane }
+    pub fn new(v: Vec<V>, plane: Pl, mat: u16) -> Self {
+        Self { v, plane, mat }
     }
 
     #[inline]
@@ -188,10 +189,10 @@ fn split_spanning(pl: &Pl, p: Poly, types: &[u8], front: &mut Vec<Poly>, back: &
         }
     }
     if fv.len() >= 3 {
-        front.push(Poly::new(fv, p.plane));
+        front.push(Poly::new(fv, p.plane, p.mat));
     }
     if bv.len() >= 3 {
-        back.push(Poly::new(bv, p.plane));
+        back.push(Poly::new(bv, p.plane, p.mat));
     }
 }
 
@@ -611,35 +612,36 @@ impl Bounds {
     }
 }
 
-fn mesh_to_polys(m: &Mesh) -> Vec<Poly> {
+fn mesh_to_polys(m: &Mesh, keep_materials: bool) -> Vec<Poly> {
     let mut res = Vec::with_capacity(m.tri_count());
     let has_uvs = !m.uvs.is_empty();
+    let has_fm = keep_materials && m.has_face_materials();
     for (fi, f) in m.faces.iter().enumerate() {
         if f.len() < 3 {
             continue;
         }
-        let va = m.verts[f[0] as usize];
-        let u0 = if has_uvs { m.uv_corner(fi, 0) } else { Vec2::ZERO };
-        for k in 1..f.len() - 1 {
-            let vb = m.verts[f[k] as usize];
-            let vc = m.verts[f[k + 1] as usize];
+        let mat = if has_fm { m.face_material(fi) } else { 0 };
+        m.for_each_face_tri(f, |[i0, i1, i2]| {
+            let va = m.verts[f[i0] as usize];
+            let vb = m.verts[f[i1] as usize];
+            let vc = m.verts[f[i2] as usize];
             let n = (vb - va).cross(vc - va);
             let n2 = n.length_squared();
             if n2 < 1e-16 {
-                continue;
+                return;
             }
             let n = n / n2.sqrt();
-            let (uk, uk1) = if has_uvs {
-                (m.uv_corner(fi, k), m.uv_corner(fi, k + 1))
+            let (u0, u1, u2) = if has_uvs {
+                (m.uv_corner(fi, i0), m.uv_corner(fi, i1), m.uv_corner(fi, i2))
             } else {
-                (Vec2::ZERO, Vec2::ZERO)
+                (Vec2::ZERO, Vec2::ZERO, Vec2::ZERO)
             };
             let a = V::new(va, u0);
-            let b = V::new(vb, uk);
-            let c = V::new(vc, uk1);
+            let b = V::new(vb, u1);
+            let c = V::new(vc, u2);
             let pl = Pl::new(n, n.dot(va));
-            res.push(Poly::new(vec![a, b, c], pl));
-        }
+            res.push(Poly::new(vec![a, b, c], pl, mat));
+        });
     }
     res
 }
@@ -815,7 +817,7 @@ fn fix_t_junctions(verts: &[Vec3], faces: &mut [Vec<u32>], uvs: &mut [Vec<Vec2>]
     }
 }
 
-fn polys_to_mesh(polys: &[Poly], smooth: bool) -> Mesh {
+fn polys_to_mesh(polys: &[Poly], smooth: bool, has_fm: bool) -> Mesh {
     if polys.is_empty() {
         return Mesh::default();
     }
@@ -823,6 +825,7 @@ fn polys_to_mesh(polys: &[Poly], smooth: bool) -> Mesh {
     let mut verts: Vec<Vec3> = Vec::with_capacity(polys.len());
     let mut faces: Vec<Vec<u32>> = Vec::with_capacity(polys.len());
     let mut uvs: Vec<Vec<Vec2>> = Vec::with_capacity(polys.len());
+    let mut face_materials: Vec<u16> = if has_fm { Vec::with_capacity(polys.len()) } else { Vec::new() };
 
     let cell = 1e-5f32;
     let inv = 1.0 / cell;
@@ -891,6 +894,9 @@ fn polys_to_mesh(polys: &[Poly], smooth: bool) -> Mesh {
         if face.len() >= 3 {
             faces.push(face);
             uvs.push(face_uv);
+            if has_fm {
+                face_materials.push(p.mat);
+            }
         }
     }
 
@@ -902,8 +908,10 @@ fn polys_to_mesh(polys: &[Poly], smooth: bool) -> Mesh {
         smooth,
         uvs,
         sculpt_mask: Vec::new(),
+        face_materials,
         ..Default::default()
     };
+    out.compact_face_materials();
     out.remove_loose();
     out
 }
@@ -911,12 +919,17 @@ fn polys_to_mesh(polys: &[Poly], smooth: bool) -> Mesh {
 /// Compute CSG boolean operation (Union, Difference, Intersection) between two meshes.
 pub fn boolean(a: &Mesh, b: &Mesh, op: BooleanOp) -> Result<Mesh, String> {
     const MAX_FACES: usize = 40_000;
-    let pa = mesh_to_polys(a);
-    let pb = mesh_to_polys(b);
+    let has_fm = a.has_face_materials();
+    let pa = mesh_to_polys(a, true);
+    let pb = mesh_to_polys(b, false);
 
     if pa.is_empty() {
         return Ok(match op {
-            BooleanOp::Union => b.clone(),
+            BooleanOp::Union => {
+                let mut m = b.clone();
+                m.face_materials.clear();
+                m
+            }
             BooleanOp::Difference => a.clone(),
             BooleanOp::Intersection => Mesh::default(),
         });
@@ -943,7 +956,15 @@ pub fn boolean(a: &Mesh, b: &Mesh, op: BooleanOp) -> Result<Mesh, String> {
         return Ok(match op {
             BooleanOp::Union => {
                 let mut m = a.clone();
+                let old_nf = m.faces.len();
                 m.append(b);
+                if has_fm {
+                    m.face_materials.truncate(old_nf);
+                    m.face_materials.resize(m.faces.len(), 0);
+                    m.compact_face_materials();
+                } else {
+                    m.face_materials.clear();
+                }
                 m
             }
             BooleanOp::Difference => a.clone(),
@@ -1004,7 +1025,7 @@ pub fn boolean(a: &Mesh, b: &Mesh, op: BooleanOp) -> Result<Mesh, String> {
         flip_all(&mut polys_a);
     }
 
-    Ok(polys_to_mesh(&polys_a, a.smooth || b.smooth))
+    Ok(polys_to_mesh(&polys_a, a.smooth || b.smooth, has_fm))
 }
 
 #[cfg(test)]

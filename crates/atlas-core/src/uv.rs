@@ -80,12 +80,13 @@ impl Mesh {
         }
     }
 
-    /// Keep only the faces flagged in `keep` (faces + UVs together).
+    /// Keep only the faces flagged in `keep` (faces + UVs + face materials together).
     pub(crate) fn keep_faces(&mut self, keep: &[bool]) {
         let orig_nf = self.faces.len();
         if keep.len() >= orig_nf
             && keep[..orig_nf].iter().all(|&k| k)
             && (self.uvs.is_empty() || self.uvs.len() == orig_nf)
+            && (self.face_materials.is_empty() || self.face_materials.len() == orig_nf)
         {
             return;
         }
@@ -107,6 +108,10 @@ impl Mesh {
                 j += 1;
                 k
             });
+        }
+        if !self.face_materials.is_empty() {
+            let klen = orig_nf.min(keep.len());
+            self.retain_face_materials(&keep[..klen]);
         }
     }
 
@@ -230,11 +235,13 @@ impl Mesh {
         raw.iter().map(|q| (*q - lo) / size).collect()
     }
 
-    /// Duplicate whole faces (verts + UVs). Returns the new verts.
+    /// Duplicate whole faces (verts + UVs + face materials). Returns the new verts.
     pub fn duplicate_faces(&mut self, faces: &[usize]) -> HashSet<u32> {
         let mut map = HashMap::new();
         let mut new_faces = Vec::new();
         let mut new_uvs = Vec::new();
+        let had_fm = self.has_face_materials();
+        let mut new_mats = if had_fm { Vec::with_capacity(faces.len()) } else { Vec::new() };
         for &fi in faces {
             let (Some(f), u) = (self.faces.get(fi).cloned(), self.face_uvs(fi)) else { continue };
             let nf: Vec<u32> = f
@@ -248,7 +255,11 @@ impl Mesh {
                 .collect();
             new_faces.push(nf);
             new_uvs.push(u);
+            if had_fm {
+                new_mats.push(self.face_material(fi));
+            }
         }
+        let old_nf = self.faces.len();
         let had = !self.uvs.is_empty();
         self.faces.extend(new_faces);
         if had {
@@ -257,6 +268,10 @@ impl Mesh {
             }
             self.uvs.truncate(self.faces.len() - new_uvs.len());
             self.uvs.extend(new_uvs);
+        }
+        if had_fm {
+            self.face_materials.resize(old_nf, 0);
+            self.face_materials.extend(new_mats);
         }
         map.values().copied().collect()
     }

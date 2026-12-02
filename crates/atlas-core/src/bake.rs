@@ -274,7 +274,7 @@ impl Bvh {
     }
 }
 
-/// Triangles of a mesh (n-gons as fans) with the corner data baking needs.
+/// Triangles of a mesh (ear-clipped for concave faces) with the corner data baking needs.
 struct TriData {
     verts: [u32; 3],
     uv: [Vec2; 3],
@@ -282,15 +282,15 @@ struct TriData {
 }
 
 fn triangulate(m: &Mesh) -> Vec<TriData> {
-    let mut out = Vec::with_capacity(m.faces.len() * 2);
+    let mut out = Vec::with_capacity(m.tri_count());
     for (fi, f) in m.faces.iter().enumerate() {
-        for k in 1..f.len().saturating_sub(1) {
+        m.for_each_face_tri(f, |[i0, i1, i2]| {
             out.push(TriData {
-                verts: [f[0], f[k], f[k + 1]],
-                uv: [m.uv_corner(fi, 0), m.uv_corner(fi, k), m.uv_corner(fi, k + 1)],
+                verts: [f[i0], f[i1], f[i2]],
+                uv: [m.uv_corner(fi, i0), m.uv_corner(fi, i1), m.uv_corner(fi, i2)],
                 face: fi,
             });
-        }
+        });
     }
     out
 }

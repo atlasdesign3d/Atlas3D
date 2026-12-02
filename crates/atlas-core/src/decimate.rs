@@ -112,36 +112,37 @@ pub fn decimate(m: &Mesh, ratio: f32) -> Mesh {
     }
     let ratio = ratio.clamp(0.01, 1.0);
 
-    // 1. Flatten all faces to triangles
+    // 1. Flatten all faces to triangles (using ear-clipping for concave faces)
     let est_tris = m.tri_count();
     let mut tris: Vec<[u32; 3]> = Vec::with_capacity(est_tris);
     let has_uvs = !m.uvs.is_empty();
+    let has_fm = m.has_face_materials();
     let mut tri_uvs: Vec<[Vec2; 3]> = if has_uvs { Vec::with_capacity(est_tris) } else { Vec::new() };
+    let mut tri_mats: Vec<u16> = if has_fm { Vec::with_capacity(est_tris) } else { Vec::new() };
 
     for (fi, f) in m.faces.iter().enumerate() {
         if f.len() < 3 {
             continue;
         }
-        let f0 = f[0];
-        if has_uvs {
-            if let Some(u) = m.uvs.get(fi).filter(|u| u.len() == f.len()) {
-                let u0 = u[0];
-                for k in 1..f.len() - 1 {
-                    tris.push([f0, f[k], f[k + 1]]);
-                    tri_uvs.push([u0, u[k], u[k + 1]]);
-                }
-            } else {
-                let u0 = m.uv_corner(fi, 0);
-                for k in 1..f.len() - 1 {
-                    tris.push([f0, f[k], f[k + 1]]);
-                    tri_uvs.push([u0, m.uv_corner(fi, k), m.uv_corner(fi, k + 1)]);
-                }
-            }
+        let mat = if has_fm { m.face_material(fi) } else { 0 };
+        let u_slice = if has_uvs {
+            m.uvs.get(fi).filter(|u| u.len() == f.len()).map(Vec::as_slice)
         } else {
-            for k in 1..f.len() - 1 {
-                tris.push([f0, f[k], f[k + 1]]);
+            None
+        };
+        m.for_each_face_tri(f, |[i0, i1, i2]| {
+            tris.push([f[i0], f[i1], f[i2]]);
+            if has_uvs {
+                if let Some(u) = u_slice {
+                    tri_uvs.push([u[i0], u[i1], u[i2]]);
+                } else {
+                    tri_uvs.push([m.uv_corner(fi, i0), m.uv_corner(fi, i1), m.uv_corner(fi, i2)]);
+                }
             }
-        }
+            if has_fm {
+                tri_mats.push(mat);
+            }
+        });
     }
 
     if tris.len() < 4 {
@@ -530,6 +531,7 @@ pub fn decimate(m: &Mesh, ratio: f32) -> Mesh {
     let mut final_verts = Vec::with_capacity(num_verts.min(current_tris * 2));
     let mut final_faces = Vec::with_capacity(current_tris);
     let mut final_uvs = if has_uvs { Vec::with_capacity(current_tris) } else { Vec::new() };
+    let mut final_mats = if has_fm { Vec::with_capacity(current_tris) } else { Vec::new() };
     let mut vert_map = vec![u32::MAX; num_verts];
 
     for (fi, t) in tris.iter().enumerate() {
@@ -564,16 +566,22 @@ pub fn decimate(m: &Mesh, ratio: f32) -> Mesh {
             }
             final_uvs.push(uv.to_vec());
         }
+        if has_fm {
+            final_mats.push(tri_mats[fi]);
+        }
     }
 
-    Mesh {
+    let mut out = Mesh {
         verts: final_verts,
         faces: final_faces,
         smooth: m.smooth,
         uvs: final_uvs,
         sculpt_mask: Vec::new(),
+        face_materials: final_mats,
         ..Default::default()
-    }
+    };
+    out.compact_face_materials();
+    out
 }
 
 #[cfg(test)]

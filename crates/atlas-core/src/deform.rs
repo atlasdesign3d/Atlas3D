@@ -3,6 +3,7 @@
 //! `modifiers.rs` calls them with the data of the target objects.
 
 use crate::mesh::{fast_map_with_capacity, FastHashMap, Mesh};
+pub use crate::mesh_tools::BevelParams;
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -671,17 +672,21 @@ pub fn screw(m: &Mesh, angle_deg: f32, offset: f32, steps: u32, iterations: u32)
 /// `depth` along the face normal).
 pub fn wireframe(m: &Mesh, thickness: f32, depth: f32) -> Mesh {
     let has_depth = depth.abs() > 1e-9;
+    let has_fm = m.has_face_materials();
     let total_corners: usize = m.faces.iter().filter(|f| f.len() >= 3).map(Vec::len).sum();
+    let face_cap = total_corners * if has_depth { 4 } else { 1 };
     let mut out = Mesh {
         verts: Vec::with_capacity(total_corners * if has_depth { 4 } else { 2 }),
-        faces: Vec::with_capacity(total_corners * if has_depth { 4 } else { 1 }),
+        faces: Vec::with_capacity(face_cap),
+        face_materials: if has_fm { Vec::with_capacity(face_cap) } else { Vec::new() },
         ..Default::default()
     };
-    for f in &m.faces {
+    for (fi, f) in m.faces.iter().enumerate() {
         let k = f.len();
         if k < 3 {
             continue;
         }
+        let mat = if has_fm { m.face_material(fi) } else { 0 };
         let c = m.face_center(f);
         let base = out.verts.len() as u32;
         for &i in f {
@@ -698,6 +703,9 @@ pub fn wireframe(m: &Mesh, thickness: f32, depth: f32) -> Mesh {
         for i in 0..k32 {
             let j = if i + 1 < k32 { i + 1 } else { 0 };
             out.faces.push(vec![base + i, base + j, base + k32 + j, base + k32 + i]);
+            if has_fm {
+                out.face_materials.push(mat);
+            }
         }
         if has_depth {
             let off = m.face_normal(f) * depth;
@@ -713,9 +721,15 @@ pub fn wireframe(m: &Mesh, thickness: f32, depth: f32) -> Mesh {
                 out.faces.push(vec![base + k32 + i, back + k32 + i, back + k32 + j, base + k32 + j]);
                 // Outer wall.
                 out.faces.push(vec![base + i, base + j, back + j, back + i]);
+                if has_fm {
+                    out.face_materials.push(mat);
+                    out.face_materials.push(mat);
+                    out.face_materials.push(mat);
+                }
             }
         }
     }
+    out.compact_face_materials();
     out
 }
 
@@ -805,15 +819,18 @@ pub fn bevel(m: &Mesh, width: f32) -> Mesh {
     let nv = m.verts.len();
     let nf = m.faces.len();
     let total_corners: usize = m.faces.iter().map(Vec::len).sum();
+    let has_fm = m.has_face_materials();
+    let face_cap = nf + total_corners / 2 + nv;
     let mut out = Mesh {
         verts: Vec::with_capacity(total_corners),
-        faces: Vec::with_capacity(nf + total_corners / 2 + nv),
+        faces: Vec::with_capacity(face_cap),
         smooth: m.smooth,
+        face_materials: if has_fm { Vec::with_capacity(face_cap) } else { Vec::new() },
         ..Default::default()
     };
     // Corner vertex index of face `fi`, corner `k` is simply `face_start[fi] + k`.
     let mut face_start: Vec<u32> = Vec::with_capacity(nf);
-    for f in &m.faces {
+    for (fi, f) in m.faces.iter().enumerate() {
         let c = m.face_center(f);
         let start = out.verts.len() as u32;
         face_start.push(start);
@@ -825,6 +842,9 @@ pub fn bevel(m: &Mesh, width: f32) -> Mesh {
             out.verts.push(q);
         }
         out.faces.push((start..start + f.len() as u32).collect());
+        if has_fm {
+            out.face_materials.push(m.face_material(fi));
+        }
     }
     // Directed edge -> (face, corner) so the twin gives the neighbour.
     let mut dir: FastHashMap<(u32, u32), (u32, u32)> = fast_map_with_capacity(total_corners);
@@ -857,6 +877,9 @@ pub fn bevel(m: &Mesh, width: f32) -> Mesh {
                             g_start + gn as u32,
                             g_start + gk as u32,
                         ]);
+                        if has_fm {
+                            out.face_materials.push(m.face_material(fi.min(gi)));
+                        }
                     }
                 }
                 None => {
@@ -869,9 +892,14 @@ pub fn bevel(m: &Mesh, width: f32) -> Mesh {
     // Vertex polygons using flat CSR instead of per-vertex Vecs.
     let normals = m.vertex_normals();
     let mut offsets = vec![0u32; nv + 1];
-    for f in &m.faces {
+    let mut vert_min_face = if has_fm { vec![usize::MAX; nv] } else { Vec::new() };
+    for (fi, f) in m.faces.iter().enumerate() {
         for &i in f {
-            offsets[i as usize + 1] += 1;
+            let idx = i as usize;
+            offsets[idx + 1] += 1;
+            if has_fm && fi < vert_min_face[idx] {
+                vert_min_face[idx] = fi;
+            }
         }
     }
     for i in 0..nv {
@@ -905,7 +933,20 @@ pub fn bevel(m: &Mesh, width: f32) -> Mesh {
         }
         keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
         out.faces.push(keyed.iter().map(|k| k.1).collect());
+        if has_fm {
+            let fi = vert_min_face[vi];
+            out.face_materials.push(if fi < nf { m.face_material(fi) } else { 0 });
+        }
     }
+    out.compact_face_materials();
+    out
+}
+
+/// Multi-segment rounded bevel with profile shaping, overlap clamping, UV
+/// interpolation, and per-face material propagation.
+pub fn bevel_ex(m: &Mesh, params: BevelParams) -> Mesh {
+    let mut out = m.clone();
+    crate::mesh_tools::bevel_all_ex(&mut out, params);
     out
 }
 
@@ -1087,5 +1128,41 @@ mod tests {
             }
         }
         assert!(moved > 10, "BVH project should hit the sphere, moved {moved}");
+    }
+
+    #[test]
+    fn bevel_ex_and_wireframe_preserve_face_materials() {
+        let mut c = primitives::cube(2.0);
+        c.unwrap_box(None);
+        for fi in 0..c.faces.len() {
+            c.set_face_material(fi, (fi % 3) as u16);
+        }
+
+        let b1 = bevel(&c, 0.1);
+        assert_eq!(b1.face_materials.len(), b1.faces.len());
+        for fi in 0..6 {
+            assert_eq!(b1.face_material(fi), (fi % 3) as u16);
+        }
+
+        let b4 = bevel_ex(
+            &c,
+            BevelParams {
+                width: 0.2,
+                segments: 4,
+                profile: 0.5,
+                clamp_overlap: true,
+            },
+        );
+        assert_eq!(b4.face_materials.len(), b4.faces.len());
+        assert_eq!(b4.uvs.len(), b4.faces.len());
+        for fi in 0..6 {
+            assert_eq!(b4.face_material(fi), (fi % 3) as u16);
+        }
+
+        for depth in [0.0, 0.08] {
+            let wf = wireframe(&c, 0.1, depth);
+            assert_eq!(wf.face_materials.len(), wf.faces.len());
+            assert_eq!(wf.material_slot_count(), 3);
+        }
     }
 }

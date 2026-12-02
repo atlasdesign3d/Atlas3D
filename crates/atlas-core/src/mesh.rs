@@ -235,6 +235,20 @@ impl Mesh {
         self.compact_face_materials();
     }
 
+    /// Record the material slot for a face that was just pushed (no-op when
+    /// no per-face material layer exists and `slot == 0`).
+    pub(crate) fn push_face_material(&mut self, slot: u16) {
+        if self.face_materials.is_empty() {
+            if slot == 0 {
+                return;
+            }
+            self.face_materials.resize(self.faces.len().saturating_sub(1), 0);
+        } else if self.face_materials.len() + 1 < self.faces.len() {
+            self.face_materials.resize(self.faces.len() - 1, 0);
+        }
+        self.face_materials.push(slot);
+    }
+
     #[inline]
     pub fn face_normal(&self, f: &[u32]) -> Vec3 {
         match f.len() {
@@ -326,11 +340,325 @@ impl Mesh {
         Some(it.fold((first, first), |(lo, hi), &v| (lo.min(v), hi.max(v))))
     }
 
-    /// Fan triangulation (good for the convex faces the tools create).
+    /// Fast-path check for a quad's reflex corner; returns `Some(r)` when
+    /// corner `r` in `{1, 3}` is reflex so we should split along `(1, 3)` instead
+    /// of `(0, 2)`.
+    #[inline]
+    fn quad_reflex_split_13(&self, f: &[u32]) -> Option<usize> {
+        let p0 = self.verts[f[0] as usize];
+        let p1 = self.verts[f[1] as usize];
+        let p2 = self.verts[f[2] as usize];
+        let p3 = self.verts[f[3] as usize];
+        let n = (p2 - p0).cross(p3 - p1);
+        if !n.is_finite() || n.length_squared() <= 1e-24 {
+            return None;
+        }
+        let c0 = (p0 - p3).cross(p1 - p0).dot(n);
+        let c1 = (p1 - p0).cross(p2 - p1).dot(n);
+        let c2 = (p2 - p1).cross(p3 - p2).dot(n);
+        let c3 = (p3 - p2).cross(p0 - p3).dot(n);
+        let min_13 = c1.min(c3);
+        let min_02 = c0.min(c2);
+        if min_13 < 0.0 && min_13 < min_02 {
+            Some(if c1 <= c3 { 1 } else { 3 })
+        } else {
+            None
+        }
+    }
+
+    /// Newell normal (unnormalized) for an n-gon (`f.len() >= 5`).
+    #[inline]
+    fn ngon_newell_raw(&self, f: &[u32]) -> Vec3 {
+        let mut n = Vec3::ZERO;
+        let mut a = self.verts[f[f.len() - 1] as usize];
+        for &vi in f {
+            let b = self.verts[vi as usize];
+            n.x += (a.y - b.y) * (a.z + b.z);
+            n.y += (a.z - b.z) * (a.x + b.x);
+            n.z += (a.x - b.x) * (a.y + b.y);
+            a = b;
+        }
+        n
+    }
+
+    /// True if every corner of an n-gon (`f.len() >= 5`) turns strictly left
+    /// relative to `n` (zero-alloc convex fast path).
+    #[inline]
+    fn ngon_is_strictly_convex(&self, f: &[u32], n: Vec3) -> bool {
+        let len = f.len();
+        let mut prev = self.verts[f[len - 1] as usize];
+        let mut curr = self.verts[f[0] as usize];
+        for i in 0..len {
+            let next = self.verts[f[if i + 1 < len { i + 1 } else { 0 }] as usize];
+            let turn = (curr - prev).cross(next - curr).dot(n);
+            if !turn.is_finite() || turn <= 0.0 {
+                return false;
+            }
+            prev = curr;
+            curr = next;
+        }
+        true
+    }
+
+    /// Ear-clipping for non-convex or collinear n-gons (`f.len() >= 5`),
+    /// emitting local corner index triples `[i0, i1, i2]` into `emit`.
+    fn ear_clip_ngon(&self, f: &[u32], n_unit: Vec3, mut emit: impl FnMut([usize; 3])) {
+        let len = f.len();
+        let u = n_unit.any_orthonormal_vector();
+        let v = n_unit.cross(u);
+        let origin = self.verts[f[0] as usize];
+        if !origin.is_finite() || !u.is_finite() || !v.is_finite() {
+            for i in 1..len - 1 {
+                emit([0, i, i + 1]);
+            }
+            return;
+        }
+        let (ox, oy, oz) = (origin.x as f64, origin.y as f64, origin.z as f64);
+        let (ux, uy, uz) = (u.x as f64, u.y as f64, u.z as f64);
+        let (vx, vy, vz) = (v.x as f64, v.y as f64, v.z as f64);
+
+        let mut pts: Vec<[f64; 2]> = Vec::with_capacity(len);
+        let mut max_coord = 0.0f64;
+        for &vi in f {
+            let p = self.verts[vi as usize];
+            if !p.is_finite() {
+                for i in 1..len - 1 {
+                    emit([0, i, i + 1]);
+                }
+                return;
+            }
+            let dx = p.x as f64 - ox;
+            let dy = p.y as f64 - oy;
+            let dz = p.z as f64 - oz;
+            let x = dx * ux + dy * uy + dz * uz;
+            let y = dx * vx + dy * vy + dz * vz;
+            max_coord = max_coord.max(x.abs()).max(y.abs());
+            pts.push([x, y]);
+        }
+
+        // Verify signed 2D area agrees with CCW orientation; degenerate zero-area
+        // polygons fall back to fan so we still yield exactly `len - 2` tris.
+        let mut area2_total = 0.0f64;
+        for i in 0..len {
+            let j = if i + 1 < len { i + 1 } else { 0 };
+            area2_total += pts[i][0] * pts[j][1] - pts[j][0] * pts[i][1];
+        }
+        if !area2_total.is_finite() || area2_total <= 0.0 {
+            for i in 1..len - 1 {
+                emit([0, i, i + 1]);
+            }
+            return;
+        }
+
+        let scale = max_coord.max(1e-12);
+        let area_eps = 1e-12 * scale * scale;
+        let dist_eps_sq = 1e-24 * scale * scale;
+
+        let mut ring: Vec<usize> = (0..len).collect();
+        while ring.len() > 3 {
+            let m = ring.len();
+            let mut clipped = None;
+
+            // Pass 1: strict convex ear with no other polygon vertex inside or on its edges.
+            for idx in 0..m {
+                let prev_pos = if idx == 0 { m - 1 } else { idx - 1 };
+                let next_pos = if idx + 1 < m { idx + 1 } else { 0 };
+                let ia = ring[prev_pos];
+                let ib = ring[idx];
+                let ic = ring[next_pos];
+                let a = pts[ia];
+                let b = pts[ib];
+                let c = pts[ic];
+                let area2 = cross2d(a, b, c);
+                if area2 <= area_eps {
+                    continue;
+                }
+                let tol = area2 * 1e-9 + area_eps * 0.5;
+                let mut blocked = false;
+                for (j, &ip) in ring.iter().enumerate() {
+                    if j == prev_pos || j == idx || j == next_pos {
+                        continue;
+                    }
+                    let p = pts[ip];
+                    if dist_sq_2d(p, a) <= dist_eps_sq
+                        || dist_sq_2d(p, b) <= dist_eps_sq
+                        || dist_sq_2d(p, c) <= dist_eps_sq
+                    {
+                        continue;
+                    }
+                    if point_in_tri_2d(p, a, b, c, tol) {
+                        blocked = true;
+                        break;
+                    }
+                }
+                if !blocked {
+                    clipped = Some((idx, [ia, ib, ic]));
+                    break;
+                }
+            }
+
+            // Pass 2: collinear / degenerate ear fallback.
+            if clipped.is_none() {
+                for idx in 0..m {
+                    let prev_pos = if idx == 0 { m - 1 } else { idx - 1 };
+                    let next_pos = if idx + 1 < m { idx + 1 } else { 0 };
+                    let ia = ring[prev_pos];
+                    let ib = ring[idx];
+                    let ic = ring[next_pos];
+                    let area2 = cross2d(pts[ia], pts[ib], pts[ic]);
+                    if area2.abs() <= area_eps {
+                        clipped = Some((idx, [ia, ib, ic]));
+                        break;
+                    }
+                }
+            }
+
+            // Pass 3: strict-interior-only convex ear (allows boundary-touching pinches).
+            if clipped.is_none() {
+                let mut best: Option<(usize, f64, usize, [usize; 3])> = None;
+                for idx in 0..m {
+                    let prev_pos = if idx == 0 { m - 1 } else { idx - 1 };
+                    let next_pos = if idx + 1 < m { idx + 1 } else { 0 };
+                    let ia = ring[prev_pos];
+                    let ib = ring[idx];
+                    let ic = ring[next_pos];
+                    let a = pts[ia];
+                    let b = pts[ib];
+                    let c = pts[ic];
+                    let area2 = cross2d(a, b, c);
+                    if area2 <= 0.0 {
+                        continue;
+                    }
+                    let tol = area2 * 1e-9;
+                    let mut inside_cnt = 0usize;
+                    for (j, &ip) in ring.iter().enumerate() {
+                        if j == prev_pos || j == idx || j == next_pos {
+                            continue;
+                        }
+                        let p = pts[ip];
+                        if cross2d(a, b, p) > tol && cross2d(b, c, p) > tol && cross2d(c, a, p) > tol {
+                            inside_cnt += 1;
+                        }
+                    }
+                    if best.is_none_or(|(bc, ba, _, _)| inside_cnt < bc || (inside_cnt == bc && area2 > ba)) {
+                        best = Some((inside_cnt, area2, idx, [ia, ib, ic]));
+                    }
+                }
+                if let Some((_, _, idx, tri)) = best {
+                    clipped = Some((idx, tri));
+                }
+            }
+
+            // Pass 4: ultimate fallback (pick largest signed area to guarantee termination).
+            let (remove_idx, tri) = clipped.unwrap_or_else(|| {
+                let mut best_idx = 0usize;
+                let mut best_area = f64::NEG_INFINITY;
+                let mut best_tri = [ring[m - 1], ring[0], ring[1]];
+                for idx in 0..m {
+                    let prev_pos = if idx == 0 { m - 1 } else { idx - 1 };
+                    let next_pos = if idx + 1 < m { idx + 1 } else { 0 };
+                    let ia = ring[prev_pos];
+                    let ib = ring[idx];
+                    let ic = ring[next_pos];
+                    let area2 = cross2d(pts[ia], pts[ib], pts[ic]);
+                    if area2 > best_area {
+                        best_area = area2;
+                        best_idx = idx;
+                        best_tri = [ia, ib, ic];
+                    }
+                }
+                (best_idx, best_tri)
+            });
+
+            emit(tri);
+            ring.remove(remove_idx);
+        }
+
+        if ring.len() == 3 {
+            emit([ring[0], ring[1], ring[2]]);
+        }
+    }
+
+    /// Zero-allocation triangulation callback emitting local corner index triples
+    /// `[i0, i1, i2]` into `f`. Uses fast paths for tris, quads (with reflex
+    /// diagonal split), and strictly convex n-gons, falling back to robust 2D
+    /// ear-clipping for concave or collinear n-gons.
+    #[inline]
+    pub fn for_each_face_tri(&self, f: &[u32], mut emit: impl FnMut([usize; 3])) {
+        let len = f.len();
+        match len {
+            0..=2 => {}
+            3 => emit([0, 1, 2]),
+            4 => {
+                if let Some(r) = self.quad_reflex_split_13(f) {
+                    emit([r, (r + 1) & 3, (r + 2) & 3]);
+                    emit([r, (r + 2) & 3, (r + 3) & 3]);
+                } else {
+                    emit([0, 1, 2]);
+                    emit([0, 2, 3]);
+                }
+            }
+            _ => {
+                let raw = self.ngon_newell_raw(f);
+                let len2 = raw.length_squared();
+                if !raw.is_finite() || len2 <= 1e-24 || self.ngon_is_strictly_convex(f, raw) {
+                    for i in 1..len - 1 {
+                        emit([0, i, i + 1]);
+                    }
+                } else {
+                    let n_unit = raw / len2.sqrt();
+                    self.ear_clip_ngon(f, n_unit, emit);
+                }
+            }
+        }
+    }
+
+    /// Triangulate a single face into local corner index triples `[i0, i1, i2]`
+    /// into `f`, handling concave quads and concave n-gons via ear-clipping.
+    pub fn triangulate_face(&self, f: &[u32]) -> Vec<[usize; 3]> {
+        let mut out = Vec::with_capacity(f.len().saturating_sub(2));
+        self.for_each_face_tri(f, |tri| out.push(tri));
+        out
+    }
+
+    #[inline]
+    fn face_tri_iter<'a>(&self, f: &'a [u32]) -> FaceTriIter<'a> {
+        let len = f.len();
+        match len {
+            0..=2 => FaceTriIter::Empty,
+            3 => FaceTriIter::One([f[0], f[1], f[2]]),
+            4 => {
+                let tris = if let Some(r) = self.quad_reflex_split_13(f) {
+                    [
+                        [f[r], f[(r + 1) & 3], f[(r + 2) & 3]],
+                        [f[r], f[(r + 2) & 3], f[(r + 3) & 3]],
+                    ]
+                } else {
+                    [[f[0], f[1], f[2]], [f[0], f[2], f[3]]]
+                };
+                FaceTriIter::Two(tris, 0)
+            }
+            _ => {
+                let raw = self.ngon_newell_raw(f);
+                let len2 = raw.length_squared();
+                if !raw.is_finite() || len2 <= 1e-24 || self.ngon_is_strictly_convex(f, raw) {
+                    FaceTriIter::Fan { face: f, idx: 1 }
+                } else {
+                    let n_unit = raw / len2.sqrt();
+                    let mut tris = Vec::with_capacity(len - 2);
+                    self.ear_clip_ngon(f, n_unit, |[a, b, c]| {
+                        tris.push([f[a], f[b], f[c]]);
+                    });
+                    FaceTriIter::Many { tris, idx: 0 }
+                }
+            }
+        }
+    }
+
+    /// Ear-clipping triangulation (zero-alloc fast paths for tris, quads, and
+    /// strictly convex n-gons; concave n-gons use robust 2D ear-clipping).
     pub fn triangles(&self) -> impl Iterator<Item = [u32; 3]> + '_ {
-        self.faces
-            .iter()
-            .flat_map(|f| (1..f.len().saturating_sub(1)).map(move |i| [f[0], f[i], f[i + 1]]))
+        self.faces.iter().flat_map(move |f| self.face_tri_iter(f))
     }
 
     pub fn append(&mut self, other: &Mesh) {
@@ -341,6 +669,7 @@ impl Mesh {
         self.faces
             .extend(other.faces.iter().map(|f| f.iter().map(|i| i + base).collect()));
         self.append_uvs(other, nf);
+        self.append_face_materials(other, nf, 0);
     }
 
     pub fn transform(&mut self, m: glam::Mat4) {
@@ -376,19 +705,22 @@ impl Mesh {
             return self.extrude_verts(sel);
         }
         // Boundary edges of the region: edges used by exactly one selected face,
-        // stored with the face winding so the side walls face outward.
-        let mut count: FastHashMap<(u32, u32), (u32, [u32; 2])> =
+        // stored with the face winding and source face slot so side walls face
+        // outward and inherit the cap face's material slot.
+        let mut count: FastHashMap<(u32, u32), (u32, [u32; 2], u16)> =
             fast_map_with_capacity(faces.len().saturating_mul(2));
         for &fi in &faces {
             let f = &self.faces[fi];
+            let mat = self.face_material(fi);
             let n = f.len();
             for i in 0..n {
                 let (a, b) = (f[i], f[if i + 1 < n { i + 1 } else { 0 }]);
-                let e = count.entry(ekey(a, b)).or_insert((0, [a, b]));
+                let e = count.entry(ekey(a, b)).or_insert((0, [a, b], mat));
                 e.0 += 1;
             }
         }
         let has_uv = !self.uvs.is_empty();
+        let has_fm = self.has_face_materials();
         let mut map: FastHashMap<u32, u32> = fast_map_with_capacity(sel.len());
         // Corner UVs of the region boundary, before the cap faces are remapped.
         let edge_uv = if has_uv { Some(self.ordered_edge_uvs(&faces)) } else { None };
@@ -405,12 +737,15 @@ impl Mesh {
                 *v = map[v];
             }
         }
-        for (_, (n, [a, b])) in count {
+        for (_, (n, [a, b], mat)) in count {
             if n == 1 {
                 self.faces.push(vec![a, b, map[&b], map[&a]]);
                 if let Some(ref euv) = edge_uv {
                     let w = euv.get(&(a, b)).copied().unwrap_or((Vec2::ZERO, Vec2::ZERO));
                     self.push_face_uv(vec![w.0, w.1, w.1, w.0]);
+                }
+                if has_fm {
+                    self.push_face_material(mat);
                 }
             }
         }
@@ -427,9 +762,11 @@ impl Mesh {
             map.insert(v, (self.verts.len() - 1) as u32);
         }
         let has_uv = !self.uvs.is_empty();
+        let has_fm = self.has_face_materials();
         let mut seen: FastHashSet<(u32, u32)> = fast_set_with_capacity(sel.len() * 2);
         let nf = self.faces.len();
         for fi in 0..nf {
+            let mat = self.face_material(fi);
             let n = self.faces[fi].len();
             for i in 0..n {
                 let a = self.faces[fi][i];
@@ -440,6 +777,9 @@ impl Mesh {
                         self.faces.push(vec![k.0, k.1, map[&k.1], map[&k.0]]);
                         if has_uv {
                             self.push_face_uv(Vec::new());
+                        }
+                        if has_fm {
+                            self.push_face_material(mat);
                         }
                     }
                 }
@@ -453,9 +793,11 @@ impl Mesh {
         let faces = self.selected_faces(sel);
         let mut out = HashSet::new();
         let has_uv = !self.uvs.is_empty();
+        let has_fm = self.has_face_materials();
         let amt = amount.clamp(0.0, 0.99);
         for fi in faces {
             let f = self.faces[fi].clone();
+            let mat = self.face_material(fi);
             let n = f.len();
             let c = self.face_center(&f);
             let start = self.verts.len() as u32;
@@ -480,6 +822,9 @@ impl Mesh {
                 if has_uv {
                     let (a, b) = (i as usize, j as usize);
                     self.push_face_uv(vec![fuv[a], fuv[b], inner_uv[b], inner_uv[a]]);
+                }
+                if has_fm {
+                    self.push_face_material(mat);
                 }
             }
             self.faces[fi] = (start..start + n32).collect();
@@ -699,6 +1044,9 @@ impl Mesh {
         let u = self.planar_face_uv(&sorted);
         self.faces.push(sorted);
         self.push_face_uv(u);
+        if self.has_face_materials() {
+            self.push_face_material(0);
+        }
         true
     }
 
@@ -946,7 +1294,7 @@ impl Mesh {
         let face_materials = if self.has_face_materials() {
             let mut fm = Vec::with_capacity(faces.len());
             for (fi, f) in self.faces.iter().enumerate() {
-                if f.len() < 3 {
+                if f.is_empty() {
                     continue;
                 }
                 let mat = self.face_material(fi);
@@ -972,26 +1320,95 @@ impl Mesh {
         }
     }
 
-    /// Ray hit against all triangles. Returns (distance, face index).
+    /// Ray hit against all triangles (using concave ear-clipping triangulation).
+    /// Returns (distance, face index).
     pub fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<(f32, usize)> {
         let mut best: Option<(f32, usize)> = None;
         for (fi, f) in self.faces.iter().enumerate() {
             if f.len() < 3 {
                 continue;
             }
-            let a = self.verts[f[0] as usize];
-            for i in 1..f.len() - 1 {
-                let b = self.verts[f[i] as usize];
-                let c = self.verts[f[i + 1] as usize];
+            self.for_each_face_tri(f, |[i0, i1, i2]| {
+                let a = self.verts[f[i0] as usize];
+                let b = self.verts[f[i1] as usize];
+                let c = self.verts[f[i2] as usize];
                 if let Some(t) = ray_tri(origin, dir, a, b, c) {
                     if best.is_none_or(|(bt, _)| t < bt) {
                         best = Some((t, fi));
                     }
                 }
-            }
+            });
         }
         best
     }
+}
+
+enum FaceTriIter<'a> {
+    Empty,
+    One([u32; 3]),
+    Two([[u32; 3]; 2], u8),
+    Fan { face: &'a [u32], idx: usize },
+    Many { tris: Vec<[u32; 3]>, idx: usize },
+}
+
+impl Iterator for FaceTriIter<'_> {
+    type Item = [u32; 3];
+
+    #[inline]
+    fn next(&mut self) -> Option<[u32; 3]> {
+        match self {
+            FaceTriIter::Empty => None,
+            FaceTriIter::One(t) => {
+                let out = *t;
+                *self = FaceTriIter::Empty;
+                Some(out)
+            }
+            FaceTriIter::Two(tris, i) => {
+                let idx = *i as usize;
+                if idx < 2 {
+                    *i += 1;
+                    Some(tris[idx])
+                } else {
+                    None
+                }
+            }
+            FaceTriIter::Fan { face, idx } => {
+                let i = *idx;
+                if i + 1 < face.len() {
+                    *idx = i + 1;
+                    Some([face[0], face[i], face[i + 1]])
+                } else {
+                    None
+                }
+            }
+            FaceTriIter::Many { tris, idx } => {
+                let i = *idx;
+                if i < tris.len() {
+                    *idx = i + 1;
+                    Some(tris[i])
+                } else {
+                    None
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn cross2d(a: [f64; 2], b: [f64; 2], c: [f64; 2]) -> f64 {
+    (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+}
+
+#[inline]
+fn dist_sq_2d(a: [f64; 2], b: [f64; 2]) -> f64 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    dx * dx + dy * dy
+}
+
+#[inline]
+fn point_in_tri_2d(p: [f64; 2], a: [f64; 2], b: [f64; 2], c: [f64; 2], tol: f64) -> bool {
+    cross2d(a, b, p) >= -tol && cross2d(b, c, p) >= -tol && cross2d(c, a, p) >= -tol
 }
 
 /// Möller–Trumbore, double-sided.
@@ -1058,5 +1475,278 @@ mod tests {
         let p = primitives::plane(2.0);
         let hit = p.raycast(Vec3::new(0.0, 0.0, 5.0), -Vec3::Z);
         assert!((hit.unwrap().0 - 5.0).abs() < 1e-4);
+    }
+
+    fn tri_area_and_normal(m: &Mesh, tri: [u32; 3]) -> (f32, Vec3) {
+        let a = m.verts[tri[0] as usize];
+        let b = m.verts[tri[1] as usize];
+        let c = m.verts[tri[2] as usize];
+        let cr = (b - a).cross(c - a);
+        let len = cr.length();
+        (0.5 * len, if len > 1e-12 { cr / len } else { Vec3::ZERO })
+    }
+
+    #[test]
+    fn triangulate_l_shaped_concave_ngon_all_rotations_and_planes() {
+        // L-shape in XY: [0,2]x[0,2] minus notch [1,2]x[1,2], exact area = 3.0.
+        let base_pts = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(2.0, 1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(1.0, 2.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        ];
+        // Test every cyclic rotation of the polygon.
+        for rot in 0..base_pts.len() {
+            let mut verts: Vec<Vec3> = base_pts.to_vec();
+            verts.rotate_left(rot);
+            let m = Mesh::new(verts, vec![vec![0, 1, 2, 3, 4, 5]]);
+            let tris = m.triangulate_face(&m.faces[0]);
+            assert_eq!(tris.len(), 4, "rot {rot}");
+            let mut area_sum = 0.0f32;
+            for [i0, i1, i2] in tris {
+                let (a, n) = tri_area_and_normal(&m, [i0 as u32, i1 as u32, i2 as u32]);
+                assert!(a > 1e-4, "rot {rot}: zero-area tri");
+                assert!(n.z > 0.99, "rot {rot}: inverted tri normal {n:?}");
+                area_sum += a;
+            }
+            assert!((area_sum - 3.0).abs() < 1e-4, "rot {rot}: area {area_sum}");
+            // Ray through the open notch (1.5, 1.5) MUST miss.
+            assert!(
+                m.raycast(Vec3::new(1.5, 1.5, 5.0), -Vec3::Z).is_none(),
+                "rot {rot}: false hit inside concave L-notch"
+            );
+            // Rays onto both solid arms MUST hit.
+            assert!(m.raycast(Vec3::new(0.5, 1.5, 5.0), -Vec3::Z).is_some());
+            assert!(m.raycast(Vec3::new(1.5, 0.5, 5.0), -Vec3::Z).is_some());
+        }
+
+        // Also test a tilted 3D L-shape.
+        let rot3 = glam::Mat4::from_rotation_x(0.7) * glam::Mat4::from_rotation_y(-0.5);
+        let verts: Vec<Vec3> = base_pts.iter().map(|&p| rot3.transform_point3(p)).collect();
+        let want_n = rot3.transform_vector3(Vec3::Z).normalize();
+        let m = Mesh::new(verts, vec![vec![0, 1, 2, 3, 4, 5]]);
+        let area_sum: f32 = m
+            .triangles()
+            .map(|t| {
+                let (a, n) = tri_area_and_normal(&m, t);
+                assert!(n.dot(want_n) > 0.99);
+                a
+            })
+            .sum();
+        assert!((area_sum - 3.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn triangulate_u_shaped_concave_ngon_and_notch_raycast() {
+        // U-shape: [0,3]x[0,3] minus notch [1,2]x[1,3], exact area = 7.0.
+        let base_pts = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(3.0, 0.0, 0.0),
+            Vec3::new(3.0, 3.0, 0.0),
+            Vec3::new(2.0, 3.0, 0.0),
+            Vec3::new(2.0, 1.0, 0.0),
+            Vec3::new(1.0, 1.0, 0.0),
+            Vec3::new(1.0, 3.0, 0.0),
+            Vec3::new(0.0, 3.0, 0.0),
+        ];
+        for rot in 0..base_pts.len() {
+            let mut verts = base_pts.to_vec();
+            verts.rotate_left(rot);
+            let m = Mesh::new(verts, vec![(0..8u32).collect()]);
+            let tris: Vec<[u32; 3]> = m.triangles().collect();
+            assert_eq!(tris.len(), 6);
+            let mut area_sum = 0.0;
+            for t in tris {
+                let (a, n) = tri_area_and_normal(&m, t);
+                assert!(a > 1e-4 && n.z > 0.99, "rot {rot}: bad tri {a}, {n:?}");
+                area_sum += a;
+            }
+            assert!((area_sum - 7.0).abs() < 1e-4, "rot {rot}: area {area_sum}");
+            assert!(
+                m.raycast(Vec3::new(1.5, 2.0, 5.0), -Vec3::Z).is_none(),
+                "rot {rot}: ray through U-notch must miss"
+            );
+            assert!(m.raycast(Vec3::new(0.5, 2.0, 5.0), -Vec3::Z).is_some());
+            assert!(m.raycast(Vec3::new(2.5, 2.0, 5.0), -Vec3::Z).is_some());
+            assert!(m.raycast(Vec3::new(1.5, 0.5, 5.0), -Vec3::Z).is_some());
+        }
+    }
+
+    #[test]
+    fn triangulate_concave_dart_quad_all_rotations() {
+        // Dart/chevron quad with reflex corner at (0.5, 0.5); exact area = 1.0.
+        let base_pts = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(2.0, 0.0, 0.0),
+            Vec3::new(0.5, 0.5, 0.0),
+            Vec3::new(0.0, 2.0, 0.0),
+        ];
+        for rot in 0..4 {
+            let mut verts = base_pts.to_vec();
+            verts.rotate_left(rot);
+            let m = Mesh::new(verts, vec![vec![0, 1, 2, 3]]);
+            let tris = m.triangulate_face(&m.faces[0]);
+            assert_eq!(tris.len(), 2);
+            let mut area_sum = 0.0;
+            for [i0, i1, i2] in tris {
+                let (a, n) = tri_area_and_normal(&m, [i0 as u32, i1 as u32, i2 as u32]);
+                assert!((a - 0.5).abs() < 1e-4, "rot {rot}: expected 0.5, got {a}");
+                assert!(n.z > 0.99, "rot {rot}: inverted quad tri {n:?}");
+                area_sum += a;
+            }
+            assert!((area_sum - 1.0).abs() < 1e-4);
+            // Ray through the open dart notch (1.2, 1.2) must miss!
+            assert!(
+                m.raycast(Vec3::new(1.2, 1.2, 5.0), -Vec3::Z).is_none(),
+                "rot {rot}: ray through dart notch must miss"
+            );
+            assert!(m.raycast(Vec3::new(0.25, 0.25, 5.0), -Vec3::Z).is_some());
+        }
+    }
+
+    #[test]
+    fn triangulate_star_and_collinear_polygons() {
+        // 5-pointed simple star (10 vertices, alternating r_out=2.0 and r_in=0.8).
+        let (r_out, r_in) = (2.0f32, 0.8f32);
+        let mut verts = Vec::with_capacity(10);
+        for i in 0..10 {
+            let ang = i as f32 * std::f32::consts::TAU / 10.0;
+            let r = if i % 2 == 0 { r_out } else { r_in };
+            verts.push(Vec3::new(r * ang.cos(), r * ang.sin(), 0.0));
+        }
+        let star = Mesh::new(verts, vec![(0..10u32).collect()]);
+        let tris: Vec<[u32; 3]> = star.triangles().collect();
+        assert_eq!(tris.len(), 8);
+        let expected_area = 5.0 * r_out * r_in * (std::f32::consts::PI / 5.0).sin();
+        let mut area_sum = 0.0;
+        for t in tris {
+            let (a, n) = tri_area_and_normal(&star, t);
+            assert!(a > 1e-4 && n.z > 0.99, "star tri bad: {a}, {n:?}");
+            area_sum += a;
+        }
+        assert!((area_sum - expected_area).abs() < 1e-3, "star area {area_sum} vs {expected_area}");
+        // Ray between two star tips (outside star, inside convex hull) must miss.
+        let mid_ang = std::f32::consts::TAU / 10.0;
+        let notch_p = Vec3::new(1.3 * mid_ang.cos(), 1.3 * mid_ang.sin(), 5.0);
+        assert!(star.raycast(notch_p, -Vec3::Z).is_none());
+
+        // L-shape with collinear vertices along edges (9 verts -> 7 tris, area 3.0).
+        let col_l = Mesh::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(2.0, 0.0, 0.0),
+                Vec3::new(2.0, 1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+                Vec3::new(1.0, 1.5, 0.0),
+                Vec3::new(1.0, 2.0, 0.0),
+                Vec3::new(0.0, 2.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            ],
+            vec![(0..9u32).collect()],
+        );
+        let col_tris: Vec<[u32; 3]> = col_l.triangles().collect();
+        assert_eq!(col_tris.len(), 7);
+        let col_area: f32 = col_tris
+            .iter()
+            .map(|&t| {
+                let (a, n) = tri_area_and_normal(&col_l, t);
+                assert!(n.z >= -1e-4, "collinear L inverted: {n:?}");
+                a
+            })
+            .sum();
+        assert!((col_area - 3.0).abs() < 1e-4);
+
+        // Completely collinear 5-gon must yield 3 finite tris without panicking.
+        let flat = Mesh::new(
+            (0..5).map(|i| Vec3::new(i as f32, 0.0, 0.0)).collect(),
+            vec![vec![0, 1, 2, 3, 4]],
+        );
+        assert_eq!(flat.triangulate_face(&flat.faces[0]).len(), 3);
+        assert!(flat.triangulate_face(&[0, 1]).is_empty());
+    }
+
+    #[test]
+    fn face_materials_survive_mesh_edit_ops() {
+        let mut cube = primitives::cube(2.0);
+        for fi in 0..cube.faces.len() {
+            cube.set_face_material(fi, (fi % 3) as u16);
+        }
+        assert!(cube.has_face_materials());
+
+        // append
+        let mut b = primitives::cube(1.0);
+        b.set_face_material(0, 4);
+        let mut combined = cube.clone();
+        combined.append(&b);
+        assert_eq!(combined.face_materials.len(), 12);
+        assert_eq!(combined.face_material(6), 4);
+        assert_eq!(combined.face_material(2), 2);
+
+        // extrude
+        let mut ex = cube.clone();
+        let top_fi = 1usize;
+        let top_slot = ex.face_material(top_fi);
+        assert_ne!(top_slot, 0);
+        let sel: HashSet<u32> = ex.faces[top_fi].iter().copied().collect();
+        ex.extrude(&sel);
+        assert_eq!(ex.face_materials.len(), ex.faces.len());
+        assert_eq!(ex.face_material(top_fi), top_slot);
+        // The 4 new side walls inherit the extruded cap's slot.
+        for fi in 6..ex.faces.len() {
+            assert_eq!(ex.face_material(fi), top_slot);
+        }
+
+        // inset
+        let mut ins = cube.clone();
+        let f2_slot = ins.face_material(2);
+        let sel2: HashSet<u32> = ins.faces[2].iter().copied().collect();
+        ins.inset(&sel2, 0.25);
+        assert_eq!(ins.face_materials.len(), ins.faces.len());
+        assert_eq!(ins.face_material(2), f2_slot);
+        for fi in 6..ins.faces.len() {
+            assert_eq!(ins.face_material(fi), f2_slot);
+        }
+
+        // delete_faces
+        let mut del = cube.clone();
+        let del_sel: HashSet<u32> = del.faces[0].iter().copied().collect();
+        del.delete_faces(&del_sel);
+        assert_eq!(del.faces.len(), 5);
+        assert_eq!(del.face_materials.len(), 5);
+        assert_eq!(del.face_material(0), cube.face_material(1));
+        assert_eq!(del.face_material(1), cube.face_material(2));
+
+        // merge_by_distance (collapsing a degenerate face preserves remaining slots)
+        let mut mg = cube.clone();
+        let dup = mg.clone();
+        mg.append(&dup);
+        mg.merge_by_distance(1e-3);
+        assert_eq!(mg.face_materials.len(), mg.faces.len());
+        assert_eq!(mg.face_material(2), 2);
+
+        // subdivide
+        let sub = cube.subdivide(true);
+        assert_eq!(sub.face_materials.len(), sub.faces.len());
+        for fi in 0..6 {
+            let expected = cube.face_material(fi);
+            for c in 0..4 {
+                assert_eq!(sub.face_material(fi * 4 + c), expected);
+            }
+        }
+
+        // flip_all & flip_faces preserve slots
+        let mut fl = cube.clone();
+        fl.flip_all();
+        assert_eq!(fl.face_materials, cube.face_materials);
+
+        // duplicate_faces
+        let mut dp = cube.clone();
+        dp.duplicate_faces(&[1, 2]);
+        assert_eq!(dp.face_materials.len(), 8);
+        assert_eq!(dp.face_material(6), cube.face_material(1));
+        assert_eq!(dp.face_material(7), cube.face_material(2));
     }
 }

@@ -326,9 +326,12 @@ pub fn apply_with(
             let nv = m.verts.len();
             let nf = m.faces.len();
             let has_uv = !m.uvs.is_empty();
+            let has_fm = m.has_face_materials();
             let mut verts = Vec::with_capacity(nv.saturating_mul(count));
             let mut faces = Vec::with_capacity(nf.saturating_mul(count));
             let mut uvs = if has_uv { Vec::with_capacity(nf.saturating_mul(count)) } else { Vec::new() };
+            let mut face_materials =
+                if has_fm { Vec::with_capacity(nf.saturating_mul(count)) } else { Vec::new() };
             for i in 0..count {
                 let base = verts.len() as u32;
                 let shift = offset * i as f32;
@@ -345,8 +348,15 @@ pub fn apply_with(
                         }
                     }
                 }
+                if has_fm {
+                    for fi in 0..nf {
+                        face_materials.push(m.face_material(fi));
+                    }
+                }
             }
-            Mesh { verts, faces, smooth: m.smooth, uvs, ..Default::default() }
+            let mut out = Mesh { verts, faces, smooth: m.smooth, uvs, face_materials, ..Default::default() };
+            out.compact_face_materials();
+            out
         }
         ModKind::Solidify { thickness } => solidify(m, thickness),
         ModKind::Smooth { factor, iterations } => smooth(m, factor, iterations),
@@ -424,34 +434,35 @@ pub fn apply_with(
             let tc = m.tri_count();
             let mut faces = Vec::with_capacity(tc);
             let has_uv = !m.uvs.is_empty();
+            let has_fm = m.has_face_materials();
             let mut uvs = if has_uv { Vec::with_capacity(tc) } else { Vec::new() };
+            let mut face_materials = if has_fm { Vec::with_capacity(tc) } else { Vec::new() };
             for (fi, f) in m.faces.iter().enumerate() {
                 if f.len() < 3 {
                     continue;
                 }
-                let f0 = f[0];
-                if has_uv {
-                    if let Some(u) = m.uvs.get(fi).filter(|u| u.len() == f.len()) {
-                        let u0 = u[0];
-                        for i in 1..f.len() - 1 {
-                            faces.push(vec![f0, f[i], f[i + 1]]);
-                            uvs.push(vec![u0, u[i], u[i + 1]]);
-                        }
-                    } else {
-                        let u0 = m.uv_corner(fi, 0);
-                        for i in 1..f.len() - 1 {
-                            faces.push(vec![f0, f[i], f[i + 1]]);
-                            uvs.push(vec![u0, m.uv_corner(fi, i), m.uv_corner(fi, i + 1)]);
-                        }
-                    }
+                let mat = if has_fm { m.face_material(fi) } else { 0 };
+                let u_slice = if has_uv {
+                    m.uvs.get(fi).filter(|u| u.len() == f.len()).map(Vec::as_slice)
                 } else {
-                    for i in 1..f.len() - 1 {
-                        faces.push(vec![f0, f[i], f[i + 1]]);
+                    None
+                };
+                m.for_each_face_tri(f, |[i0, i1, i2]| {
+                    faces.push(vec![f[i0], f[i1], f[i2]]);
+                    if has_uv {
+                        if let Some(u) = u_slice {
+                            uvs.push(vec![u[i0], u[i1], u[i2]]);
+                        } else {
+                            uvs.push(vec![m.uv_corner(fi, i0), m.uv_corner(fi, i1), m.uv_corner(fi, i2)]);
+                        }
                     }
-                }
+                    if has_fm {
+                        face_materials.push(mat);
+                    }
+                });
             }
             // Vertices keep their indices: groups, seams, masks and colours stay valid.
-            Mesh {
+            let mut out = Mesh {
                 verts: m.verts.clone(),
                 faces,
                 smooth: m.smooth,
@@ -461,8 +472,10 @@ pub fn apply_with(
                 sharp_edges: m.sharp_edges.clone(),
                 vertex_groups: m.vertex_groups.clone(),
                 vcolors: m.vcolors.clone(),
-                face_materials: Vec::new(),
-            }
+                face_materials,
+            };
+            out.compact_face_materials();
+            out
         }
     }
 }
@@ -624,11 +637,16 @@ fn mirror(m: &Mesh, axis: usize, merge: bool) -> Mesh {
     let eps = 1e-4;
     let n = m.verts.len() as u32;
     let has_uv = !m.uvs.is_empty();
+    let has_fm = m.has_face_materials();
     let mut out = m.clone();
     out.verts.reserve(m.verts.len());
     out.faces.reserve(m.faces.len());
     if has_uv {
         out.uvs.reserve(m.faces.len());
+    }
+    if has_fm {
+        out.face_materials.resize(m.faces.len(), 0);
+        out.face_materials.reserve(m.faces.len());
     }
     let mut remap = Vec::with_capacity(m.verts.len());
     let mut next = n;
@@ -656,7 +674,11 @@ fn mirror(m: &Mesh, axis: usize, merge: bool) -> Mesh {
             };
             out.push_face_uv(u);
         }
+        if has_fm {
+            out.face_materials.push(m.face_material(fi));
+        }
     }
+    out.compact_face_materials();
     out
 }
 
@@ -664,11 +686,16 @@ fn solidify(m: &Mesh, t: f32) -> Mesh {
     let normals = m.vertex_normals();
     let n = m.verts.len() as u32;
     let has_uv = !m.uvs.is_empty();
+    let has_fm = m.has_face_materials();
     let mut out = m.clone();
     out.verts.reserve(m.verts.len());
     out.faces.reserve(m.faces.len());
     if has_uv {
         out.uvs.reserve(m.faces.len());
+    }
+    if has_fm {
+        out.face_materials.resize(m.faces.len(), 0);
+        out.face_materials.reserve(m.faces.len());
     }
     for (v, nrm) in m.verts.iter().zip(&normals) {
         out.verts.push(*v - *nrm * t);
@@ -684,6 +711,9 @@ fn solidify(m: &Mesh, t: f32) -> Mesh {
                 u
             };
             out.push_face_uv(u);
+        }
+        if has_fm {
+            out.face_materials.push(m.face_material(fi));
         }
     }
     // Rim on open edges.
@@ -720,8 +750,12 @@ fn solidify(m: &Mesh, t: f32) -> Mesh {
                 let u1 = m.uv_corner(rim.face as usize, k_next);
                 out.push_face_uv(vec![u1, u0, u0, u1]);
             }
+            if has_fm {
+                out.face_materials.push(m.face_material(rim.face as usize));
+            }
         }
     }
+    out.compact_face_materials();
     out
 }
 
