@@ -435,6 +435,18 @@ impl Object {
         idx
     }
 
+    /// Return the slot index of an existing identical material on this object,
+    /// or append `mat` as a new extra slot and return its index.
+    pub fn find_or_add_material_slot(&mut self, mat: &Material) -> u16 {
+        if self.material == *mat {
+            return 0;
+        }
+        if let Some(pos) = self.extra_materials.iter().position(|m| m == mat) {
+            return (pos + 1).min(u16::MAX as usize) as u16;
+        }
+        self.add_material_slot(mat.clone())
+    }
+
     /// Remove an extra material slot (`slot >= 1`), remapping any mesh face indices.
     pub fn remove_material_slot(&mut self, slot: u16) -> bool {
         if slot == 0 || (slot as usize - 1) >= self.extra_materials.len() {
@@ -1583,6 +1595,82 @@ impl Scene {
         true
     }
 
+    /// Join surface objects (`others`) into mesh object `target` at `frame`.
+    ///
+    /// Each joined object's evaluated geometry is transformed into `target`'s
+    /// local space, its materials are merged into `target.extra_materials`
+    /// (deduplicating identical materials), and `target`'s `face_materials`
+    /// are updated so secondary materials survive the join. Joined objects are
+    /// removed from the scene. Returns how many objects were joined.
+    pub fn join(&mut self, target: ObjId, others: &[ObjId], frame: f32) -> usize {
+        if self.get(target).and_then(|o| o.mesh()).is_none() {
+            return 0;
+        }
+        let inv = self.world_matrix(target).inverse();
+        if !inv.is_finite() {
+            return 0;
+        }
+        let mut joined_ids: Vec<ObjId> = Vec::new();
+        let mut parts: Vec<(Mesh, Vec<Material>)> = Vec::new();
+        for &id in others {
+            if id == target || joined_ids.contains(&id) {
+                continue;
+            }
+            let Some(other) = self.get(id) else { continue };
+            if !other.has_surface() {
+                continue;
+            }
+            let Some(mut m) = self.evaluated(id, frame) else { continue };
+            m.transform(inv * self.world_matrix(id));
+            let mut src_mats = Vec::with_capacity(other.material_slot_count());
+            src_mats.push(other.material.clone());
+            src_mats.extend(other.extra_materials.iter().cloned());
+            joined_ids.push(id);
+            parts.push((m, src_mats));
+        }
+        if joined_ids.is_empty() {
+            return 0;
+        }
+        if let Some(target_obj) = self.get_mut(target) {
+            // Ensure target has a private mesh copy before mutating.
+            for (part_mesh, src_mats) in &parts {
+                let mut slot_remap: Vec<Option<u16>> = vec![None; src_mats.len().max(1)];
+                let mut any_nonzero = false;
+                for fi in 0..part_mesh.faces.len() {
+                    let raw = part_mesh.face_material(fi) as usize;
+                    let idx = if raw < src_mats.len() { raw } else { 0 };
+                    let dst = match slot_remap[idx] {
+                        Some(s) => s,
+                        None => {
+                            let s = target_obj.find_or_add_material_slot(&src_mats[idx]);
+                            slot_remap[idx] = Some(s);
+                            s
+                        }
+                    };
+                    if dst != 0 {
+                        any_nonzero = true;
+                    }
+                }
+                if let Some(tm) = target_obj.mesh_mut() {
+                    let old_nf = tm.faces.len();
+                    tm.append(part_mesh);
+                    if tm.has_face_materials() || any_nonzero {
+                        tm.face_materials.resize(old_nf, 0);
+                        tm.face_materials.reserve(part_mesh.faces.len());
+                        for fi in 0..part_mesh.faces.len() {
+                            let raw = part_mesh.face_material(fi) as usize;
+                            let idx = if raw < src_mats.len() { raw } else { 0 };
+                            tm.face_materials.push(slot_remap[idx].unwrap_or(0));
+                        }
+                        tm.compact_face_materials();
+                    }
+                }
+            }
+        }
+        self.remove(&joined_ids);
+        joined_ids.len()
+    }
+
     pub fn remove(&mut self, ids: &[ObjId]) {
         if ids.is_empty() {
             return;
@@ -2364,6 +2452,10 @@ impl Scene {
         for o in &mut sc.objects {
             if let Some(m) = o.mesh_mut() {
                 m.fix_layers();
+                if !m.face_materials.is_empty() && m.face_materials.len() != m.faces.len() {
+                    m.face_materials.resize(m.faces.len(), 0);
+                    m.compact_face_materials();
+                }
             }
         }
         for o in &sc.objects {
@@ -3069,5 +3161,113 @@ mod nla_name_tests {
         assert_eq!(s.get(999).unwrap().name, "Manual");
         s.objects.swap(0, 10);
         assert_eq!(s.get(ids[0]).unwrap().location.x, 0.0);
+    }
+
+    #[test]
+    fn object_material_slots_add_remove_and_remap() {
+        let mut obj = Object::new(1, "Multi", ObjKind::Mesh(MeshRef::new(crate::primitives::cube(2.0))));
+        let red = Material { base_color: [1.0, 0.0, 0.0, 1.0], metallic: 0.1, ..Default::default() };
+        let green = Material { base_color: [0.0, 1.0, 0.0, 1.0], metallic: 0.5, ..Default::default() };
+        let blue = Material { base_color: [0.0, 0.0, 1.0, 1.0], metallic: 0.9, ..Default::default() };
+        obj.material = red.clone();
+        assert_eq!(obj.material_slot_count(), 1);
+        assert_eq!(obj.material_at(0), &red);
+        assert_eq!(obj.material_at(99), &red); // out-of-bounds falls back to slot 0
+
+        let s1 = obj.add_material_slot(green.clone());
+        let s2 = obj.add_material_slot(blue.clone());
+        assert_eq!((s1, s2), (1, 2));
+        assert_eq!(obj.material_slot_count(), 3);
+        assert_eq!(obj.material_at(1), &green);
+        assert_eq!(obj.material_at(2), &blue);
+        assert_eq!(obj.find_or_add_material_slot(&green), 1);
+        assert_eq!(obj.find_or_add_material_slot(&red), 0);
+
+        // Assign faces: [0, 1, 1, 2, 2, 0]
+        obj.mesh_mut().unwrap().assign_material_to_faces(&[1, 2], 1);
+        obj.mesh_mut().unwrap().assign_material_to_faces(&[3, 4], 2);
+        assert_eq!(obj.mesh().unwrap().face_materials, vec![0, 1, 1, 2, 2, 0]);
+
+        // Removing slot 0 is refused.
+        assert!(!obj.remove_material_slot(0));
+        assert!(!obj.remove_material_slot(5));
+
+        // Removing slot 1 remaps slot 1 -> 0 and shifts slot 2 -> 1.
+        assert!(obj.remove_material_slot(1));
+        assert_eq!(obj.material_slot_count(), 2);
+        assert_eq!(obj.material_at(1), &blue);
+        assert_eq!(obj.mesh().unwrap().face_materials, vec![0, 0, 0, 1, 1, 0]);
+
+        // Removing the last extra slot compacts face_materials back to empty.
+        assert!(obj.remove_material_slot(1));
+        assert_eq!(obj.material_slot_count(), 1);
+        assert!(!obj.mesh().unwrap().has_face_materials());
+    }
+
+    #[test]
+    fn multi_material_scene_roundtrip_and_legacy_json_compat() {
+        let mut s = Scene::default();
+        let mut obj = Object::new(0, "PaintedCube", ObjKind::Mesh(MeshRef::new(crate::primitives::cube(2.0))));
+        let red = Material { base_color: [0.9, 0.1, 0.1, 1.0], roughness: 0.2, ..Default::default() };
+        let gold = Material { base_color: [1.0, 0.8, 0.2, 1.0], metallic: 1.0, roughness: 0.15, ..Default::default() };
+        obj.material = red.clone();
+        let s1 = obj.add_material_slot(gold.clone());
+        obj.mesh_mut().unwrap().assign_material_to_faces(&[0, 2, 4], s1);
+        let id = s.add(obj);
+
+        let json = s.to_json();
+        let back = Scene::from_json(&json).unwrap();
+        let b_obj = back.get(id).unwrap();
+        assert_eq!(b_obj.material, red);
+        assert_eq!(b_obj.extra_materials, vec![gold]);
+        assert_eq!(b_obj.mesh().unwrap().face_materials, vec![1, 0, 1, 0, 1, 0]);
+        assert_eq!(back, s);
+
+        // Legacy JSON with neither `extra_materials` nor `face_materials` still loads cleanly.
+        let mut v: serde_json::Value = serde_json::from_str(&json).unwrap();
+        v["objects"][0].as_object_mut().unwrap().remove("extra_materials");
+        v["objects"][0]["kind"]["Mesh"].as_object_mut().unwrap().remove("face_materials");
+        let legacy = Scene::from_json(&v.to_string()).unwrap();
+        let l_obj = legacy.get(id).unwrap();
+        assert!(l_obj.extra_materials.is_empty());
+        assert!(!l_obj.mesh().unwrap().has_face_materials());
+        assert_eq!(l_obj.material_slot_count(), 1);
+    }
+
+    #[test]
+    fn scene_join_preserves_and_deduplicates_materials() {
+        let mut s = Scene::default();
+        let red = Material { base_color: [1.0, 0.0, 0.0, 1.0], ..Default::default() };
+        let blue = Material { base_color: [0.0, 0.0, 1.0, 1.0], metallic: 0.8, ..Default::default() };
+        let green = Material { base_color: [0.0, 1.0, 0.0, 1.0], roughness: 0.2, ..Default::default() };
+
+        let mut a = Object::new(0, "A", ObjKind::Mesh(MeshRef::new(crate::primitives::cube(1.0))));
+        a.material = red.clone();
+        let aid = s.add(a);
+
+        // B already has two slots: blue (slot 0) and green (slot 1).
+        let mut b = Object::new(0, "B", ObjKind::Mesh(MeshRef::new(crate::primitives::cube(1.0))));
+        b.location = Vec3::new(3.0, 0.0, 0.0);
+        b.material = blue.clone();
+        let bs1 = b.add_material_slot(green.clone());
+        b.mesh_mut().unwrap().assign_material_to_faces(&[3, 4, 5], bs1);
+        let bid = s.add(b);
+
+        // C shares red with A (must deduplicate to slot 0, not add another slot).
+        let mut c = Object::new(0, "C", ObjKind::Mesh(MeshRef::new(crate::primitives::cube(1.0))));
+        c.location = Vec3::new(6.0, 0.0, 0.0);
+        c.material = red.clone();
+        let cid = s.add(c);
+
+        assert_eq!(s.join(aid, &[bid, cid], 1.0), 2);
+        assert_eq!(s.objects.len(), 1);
+        let joined = s.get(aid).unwrap();
+        assert_eq!(joined.material_slot_count(), 3);
+        assert_eq!(joined.material_at(0), &red);
+        assert_eq!(joined.material_at(1), &blue);
+        assert_eq!(joined.material_at(2), &green);
+        let jm = joined.mesh().unwrap();
+        assert_eq!(jm.faces.len(), 18);
+        assert_eq!(jm.face_materials, vec![0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 0, 0, 0, 0, 0, 0]);
     }
 }

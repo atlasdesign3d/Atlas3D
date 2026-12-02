@@ -258,7 +258,12 @@ pub struct Imported {
 /// imported object), so the big mesh variant is not boxed.
 #[allow(clippy::large_enum_variant)]
 pub enum ImportKind {
-    Mesh { mesh: Mesh, color: Option<[f32; 4]>, material: Option<Material> },
+    Mesh {
+        mesh: Mesh,
+        color: Option<[f32; 4]>,
+        material: Option<Material>,
+        extra_materials: Vec<Material>,
+    },
     Camera(Camera),
     Light(Light),
     Empty,
@@ -280,7 +285,12 @@ impl From<Imported> for ImportNode {
     fn from(i: Imported) -> Self {
         ImportNode {
             name: i.name,
-            kind: ImportKind::Mesh { mesh: i.mesh, color: i.color, material: i.material },
+            kind: ImportKind::Mesh {
+                mesh: i.mesh,
+                color: i.color,
+                material: i.material,
+                extra_materials: Vec::new(),
+            },
             parent: None,
             matrix: i.matrix,
             action: Action::default(),
@@ -418,12 +428,19 @@ impl AnimTiming {
     }
 }
 
-/// Like [`import_path`] but keeps hierarchy, cameras, lights and
-/// animation where the format has them (glTF/GLB).
+/// Like [`import_path`] but keeps hierarchy, cameras, lights, multi-material
+/// slots and animation where the format has them (glTF/GLB, OBJ, FBX, .blend).
 pub fn import_nodes_path(path: &std::path::Path, tm: AnimTiming) -> Result<Vec<ImportNode>, String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported").to_string();
     let out = match ext.as_str() {
         "gltf" | "glb" => gltf::read_nodes(&std::fs::read(path).map_err(|e| e.to_string())?, path.parent(), tm)?,
+        "obj" => {
+            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            obj::read_nodes(&String::from_utf8_lossy(&bytes), &name, path.parent())?
+        }
+        "fbx" => fbx::read_nodes(&std::fs::read(path).map_err(|e| e.to_string())?, path.parent(), &name)?,
+        "blend" => blend::read_nodes(&std::fs::read(path).map_err(|e| e.to_string())?, path.parent(), &name)?,
         _ => return Ok(import_path(path)?.into_iter().map(ImportNode::from).collect()),
     };
     if out.is_empty() {
@@ -440,11 +457,13 @@ pub fn add_to_scene(scene: &mut Scene, nodes: Vec<ImportNode>, offset: Vec3) -> 
     let mut last_key = f32::MIN;
     for n in nodes {
         let mut mat = None;
+        let mut extra_mats = Vec::new();
         let kind = match n.kind {
-            ImportKind::Mesh { mesh, color, material } => {
+            ImportKind::Mesh { mesh, color, material, extra_materials } => {
                 mat = material.or_else(|| {
                     color.map(|c| Material { base_color: c, ..Default::default() })
                 });
+                extra_mats = extra_materials;
                 ObjKind::Mesh(MeshRef::new(mesh))
             }
             ImportKind::Camera(c) => ObjKind::Camera(c),
@@ -456,6 +475,7 @@ pub fn add_to_scene(scene: &mut Scene, nodes: Vec<ImportNode>, offset: Vec3) -> 
         if let Some(m) = mat {
             o.material = m;
         }
+        o.extra_materials = extra_mats;
         o.set_local_matrix(n.matrix);
         o.parent = n.parent.and_then(|p| ids.get(p).copied());
         o.action = n.action;

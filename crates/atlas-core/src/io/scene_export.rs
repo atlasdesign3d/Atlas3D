@@ -63,7 +63,13 @@ pub struct ExMaterial {
 
 pub enum ExKind {
     Empty,
-    Mesh { mesh: Mesh, material: usize },
+    Mesh {
+        mesh: Mesh,
+        /// Primary material index in `ExScene::materials` (slot 0).
+        material: usize,
+        /// Additional material indices in `ExScene::materials` (`slot >= 1` -> `extra_materials[slot - 1]`).
+        extra_materials: Vec<usize>,
+    },
     Light(Light),
     Camera(Camera),
 }
@@ -224,9 +230,8 @@ pub fn build(
         let kind = match &o.kind {
             ObjKind::Mesh(m) => {
                 let mesh = if opts.apply_modifiers { o.evaluated_mesh_q(frame, crate::modifiers::SubdivQuality::RENDER).unwrap_or_else(|| m.get().clone()) } else { m.get().clone() };
-                let mat = &o.material;
-                materials.push(ExMaterial {
-                    name: if o.name.is_empty() { "Material".into() } else { format!("{}_mat", o.name) },
+                let make_mat = |name: String, mat: &crate::scene::Material| ExMaterial {
+                    name,
                     base_color: mat.base_color,
                     metallic: mat.metallic,
                     roughness: mat.roughness,
@@ -234,8 +239,16 @@ pub fn build(
                     base_tex: tex(&mat.base_tex),
                     normal_tex: tex(&mat.normal_tex),
                     emit_tex: tex(&mat.emit_tex),
-                });
-                ExKind::Mesh { mesh, material: materials.len() - 1 }
+                };
+                let base_name = if o.name.is_empty() { "Material".to_string() } else { format!("{}_mat", o.name) };
+                materials.push(make_mat(base_name.clone(), &o.material));
+                let material = materials.len() - 1;
+                let mut extra_materials = Vec::with_capacity(o.extra_materials.len());
+                for (ei, extra) in o.extra_materials.iter().enumerate() {
+                    materials.push(make_mat(format!("{base_name}_{}", ei + 1), extra));
+                    extra_materials.push(materials.len() - 1);
+                }
+                ExKind::Mesh { mesh, material, extra_materials }
             }
             ObjKind::Light(l) => ExKind::Light(l.clone()),
             ObjKind::Camera(c) => ExKind::Camera(c.clone()),
@@ -435,5 +448,34 @@ mod tests {
         assert_eq!(unique_ident("a b", &mut used), "a_b");
         assert_eq!(unique_ident("a_b", &mut used), "a_b_1");
         assert_eq!(unique_ident("1x", &mut used), "_1x");
+    }
+
+    #[test]
+    fn build_carries_extra_materials_in_slot_order() {
+        let mut s = Scene::default();
+        let mut cube = crate::primitives::cube(2.0);
+        cube.assign_material_to_faces(&[2, 3], 1);
+        cube.assign_material_to_faces(&[4, 5], 2);
+        let mut obj = Object::new(0, "Painted", ObjKind::Mesh(MeshRef::new(cube)));
+        obj.material.base_color = [1.0, 0.0, 0.0, 1.0];
+        let g = crate::scene::Material { base_color: [0.0, 1.0, 0.0, 1.0], ..Default::default() };
+        let b = crate::scene::Material { base_color: [0.0, 0.0, 1.0, 1.0], ..Default::default() };
+        obj.add_material_slot(g);
+        obj.add_material_slot(b);
+        s.add(obj);
+
+        let ex = build(&s, &[], &ExportOptions::default(), 1.0, &no_tex);
+        assert_eq!(ex.materials.len(), 3);
+        assert_eq!(ex.materials[0].name, "Painted_mat");
+        assert_eq!(ex.materials[1].name, "Painted_mat_1");
+        assert_eq!(ex.materials[2].name, "Painted_mat_2");
+        match &ex.nodes[0].kind {
+            ExKind::Mesh { mesh, material, extra_materials } => {
+                assert_eq!(*material, 0);
+                assert_eq!(extra_materials, &vec![1, 2]);
+                assert_eq!(mesh.face_materials, vec![0, 0, 1, 1, 2, 2]);
+            }
+            _ => panic!("expected mesh node"),
+        }
     }
 }

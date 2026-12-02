@@ -5,11 +5,11 @@
 //! armatures are not evaluated. Blender is Z-up like the scene, so no
 //! axis conversion is needed. UVs and image bytes are parsed for #3.
 
-use super::{fbx::find_image_bytes, Imported};
+use super::{fbx::find_image_bytes, ImportKind, ImportNode, Imported};
 use crate::mesh::Mesh;
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 const CD_MVERT: i64 = 0;
@@ -28,6 +28,14 @@ const DECOMPRESS_LIMIT: usize = 512 * 1024 * 1024;
 pub fn read(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<Vec<Imported>, String> {
     let file = BlendFile::parse(bytes, dir)?;
     file.import(name)
+}
+
+/// Read a `.blend` file into `ImportNode`s where each Blender mesh object
+/// stays a single mesh with per-face `face_materials` and `extra_materials`
+/// (preserving all `MPoly::mat_nr` / `material_index` material slots).
+pub fn read_nodes(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<Vec<ImportNode>, String> {
+    let file = BlendFile::parse(bytes, dir)?;
+    file.import_nodes(name)
 }
 
 // ---------------------------------------------------------------- file structure
@@ -695,10 +703,10 @@ impl<'a> BlendFile<'a> {
         o
     }
 
-    fn mesh_data(&mut self, bi: usize, m: &Mat4, ob: &View, ob_ctx: Option<usize>) -> Vec<BlendMesh> {
+    fn extract_poly_and_mats(&mut self, bi: usize, ob: &View, ob_ctx: Option<usize>) -> Option<(Poly, Vec<BlendMat>)> {
         let me = self.struct_at(bi, 0);
         if !me.ok {
-            return Vec::new();
+            return None;
         }
         let counts_of = |slf: &Self, keys: &[&str]| -> usize {
             slf.first(&me, keys).map(|k| slf.int_of(&me, &k, 0).max(0) as usize).unwrap_or(0)
@@ -707,7 +715,7 @@ impl<'a> BlendFile<'a> {
         let nf = counts_of(self, &["faces_num", "totpoly"]);
         let nl = counts_of(self, &["corners_num", "totloop"]);
         if nv == 0 || nf == 0 || nl == 0 || nv > MAX_MESH_ELEMS || nf > MAX_MESH_ELEMS || nl > MAX_MESH_ELEMS {
-            return Vec::new();
+            return None;
         }
         let ctx = Some(bi);
         let vl = self.layers(&me, &["vert_data", "vdata"], ctx);
@@ -728,7 +736,7 @@ impl<'a> BlendFile<'a> {
             if mv.is_none() {
                 mv = find(&vl, CD_MVERT, "").and_then(|l| self.block_of(l.data, ctx));
             }
-            let Some(mv) = mv else { return Vec::new() };
+            let mv = mv?;
             let mv_bl = &self.blocks[mv];
             if let Some(&def) = self.sdna_def.get(mv_bl.sdna).filter(|&&d| d < self.defs.len()) {
                 let stride = self.defs[def].size;
@@ -781,7 +789,7 @@ impl<'a> BlendFile<'a> {
             if mp.is_none() {
                 mp = find(&fl, CD_MPOLY, "").and_then(|l| self.block_of(l.data, ctx));
             }
-            let Some(mp) = mp else { return Vec::new() };
+            let mp = mp?;
             let mp_bl = &self.blocks[mp];
             if let Some(&def) = self.sdna_def.get(mp_bl.sdna).filter(|&&d| d < self.defs.len()) {
                 let stride = self.defs[def].size;
@@ -814,7 +822,7 @@ impl<'a> BlendFile<'a> {
             if ml.is_none() {
                 ml = find(&ll, CD_MLOOP, "").and_then(|l| self.block_of(l.data, ctx));
             }
-            let Some(ml) = ml else { return Vec::new() };
+            let ml = ml?;
             let ml_bl = &self.blocks[ml];
             if let Some(&def) = self.sdna_def.get(ml_bl.sdna).filter(|&&d| d < self.defs.len()) {
                 let stride = self.defs[def].size;
@@ -872,6 +880,13 @@ impl<'a> BlendFile<'a> {
             let mp = mat_arr.map(|a| self.ptr_at(self.blocks[a].off + i * self.ptr)).unwrap_or(0);
             mats.push(self.material(self.block_of(mp, ctx)));
         }
+        Some((poly, mats))
+    }
+
+    fn mesh_data(&mut self, bi: usize, m: &Mat4, ob: &View, ob_ctx: Option<usize>) -> Vec<BlendMesh> {
+        let Some((mut poly, mats)) = self.extract_poly_and_mats(bi, ob, ob_ctx) else {
+            return Vec::new();
+        };
         // Blender space is the scene space; a mirrored object reverses faces.
         let flip = m.determinant() < 0.0;
         let mut by_mat: Vec<Vec<usize>> = vec![Vec::new(); mats.len().max(1)];
@@ -947,6 +962,103 @@ impl<'a> BlendFile<'a> {
             out.push(BlendMesh { name, mesh, matrix: *m, color, uvs });
         }
         out
+    }
+
+    /// Build a single merged `Mesh` for one Blender object, preserving per-face
+    /// material slot indices (`MPoly::mat_nr` / `material_index`) in
+    /// `Mesh::face_materials` and returning the merged mesh with its materials.
+    fn mesh_data_merged(&mut self, bi: usize, m: &Mat4, ob: &View, ob_ctx: Option<usize>) -> Option<MergedBlendMesh> {
+        let (poly, mats) = self.extract_poly_and_mats(bi, ob, ob_ctx)?;
+        let flip = m.determinant() < 0.0;
+        let nlf = poly.corner.len() as i64;
+        let nvp = poly.pos.len() / 3;
+        let mut valid_faces: Vec<(usize, usize)> = Vec::with_capacity(poly.starts.len());
+        let mut used_slots: BTreeSet<usize> = BTreeSet::new();
+        for i in 0..poly.starts.len() {
+            let mi = if mats.is_empty() { 0 } else { poly.mat[i].clamp(0, mats.len() as i64 - 1) as usize };
+            let (s, n) = (poly.starts[i], poly.counts[i]);
+            if s < 0 || n < 3 || s + n > nlf {
+                continue;
+            }
+            if !(0..n).all(|k| poly.corner[(s + k) as usize] >= 0 && (poly.corner[(s + k) as usize] as usize) < nvp) {
+                continue;
+            }
+            valid_faces.push((i, mi));
+            used_slots.insert(mi);
+        }
+        if valid_faces.is_empty() {
+            return None;
+        }
+        let ordered_slots: Vec<usize> = used_slots.into_iter().collect();
+        let slot_remap: HashMap<usize, u16> = ordered_slots
+            .iter()
+            .enumerate()
+            .map(|(local, &raw)| (raw, local.min(u16::MAX as usize) as u16))
+            .collect();
+        let multi = ordered_slots.len() > 1;
+        let smooth_n = poly.smooth.iter().filter(|&&s| s).count();
+        let smooth = smooth_n * 2 >= poly.starts.len().max(1);
+        let has_uvs = poly.uv.as_ref().is_some_and(|u| u.len() >= poly.corner.len() * 2);
+
+        let mut mesh = Mesh {
+            verts: Vec::with_capacity(nvp.min(valid_faces.len() * 4)),
+            faces: Vec::with_capacity(valid_faces.len()),
+            uvs: if has_uvs { Vec::with_capacity(valid_faces.len()) } else { Vec::new() },
+            face_materials: if multi { Vec::with_capacity(valid_faces.len()) } else { Vec::new() },
+            smooth,
+            ..Default::default()
+        };
+        let mut remap = vec![u32::MAX; nvp];
+        for (fi, raw_mi) in valid_faces {
+            let (s, n) = (poly.starts[fi] as usize, poly.counts[fi] as usize);
+            let mut f = Vec::with_capacity(n);
+            let mut fuv = if has_uvs { Vec::with_capacity(n) } else { Vec::new() };
+            let mut push_corner = |ci: usize| {
+                let vi = poly.corner[ci] as usize;
+                let slot = &mut remap[vi];
+                let li = if *slot != u32::MAX {
+                    *slot
+                } else {
+                    let id = mesh.verts.len() as u32;
+                    mesh.verts.push(Vec3::new(poly.pos[vi * 3], poly.pos[vi * 3 + 1], poly.pos[vi * 3 + 2]));
+                    *slot = id;
+                    id
+                };
+                f.push(li);
+                if has_uvs {
+                    let u = poly.uv.as_deref().unwrap();
+                    fuv.push(Vec2::new(u[ci * 2], u[ci * 2 + 1]));
+                }
+            };
+            if flip {
+                for k in (0..n).rev() {
+                    push_corner(s + k);
+                }
+            } else {
+                for k in 0..n {
+                    push_corner(s + k);
+                }
+            }
+            mesh.faces.push(f);
+            if has_uvs {
+                mesh.uvs.push(fuv);
+            }
+            if multi {
+                mesh.face_materials.push(slot_remap.get(&raw_mi).copied().unwrap_or(0));
+            }
+        }
+        if multi {
+            mesh.compact_face_materials();
+        }
+        let mut slot_iter = ordered_slots.into_iter();
+        let (color, material) = match slot_iter.next().and_then(|s| mats.get(s)) {
+            Some(bm) => (Some(bm.color), Some(blend_mat_to_material(bm))),
+            None => (Some([0.8, 0.8, 0.8, 1.0]), None),
+        };
+        let extra_materials: Vec<crate::scene::Material> = slot_iter
+            .map(|s| mats.get(s).map(blend_mat_to_material).unwrap_or_default())
+            .collect();
+        Some(MergedBlendMesh { mesh, color, material, extra_materials })
     }
 
     // ------------------------------------------------------------ modifiers
@@ -1430,6 +1542,80 @@ impl<'a> BlendFile<'a> {
         }
         Ok(out)
     }
+
+    fn import_nodes(mut self, name: &str) -> Result<Vec<ImportNode>, String> {
+        let shown = self.scene_objects();
+        let helpers = self.helper_objects();
+        let mut out = Vec::new();
+        for bi in 0..self.blocks.len() {
+            if !self.blocks[bi].code_eq(b"OB") {
+                continue;
+            }
+            if let Some(shown) = &shown {
+                if !shown.contains(&bi) {
+                    continue;
+                }
+            }
+            if helpers.contains(&bi) {
+                continue;
+            }
+            let ob = self.struct_at(bi, 0);
+            if !ob.ok || self.int_of(&ob, "type", 0) != 1 {
+                continue; // OB_MESH
+            }
+            let Some(me_bi) = self.block_of(self.ptr_of(&ob, "data"), Some(bi)) else { continue };
+            let restrict = self.int_of(&ob, "restrictflag", 0);
+            if restrict & 1 != 0 || restrict & 4 != 0 || self.int_of(&ob, "visibility_flag", 0) & 1 != 0 {
+                continue;
+            }
+            if matches!(self.int_of(&ob, "dt", 5), 1 | 2) {
+                continue;
+            }
+            let m = self.object_matrix(&ob, Some(bi));
+            let oname = self.id_name(&ob);
+            if let Some(merged) = self.mesh_data_merged(me_bi, &m, &ob, Some(bi)) {
+                let obj_name = if oname.is_empty() { name.to_string() } else { oname };
+                out.push(ImportNode {
+                    name: obj_name,
+                    kind: ImportKind::Mesh {
+                        mesh: merged.mesh,
+                        color: merged.color,
+                        material: merged.material,
+                        extra_materials: merged.extra_materials,
+                    },
+                    parent: None,
+                    matrix: m,
+                    action: Default::default(),
+                });
+            }
+        }
+        if out.is_empty() {
+            return Err("the .blend has no meshes ATLAS can read (curves, texts and metaballs are not read); in Blender: File → Export → glTF (.glb)".into());
+        }
+        Ok(out)
+    }
+}
+
+struct MergedBlendMesh {
+    mesh: Mesh,
+    color: Option<[f32; 4]>,
+    material: Option<crate::scene::Material>,
+    extra_materials: Vec<crate::scene::Material>,
+}
+
+fn blend_mat_to_material(bm: &BlendMat) -> crate::scene::Material {
+    let mut mat = crate::scene::Material {
+        base_color: bm.color,
+        roughness: bm.roughness.clamp(0.0, 1.0),
+        metallic: bm.metallic.clamp(0.0, 1.0),
+        ..Default::default()
+    };
+    if let Some(img) = &bm.image {
+        let mut slot = crate::texture::TextureSlot::from_path(img.name.clone());
+        slot.embed_force(&img.data, crate::texture::mime_for_path(&img.name));
+        mat.base_tex = slot;
+    }
+    mat
 }
 
 /// gzip member (what Blender writes) -> raw bytes.
@@ -2050,5 +2236,107 @@ mod tests {
         let out = read(&b, None, "quad").unwrap();
         assert_eq!(out.len(), 2);
         assert_eq!(out[0].name, "Cube");
+    }
+
+    #[test]
+    fn blend_multi_material_slots_preserved_in_read_nodes() {
+        let mut g = FileGen { sdna: SdnaGen { names: Vec::new(), types: Vec::new(), structs: Vec::new() }, blocks: Vec::new() };
+        let d = test_dna(&mut g, false);
+        let mut ob = vec![0u8; 162];
+        put_str(&mut ob, 0, "OBTwoMat");
+        put_u64(&mut ob, 66, 0x2000);
+        put_i32(&mut ob, 74, 1);
+        put_i32(&mut ob, 86, 5);
+        for i in 0..4 {
+            put_f32(&mut ob, 90 + i * 20, 1.0);
+        }
+        g.block("OB", d.ob, 0x1000, ob);
+        // 6 vertices, 2 quads (mat_nr 0 and 1), 8 loops, totcol = 2.
+        let mut me = vec![0u8; 126];
+        put_str(&mut me, 0, "METwo");
+        put_i32(&mut me, 66, 6);
+        put_i32(&mut me, 70, 2);
+        put_i32(&mut me, 74, 8);
+        put_u64(&mut me, 78, 0x3000);
+        put_u64(&mut me, 86, 0x4000);
+        put_u64(&mut me, 94, 0x5000);
+        put_i32(&mut me, 102, 2);
+        put_u64(&mut me, 106, 0x6000);
+        g.block("ME", d.me, 0x2000, me);
+        let verts = [
+            [0.0f32, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 1.0, 0.0],
+        ];
+        let mut mv = vec![0u8; verts.len() * 12];
+        for (i, p) in verts.iter().enumerate() {
+            for (k, &c) in p.iter().enumerate() {
+                put_f32(&mut mv, i * 12 + k * 4, c);
+            }
+        }
+        g.block("DATA", d.mv, 0x3000, mv);
+        // Two MPoly structs (16 bytes each): face 0 -> mat_nr = 0, face 1 -> mat_nr = 1.
+        let mut mp = vec![0u8; 32];
+        put_i32(&mut mp, 0, 0);
+        put_i32(&mut mp, 4, 4);
+        put_i32(&mut mp, 8, 0);
+        put_i32(&mut mp, 12, 1);
+        put_i32(&mut mp, 16, 4);
+        put_i32(&mut mp, 20, 4);
+        put_i32(&mut mp, 24, 1);
+        put_i32(&mut mp, 28, 1);
+        g.block("DATA", d.mp, 0x4000, mp);
+        let loops = [0i32, 1, 2, 3, 1, 4, 5, 2];
+        let mut ml = vec![0u8; loops.len() * 4];
+        for (i, &v) in loops.iter().enumerate() {
+            put_i32(&mut ml, i * 4, v);
+        }
+        g.block("DATA", d.ml, 0x5000, ml);
+        // Pointer array to 2 materials.
+        let mut marr = vec![0u8; 16];
+        put_u64(&mut marr, 0, 0x8000);
+        put_u64(&mut marr, 8, 0x8100);
+        g.block("DATA", d._int, 0x6000, marr);
+        let mut ma0 = vec![0u8; 98];
+        put_str(&mut ma0, 0, "MARed");
+        put_f32(&mut ma0, 66, 1.0);
+        put_f32(&mut ma0, 78, 1.0);
+        put_f32(&mut ma0, 82, 0.25);
+        put_f32(&mut ma0, 86, 0.1);
+        g.block("MA", d.ma, 0x8000, ma0);
+        let mut ma1 = vec![0u8; 98];
+        put_str(&mut ma1, 0, "MABlue");
+        put_f32(&mut ma1, 74, 1.0);
+        put_f32(&mut ma1, 78, 1.0);
+        put_f32(&mut ma1, 82, 0.75);
+        put_f32(&mut ma1, 86, 0.9);
+        g.block("MA", d.ma, 0x8100, ma1);
+        let dna = g.sdna.bytes();
+        g.block("DNA1", 0, 0, dna);
+        let bytes = g.bytes();
+
+        // Legacy `read` splits into 2 parts.
+        let split = read(&bytes, None, "two").unwrap();
+        assert_eq!(split.len(), 2);
+
+        // `read_nodes` keeps 1 welded mesh with 2 material slots and `face_materials = [0, 1]`.
+        let nodes = read_nodes(&bytes, None, "two").unwrap();
+        assert_eq!(nodes.len(), 1);
+        let mut scene = crate::scene::Scene::default();
+        let ids = crate::io::add_to_scene(&mut scene, nodes, Vec3::ZERO);
+        let obj = scene.get(ids[0]).unwrap();
+        assert_eq!(obj.name, "TwoMat");
+        assert_eq!(obj.material_slot_count(), 2);
+        assert_eq!(obj.material_at(0).base_color, [1.0, 0.0, 0.0, 1.0]);
+        assert!((obj.material_at(0).roughness - 0.25).abs() < 1e-5);
+        assert_eq!(obj.material_at(1).base_color, [0.0, 0.0, 1.0, 1.0]);
+        assert!((obj.material_at(1).metallic - 0.9).abs() < 1e-5);
+        let m = obj.mesh().unwrap();
+        assert_eq!(m.verts.len(), 6);
+        assert_eq!(m.faces.len(), 2);
+        assert_eq!(m.face_materials, vec![0, 1]);
     }
 }

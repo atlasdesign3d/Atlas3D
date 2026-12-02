@@ -1075,10 +1075,19 @@ fn resolve_uvs(node: &FbxNode, nv: usize, corners: &[Corner], poly_starts: &[usi
 
 fn mat_slots(node: &FbxNode, npolys: usize) -> Vec<usize> {
     let Some(layer) = node.children("LayerElementMaterial").next() else { return vec![0usize; npolys] };
-    if child_str(layer, "MappingInformationType") != Some("ByPolygon") {
+    let map_type = child_str(layer, "MappingInformationType");
+    let Some(prop) = layer.child("Materials").and_then(|c| c.props.first()) else { return vec![0usize; npolys] };
+    if map_type == Some("AllSame") {
+        let idx = match prop {
+            Prop::I32A(m) => m.first().copied().unwrap_or(0).max(0) as usize,
+            Prop::I64A(m) => m.first().copied().unwrap_or(0).max(0) as usize,
+            _ => prop.as_i64s().and_then(|m| m.first().copied()).unwrap_or(0).max(0) as usize,
+        };
+        return vec![idx; npolys];
+    }
+    if map_type != Some("ByPolygon") {
         return vec![0usize; npolys];
     }
-    let Some(prop) = layer.child("Materials").and_then(|c| c.props.first()) else { return vec![0usize; npolys] };
     match prop {
         Prop::I32A(m) if m.len() >= npolys => m.iter().take(npolys).map(|&x| x.max(0) as usize).collect(),
         Prop::I64A(m) if m.len() >= npolys => m.iter().take(npolys).map(|&x| x.max(0) as usize).collect(),
@@ -1110,14 +1119,54 @@ fn build_mat(node: &FbxNode, name: &str) -> FbxMat {
     let e = node.prop_vec3(&p, "Emissive", [f64::NAN, 0.0, 0.0]);
     let e = if e[0].is_nan() { node.prop_vec3(&p, "EmissiveColor", [0.0; 3]) } else { e };
     let ef = node.prop_f64(&p, "EmissiveFactor", 1.0) as f32;
+    let metallic = if p.contains_key("ReflectionFactor") {
+        (node.prop_f64(&p, "ReflectionFactor", 0.0) as f32).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let roughness = if p.contains_key("Shininess") {
+        let shin = node.prop_f64(&p, "Shininess", 16.0);
+        (1.0 - (shin / 100.0).clamp(0.0, 1.0).sqrt()) as f32
+    } else {
+        0.6
+    };
     FbxMat {
         name: if name.is_empty() { "Material".into() } else { name.to_string() },
         color,
         emission: [(e[0] as f32) * ef, (e[1] as f32) * ef, (e[2] as f32) * ef],
-        metallic: 0.0,
-        roughness: 0.6,
+        metallic,
+        roughness,
         texture: None,
     }
+}
+
+fn fbx_mat_to_material(fm: &FbxMat, textures: &[FbxTexture]) -> crate::scene::Material {
+    let mut mat = crate::scene::Material {
+        base_color: fm.color.unwrap_or_else(|| crate::scene::Material::default().base_color),
+        metallic: fm.metallic,
+        roughness: fm.roughness,
+        emission: fm.emission[0].max(fm.emission[1]).max(fm.emission[2]),
+        ..Default::default()
+    };
+    if let Some(ti) = fm.texture {
+        if let Some(tex) = textures.get(ti) {
+            let hint = if !tex.rel.is_empty() {
+                tex.rel.as_str()
+            } else if !tex.file.is_empty() {
+                tex.file.as_str()
+            } else {
+                tex.name.as_str()
+            };
+            if let Some(bytes) = &tex.data {
+                let mut slot = crate::texture::TextureSlot::from_path(hint.to_string());
+                slot.embed_force(bytes, crate::texture::mime_for_path(hint));
+                mat.base_tex = slot;
+            } else if !hint.is_empty() {
+                mat.base_tex = crate::texture::TextureSlot::from_path(hint.to_string());
+            }
+        }
+    }
+    mat
 }
 
 /// The image a texture names: the path as written, next to the model, or
@@ -1427,6 +1476,7 @@ fn scene_to_imported(scene: &Scene, name: &str) -> Result<Vec<Imported>, String>
 /// One imported mesh and where its vertices came from (for skins).
 struct Part {
     imported: Imported,
+    extra_materials: Vec<crate::scene::Material>,
     model: usize,
     /// Control point (file vertex) of each mesh vertex.
     cps: Vec<u32>,
@@ -1549,8 +1599,132 @@ fn scene_to_parts(scene: &Scene, name: &str) -> Result<Vec<Part>, String> {
             } else {
                 m.name.clone()
             };
-            out.push(Part { imported: Imported { name: obj_name, mesh, matrix, color, material: None }, model: mi, cps });
+            out.push(Part { imported: Imported { name: obj_name, mesh, matrix, color, material: None }, extra_materials: Vec::new(), model: mi, cps });
         }
+    }
+    if out.is_empty() {
+        return Err("the FBX file has no meshes".into());
+    }
+    Ok(out)
+}
+
+/// Like [`scene_to_parts`], but keeps each FBX mesh model as a single mesh
+/// with per-polygon `face_materials` and `extra_materials` (preserving all
+/// material slots on one object instead of splitting by material).
+fn scene_to_merged_parts(scene: &Scene, name: &str) -> Result<Vec<Part>, String> {
+    let worlds = model_worlds(scene);
+    let c = y_to_z_matrix();
+    let ci = c.inverse();
+    let mut out = Vec::new();
+    let mut remap: Vec<u32> = Vec::new();
+    let mut touched: Vec<u32> = Vec::new();
+    for (mi, m) in scene.models.iter().enumerate() {
+        let Some(gi) = m.geom else { continue };
+        let g = &scene.geoms[gi];
+        if g.polys.is_empty() {
+            continue;
+        }
+        let w = scene.root * worlds[mi] * m.geom_mat;
+        let matrix = c * w * ci;
+        let mirror = w.determinant() < 0.0;
+        if remap.len() < g.verts.len() {
+            remap.resize(g.verts.len(), u32::MAX);
+        }
+
+        let total_corners: usize = g.polys.iter().map(Vec::len).sum();
+        let has_uvs = g.uvs.as_ref().is_some_and(|u| u.len() == total_corners);
+        let mut mesh = Mesh {
+            verts: Vec::with_capacity(g.verts.len().min(g.polys.len() * 4)),
+            faces: Vec::with_capacity(g.polys.len()),
+            uvs: if has_uvs { Vec::with_capacity(g.polys.len()) } else { Vec::new() },
+            smooth: g.smooth,
+            ..Default::default()
+        };
+        let mut cps = Vec::with_capacity(mesh.verts.capacity());
+
+        // Collect used raw material slots in ascending order so FBX slot 0 stays slot 0.
+        let mut used_slots: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        for pi in 0..g.polys.len() {
+            used_slots.insert(g.mat_of_poly.get(pi).copied().unwrap_or(0));
+        }
+        let ordered_slots: Vec<usize> = used_slots.into_iter().collect();
+        let slot_remap: HashMap<usize, u16> = ordered_slots
+            .iter()
+            .enumerate()
+            .map(|(local, &raw)| (raw, local.min(u16::MAX as usize) as u16))
+            .collect();
+        let multi_mat = ordered_slots.len() > 1;
+        if multi_mat {
+            mesh.face_materials.reserve(g.polys.len());
+        }
+
+        let mut uv_cursor = 0usize;
+        for (pi, poly) in g.polys.iter().enumerate() {
+            let mut f = Vec::with_capacity(poly.len());
+            for &cp in poly {
+                let slot_r = &mut remap[cp as usize];
+                let li = if *slot_r != u32::MAX {
+                    *slot_r
+                } else {
+                    let id = mesh.verts.len() as u32;
+                    mesh.verts.push(super::y_up_to_z_up(g.verts[cp as usize]));
+                    cps.push(cp);
+                    *slot_r = id;
+                    touched.push(cp);
+                    id
+                };
+                f.push(li);
+            }
+            if has_uvs {
+                let raw_uv = g.uvs.as_deref().unwrap();
+                let mut fuv: Vec<glam::Vec2> = raw_uv[uv_cursor..uv_cursor + poly.len()]
+                    .iter()
+                    .map(|u| glam::Vec2::new(u[0], u[1]))
+                    .collect();
+                uv_cursor += poly.len();
+                if mirror {
+                    fuv.reverse();
+                }
+                mesh.uvs.push(fuv);
+            }
+            if mirror {
+                f.reverse();
+            }
+            mesh.faces.push(f);
+            if multi_mat {
+                let raw_slot = g.mat_of_poly.get(pi).copied().unwrap_or(0);
+                mesh.face_materials.push(slot_remap.get(&raw_slot).copied().unwrap_or(0));
+            }
+        }
+        for &cp in &touched {
+            remap[cp as usize] = u32::MAX;
+        }
+        touched.clear();
+        if mesh.faces.is_empty() {
+            continue;
+        }
+        if multi_mat {
+            mesh.compact_face_materials();
+        }
+
+        let mut slot_iter = ordered_slots.into_iter();
+        let (color, material) = match slot_iter.next().and_then(|s| m.mats.get(s).copied()) {
+            Some(ti) => (scene.mats[ti].color, Some(fbx_mat_to_material(&scene.mats[ti], &scene.textures))),
+            None => (None, None),
+        };
+        let extra_materials: Vec<crate::scene::Material> = slot_iter
+            .map(|s| match m.mats.get(s).copied() {
+                Some(ti) => fbx_mat_to_material(&scene.mats[ti], &scene.textures),
+                None => crate::scene::Material::default(),
+            })
+            .collect();
+        let obj_name = if m.name.is_empty() { name.to_string() } else { m.name.clone() };
+        out.push(Part {
+            imported: Imported { name: obj_name, mesh, matrix, color, material },
+            extra_materials,
+            model: mi,
+            cps,
+        });
     }
     if out.is_empty() {
         return Err("the FBX file has no meshes".into());
@@ -1637,6 +1811,28 @@ pub fn read_rigged(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<Impor
     Ok(ImportedScene { meshes: parts.into_iter().map(|p| p.imported).collect(), rigs })
 }
 
+/// Read an FBX file into `ImportNode`s where multi-material models stay single
+/// objects with `Mesh::face_materials` and `extra_materials` populated.
+pub fn read_nodes(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<Vec<super::ImportNode>, String> {
+    let scene = build_scene(&parse_doc(bytes)?, dir)?;
+    let parts = scene_to_merged_parts(&scene, name)?;
+    Ok(parts
+        .into_iter()
+        .map(|p| super::ImportNode {
+            name: p.imported.name,
+            kind: super::ImportKind::Mesh {
+                mesh: p.imported.mesh,
+                color: p.imported.color,
+                material: p.imported.material,
+                extra_materials: p.extra_materials,
+            },
+            parent: None,
+            matrix: p.imported.matrix,
+            action: Default::default(),
+        })
+        .collect())
+}
+
 /// Additive animation import; existing flat and rigged readers stay available.
 /// Takes use the parser's pivot/pre/post/rotation-order and unit conversion.
 pub fn read_exchange(bytes: &[u8], dir: Option<&Path>, name: &str, tm: super::AnimTiming) -> Result<super::ExchangeScene, String> {
@@ -1644,7 +1840,7 @@ pub fn read_exchange(bytes: &[u8], dir: Option<&Path>, name: &str, tm: super::An
     use crate::mesh::MeshRef;
     if !tm.fps.is_finite() || tm.fps <= 0. { return Err("invalid animation timing".into()); }
     let mut scene = build_scene(&parse_doc(bytes)?, dir)?;
-    let parts = scene_to_parts(&scene, name)?;
+    let parts = scene_to_merged_parts(&scene, name)?;
     let c = y_to_z_matrix();
     let ci = c.inverse();
     let mut objects = Vec::new();
@@ -1660,7 +1856,12 @@ pub fn read_exchange(bytes: &[u8], dir: Option<&Path>, name: &str, tm: super::An
         let mut object = Object::new(0, &part.imported.name, ObjKind::Mesh(MeshRef::new(part.imported.mesh)));
         object.parent = Some(part.model as crate::scene::ObjId);
         object.set_local_matrix(c * scene.models[part.model].geom_mat * ci);
-        if let Some(color) = part.imported.color { object.material.base_color = color; }
+        if let Some(mat) = part.imported.material {
+            object.material = mat;
+        } else if let Some(color) = part.imported.color {
+            object.material.base_color = color;
+        }
+        object.extra_materials = part.extra_materials;
         mesh_indices.push(objects.len());
         objects.push(object);
     }
@@ -1936,6 +2137,24 @@ mod tests {
         assert_eq!(out[0].color, Some([1.0, 0.0, 0.0, 1.0]));
         assert_eq!(out[1].name, "Cube [Blue]");
         assert_eq!(out[1].color, Some([0.0, 0.0, 1.0, 1.0]));
+
+        // Single-object multi-material paths (`read_nodes` & `read_exchange`) keep
+        // one mesh with per-polygon `face_materials` + `extra_materials`.
+        let nodes = read_nodes(d.as_bytes(), None, "two").unwrap();
+        assert_eq!(nodes.len(), 1);
+        let mut sc = crate::scene::Scene::default();
+        let ids = crate::io::add_to_scene(&mut sc, nodes, Vec3::ZERO);
+        let obj = sc.get(ids[0]).unwrap();
+        assert_eq!(obj.material_slot_count(), 2);
+        assert_eq!(obj.material_at(0).base_color, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(obj.material_at(1).base_color, [0.0, 0.0, 1.0, 1.0]);
+        assert_eq!(obj.mesh().unwrap().face_materials, vec![0, 1]);
+
+        let ex = read_exchange(d.as_bytes(), None, "two", super::super::AnimTiming { fps: 24.0, frame_start: 1.0 }).unwrap();
+        let mesh_objs: Vec<_> = ex.objects.iter().filter(|o| o.mesh().is_some()).collect();
+        assert_eq!(mesh_objs.len(), 1);
+        assert_eq!(mesh_objs[0].material_slot_count(), 2);
+        assert_eq!(mesh_objs[0].mesh().unwrap().face_materials, vec![0, 1]);
     }
 
     #[test]

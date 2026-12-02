@@ -296,12 +296,19 @@ pub fn write(scene: &ExScene) -> Vec<u8> {
             None => conns.push(("OO", model_ids[i], 0, None)),
         }
         match &node.kind {
-            ExKind::Mesh { mesh, material } => {
+            ExKind::Mesh { mesh, material, extra_materials } => {
                 let gid = ids.next();
-                objects.push(geometry(gid, &node.name, mesh));
+                let multi = mesh.has_face_materials() && !extra_materials.is_empty();
+                let mat_count = if multi { 1 + extra_materials.len() } else { 1 };
+                objects.push(geometry(gid, &node.name, mesh, mat_count));
                 bump("Geometry", &mut counts);
                 conns.push(("OO", gid, model_ids[i], None));
                 conns.push(("OO", mat_ids[*material], model_ids[i], None));
+                if multi {
+                    for &em in extra_materials {
+                        conns.push(("OO", mat_ids[em], model_ids[i], None));
+                    }
+                }
             }
             ExKind::Camera(c) => {
                 let aid = ids.next();
@@ -531,7 +538,7 @@ fn fbx_orient_fix(kind: &ExKind) -> Mat4 {
     }
 }
 
-fn geometry(id: i64, name: &str, mesh: &crate::mesh::Mesh) -> N {
+fn geometry(id: i64, name: &str, mesh: &crate::mesh::Mesh, mat_count: usize) -> N {
     let mut verts = Vec::with_capacity(mesh.verts.len() * 3);
     for v in &mesh.verts {
         verts.extend_from_slice(&[v.x as f64, v.y as f64, v.z as f64]);
@@ -594,7 +601,18 @@ fn geometry(id: i64, name: &str, mesh: &crate::mesh::Mesh) -> N {
         kids.push(layer_el("LayerElementUV", "ByPolygonVertex", "Direct", vec![n("UV", vec![V::F64A(uv)], vec![])]));
         layer.push(n("LayerElement", vec![], vec![n("Type", vec![s("LayerElementUV")], vec![]), n("TypedIndex", vec![V::I32(0)], vec![])]));
     }
-    kids.push(layer_el("LayerElementMaterial", "AllSame", "IndexToDirect", vec![n("Materials", vec![V::I32A(vec![0])], vec![])]));
+    let mat_layer = if mat_count > 1 && mesh.has_face_materials() {
+        let poly_mats: Vec<i32> = (0..mesh.faces.len())
+            .map(|fi| {
+                let s = mesh.face_material(fi) as usize;
+                if s < mat_count { s as i32 } else { 0 }
+            })
+            .collect();
+        layer_el("LayerElementMaterial", "ByPolygon", "IndexToDirect", vec![n("Materials", vec![V::I32A(poly_mats)], vec![])])
+    } else {
+        layer_el("LayerElementMaterial", "AllSame", "IndexToDirect", vec![n("Materials", vec![V::I32A(vec![0])], vec![])])
+    };
+    kids.push(mat_layer);
     layer.push(n("LayerElement", vec![], vec![n("Type", vec![s("LayerElementMaterial")], vec![]), n("TypedIndex", vec![V::I32(0)], vec![])]));
     kids.push(n("Layer", vec![V::I32(0)], layer));
     n("Geometry", vec![V::I64(id), oname(name, "Geometry"), s("Mesh")], kids)
@@ -703,5 +721,42 @@ mod tests {
         assert_eq!(fbx::read(&bytes, None, "x").unwrap().len(), 2);
         // The curve has one key per baked frame.
         assert_eq!(ex.nodes[0].anim.len(), 10);
+    }
+
+    #[test]
+    fn multi_material_by_polygon_roundtrips_through_fbx_importer() {
+        let mut s = Scene::default();
+        let mut cube = crate::primitives::cube(2.0);
+        cube.assign_material_to_faces(&[2, 3], 1);
+        cube.assign_material_to_faces(&[4, 5], 2);
+        let mut obj = Object::new(0, "TriBox", ObjKind::Mesh(MeshRef::new(cube)));
+        obj.material.base_color = [1.0, 0.0, 0.0, 1.0];
+        obj.material.metallic = 0.2;
+        obj.add_material_slot(crate::scene::Material { base_color: [0.0, 1.0, 0.0, 1.0], metallic: 0.5, ..Default::default() });
+        obj.add_material_slot(crate::scene::Material { base_color: [0.0, 0.0, 1.0, 1.0], metallic: 0.9, ..Default::default() });
+        s.add(obj);
+
+        let bytes = export(&s, &[], &ExportOptions::default());
+        assert!(bytes.windows(b"ByPolygon".len()).any(|w| w == b"ByPolygon"));
+
+        // Legacy `fbx::read` splits into 3 parts with their distinct colours.
+        let split = fbx::read(&bytes, None, "tri").unwrap();
+        assert_eq!(split.len(), 3);
+        assert!((split[0].color.unwrap()[0] - 1.0).abs() < 1e-4);
+        assert!((split[1].color.unwrap()[1] - 1.0).abs() < 1e-4);
+        assert!((split[2].color.unwrap()[2] - 1.0).abs() < 1e-4);
+
+        // `fbx::read_nodes` & `fbx::read_exchange` preserve 1 merged mesh with 3 slots.
+        let nodes = fbx::read_nodes(&bytes, None, "tri").unwrap();
+        assert_eq!(nodes.len(), 1);
+        let mut back = Scene::default();
+        let ids = crate::io::add_to_scene(&mut back, nodes, Vec3::ZERO);
+        let got = back.get(ids[0]).unwrap();
+        assert_eq!(got.material_slot_count(), 3);
+        assert!((got.material_at(0).base_color[0] - 1.0).abs() < 1e-4);
+        assert!((got.material_at(1).base_color[1] - 1.0).abs() < 1e-4);
+        assert!((got.material_at(2).base_color[2] - 1.0).abs() < 1e-4);
+        assert!((got.material_at(2).metallic - 0.9).abs() < 1e-4);
+        assert_eq!(got.mesh().unwrap().face_materials, vec![0, 0, 1, 1, 2, 2]);
     }
 }

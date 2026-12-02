@@ -353,6 +353,38 @@ pub fn spin(mesh: &mut Mesh, sel: &HashSet<u32>, params: &SpinParams) -> HashSet
     }
 
     let had_uvs = mesh.uvs.len() == mesh.faces.len() && !mesh.uvs.is_empty();
+    let had_mats = mesh.has_face_materials();
+    let mut edge_mat: FastHashMap<(u32, u32), u16> = if had_mats {
+        fast_map_with_capacity(profile.len() * 2)
+    } else {
+        FastHashMap::default()
+    };
+    if had_mats {
+        for (fi, f) in mesh.faces.iter().enumerate() {
+            let n = f.len();
+            if n == 0 {
+                continue;
+            }
+            let mat = mesh.face_material(fi);
+            let all_sel = f.iter().all(|v| sel.contains(v));
+            for i in 0..n {
+                let a = f[i];
+                let b = f[if i + 1 < n { i + 1 } else { 0 }];
+                if sel.contains(&a) && sel.contains(&b) {
+                    let k = ekey(a, b);
+                    if all_sel {
+                        edge_mat.insert(k, mat);
+                    } else {
+                        edge_mat.entry(k).or_insert(mat);
+                    }
+                }
+            }
+        }
+        if mesh.face_materials.len() < mesh.faces.len() {
+            mesh.face_materials.resize(mesh.faces.len(), 0);
+        }
+        mesh.face_materials.reserve(steps * profile.len());
+    }
     if had_uvs {
         mesh.uvs.reserve(steps * profile.len());
     }
@@ -365,7 +397,13 @@ pub fn spin(mesh: &mut Mesh, sel: &HashSet<u32>, params: &SpinParams) -> HashSet
                 let (u0, u1) = (s as f32 / steps as f32, (s + 1) as f32 / steps as f32);
                 mesh.uvs.push(vec![Vec2::new(u0, 0.0), Vec2::new(u0, 1.0), Vec2::new(u1, 1.0), Vec2::new(u1, 0.0)]);
             }
+            if had_mats {
+                mesh.face_materials.push(edge_mat.get(&ekey(a, b)).copied().unwrap_or(0));
+            }
         }
+    }
+    if had_mats {
+        mesh.compact_face_materials();
     }
     rings.last().map(|r| r.iter().copied().collect()).unwrap_or_default()
 }
@@ -498,15 +536,18 @@ pub fn rip(mesh: &mut Mesh, sel: &HashSet<u32>) -> HashSet<u32> {
 // Separate
 // ------------------------------------------------------------------
 
-/// Copy the listed faces into a new mesh (keeps UVs, mask, groups, marks).
+/// Copy the listed faces into a new mesh (keeps UVs, mask, colors, groups, marks, face materials).
 fn extract_faces(mesh: &Mesh, faces: &[usize]) -> Mesh {
     let mut map = vec![u32::MAX; mesh.verts.len()];
     let mut old_to_new: Vec<(u32, u32)> = Vec::new();
     let has_uvs = mesh.uvs.len() == mesh.faces.len() && !mesh.uvs.is_empty();
     let has_mask = mesh.sculpt_mask.len() == mesh.verts.len();
+    let has_vcolors = mesh.vcolors.len() == mesh.verts.len();
+    let has_mats = mesh.has_face_materials();
     let mut out = Mesh {
         faces: Vec::with_capacity(faces.len()),
         uvs: if has_uvs { Vec::with_capacity(faces.len()) } else { Vec::new() },
+        face_materials: if has_mats { Vec::with_capacity(faces.len()) } else { Vec::new() },
         smooth: mesh.smooth,
         ..Default::default()
     };
@@ -521,6 +562,9 @@ fn extract_faces(mesh: &Mesh, faces: &[usize]) -> Mesh {
                     if has_mask {
                         out.sculpt_mask.push(mesh.sculpt_mask[v as usize]);
                     }
+                    if has_vcolors {
+                        out.vcolors.push(mesh.vcolors[v as usize]);
+                    }
                     *slot = nv;
                     old_to_new.push((v, nv));
                     nv
@@ -533,6 +577,12 @@ fn extract_faces(mesh: &Mesh, faces: &[usize]) -> Mesh {
         if has_uvs {
             out.uvs.push(mesh.uvs[fi].clone());
         }
+        if has_mats {
+            out.face_materials.push(mesh.face_material(fi));
+        }
+    }
+    if has_mats {
+        out.compact_face_materials();
     }
     for &(a, b) in &mesh.seams {
         let (x, y) = (map.get(a as usize).copied().unwrap_or(u32::MAX), map.get(b as usize).copied().unwrap_or(u32::MAX));
@@ -558,7 +608,9 @@ fn extract_faces(mesh: &Mesh, faces: &[usize]) -> Mesh {
 
 /// Remove the listed faces (and the vertices only they used).
 fn drop_faces(mesh: &mut Mesh, faces: &FastHashSet<usize>) {
-    let has_uvs = mesh.uvs.len() == mesh.faces.len() && !mesh.uvs.is_empty();
+    let orig_nf = mesh.faces.len();
+    let has_uvs = mesh.uvs.len() == orig_nf && !mesh.uvs.is_empty();
+    let has_mats = mesh.has_face_materials();
     let mut fi = 0;
     mesh.faces.retain(|_| {
         let keep = !faces.contains(&fi);
@@ -572,6 +624,18 @@ fn drop_faces(mesh: &mut Mesh, faces: &FastHashSet<usize>) {
             fi += 1;
             keep
         });
+    }
+    if has_mats {
+        if mesh.face_materials.len() < orig_nf {
+            mesh.face_materials.resize(orig_nf, 0);
+        }
+        let mut fi = 0;
+        mesh.face_materials.retain(|_| {
+            let keep = !faces.contains(&fi);
+            fi += 1;
+            keep
+        });
+        mesh.compact_face_materials();
     }
     mesh.remove_loose();
 }
@@ -645,6 +709,28 @@ pub fn separate_loose_parts(mesh: &mut Mesh) -> Vec<Mesh> {
     gone.extend(parts[1..].iter().flatten().copied());
     drop_faces(mesh, &gone);
     out
+}
+
+/// Separate by material slot (Blender 'P' > By Material): returns one
+/// `(slot, submesh)` per material slot actually used by `mesh`, ordered by
+/// ascending slot index. Each returned submesh has `face_materials` cleared
+/// because all of its faces belong to `slot`.
+pub fn separate_by_material(mesh: &Mesh) -> Vec<(u16, Mesh)> {
+    if mesh.faces.is_empty() {
+        return Vec::new();
+    }
+    let mut groups: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+    for fi in 0..mesh.faces.len() {
+        groups.entry(mesh.face_material(fi)).or_default().push(fi);
+    }
+    groups
+        .into_iter()
+        .map(|(slot, faces)| {
+            let mut part = extract_faces(mesh, &faces);
+            part.face_materials.clear();
+            (slot, part)
+        })
+        .collect()
 }
 
 // ------------------------------------------------------------------
@@ -1083,5 +1169,72 @@ mod tests {
         assert!(get(13) > get(14)); // next to it vs. two away
         assert_eq!(get(0), 0.0); // far corner
         assert!(w.iter().all(|&(i, _)| i != 12)); // selected ones excluded
+    }
+
+    #[test]
+    fn separate_selection_and_loose_parts_preserve_face_materials() {
+        let mut m = primitives::cube(1.0);
+        m.assign_material_to_faces(&[0, 1], 1);
+        m.assign_material_to_faces(&[2], 2);
+        let mut b = primitives::cube(1.0);
+        b.transform(glam::Mat4::from_translation(Vec3::new(5.0, 0.0, 0.0)));
+        b.assign_material_to_faces(&[0, 1, 2], 3);
+        let old_nf = m.faces.len();
+        m.append(&b);
+        m.append_face_materials(&b, old_nf, 0);
+
+        let parts = separate_loose_parts(&mut m);
+        assert_eq!(parts.len(), 1);
+        assert_eq!(m.faces.len(), 6);
+        assert_eq!(m.face_materials, vec![1, 1, 2, 0, 0, 0]);
+        assert_eq!(parts[0].faces.len(), 6);
+        assert_eq!(parts[0].face_materials, vec![3, 3, 3, 0, 0, 0]);
+
+        // Separate face 2 (slot 2) from `m`.
+        let sel: HashSet<u32> = m.faces[2].iter().copied().collect();
+        let extracted = separate_selection(&mut m, &sel).unwrap();
+        assert_eq!(extracted.faces.len(), 1);
+        assert_eq!(extracted.face_materials, vec![2]);
+        assert_eq!(m.faces.len(), 5);
+        assert_eq!(m.face_materials, vec![1, 1, 0, 0, 0]);
+    }
+
+    #[test]
+    fn spin_preserves_face_materials() {
+        let mut m = primitives::plane(2.0);
+        m.set_face_material(0, 2);
+        let all: HashSet<u32> = (0..4).collect();
+        spin(&mut m, &all, &SpinParams { center: Vec3::new(5.0, 0.0, 0.0), steps: 4, ..Default::default() });
+        assert_eq!(m.faces.len(), 1 + 4 * 4);
+        assert_eq!(m.face_materials.len(), m.faces.len());
+        assert!(m.face_materials.iter().all(|&s| s == 2));
+    }
+
+    #[test]
+    fn separate_by_material_splits_cleanly() {
+        let mut m = primitives::cube(2.0);
+        m.assign_material_to_faces(&[0, 5], 2);
+        m.assign_material_to_faces(&[1, 3], 1);
+        let parts = separate_by_material(&m);
+        assert_eq!(parts.len(), 3);
+        assert_eq!(parts[0].0, 0);
+        assert_eq!(parts[0].1.faces.len(), 2);
+        assert!(!parts[0].1.has_face_materials());
+        assert!(parts[0].1.has_uvs());
+        assert_eq!(parts[1].0, 1);
+        assert_eq!(parts[1].1.faces.len(), 2);
+        assert!(!parts[1].1.has_face_materials());
+        assert_eq!(parts[2].0, 2);
+        assert_eq!(parts[2].1.faces.len(), 2);
+        assert!(!parts[2].1.has_face_materials());
+
+        // Single-material mesh returns one entry for slot 0.
+        let single = primitives::cube(1.0);
+        let s_parts = separate_by_material(&single);
+        assert_eq!(s_parts.len(), 1);
+        assert_eq!(s_parts[0].0, 0);
+        assert_eq!(s_parts[0].1.faces.len(), 6);
+
+        assert!(separate_by_material(&Mesh::default()).is_empty());
     }
 }

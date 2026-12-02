@@ -6,7 +6,7 @@
 use super::scene_export::{decompose, unwrap_degrees, unique_ident, ExKind, ExScene, ExTexture, UpAxis};
 use crate::backup_import::crc32;
 use crate::scene::LightKind;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 
 /// Text layer plus the texture files it points at (relative paths).
@@ -235,7 +235,7 @@ fn write_node(o: &mut String, scene: &ExScene, i: usize, children: &[Vec<usize>]
     }
     let _ = writeln!(o, "{p2}uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\", \"xformOp:scale\"]");
     match &node.kind {
-        ExKind::Mesh { mesh, material } => {
+        ExKind::Mesh { mesh, material, extra_materials } => {
             let _ = writeln!(o, "{p2}rel material:binding = </Root/Materials/{}>", mats[*material]);
             o.push_str(&p2);
             o.push_str("point3f[] points = [");
@@ -313,6 +313,38 @@ fn write_node(o: &mut String, scene: &ExScene, i: usize, children: &[Vec<usize>]
                     }
                 }
                 let _ = writeln!(o, "] (\n{p2}    interpolation = \"faceVarying\"\n{p2})");
+            }
+            if mesh.has_face_materials() && !extra_materials.is_empty() {
+                let slot_count = 1 + extra_materials.len();
+                let mut by_slot: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+                for fi in 0..mesh.faces.len() {
+                    let raw = mesh.face_material(fi) as usize;
+                    let slot = if raw < slot_count { raw } else { 0 };
+                    by_slot.entry(slot).or_default().push(fi);
+                }
+                if by_slot.len() > 1 {
+                    let _ = writeln!(o, "{p2}uniform token subset:materialBind:familyType = \"partition\"");
+                    let mut used_subsets: HashSet<String> = children[i].iter().map(|&c| names[c].clone()).collect();
+                    let p3 = format!("{p2}    ");
+                    for (slot, face_ids) in by_slot {
+                        let mat_idx = if slot == 0 { *material } else { extra_materials[slot - 1] };
+                        let sname = unique_ident(&format!("mat_slot_{slot}"), &mut used_subsets);
+                        let _ = writeln!(o, "{p2}def GeomSubset \"{sname}\" (\n{p3}prepend apiSchemas = [\"MaterialBindingAPI\"]\n{p2})\n{p2}{{");
+                        let _ = writeln!(o, "{p3}uniform token elementType = \"face\"");
+                        let _ = writeln!(o, "{p3}uniform token familyName = \"materialBind\"");
+                        o.push_str(&p3);
+                        o.push_str("int[] indices = [");
+                        for (k, &fi) in face_ids.iter().enumerate() {
+                            if k > 0 {
+                                o.push_str(", ");
+                            }
+                            super::push_usize(o, fi);
+                        }
+                        o.push_str("]\n");
+                        let _ = writeln!(o, "{p3}rel material:binding = </Root/Materials/{}>", mats[mat_idx]);
+                        let _ = writeln!(o, "{p2}}}");
+                    }
+                }
             }
         }
         ExKind::Camera(c) => {
@@ -525,5 +557,38 @@ mod tests {
     #[test]
     fn crc_matches_known_value() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn multi_material_emits_geom_subsets_and_distinct_materials() {
+        let mut s = Scene::default();
+        let mut cube = crate::primitives::cube(2.0);
+        cube.assign_material_to_faces(&[2, 3], 1);
+        cube.assign_material_to_faces(&[4, 5], 2);
+        let mut obj = Object::new(0, "MultiBox", ObjKind::Mesh(MeshRef::new(cube)));
+        obj.material.base_color = [1.0, 0.0, 0.0, 1.0];
+        obj.material.metallic = 0.2;
+        obj.add_material_slot(crate::scene::Material { base_color: [0.0, 1.0, 0.0, 1.0], metallic: 0.5, ..Default::default() });
+        obj.add_material_slot(crate::scene::Material { base_color: [0.0, 0.0, 1.0, 1.0], metallic: 0.9, ..Default::default() });
+        s.add(obj);
+
+        let ex = build_scene(&s, &[], &ExportOptions { up: UpAxis::Z, ..Default::default() }, 1.0, &|_| None);
+        let u = build(&ex, "multi").usda;
+        assert!(u.contains("def Material \"MultiBox_mat\""));
+        assert!(u.contains("def Material \"MultiBox_mat_1\""));
+        assert!(u.contains("def Material \"MultiBox_mat_2\""));
+        assert!(u.contains("uniform token subset:materialBind:familyType = \"partition\""));
+        assert!(u.contains("def GeomSubset \"mat_slot_0\""));
+        assert!(u.contains("def GeomSubset \"mat_slot_1\""));
+        assert!(u.contains("def GeomSubset \"mat_slot_2\""));
+        assert!(u.contains("uniform token elementType = \"face\""));
+        assert!(u.contains("uniform token familyName = \"materialBind\""));
+        assert!(u.contains("int[] indices = [0, 1]"));
+        assert!(u.contains("int[] indices = [2, 3]"));
+        assert!(u.contains("int[] indices = [4, 5]"));
+        assert!(u.contains("rel material:binding = </Root/Materials/MultiBox_mat>"));
+        assert!(u.contains("rel material:binding = </Root/Materials/MultiBox_mat_1>"));
+        assert!(u.contains("rel material:binding = </Root/Materials/MultiBox_mat_2>"));
+        assert_eq!(u.matches('{').count(), u.matches('}').count());
     }
 }

@@ -79,17 +79,20 @@ pub(crate) struct NodeMesh {
     pub mesh: Mesh,
     pub color: Option<[f32; 4]>,
     pub material: Option<Material>,
+    pub extra_materials: Vec<Material>,
 }
 
-/// The node's triangle mesh (all primitives joined; first material wins).
+/// The node's triangle mesh (all primitives joined; distinct materials become
+/// per-face material slots in `mesh.face_materials` + `extra_materials`).
 pub(crate) fn read_node_mesh<B: AsRef<[u8]>>(doc: &Value, buffers: &[B], dir: Option<&Path>, node: &Value) -> Result<Option<NodeMesh>, String> {
     let Some(mi) = node["mesh"].as_u64() else { return Ok(None) };
     let mdoc = &doc["meshes"][mi as usize];
     let prims = mdoc["primitives"].as_array().map(|a| a.as_slice()).unwrap_or(&[]);
     let will_weld = !node["skin"].is_u64() && !prims.iter().any(|p| p["targets"].is_array());
     let mut mesh = Mesh::default();
-    let mut color = None;
-    let mut material = None;
+    let mut slot_by_gltf_mat: Vec<(Option<usize>, u16)> = Vec::new();
+    let mut slot_materials: Vec<(Option<[f32; 4]>, Option<Material>)> = Vec::new();
+    let mut face_mats: Vec<u16> = Vec::new();
     // COLOR_0 per vertex (None while no primitive carries colors).
     let mut vcols: Option<Vec<[f32; 4]>> = None;
     let mut exact: super::FastMap<[u32; 3], u32> = super::FastMap::default();
@@ -112,6 +115,7 @@ pub(crate) fn read_node_mesh<B: AsRef<[u8]>>(doc: &Value, buffers: &[B], dir: Op
             None => None,
         };
         let tri_count = idx_opt.as_ref().map_or(n as usize, Vec::len) / 3;
+        let face_start = mesh.faces.len();
         let col = prim["attributes"]["COLOR_0"].as_u64().and_then(|ca| read_colors(doc, buffers, ca as usize, n as usize));
         if col.is_some() {
             let c = vcols.get_or_insert_with(Vec::new);
@@ -225,12 +229,24 @@ pub(crate) fn read_node_mesh<B: AsRef<[u8]>>(doc: &Value, buffers: &[B], dir: Op
         if prim["attributes"]["NORMAL"].is_u64() {
             mesh.smooth = true;
         }
-        if material.is_none() {
-            if let Some(m) = prim["material"].as_u64() {
-                let (bc, mat) = read_material(doc, buffers, dir, m as usize);
-                color = bc;
-                material = mat;
-            }
+        if mesh.faces.len() > face_start {
+            let gltf_mi = prim["material"]
+                .as_u64()
+                .map(|m| m as usize)
+                .filter(|&m| !doc["materials"][m].is_null());
+            let slot = if let Some(&(_, s)) = slot_by_gltf_mat.iter().find(|&&(k, _)| k == gltf_mi) {
+                s
+            } else {
+                let s = slot_materials.len().min(u16::MAX as usize) as u16;
+                let mat_entry = match gltf_mi {
+                    Some(m) => read_material(doc, buffers, dir, m),
+                    None => (None, None),
+                };
+                slot_materials.push(mat_entry);
+                slot_by_gltf_mat.push((gltf_mi, s));
+                s
+            };
+            face_mats.resize(mesh.faces.len(), slot);
         }
     }
     if let Some(mut c) = vcols {
@@ -240,13 +256,65 @@ pub(crate) fn read_node_mesh<B: AsRef<[u8]>>(doc: &Value, buffers: &[B], dir: Op
     if mesh.faces.is_empty() {
         return Ok(None);
     }
+    if slot_materials.len() > 1 {
+        mesh.face_materials = face_mats;
+        mesh.compact_face_materials();
+    }
     // glTF meshes often come split per triangle corner: weld them
     // (per-corner UVs keep texture seams intact).
     if will_weld {
-        mesh.merge_by_distance(1e-6);
+        if mesh.has_face_materials() {
+            // Drop any degenerate triangles before welding so `merge_by_distance`
+            // never drops faces without updating `face_materials`.
+            let tol_sq = (2e-6f32) * (2e-6f32);
+            let has_degen = mesh.faces.iter().any(|f| {
+                f.len() < 3
+                    || (0..f.len()).any(|i| {
+                        let a = f[i];
+                        let b = f[(i + 1) % f.len()];
+                        a == b || mesh.verts[a as usize].distance_squared(mesh.verts[b as usize]) <= tol_sq
+                    })
+            });
+            if has_degen {
+                let keep: Vec<bool> = mesh
+                    .faces
+                    .iter()
+                    .map(|f| {
+                        f.len() >= 3
+                            && !(0..f.len()).any(|i| {
+                                let a = f[i];
+                                let b = f[(i + 1) % f.len()];
+                                a == b || mesh.verts[a as usize].distance_squared(mesh.verts[b as usize]) <= tol_sq
+                            })
+                    })
+                    .collect();
+                mesh.keep_faces(&keep);
+                mesh.retain_face_materials(&keep);
+            }
+            mesh.merge_by_distance(1e-6);
+            if mesh.has_face_materials() && mesh.face_materials.len() != mesh.faces.len() {
+                mesh.face_materials.resize(mesh.faces.len(), 0);
+                mesh.compact_face_materials();
+            }
+        } else {
+            mesh.merge_by_distance(1e-6);
+        }
     }
+    if mesh.faces.is_empty() {
+        return Ok(None);
+    }
+    let mut slot_iter = slot_materials.into_iter();
+    let (color, material) = slot_iter.next().unwrap_or((None, None));
+    let extra_materials: Vec<Material> = slot_iter
+        .map(|(bc, mat)| {
+            mat.unwrap_or_else(|| Material {
+                base_color: bc.unwrap_or_else(|| Material::default().base_color),
+                ..Default::default()
+            })
+        })
+        .collect();
     let name = node["name"].as_str().or(mdoc["name"].as_str()).unwrap_or("Mesh").to_string();
-    Ok(Some(NodeMesh { name, mesh, color, material }))
+    Ok(Some(NodeMesh { name, mesh, color, material, extra_materials }))
 }
 
 fn parse_glb(b: &[u8]) -> Result<(Value, Option<&[u8]>), String> {
@@ -864,7 +932,8 @@ pub(crate) struct GlbBuilder {
     views: Vec<Value>,
     pub accessors: Vec<Value>,
     pub meshes: Vec<Value>,
-    mesh_vertices: Vec<Vec<usize>>,
+    /// Per glTF mesh -> per primitive -> source vertex index in the original `Mesh::verts`.
+    mesh_prim_vertices: Vec<Vec<Vec<usize>>>,
     pub materials: Vec<Value>,
     images: Vec<Value>,
     textures: Vec<Value>,
@@ -976,105 +1045,11 @@ impl GlbBuilder {
         ti
     }
 
-    /// Add a mesh (object space, Z-up) with its material; returns the glTF
-    /// mesh index, or `None` when it has no faces. `tex` = base, normal, emission.
-    pub fn add_mesh(&mut self, name: &str, m: &Mesh, mat: &Material, tex: [Option<ExportTex>; 3]) -> Option<usize> {
-        // Unweld for flat shading so each face gets its own normal, and for
-        // split UVs (seams) so each corner keeps its own coordinate.
-        let has_uv = m.has_uvs();
-        let has_col = m.has_vcolors();
-        let tri_count: usize = m.faces.iter().map(|f| f.len().saturating_sub(2)).sum();
-        if tri_count == 0 {
-            return None;
-        }
-        let mut source_vertices: Vec<usize>;
-        let mut pos: Vec<f32>;
-        let mut nrm: Vec<f32>;
-        let mut tuv: Vec<f32>;
-        let mut cols: Vec<f32>;
-        let mut idx: Vec<u32> = Vec::with_capacity(tri_count * 3);
-        // glTF V = 0 is the top: flip ours.
-        let flip = |u: Vec2| [u.x, 1.0 - u.y];
-        if m.smooth && (!has_uv || uvs_welded(m)) {
-            let vc = m.verts.len();
-            source_vertices = Vec::with_capacity(vc);
-            pos = Vec::with_capacity(vc * 3);
-            nrm = Vec::with_capacity(vc * 3);
-            tuv = if has_uv { Vec::with_capacity(vc * 2) } else { Vec::new() };
-            cols = if has_col { Vec::with_capacity(vc * 4) } else { Vec::new() };
-            let vn = m.vertex_normals();
-            let mut vuv = if has_uv { vec![Vec2::ZERO; vc] } else { Vec::new() };
-            if has_uv {
-                for (fi, f) in m.faces.iter().enumerate() {
-                    for (k, &v) in f.iter().enumerate() {
-                        if let Some(slot) = vuv.get_mut(v as usize) {
-                            *slot = m.uv_corner(fi, k);
-                        }
-                    }
-                }
-            }
-            for (vi, (v, n)) in m.verts.iter().zip(&vn).enumerate() {
-                source_vertices.push(vi);
-                if has_col {
-                    cols.extend_from_slice(&m.vcolor_at(vi));
-                }
-                pos.extend_from_slice(&super::z_up_to_y_up(*v).to_array());
-                nrm.extend_from_slice(&super::z_up_to_y_up(*n).to_array());
-                if has_uv {
-                    tuv.extend_from_slice(&flip(vuv[vi]));
-                }
-            }
-            for f in &m.faces {
-                for k in 1..f.len().saturating_sub(1) {
-                    idx.extend_from_slice(&[f[0], f[k], f[k + 1]]);
-                }
-            }
-        } else {
-            let corner_count: usize = m.faces.iter().map(Vec::len).sum();
-            source_vertices = Vec::with_capacity(corner_count);
-            pos = Vec::with_capacity(corner_count * 3);
-            nrm = Vec::with_capacity(corner_count * 3);
-            tuv = if has_uv { Vec::with_capacity(corner_count * 2) } else { Vec::new() };
-            cols = if has_col { Vec::with_capacity(corner_count * 4) } else { Vec::new() };
-            for (fi, f) in m.faces.iter().enumerate() {
-                let n = super::z_up_to_y_up(m.face_normal(f)).to_array();
-                let base = (pos.len() / 3) as u32;
-                for (k, &v) in f.iter().enumerate() {
-                    let vi = v as usize;
-                    source_vertices.push(vi);
-                    if has_col {
-                        cols.extend_from_slice(&m.vcolor_at(vi));
-                    }
-                    pos.extend_from_slice(&super::z_up_to_y_up(m.verts[vi]).to_array());
-                    nrm.extend_from_slice(&n);
-                    if has_uv {
-                        tuv.extend_from_slice(&flip(m.uv_corner(fi, k)));
-                    }
-                }
-                for k in 1..f.len().saturating_sub(1) as u32 {
-                    idx.extend_from_slice(&[base, base + k, base + k + 1]);
-                }
-            }
-        }
-        if idx.is_empty() {
-            return None;
-        }
-        let pa = self.push_floats_opts(&pos, "VEC3", Some(34962), true);
-        let na = self.push_floats_opts(&nrm, "VEC3", Some(34962), false);
-        let ia = self.push_u32s(&idx, Some(34963));
-        let mut attrs = json!({"POSITION": pa, "NORMAL": na});
-        if has_uv {
-            let ta = self.push_floats_opts(&tuv, "VEC2", Some(34962), false);
-            attrs["TEXCOORD_0"] = json!(ta);
-        }
-        if has_col {
-            let cv = self.push_floats_opts(&cols, "VEC4", Some(34962), false);
-            attrs["COLOR_0"] = json!(cv);
-        }
+    fn push_material(&mut self, name: String, mat: &Material, tex: [Option<ExportTex>; 3]) -> usize {
         let e = mat.emission.min(1.0);
         let bc = mat.base_color;
         let mut mat_j = json!({
-            "name": format!("{name}_mat"),
+            "name": name,
             "pbrMetallicRoughness": {"baseColorFactor": bc, "metallicFactor": mat.metallic, "roughnessFactor": mat.roughness},
             "emissiveFactor": [bc[0]*e, bc[1]*e, bc[2]*e],
             "alphaMode": if bc[3] < 0.999 { "BLEND" } else { "OPAQUE" },
@@ -1095,9 +1070,245 @@ impl GlbBuilder {
         if let Some(t) = te {
             mat_j["emissiveTexture"] = json!({"index": self.push_image(t)});
         }
-        self.mesh_vertices.push(source_vertices);
         self.materials.push(mat_j);
-        self.meshes.push(json!({"name": name, "primitives": [{"attributes": attrs, "indices": ia, "material": self.materials.len()-1}]}));
+        self.materials.len() - 1
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_primitive(
+        &mut self,
+        m: &Mesh,
+        face_ids: Option<&[usize]>,
+        smooth_welded: bool,
+        vn: Option<&[Vec3]>,
+        vuv: Option<&[Vec2]>,
+        has_uv: bool,
+        has_col: bool,
+        mat_idx: usize,
+    ) -> Option<(Value, Vec<usize>)> {
+        let flip = |u: Vec2| [u.x, 1.0 - u.y];
+        let mut source_vertices: Vec<usize>;
+        let mut pos: Vec<f32>;
+        let mut nrm: Vec<f32>;
+        let mut tuv: Vec<f32>;
+        let mut cols: Vec<f32>;
+        let mut idx: Vec<u32>;
+
+        if smooth_welded {
+            let vn = vn.unwrap();
+            if let Some(fids) = face_ids {
+                let tri_count: usize = fids.iter().map(|&fi| m.faces[fi].len().saturating_sub(2)).sum();
+                if tri_count == 0 {
+                    return None;
+                }
+                let mut remap = vec![u32::MAX; m.verts.len()];
+                source_vertices = Vec::new();
+                pos = Vec::new();
+                nrm = Vec::new();
+                tuv = Vec::new();
+                cols = Vec::new();
+                idx = Vec::with_capacity(tri_count * 3);
+                for &fi in fids {
+                    let f = &m.faces[fi];
+                    if f.len() < 3 {
+                        continue;
+                    }
+                    let mut local = |vi: u32| -> u32 {
+                        let slot = &mut remap[vi as usize];
+                        if *slot == u32::MAX {
+                            let id = source_vertices.len() as u32;
+                            *slot = id;
+                            let uvi = vi as usize;
+                            source_vertices.push(uvi);
+                            if has_col {
+                                cols.extend_from_slice(&m.vcolor_at(uvi));
+                            }
+                            pos.extend_from_slice(&super::z_up_to_y_up(m.verts[uvi]).to_array());
+                            nrm.extend_from_slice(&super::z_up_to_y_up(vn[uvi]).to_array());
+                            if has_uv {
+                                tuv.extend_from_slice(&flip(vuv.unwrap()[uvi]));
+                            }
+                            id
+                        } else {
+                            *slot
+                        }
+                    };
+                    let v0 = local(f[0]);
+                    for k in 1..f.len() - 1 {
+                        let v1 = local(f[k]);
+                        let v2 = local(f[k + 1]);
+                        idx.extend_from_slice(&[v0, v1, v2]);
+                    }
+                }
+            } else {
+                let tri_count: usize = m.faces.iter().map(|f| f.len().saturating_sub(2)).sum();
+                if tri_count == 0 {
+                    return None;
+                }
+                let vc = m.verts.len();
+                source_vertices = Vec::with_capacity(vc);
+                pos = Vec::with_capacity(vc * 3);
+                nrm = Vec::with_capacity(vc * 3);
+                tuv = if has_uv { Vec::with_capacity(vc * 2) } else { Vec::new() };
+                cols = if has_col { Vec::with_capacity(vc * 4) } else { Vec::new() };
+                idx = Vec::with_capacity(tri_count * 3);
+                for (vi, (v, n)) in m.verts.iter().zip(vn).enumerate() {
+                    source_vertices.push(vi);
+                    if has_col {
+                        cols.extend_from_slice(&m.vcolor_at(vi));
+                    }
+                    pos.extend_from_slice(&super::z_up_to_y_up(*v).to_array());
+                    nrm.extend_from_slice(&super::z_up_to_y_up(*n).to_array());
+                    if has_uv {
+                        tuv.extend_from_slice(&flip(vuv.unwrap()[vi]));
+                    }
+                }
+                for f in &m.faces {
+                    for k in 1..f.len().saturating_sub(1) {
+                        idx.extend_from_slice(&[f[0], f[k], f[k + 1]]);
+                    }
+                }
+            }
+        } else {
+            let (tri_count, corner_count) = match face_ids {
+                Some(fids) => (
+                    fids.iter().map(|&fi| m.faces[fi].len().saturating_sub(2)).sum::<usize>(),
+                    fids.iter().map(|&fi| m.faces[fi].len()).sum::<usize>(),
+                ),
+                None => (
+                    m.faces.iter().map(|f| f.len().saturating_sub(2)).sum::<usize>(),
+                    m.faces.iter().map(Vec::len).sum::<usize>(),
+                ),
+            };
+            if tri_count == 0 {
+                return None;
+            }
+            source_vertices = Vec::with_capacity(corner_count);
+            pos = Vec::with_capacity(corner_count * 3);
+            nrm = Vec::with_capacity(corner_count * 3);
+            tuv = if has_uv { Vec::with_capacity(corner_count * 2) } else { Vec::new() };
+            cols = if has_col { Vec::with_capacity(corner_count * 4) } else { Vec::new() };
+            idx = Vec::with_capacity(tri_count * 3);
+            let mut emit_face = |fi: usize| {
+                let f = &m.faces[fi];
+                if f.len() < 3 {
+                    return;
+                }
+                let n = super::z_up_to_y_up(m.face_normal(f)).to_array();
+                let base = (pos.len() / 3) as u32;
+                for (k, &v) in f.iter().enumerate() {
+                    let vi = v as usize;
+                    source_vertices.push(vi);
+                    if has_col {
+                        cols.extend_from_slice(&m.vcolor_at(vi));
+                    }
+                    pos.extend_from_slice(&super::z_up_to_y_up(m.verts[vi]).to_array());
+                    nrm.extend_from_slice(&n);
+                    if has_uv {
+                        tuv.extend_from_slice(&flip(m.uv_corner(fi, k)));
+                    }
+                }
+                for k in 1..f.len().saturating_sub(1) as u32 {
+                    idx.extend_from_slice(&[base, base + k, base + k + 1]);
+                }
+            };
+            match face_ids {
+                Some(fids) => {
+                    for &fi in fids {
+                        emit_face(fi);
+                    }
+                }
+                None => {
+                    for fi in 0..m.faces.len() {
+                        emit_face(fi);
+                    }
+                }
+            }
+        }
+        if idx.is_empty() {
+            return None;
+        }
+        let pa = self.push_floats_opts(&pos, "VEC3", Some(34962), true);
+        let na = self.push_floats_opts(&nrm, "VEC3", Some(34962), false);
+        let ia = self.push_u32s(&idx, Some(34963));
+        let mut attrs = json!({"POSITION": pa, "NORMAL": na});
+        if has_uv {
+            let ta = self.push_floats_opts(&tuv, "VEC2", Some(34962), false);
+            attrs["TEXCOORD_0"] = json!(ta);
+        }
+        if has_col {
+            let cv = self.push_floats_opts(&cols, "VEC4", Some(34962), false);
+            attrs["COLOR_0"] = json!(cv);
+        }
+        Some((json!({"attributes": attrs, "indices": ia, "material": mat_idx}), source_vertices))
+    }
+
+    /// Add a mesh (object space, Z-up) with its material; returns the glTF
+    /// mesh index, or `None` when it has no faces. `tex` = base, normal, emission.
+    pub fn add_mesh(&mut self, name: &str, m: &Mesh, mat: &Material, tex: [Option<ExportTex>; 3]) -> Option<usize> {
+        self.add_mesh_multi(name, m, &[(mat, tex)])
+    }
+
+    /// Add a mesh with multiple material slots: when `m.has_face_materials()`
+    /// and more than one slot is provided, emits one glTF primitive per used
+    /// material slot, each bound to its own glTF material entry.
+    pub fn add_mesh_multi(&mut self, name: &str, m: &Mesh, mats: &[(&Material, [Option<ExportTex>; 3])]) -> Option<usize> {
+        if mats.is_empty() || m.tri_count() == 0 {
+            return None;
+        }
+        let has_uv = m.has_uvs();
+        let has_col = m.has_vcolors();
+        let smooth_welded = m.smooth && (!has_uv || uvs_welded(m));
+        let vn = if smooth_welded { Some(m.vertex_normals()) } else { None };
+        let vuv = if smooth_welded && has_uv {
+            let mut v = vec![Vec2::ZERO; m.verts.len()];
+            for (fi, f) in m.faces.iter().enumerate() {
+                for (k, &vi) in f.iter().enumerate() {
+                    if let Some(slot) = v.get_mut(vi as usize) {
+                        *slot = m.uv_corner(fi, k);
+                    }
+                }
+            }
+            Some(v)
+        } else {
+            None
+        };
+
+        if !m.has_face_materials() || mats.len() == 1 {
+            let mat_idx = self.push_material(format!("{name}_mat"), mats[0].0, mats[0].1);
+            let (prim, verts) = self.build_primitive(m, None, smooth_welded, vn.as_deref(), vuv.as_deref(), has_uv, has_col, mat_idx)?;
+            self.mesh_prim_vertices.push(vec![verts]);
+            self.meshes.push(json!({"name": name, "primitives": [prim]}));
+            return Some(self.meshes.len() - 1);
+        }
+
+        let mut by_slot: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+        for (fi, f) in m.faces.iter().enumerate() {
+            if f.len() < 3 {
+                continue;
+            }
+            let raw = m.face_material(fi) as usize;
+            let slot = if raw < mats.len() { raw } else { 0 };
+            by_slot.entry(slot).or_default().push(fi);
+        }
+        let mut primitives = Vec::with_capacity(by_slot.len());
+        let mut prim_verts = Vec::with_capacity(by_slot.len());
+        for (slot, face_ids) in by_slot {
+            let mat_name = if slot == 0 { format!("{name}_mat") } else { format!("{name}_mat_{slot}") };
+            let (mat, tex) = mats[slot];
+            let mat_idx = self.push_material(mat_name, mat, tex);
+            if let Some((prim, verts)) =
+                self.build_primitive(m, Some(&face_ids), smooth_welded, vn.as_deref(), vuv.as_deref(), has_uv, has_col, mat_idx)
+            {
+                primitives.push(prim);
+                prim_verts.push(verts);
+            }
+        }
+        if primitives.is_empty() {
+            return None;
+        }
+        self.mesh_prim_vertices.push(prim_verts);
+        self.meshes.push(json!({"name": name, "primitives": primitives}));
         Some(self.meshes.len() - 1)
     }
 
@@ -1476,23 +1687,49 @@ mod scene_exchange {
                 ObjKind::Mesh(_) | ObjKind::Curve(_) | ObjKind::Text(_) => {
                     let live = o.skin.is_some() || !o.shape_keys.is_empty();
                     let mesh = if opts.apply_modifiers && !live { o.evaluated_mesh_q(frame, crate::modifiers::SubdivQuality::RENDER) } else { o.mesh().cloned().or_else(|| o.generated_mesh()) };
-                    let slots = [&o.material.base_tex, &o.material.normal_tex, &o.material.emit_tex];
-                    let raw: Vec<Option<(Vec<u8>, String)>> = slots.iter().map(|s| tex(s)).collect();
-                    let et = |k: usize| raw[k].as_ref().map(|(b, m)| ExportTex { bytes: b, mime: m });
-                    if let Some(mi) = mesh.and_then(|m| g.add_mesh(&o.name, &m, &o.material, [et(0), et(1), et(2)])) {
+                    let mi = mesh.and_then(|m| {
+                        if m.has_face_materials() && !o.extra_materials.is_empty() {
+                            let nslots = o.material_slot_count();
+                            let raw: Vec<_> = (0..nslots)
+                                .map(|s| {
+                                    let mat = o.material_at(s as u16);
+                                    [tex(&mat.base_tex), tex(&mat.normal_tex), tex(&mat.emit_tex)]
+                                })
+                                .collect();
+                            let entries: Vec<(&crate::scene::Material, [Option<ExportTex>; 3])> = (0..nslots)
+                                .map(|s| {
+                                    let mat = o.material_at(s as u16);
+                                    let r = &raw[s];
+                                    let et = |k: usize| r[k].as_ref().map(|(b, mime)| ExportTex { bytes: b, mime });
+                                    (mat, [et(0), et(1), et(2)])
+                                })
+                                .collect();
+                            g.add_mesh_multi(&o.name, &m, &entries)
+                        } else {
+                            let slots = [&o.material.base_tex, &o.material.normal_tex, &o.material.emit_tex];
+                            let raw: Vec<Option<(Vec<u8>, String)>> = slots.iter().map(|s| tex(s)).collect();
+                            let et = |k: usize| raw[k].as_ref().map(|(b, m)| ExportTex { bytes: b, mime: m });
+                            g.add_mesh(&o.name, &m, &o.material, [et(0), et(1), et(2)])
+                        }
+                    });
+                    if let Some(mi) = mi {
                         n["mesh"] = json!(mi);
                         if !o.shape_keys.is_empty() {
-                            let mut targets = Vec::with_capacity(o.shape_keys.keys.len());
-                            let mut data = Vec::with_capacity(g.mesh_vertices[mi].len() * 3);
-                            for key in &o.shape_keys.keys {
-                                data.clear();
-                                for &v in &g.mesh_vertices[mi] {
-                                    let d = crate::io::z_up_to_y_up(key.delta.get(v).copied().unwrap_or(Vec3::ZERO));
-                                    data.extend_from_slice(&d.to_array());
+                            let prim_count = g.mesh_prim_vertices[mi].len();
+                            for pi in 0..prim_count {
+                                let pverts = g.mesh_prim_vertices[mi][pi].clone();
+                                let mut targets = Vec::with_capacity(o.shape_keys.keys.len());
+                                let mut data = Vec::with_capacity(pverts.len() * 3);
+                                for key in &o.shape_keys.keys {
+                                    data.clear();
+                                    for &v in &pverts {
+                                        let d = crate::io::z_up_to_y_up(key.delta.get(v).copied().unwrap_or(Vec3::ZERO));
+                                        data.extend_from_slice(&d.to_array());
+                                    }
+                                    targets.push(json!({"POSITION": g.push_floats(&data, "VEC3", Some(34962))}));
                                 }
-                                targets.push(json!({"POSITION": g.push_floats(&data, "VEC3", Some(34962))}));
+                                g.meshes[mi]["primitives"][pi]["targets"] = json!(targets);
                             }
-                            g.meshes[mi]["primitives"][0]["targets"] = json!(targets);
                             g.meshes[mi]["extras"]["targetNames"] = json!(o.shape_keys.keys.iter().map(|k| &k.name).collect::<Vec<_>>());
                             let weights: Vec<f32> = initial.get(o.id).unwrap().shape_keys.keys.iter().map(|k| k.value).collect();
                             g.meshes[mi]["weights"] = json!(weights);
@@ -1571,34 +1808,45 @@ mod scene_exchange {
             let mesh_world = scene.world_matrix(o.id);
             let arm_world = scene.world_matrix(skin.armature);
             let bone_weights: Vec<Option<&[f32]>> = arm.bones.iter().map(|b| skin.weights.get(&b.name).map(Vec::as_slice)).collect();
-            let vcount = g.mesh_vertices[mi].len();
-            let mut infl_starts = Vec::with_capacity(vcount + 1);
-            let mut infl_data: Vec<(u16, f32)> = Vec::with_capacity(vcount * 4);
-            infl_starts.push(0);
+            let prim_count = g.mesh_prim_vertices[mi].len();
             let mut has_unweighted = false;
-            let mut max_infl = 0usize;
-            for &v in &g.mesh_vertices[mi] {
-                let start = infl_data.len();
-                let mut sum = 0.0f32;
-                for (b, bw) in bone_weights.iter().enumerate() {
-                    if let Some(w) = bw.and_then(|s| s.get(v)).copied() {
-                        if w.is_finite() && w > 0.0 {
-                            infl_data.push((b as u16, w));
-                            sum += w;
+            struct PrimInfl {
+                vcount: usize,
+                starts: Vec<usize>,
+                data: Vec<(u16, f32)>,
+                max_infl: usize,
+            }
+            let mut prim_infls = Vec::with_capacity(prim_count);
+            for pverts in &g.mesh_prim_vertices[mi] {
+                let vcount = pverts.len();
+                let mut starts = Vec::with_capacity(vcount + 1);
+                let mut data: Vec<(u16, f32)> = Vec::with_capacity(vcount * 4);
+                starts.push(0);
+                let mut max_infl = 0usize;
+                for &v in pverts {
+                    let start = data.len();
+                    let mut sum = 0.0f32;
+                    for (b, bw) in bone_weights.iter().enumerate() {
+                        if let Some(w) = bw.and_then(|s| s.get(v)).copied() {
+                            if w.is_finite() && w > 0.0 {
+                                data.push((b as u16, w));
+                                sum += w;
+                            }
                         }
                     }
-                }
-                if sum > 0.0 {
-                    let inv = 1.0 / sum;
-                    for x in &mut infl_data[start..] {
-                        x.1 *= inv;
+                    if sum > 0.0 {
+                        let inv = 1.0 / sum;
+                        for x in &mut data[start..] {
+                            x.1 *= inv;
+                        }
+                    } else {
+                        has_unweighted = true;
+                        data.push((arm.bones.len() as u16, 1.0));
                     }
-                } else {
-                    has_unweighted = true;
-                    infl_data.push((arm.bones.len() as u16, 1.0));
+                    max_infl = max_infl.max(data.len() - start);
+                    starts.push(data.len());
                 }
-                max_infl = max_infl.max(infl_data.len() - start);
-                infl_starts.push(infl_data.len());
+                prim_infls.push(PrimInfl { vcount, starts, data, max_infl });
             }
             let rest_globals: Vec<Mat4> = (0..arm.bones.len()).map(|b| arm.rest_global(b)).collect();
             let mut binds: Vec<f32> = Vec::with_capacity((arm.bones.len() + usize::from(has_unweighted)) * 16);
@@ -1635,31 +1883,33 @@ mod scene_exchange {
             if has_unweighted { joint_nodes.push(i); }
             skins.push(json!({"joints": joint_nodes, "inverseBindMatrices": inverse}));
             nodes[i]["skin"] = json!(skins.len() - 1);
-            let sets = max_infl.div_ceil(4).max(1);
-            let mut ws: Vec<f32> = Vec::with_capacity(vcount * 4);
-            for set in 0..sets {
-                let base_k = set * 4;
-                let view = g.push_view_with(vcount * 8, Some(34962), |bin| {
-                    for vi in 0..vcount {
-                        let row = &infl_data[infl_starts[vi]..infl_starts[vi + 1]];
+            for (pi, infl) in prim_infls.iter().enumerate() {
+                let sets = infl.max_infl.div_ceil(4).max(1);
+                let mut ws: Vec<f32> = Vec::with_capacity(infl.vcount * 4);
+                for set in 0..sets {
+                    let base_k = set * 4;
+                    let view = g.push_view_with(infl.vcount * 8, Some(34962), |bin| {
+                        for vi in 0..infl.vcount {
+                            let row = &infl.data[infl.starts[vi]..infl.starts[vi + 1]];
+                            for k in 0..4 {
+                                let j = row.get(base_k + k).map_or(0u16, |x| x.0);
+                                bin.extend_from_slice(&j.to_le_bytes());
+                            }
+                        }
+                    });
+                    g.accessors.push(json!({"bufferView": view, "componentType": 5123, "type": "VEC4", "count": infl.vcount}));
+                    let ja = g.accessors.len() - 1;
+                    ws.clear();
+                    for vi in 0..infl.vcount {
+                        let row = &infl.data[infl.starts[vi]..infl.starts[vi + 1]];
                         for k in 0..4 {
-                            let j = row.get(base_k + k).map_or(0u16, |x| x.0);
-                            bin.extend_from_slice(&j.to_le_bytes());
+                            ws.push(row.get(base_k + k).map_or(0.0, |x| x.1));
                         }
                     }
-                });
-                g.accessors.push(json!({"bufferView": view, "componentType": 5123, "type": "VEC4", "count": vcount}));
-                let ja = g.accessors.len() - 1;
-                ws.clear();
-                for vi in 0..vcount {
-                    let row = &infl_data[infl_starts[vi]..infl_starts[vi + 1]];
-                    for k in 0..4 {
-                        ws.push(row.get(base_k + k).map_or(0.0, |x| x.1));
-                    }
+                    let wa = g.push_floats_opts(&ws, "VEC4", Some(34962), false);
+                    g.meshes[mi]["primitives"][pi]["attributes"][format!("JOINTS_{set}")] = json!(ja);
+                    g.meshes[mi]["primitives"][pi]["attributes"][format!("WEIGHTS_{set}")] = json!(wa);
                 }
-                let wa = g.push_floats_opts(&ws, "VEC4", Some(34962), false);
-                g.meshes[mi]["primitives"][0]["attributes"][format!("JOINTS_{set}")] = json!(ja);
-                g.meshes[mi]["primitives"][0]["attributes"][format!("WEIGHTS_{set}")] = json!(wa);
             }
         }
 
@@ -2094,7 +2344,12 @@ mod scene_exchange {
 
             let kind = if load_payload {
                 if let Some(nm) = gltf::read_node_mesh(doc, buffers, dir, node)? {
-                    ImportKind::Mesh { mesh: nm.mesh, color: nm.color, material: nm.material }
+                    ImportKind::Mesh {
+                        mesh: nm.mesh,
+                        color: nm.color,
+                        material: nm.material,
+                        extra_materials: nm.extra_materials,
+                    }
                 } else if let Some(ci) = node["camera"].as_u64() {
                     ImportKind::Camera(read_camera(&doc["cameras"][ci as usize]))
                 } else if let Some(li) = node["extensions"]["KHR_lights_punctual"]["light"].as_u64() {
@@ -2827,5 +3082,62 @@ mod surface_tests {
         let used: Vec<&str> = doc["extensionsUsed"].as_array().unwrap().iter().filter_map(|v| v.as_str()).collect();
         assert!(used.contains(&"KHR_materials_transmission"), "{used:?}");
         assert!(doc["materials"][0]["extensions"]["KHR_materials_transmission"]["transmissionFactor"].as_f64().unwrap() > 0.9);
+    }
+
+    #[test]
+    fn multi_material_glb_roundtrip_preserves_materials_and_faces() {
+        use crate::io::{add_to_scene, AnimTiming};
+        use crate::mesh::MeshRef;
+        use crate::scene::{ObjKind, Object, Scene};
+
+        for smooth in [false, true] {
+            let mut scene = Scene::default();
+            let mut cube = crate::primitives::cube(2.0);
+            cube.smooth = smooth;
+            // Faces 0, 1 -> slot 0 (red); faces 2, 3 -> slot 1 (green); faces 4, 5 -> slot 2 (blue)
+            cube.assign_material_to_faces(&[2, 3], 1);
+            cube.assign_material_to_faces(&[4, 5], 2);
+
+            let red = Material { base_color: [1.0, 0.1, 0.1, 1.0], metallic: 0.1, roughness: 0.8, ..Default::default() };
+            let green = Material { base_color: [0.1, 0.9, 0.2, 1.0], metallic: 0.5, roughness: 0.4, ..Default::default() };
+            let blue = Material { base_color: [0.1, 0.2, 1.0, 1.0], metallic: 0.9, roughness: 0.1, ..Default::default() };
+
+            let mut obj = Object::new(0, "TriCube", ObjKind::Mesh(MeshRef::new(cube)));
+            obj.material = red.clone();
+            assert_eq!(obj.add_material_slot(green.clone()), 1);
+            assert_eq!(obj.add_material_slot(blue.clone()), 2);
+            let id = scene.add(obj);
+
+            let glb = export_scene(&scene, &[id], 1.0, &GlbOptions::for_scene(&scene), &|_| None);
+            let (doc, _) = load(&glb, None).unwrap();
+            assert_eq!(doc["materials"].as_array().unwrap().len(), 3);
+            assert_eq!(doc["meshes"][0]["primitives"].as_array().unwrap().len(), 3);
+
+            // Re-import via `read_nodes` + `add_to_scene`.
+            let nodes = read_nodes(&glb, None, AnimTiming { fps: 24.0, frame_start: 1.0 }).unwrap();
+            let mut back = Scene::default();
+            let ids = add_to_scene(&mut back, nodes, Vec3::ZERO);
+            assert_eq!(ids.len(), 1);
+            let got = back.get(ids[0]).unwrap();
+            assert_eq!(got.material_slot_count(), 3);
+            assert!((got.material_at(0).base_color[0] - 1.0).abs() < 1e-4);
+            assert!((got.material_at(1).base_color[1] - 0.9).abs() < 1e-4);
+            assert!((got.material_at(2).base_color[2] - 1.0).abs() < 1e-4);
+            assert!((got.material_at(2).metallic - 0.9).abs() < 1e-4);
+            let gm = got.mesh().unwrap();
+            assert_eq!(gm.faces.len(), 12);
+            assert_eq!(gm.face_materials.len(), 12);
+            assert_eq!(gm.face_materials.iter().filter(|&&s| s == 0).count(), 4);
+            assert_eq!(gm.face_materials.iter().filter(|&&s| s == 1).count(), 4);
+            assert_eq!(gm.face_materials.iter().filter(|&&s| s == 2).count(), 4);
+
+            // Also verify `read_exchange` preserves all 3 slots identically.
+            let ex = read_exchange(&glb, None, AnimTiming { fps: 24.0, frame_start: 1.0 }).unwrap();
+            let mut ex_scene = Scene::default();
+            let ex_ids = ex.append(&mut ex_scene, Vec3::ZERO);
+            let ex_obj = ex_scene.get(ex_ids[0]).unwrap();
+            assert_eq!(ex_obj.material_slot_count(), 3);
+            assert_eq!(ex_obj.mesh().unwrap().face_materials.len(), 12);
+        }
     }
 }
