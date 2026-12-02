@@ -2,7 +2,7 @@
 //! Everything here is plain data saved as JSON (`.atlas` files).
 
 use crate::anim::{Action, Interp, NamedAction, NlaStrip};
-use crate::curve::CurveData;
+use crate::curve::{CurveData, CurveKind};
 use crate::audio::AudioClip;
 use crate::constraints::{Constraint, ConstraintState, Driver};
 use crate::mesh::{Mesh, MeshRef};
@@ -16,6 +16,7 @@ use crate::particles::Emitter;
 use crate::physics::BodyKind;
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
+use std::hash::{Hash, Hasher};
 
 pub type ObjId = u64;
 
@@ -723,6 +724,195 @@ impl Object {
             }
         }
     }
+
+    /// Zero-allocation deterministic hash of every object-local input that
+    /// affects mesh evaluation: base geometry (`MeshRef::ptr`, `CurveData`,
+    /// `TextData`, `Metaball`, `Lattice`), modifiers, `reduction`, cloth/cache
+    /// simulation state, `WorldPiece`, `ShapeKeyData`, and `Skin` (using
+    /// `Shared` pointer identity for `Skin.weights` in O(1)).
+    pub fn hash_object_eval_state<H: Hasher>(&self, h: &mut H) {
+        match &self.kind {
+            ObjKind::Mesh(m) => {
+                0u8.hash(h);
+                m.ptr().hash(h);
+            }
+            ObjKind::Curve(c) => {
+                1u8.hash(h);
+                hash_curve_data(h, c);
+            }
+            ObjKind::Text(t) => {
+                2u8.hash(h);
+                hash_text_data(h, t);
+            }
+            ObjKind::Meta(m) => {
+                3u8.hash(h);
+                hash_metaball(h, m);
+            }
+            ObjKind::Lattice(l) => {
+                4u8.hash(h);
+                l.res.hash(h);
+                l.points.len().hash(h);
+                for p in &l.points {
+                    hash_vec3(h, *p);
+                }
+            }
+            ObjKind::Light(_) => 5u8.hash(h),
+            ObjKind::Camera(_) => 6u8.hash(h),
+            ObjKind::Empty => 7u8.hash(h),
+            ObjKind::Armature(_) => 8u8.hash(h),
+            ObjKind::Emitter(_) => 9u8.hash(h),
+            ObjKind::CollectionInstance(name) => {
+                10u8.hash(h);
+                name.hash(h);
+            }
+        }
+
+        self.modifiers.len().hash(h);
+        for md in &self.modifiers {
+            md.hash_state(h);
+        }
+        h.write_u32(self.reduction.to_bits());
+
+        // Cloth, secondary collider, and baked vertex cache.
+        match &self.sim.cloth {
+            Some(c) => {
+                1u8.hash(h);
+                c.pins.len().hash(h);
+                for &pin in &c.pins {
+                    pin.hash(h);
+                }
+                h.write_u32(c.stiffness.to_bits());
+                h.write_u32(c.damping.to_bits());
+                h.write_u32(c.gravity.to_bits());
+            }
+            None => 0u8.hash(h),
+        }
+        match &self.sim.secondary_collider {
+            Some(cap) => {
+                1u8.hash(h);
+                hash_vec3(h, cap.a);
+                hash_vec3(h, cap.b);
+                h.write_u32(cap.radius.to_bits());
+            }
+            None => 0u8.hash(h),
+        }
+        match &self.sim.cache {
+            Some(cache) => {
+                1u8.hash(h);
+                let kind_tag: u8 = match cache.kind {
+                    crate::sim::CacheKind::Verts => 0,
+                    crate::sim::CacheKind::Points => 1,
+                };
+                kind_tag.hash(h);
+                cache.start.hash(h);
+                cache.n.hash(h);
+                h.write_u32(cache.size.to_bits());
+                (std::sync::Arc::as_ptr(&cache.data) as usize).hash(h);
+                cache.data.len().hash(h);
+            }
+            None => 0u8.hash(h),
+        }
+
+        // WorldPiece (Water / Terrain / Trees).
+        match &self.world {
+            Some(crate::world::WorldPiece::Water(w)) => {
+                1u8.hash(h);
+                let preset_tag: u8 = match w.preset {
+                    crate::world::WaterPreset::Sea => 0,
+                    crate::world::WaterPreset::Lake => 1,
+                    crate::world::WaterPreset::Pool => 2,
+                    crate::world::WaterPreset::Lava => 3,
+                };
+                preset_tag.hash(h);
+                h.write_u32(w.amount.to_bits());
+                h.write_u32(w.speed.to_bits());
+                h.write_u32(w.size.to_bits());
+                w.subdiv.hash(h);
+            }
+            Some(crate::world::WorldPiece::Terrain(t)) => {
+                2u8.hash(h);
+                let preset_tag: u8 = match t.preset {
+                    crate::world::TerrainPreset::Hills => 0,
+                    crate::world::TerrainPreset::Mountains => 1,
+                    crate::world::TerrainPreset::Desert => 2,
+                    crate::world::TerrainPreset::Island => 3,
+                };
+                preset_tag.hash(h);
+                h.write_u32(t.amount.to_bits());
+                t.seed.hash(h);
+                t.trees.hash(h);
+                h.write_u32(t.tree_density.to_bits());
+            }
+            Some(crate::world::WorldPiece::Trees) => 3u8.hash(h),
+            None => 0u8.hash(h),
+        }
+
+        // ShapeKeyData (pointer + length + per-key scalar value).
+        let sk = &self.shape_keys;
+        (&*sk.basis as *const Vec<Vec3> as usize).hash(h);
+        sk.basis.len().hash(h);
+        (&*sk.keys as *const Vec<crate::rig::ShapeKey> as usize).hash(h);
+        sk.keys.len().hash(h);
+        for k in sk.keys.iter() {
+            k.name.hash(h);
+            k.delta.len().hash(h);
+            (k.delta.as_ptr() as usize).hash(h);
+            h.write_u32(k.value.to_bits());
+        }
+
+        // Skin (armature, inverse_bind, and O(1) Shared pointer identity of weights).
+        match &self.skin {
+            Some(skin) => {
+                1u8.hash(h);
+                skin.armature.hash(h);
+                skin.inverse_bind.len().hash(h);
+                for m in &skin.inverse_bind {
+                    for c in m.to_cols_array() {
+                        h.write_u32(c.to_bits());
+                    }
+                }
+                (&*skin.weights as *const std::collections::BTreeMap<String, Vec<f32>> as usize).hash(h);
+                skin.weights.len().hash(h);
+            }
+            None => 0u8.hash(h),
+        }
+    }
+}
+
+#[inline]
+fn hash_vec3<H: Hasher>(h: &mut H, v: Vec3) {
+    h.write_u32(v.x.to_bits());
+    h.write_u32(v.y.to_bits());
+    h.write_u32(v.z.to_bits());
+}
+
+fn hash_curve_data<H: Hasher>(h: &mut H, c: &CurveData) {
+    let kind_tag: u8 = match c.kind {
+        CurveKind::Bezier => 0,
+        CurveKind::Poly => 1,
+    };
+    kind_tag.hash(h);
+    c.points.len().hash(h);
+    for p in &c.points {
+        hash_vec3(h, *p);
+    }
+    h.write_u32(c.radius.to_bits());
+    c.sides.hash(h);
+    c.closed.hash(h);
+    c.taper.hash(h);
+    c.resolution.hash(h);
+}
+
+fn hash_text_data<H: Hasher>(h: &mut H, t: &TextData) {
+    t.text.hash(h);
+    h.write_u32(t.size.to_bits());
+    h.write_u32(t.depth.to_bits());
+}
+
+fn hash_metaball<H: Hasher>(h: &mut H, m: &Metaball) {
+    h.write_u32(m.radius.to_bits());
+    h.write_u32(m.stiffness.to_bits());
+    h.write_u32(m.resolution.to_bits());
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1117,15 +1307,15 @@ impl IdIndex {
     }
 }
 
-/// Zero-allocation `fmt::Write` adapter that feeds formatted debug output
-/// straight into a `Hasher` (avoids `format!("{:?}", ...)` heap Strings).
-struct HashWriter<'a, H: std::hash::Hasher>(&'a mut H);
-
-impl<H: std::hash::Hasher> std::fmt::Write for HashWriter<'_, H> {
-    fn write_str(&mut self, s: &str) -> std::fmt::Result {
-        self.0.write(s.as_bytes());
-        Ok(())
-    }
+/// Fast scene geometry summary returned by [`Scene::mesh_stats_fast`],
+/// counting objects and existing `ObjKind::Mesh` buffers without tessellating
+/// procedural curves, 3D text, or metaballs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneStats {
+    pub objects: usize,
+    pub verts: usize,
+    pub faces: usize,
+    pub tris: usize,
 }
 
 /// Ids being evaluated, to stop parent/constraint loops (fixed size: no
@@ -1457,8 +1647,6 @@ impl Scene {
     }
 
     pub fn dependency_key(&self, id: ObjId, h: &mut impl std::hash::Hasher) {
-        use std::fmt::Write as _;
-        use std::hash::Hash;
         let Some(o) = self.get(id) else { return };
         let mat = |h: &mut dyn std::hash::Hasher, m: Mat4| {
             for f in m.to_cols_array() {
@@ -1478,14 +1666,15 @@ impl Scene {
                         ObjKind::Mesh(m) => {
                             m.ptr().hash(h);
                             // Target's own modifiers can change its shape too.
-                            let _ = write!(HashWriter(h), "{:?}", to.modifiers);
+                            to.modifiers.len().hash(h);
+                            for md in &to.modifiers {
+                                md.hash_state(h);
+                            }
                         }
                         ObjKind::Lattice(l) => {
                             l.res.hash(h);
                             for p in &l.points {
-                                for c in p.to_array() {
-                                    h.write_u32(c.to_bits());
-                                }
+                                hash_vec3(h, *p);
                             }
                         }
                         _ => {}
@@ -1497,7 +1686,9 @@ impl Scene {
                     let Some(bo) = self.get(b) else { continue };
                     b.hash(h);
                     mat(h, self.world_matrix(b));
-                    let _ = write!(HashWriter(h), "{:?}", bo.kind);
+                    if let ObjKind::Meta(mb) = &bo.kind {
+                        hash_metaball(h, mb);
+                    }
                 }
                 mat(h, self.world_matrix(id));
             }
@@ -2051,6 +2242,27 @@ impl Scene {
             }
         }
         (v, f, t)
+    }
+
+    /// Fast O(N) scene counts: counts every object and sums vertices, faces,
+    /// and triangles of existing `ObjKind::Mesh` objects without calling
+    /// [`Object::generated_mesh`] (never re-tessellating Curves, Text, or Metaballs).
+    pub fn mesh_stats_fast(&self) -> SceneStats {
+        let mut stats = SceneStats {
+            objects: self.objects.len(),
+            verts: 0,
+            faces: 0,
+            tris: 0,
+        };
+        for o in &self.objects {
+            if let ObjKind::Mesh(m) = &o.kind {
+                let mesh = m.get();
+                stats.verts += mesh.verts.len();
+                stats.faces += mesh.faces.len();
+                stats.tris += mesh.tri_count();
+            }
+        }
+        stats
     }
 
     pub fn collection(&self, name: &str) -> Option<&Collection> {
@@ -3269,5 +3481,181 @@ mod nla_name_tests {
         let jm = joined.mesh().unwrap();
         assert_eq!(jm.faces.len(), 18);
         assert_eq!(jm.face_materials, vec![0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 2, 2, 0, 0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn mesh_stats_fast_counts_meshes_without_tessellating_procedural_objects() {
+        let empty = Scene::default();
+        assert_eq!(
+            empty.mesh_stats_fast(),
+            SceneStats { objects: 0, verts: 0, faces: 0, tris: 0 }
+        );
+
+        // Startup scene has 1 Cube (8 verts, 6 quad faces, 12 tris), 1 Light, 1 Camera.
+        let mut s = Scene::startup();
+        let st0 = s.mesh_stats_fast();
+        assert_eq!(st0, SceneStats { objects: 3, verts: 8, faces: 6, tris: 12 });
+        assert_eq!((st0.verts, st0.faces, st0.tris), s.stats());
+
+        // Add another mesh (plane: 4 verts, 1 quad face, 2 tris).
+        s.add(Object::new(0, "Plane", ObjKind::Mesh(MeshRef::new(crate::primitives::plane(2.0)))));
+        assert_eq!(
+            s.mesh_stats_fast(),
+            SceneStats { objects: 4, verts: 12, faces: 7, tris: 14 }
+        );
+
+        // Add heavy procedural Text, high-res Curve, and Metaball objects:
+        // `mesh_stats_fast` counts them in `objects` WITHOUT tessellating them!
+        let mut hi_curve = crate::curve::CurveData::circle();
+        hi_curve.resolution = 64;
+        hi_curve.sides = 32;
+        s.add(Object::new(0, "HiCurve", ObjKind::Curve(hi_curve)));
+        s.add(Object::new(
+            0,
+            "LongText",
+            ObjKind::Text(TextData { text: "ATLAS 3D BENCHMARK TEXT".into(), size: 1.0, depth: 0.2 }),
+        ));
+        s.add(Object::new(0, "Blob", ObjKind::Meta(Metaball::default())));
+
+        let fast = s.mesh_stats_fast();
+        assert_eq!(fast, SceneStats { objects: 7, verts: 12, faces: 7, tris: 14 });
+        let (full_v, full_f, full_t) = s.stats();
+        assert!(full_v > fast.verts && full_f > fast.faces && full_t > fast.tris);
+
+        // Benchmark: 200 calls to mesh_stats_fast vs 5 calls to stats().
+        let t_fast = std::time::Instant::now();
+        for _ in 0..200 {
+            let r = s.mesh_stats_fast();
+            assert_eq!(r.objects, 7);
+        }
+        let fast_us = t_fast.elapsed().as_secs_f64() / 200.0 * 1e6;
+
+        let t_slow = std::time::Instant::now();
+        for _ in 0..5 {
+            let (v, _, _) = s.stats();
+            assert!(v > 12);
+        }
+        let slow_us = t_slow.elapsed().as_secs_f64() / 5.0 * 1e6;
+        eprintln!(
+            "[bench mesh_stats_fast vs stats] fast={fast_us:.2}us/call, slow={slow_us:.1}us/call, speedup={:.1}x",
+            slow_us / fast_us.max(1e-6)
+        );
+        assert!(slow_us > fast_us * 5.0);
+    }
+
+    #[test]
+    fn hash_object_eval_state_deterministic_and_sensitive() {
+        use std::collections::hash_map::DefaultHasher;
+        let eval_hash = |o: &Object| -> u64 {
+            let mut h = DefaultHasher::new();
+            o.hash_object_eval_state(&mut h);
+            h.finish()
+        };
+
+        // Determinism on Mesh object + modifier sensitivity + reduction.
+        let mut obj = Object::new(1, "Cube", ObjKind::Mesh(MeshRef::new(crate::primitives::cube(2.0))));
+        let h0 = eval_hash(&obj);
+        assert_eq!(h0, eval_hash(&obj));
+
+        obj.reduction = 0.25;
+        let h_red = eval_hash(&obj);
+        assert_ne!(h0, h_red);
+        obj.reduction = 0.0;
+        assert_eq!(h0, eval_hash(&obj));
+
+        obj.modifiers.push(Modifier {
+            kind: crate::modifiers::ModKind::Solidify { thickness: 0.1 },
+            enabled: true,
+        });
+        let h_mod1 = eval_hash(&obj);
+        assert_ne!(h0, h_mod1);
+        obj.modifiers[0].kind = crate::modifiers::ModKind::Solidify { thickness: 0.25 };
+        assert_ne!(h_mod1, eval_hash(&obj));
+        obj.modifiers.clear();
+
+        // CurveData changes update the hash.
+        let mut curve_obj = Object::new(2, "Curve", ObjKind::Curve(crate::curve::CurveData::bezier()));
+        let hc0 = eval_hash(&curve_obj);
+        assert_eq!(hc0, eval_hash(&curve_obj));
+        if let ObjKind::Curve(ref mut c) = curve_obj.kind {
+            c.radius = 0.2;
+        }
+        let hc1 = eval_hash(&curve_obj);
+        assert_ne!(hc0, hc1);
+        if let ObjKind::Curve(ref mut c) = curve_obj.kind {
+            c.points[0].z += 0.5;
+        }
+        assert_ne!(hc1, eval_hash(&curve_obj));
+
+        // TextData changes update the hash.
+        let mut text_obj = Object::new(3, "Text", ObjKind::Text(TextData::default()));
+        let ht0 = eval_hash(&text_obj);
+        if let ObjKind::Text(ref mut t) = text_obj.kind {
+            t.text = "Hello".into();
+        }
+        let ht1 = eval_hash(&text_obj);
+        assert_ne!(ht0, ht1);
+        if let ObjKind::Text(ref mut t) = text_obj.kind {
+            t.depth = 0.5;
+        }
+        assert_ne!(ht1, eval_hash(&text_obj));
+
+        // Metaball changes update the hash.
+        let mut meta_obj = Object::new(4, "Ball", ObjKind::Meta(Metaball::default()));
+        let hm0 = eval_hash(&meta_obj);
+        if let ObjKind::Meta(ref mut m) = meta_obj.kind {
+            m.stiffness = 2.0;
+        }
+        assert_ne!(hm0, eval_hash(&meta_obj));
+
+        // ClothSim & WorldPiece changes update the hash.
+        let mut sim_obj = obj.clone();
+        let hs0 = eval_hash(&sim_obj);
+        sim_obj.sim.cloth = Some(crate::secondary::Cloth::default());
+        let hs1 = eval_hash(&sim_obj);
+        assert_ne!(hs0, hs1);
+        sim_obj.sim.cloth.as_mut().unwrap().stiffness = 0.4;
+        assert_ne!(hs1, eval_hash(&sim_obj));
+
+        let mut world_obj = obj.clone();
+        let hw0 = eval_hash(&world_obj);
+        world_obj.world = Some(crate::world::WorldPiece::Water(crate::world::WaterParams::default()));
+        let hw1 = eval_hash(&world_obj);
+        assert_ne!(hw0, hw1);
+        if let Some(crate::world::WorldPiece::Water(ref mut w)) = world_obj.world {
+            w.speed = 2.5;
+        }
+        assert_ne!(hw1, eval_hash(&world_obj));
+
+        // ShapeKeyData changes update the hash.
+        let mut sk_obj = obj.clone();
+        let basis = sk_obj.mesh().unwrap().verts.clone();
+        sk_obj.shape_keys.basis = basis.into();
+        sk_obj.shape_keys.capture(&[Vec3::Z; 8], "Lift".into());
+        let hsk0 = eval_hash(&sk_obj);
+        sk_obj.shape_keys.keys[0].value = 0.35;
+        assert_ne!(hsk0, eval_hash(&sk_obj));
+
+        // Skin changes (armature id, inverse_bind, and Shared::ptr_eq CoW mutation of weights).
+        let mut skin_obj = obj.clone();
+        let mut wmap = std::collections::BTreeMap::new();
+        wmap.insert("Root".to_string(), vec![1.0; 8]);
+        skin_obj.skin = Some(Skin { armature: 10, inverse_bind: Vec::new(), weights: wmap.into() });
+        let snapshot = skin_obj.clone(); // keeps Shared refcount == 2 (like undo history)
+        let hskin0 = eval_hash(&skin_obj);
+        assert_eq!(hskin0, eval_hash(&snapshot));
+
+        // Copy-on-write edit of Skin.weights allocates a new Arc -> O(1) pointer identity changes hash.
+        skin_obj.skin.as_mut().unwrap().weights.get_mut("Root").unwrap()[0] = 0.5;
+        assert!(!crate::shared::Shared::ptr_eq(
+            &skin_obj.skin.as_ref().unwrap().weights,
+            &snapshot.skin.as_ref().unwrap().weights
+        ));
+        let hskin1 = eval_hash(&skin_obj);
+        assert_ne!(hskin0, hskin1);
+
+        // Changing armature id also changes the hash.
+        skin_obj.skin.as_mut().unwrap().armature = 20;
+        assert_ne!(hskin1, eval_hash(&skin_obj));
     }
 }

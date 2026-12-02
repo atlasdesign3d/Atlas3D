@@ -3,9 +3,11 @@
 use crate::csg::{self, BooleanOp};
 use crate::deform::{self, CastShape, Lattice, ShrinkMode};
 use crate::mesh::{ekey, fast_map_with_capacity, FastHashMap, Mesh, MeshRef};
+use crate::nodes::Domain;
 use crate::scene::ObjId;
 use glam::{Mat4, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
+use std::hash::{Hash, Hasher};
 
 pub type ModTemplate = (&'static str, fn() -> ModKind);
 
@@ -258,6 +260,210 @@ impl ModKind {
     /// Changes over time (needs re-evaluation every frame).
     pub fn animated(&self) -> bool {
         matches!(self, ModKind::Wave { speed, .. } if *speed != 0.0)
+    }
+
+    /// Zero-allocation deterministic hash of this modifier kind and all its
+    /// evaluation-relevant parameters (using `f32::to_bits()`).
+    pub fn hash_state<H: Hasher>(&self, h: &mut H) {
+        match self {
+            ModKind::Subdivision { levels, render_levels } => {
+                0u8.hash(h);
+                levels.hash(h);
+                render_levels.hash(h);
+            }
+            ModKind::Mirror { axis, merge } => {
+                1u8.hash(h);
+                axis.hash(h);
+                merge.hash(h);
+            }
+            ModKind::Array { count, offset } => {
+                2u8.hash(h);
+                count.hash(h);
+                hash_vec3(h, *offset);
+            }
+            ModKind::Solidify { thickness } => {
+                3u8.hash(h);
+                hash_f32(h, *thickness);
+            }
+            ModKind::Smooth { factor, iterations } => {
+                4u8.hash(h);
+                hash_f32(h, *factor);
+                iterations.hash(h);
+            }
+            ModKind::Displace { strength, scale, seed } => {
+                5u8.hash(h);
+                hash_f32(h, *strength);
+                hash_f32(h, *scale);
+                seed.hash(h);
+            }
+            ModKind::Wave { height, width, speed } => {
+                6u8.hash(h);
+                hash_f32(h, *height);
+                hash_f32(h, *width);
+                hash_f32(h, *speed);
+            }
+            ModKind::Twist { angle_deg } => {
+                7u8.hash(h);
+                hash_f32(h, *angle_deg);
+            }
+            ModKind::Bend { axis, angle_deg } => {
+                8u8.hash(h);
+                axis.hash(h);
+                hash_f32(h, *angle_deg);
+            }
+            ModKind::Taper { axis, factor } => {
+                9u8.hash(h);
+                axis.hash(h);
+                hash_f32(h, *factor);
+            }
+            ModKind::Weld { distance } => {
+                10u8.hash(h);
+                hash_f32(h, *distance);
+            }
+            ModKind::Decimate { ratio } => {
+                11u8.hash(h);
+                hash_f32(h, *ratio);
+            }
+            ModKind::Boolean { target, op } => {
+                12u8.hash(h);
+                target.hash(h);
+                let op_tag: u8 = match op {
+                    BooleanOp::Union => 0,
+                    BooleanOp::Difference => 1,
+                    BooleanOp::Intersection => 2,
+                };
+                op_tag.hash(h);
+            }
+            ModKind::Curve { target, axis } => {
+                13u8.hash(h);
+                target.hash(h);
+                axis.hash(h);
+            }
+            ModKind::Triangulate => {
+                14u8.hash(h);
+            }
+            ModKind::Lattice { target, strength } => {
+                15u8.hash(h);
+                target.hash(h);
+                hash_f32(h, *strength);
+            }
+            ModKind::Shrinkwrap { target, mode, offset } => {
+                16u8.hash(h);
+                target.hash(h);
+                let mode_tag: u8 = match mode {
+                    ShrinkMode::Nearest => 0,
+                    ShrinkMode::Project => 1,
+                };
+                mode_tag.hash(h);
+                hash_f32(h, *offset);
+            }
+            ModKind::Hook { target, rest, radius, strength } => {
+                17u8.hash(h);
+                target.hash(h);
+                match rest {
+                    Some(m) => {
+                        1u8.hash(h);
+                        hash_mat4(h, *m);
+                    }
+                    None => 0u8.hash(h),
+                }
+                hash_f32(h, *radius);
+                hash_f32(h, *strength);
+            }
+            ModKind::Cast { shape, factor, radius } => {
+                18u8.hash(h);
+                let shape_tag: u8 = match shape {
+                    CastShape::Sphere => 0,
+                    CastShape::Cylinder => 1,
+                    CastShape::Cube => 2,
+                };
+                shape_tag.hash(h);
+                hash_f32(h, *factor);
+                hash_f32(h, *radius);
+            }
+            ModKind::Screw { angle_deg, offset, steps, iterations } => {
+                19u8.hash(h);
+                hash_f32(h, *angle_deg);
+                hash_f32(h, *offset);
+                steps.hash(h);
+                iterations.hash(h);
+            }
+            ModKind::Wireframe { thickness, depth } => {
+                20u8.hash(h);
+                hash_f32(h, *thickness);
+                hash_f32(h, *depth);
+            }
+            ModKind::Skin { radius } => {
+                21u8.hash(h);
+                hash_f32(h, *radius);
+            }
+            ModKind::Bevel { width } => {
+                22u8.hash(h);
+                hash_f32(h, *width);
+            }
+            ModKind::Nodes { graph } => {
+                23u8.hash(h);
+                let dom_tag: u8 = match graph.domain {
+                    Domain::Material => 0,
+                    Domain::Geometry => 1,
+                };
+                dom_tag.hash(h);
+                graph.nodes.len().hash(h);
+                for node in &graph.nodes {
+                    node.id.hash(h);
+                    node.kind.hash(h);
+                    node.mode.hash(h);
+                    node.values.len().hash(h);
+                    for v in &node.values {
+                        for c in v {
+                            hash_f32(h, *c);
+                        }
+                    }
+                    node.ramp.len().hash(h);
+                    for (pos, col) in &node.ramp {
+                        hash_f32(h, *pos);
+                        for c in col {
+                            hash_f32(h, *c);
+                        }
+                    }
+                }
+                graph.links.len().hash(h);
+                for link in &graph.links {
+                    link.from.hash(h);
+                    link.from_sock.hash(h);
+                    link.to.hash(h);
+                    link.to_sock.hash(h);
+                }
+            }
+        }
+    }
+}
+
+impl Modifier {
+    /// Zero-allocation deterministic hash of this modifier's enabled state and
+    /// all evaluation parameters (using `f32::to_bits()`).
+    pub fn hash_state<H: Hasher>(&self, h: &mut H) {
+        self.enabled.hash(h);
+        self.kind.hash_state(h);
+    }
+}
+
+#[inline]
+fn hash_f32<H: Hasher>(h: &mut H, v: f32) {
+    h.write_u32(v.to_bits());
+}
+
+#[inline]
+fn hash_vec3<H: Hasher>(h: &mut H, v: Vec3) {
+    h.write_u32(v.x.to_bits());
+    h.write_u32(v.y.to_bits());
+    h.write_u32(v.z.to_bits());
+}
+
+#[inline]
+fn hash_mat4<H: Hasher>(h: &mut H, m: Mat4) {
+    for c in m.to_cols_array() {
+        h.write_u32(c.to_bits());
     }
 }
 
@@ -1064,5 +1270,83 @@ mod subsurf_tests {
         let r: Vec<f32> = m.verts.iter().map(|v| v.length()).collect();
         let (lo, hi) = (r.iter().cloned().fold(f32::MAX, f32::min), r.iter().cloned().fold(0.0, f32::max));
         assert!(hi / lo < 1.35, "ratio {}", hi / lo);
+    }
+
+    #[test]
+    fn modifier_hash_state_deterministic_and_sensitive_to_all_params() {
+        use std::collections::hash_map::DefaultHasher;
+        let hash_mod = |m: &Modifier| -> u64 {
+            let mut h = DefaultHasher::new();
+            m.hash_state(&mut h);
+            h.finish()
+        };
+
+        // Every template variant hashes deterministically and distinctly from other variants.
+        let mut seen = std::collections::HashSet::new();
+        for (_, make) in ModKind::TEMPLATES {
+            let m = Modifier { kind: make(), enabled: true };
+            let h1 = hash_mod(&m);
+            let h2 = hash_mod(&m);
+            assert_eq!(h1, h2);
+            assert!(seen.insert(h1), "duplicate hash for template {}", m.kind.name());
+            // Toggling `enabled` changes the hash.
+            let disabled = Modifier { kind: m.kind.clone(), enabled: false };
+            assert_ne!(h1, hash_mod(&disabled));
+        }
+
+        // Parameter mutations across representative modifier kinds.
+        let cases: Vec<(ModKind, ModKind)> = vec![
+            (
+                ModKind::Subdivision { levels: 1, render_levels: None },
+                ModKind::Subdivision { levels: 2, render_levels: None },
+            ),
+            (
+                ModKind::Subdivision { levels: 1, render_levels: None },
+                ModKind::Subdivision { levels: 1, render_levels: Some(3) },
+            ),
+            (
+                ModKind::Mirror { axis: [true, false, false], merge: true },
+                ModKind::Mirror { axis: [true, true, false], merge: true },
+            ),
+            (
+                ModKind::Array { count: 3, offset: Vec3::X },
+                ModKind::Array { count: 3, offset: Vec3::new(1.5, 0.0, 0.0) },
+            ),
+            (
+                ModKind::Boolean { target: Some(1), op: BooleanOp::Union },
+                ModKind::Boolean { target: Some(1), op: BooleanOp::Difference },
+            ),
+            (
+                ModKind::Shrinkwrap { target: Some(2), mode: ShrinkMode::Nearest, offset: 0.0 },
+                ModKind::Shrinkwrap { target: Some(2), mode: ShrinkMode::Project, offset: 0.0 },
+            ),
+            (
+                ModKind::Hook { target: Some(3), rest: None, radius: 1.0, strength: 0.5 },
+                ModKind::Hook { target: Some(3), rest: Some(Mat4::IDENTITY), radius: 1.0, strength: 0.5 },
+            ),
+            (
+                ModKind::Cast { shape: CastShape::Sphere, factor: 0.5, radius: 1.0 },
+                ModKind::Cast { shape: CastShape::Cube, factor: 0.5, radius: 1.0 },
+            ),
+            (ModKind::Bevel { width: 0.1 }, ModKind::Bevel { width: 0.25 }),
+        ];
+        for (a, b) in cases {
+            let ha = hash_mod(&Modifier { kind: a.clone(), enabled: true });
+            let hb = hash_mod(&Modifier { kind: b.clone(), enabled: true });
+            assert_ne!(ha, hb, "expected distinct hashes for {a:?} vs {b:?}");
+        }
+
+        // Geometry Nodes graph changes update the hash.
+        let mut g1 = crate::nodes::NodeGraph::default_geometry();
+        let g2 = g1.clone();
+        assert_eq!(
+            hash_mod(&Modifier { kind: ModKind::Nodes { graph: Box::new(g1.clone()) }, enabled: true }),
+            hash_mod(&Modifier { kind: ModKind::Nodes { graph: Box::new(g2) }, enabled: true })
+        );
+        g1.add_node(crate::nodes::NodeKind::Transform, [10.0, 20.0]);
+        assert_ne!(
+            hash_mod(&Modifier { kind: ModKind::Nodes { graph: Box::new(g1) }, enabled: true }),
+            hash_mod(&Modifier { kind: ModKind::Nodes { graph: Box::new(crate::nodes::NodeGraph::default_geometry()) }, enabled: true })
+        );
     }
 }

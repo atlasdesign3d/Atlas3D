@@ -5,16 +5,68 @@
 //! scenes stay portable when the files move. Decoding to pixels happens in
 //! the app (it owns the `image` crate); this module only stores bytes.
 
+use crate::shared::Shared;
 use serde::{Deserialize, Serialize};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::sync::OnceLock;
 
 /// Images up to this size are embedded into `.atlas` files; larger ones are
 /// referenced by path only so scenes stay small.
 pub const EMBED_LIMIT: usize = 512 * 1024;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[inline]
+fn hash_b64(b64: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    b64.hash(&mut h);
+    h.finish()
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Embedded {
     pub mime: String,
     pub b64: String,
+    #[serde(skip)]
+    b64_hash: OnceLock<u64>,
+}
+
+impl Embedded {
+    pub fn new(mime: impl Into<String>, b64: String) -> Self {
+        let b64_hash = OnceLock::new();
+        let _ = b64_hash.set(hash_b64(&b64));
+        Self { mime: mime.into(), b64, b64_hash }
+    }
+
+    /// Cached hash of `b64` (precomputed on [`Embedded::new`], computed lazily
+    /// once after JSON deserialization).
+    #[inline]
+    pub fn content_hash(&self) -> u64 {
+        *self.b64_hash.get_or_init(|| hash_b64(&self.b64))
+    }
+}
+
+impl Clone for Embedded {
+    fn clone(&self) -> Self {
+        let b64_hash = OnceLock::new();
+        if let Some(&h) = self.b64_hash.get() {
+            let _ = b64_hash.set(h);
+        }
+        Self { mime: self.mime.clone(), b64: self.b64.clone(), b64_hash }
+    }
+}
+
+impl PartialEq for Embedded {
+    fn eq(&self, other: &Self) -> bool {
+        if self.mime != other.mime || self.b64.len() != other.b64.len() {
+            return false;
+        }
+        if let (Some(&a), Some(&b)) = (self.b64_hash.get(), other.b64_hash.get()) {
+            if a != b {
+                return false;
+            }
+        }
+        self.b64 == other.b64
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -22,7 +74,7 @@ pub struct TextureSlot {
     #[serde(default)]
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub embedded: Option<Embedded>,
+    pub embedded: Option<Shared<Embedded>>,
 }
 
 impl TextureSlot {
@@ -56,7 +108,7 @@ impl TextureSlot {
     /// Embed without a size check. Importers use this: dropped bytes would
     /// silently lose the texture, and the source file has no other home.
     pub fn embed_force(&mut self, bytes: &[u8], mime: &str) {
-        self.embedded = Some(Embedded { mime: mime.to_string(), b64: base64_encode(bytes) });
+        self.embedded = Some(Shared::new(Embedded::new(mime, base64_encode(bytes))));
     }
 
     /// Short file name for labels (`path` or the embedded image).
@@ -74,14 +126,27 @@ impl TextureSlot {
         }
     }
 
-    /// Key for runtime caches (path + embedded content hash).
-    pub fn key(&self) -> String {
-        use std::collections::hash_map::DefaultHasher;
-        use std::hash::{Hash, Hasher};
+    /// Zero-allocation numeric key for runtime caches (path + cached embedded
+    /// content hash, computed in O(1) after the first access).
+    #[inline]
+    pub fn key_hash(&self) -> u64 {
         let mut h = DefaultHasher::new();
         self.path.hash(&mut h);
-        self.embedded.as_ref().map(|e| &e.b64).hash(&mut h);
-        format!("{:016x}", h.finish())
+        match self.embedded.as_deref() {
+            Some(e) => {
+                1u8.hash(&mut h);
+                e.content_hash().hash(&mut h);
+            }
+            None => {
+                0u8.hash(&mut h);
+            }
+        }
+        h.finish()
+    }
+
+    /// Key for runtime caches (path + embedded content hash).
+    pub fn key(&self) -> String {
+        format!("{:016x}", self.key_hash())
     }
 }
 
@@ -237,5 +302,98 @@ mod tests {
         assert_eq!(mime_for_path("Photo.JPG"), "image/jpeg");
         assert_eq!(mime_for_path("sky.HDR"), "image/vnd.radiance");
         assert_eq!(mime_for_path("tex.png"), "image/png");
+    }
+
+    #[test]
+    fn shared_embedded_json_roundtrip_and_ptr_eq_clone() {
+        let mut s = TextureSlot::from_path("tex/brick.png");
+        s.embed_force(b"fake-png-bytes", "image/png");
+
+        // Cloning shares the exact underlying Arc via Shared::ptr_eq.
+        let cloned = s.clone();
+        assert!(Shared::ptr_eq(
+            s.embedded.as_ref().unwrap(),
+            cloned.embedded.as_ref().unwrap()
+        ));
+        assert_eq!(s, cloned);
+        assert_eq!(s.key_hash(), cloned.key_hash());
+        assert_eq!(s.key(), cloned.key());
+
+        // JSON format is 100% transparent (no wrapper, no b64_hash field).
+        let json = serde_json::to_string(&s).unwrap();
+        let val: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let emb_obj = val["embedded"].as_object().unwrap();
+        assert_eq!(emb_obj.len(), 2);
+        assert_eq!(emb_obj["mime"], "image/png");
+        assert_eq!(emb_obj["b64"], base64_encode(b"fake-png-bytes"));
+
+        // Deserializing legacy JSON populates the cached hash lazily and matches exactly.
+        let legacy = r#"{"path":"tex/brick.png","embedded":{"mime":"image/png","b64":"ZmFrZS1wbmctYnl0ZXM="}}"#;
+        let back: TextureSlot = serde_json::from_str(legacy).unwrap();
+        assert_eq!(back, s);
+        assert_eq!(back.key_hash(), s.key_hash());
+        assert_eq!(back.key(), s.key());
+        assert_eq!(back.embedded_bytes().unwrap(), b"fake-png-bytes");
+
+        // Empty embedded stays omitted in JSON.
+        let plain = TextureSlot::from_path("tex/a.png");
+        let plain_json = serde_json::to_string(&plain).unwrap();
+        assert!(!plain_json.contains("embedded"));
+        let plain_back: TextureSlot = serde_json::from_str(&plain_json).unwrap();
+        assert_eq!(plain_back, plain);
+        assert_ne!(plain.key_hash(), s.key_hash());
+    }
+
+    #[test]
+    fn key_and_key_hash_deterministic_and_o1_cached() {
+        let payload: Vec<u8> = (0..(512 * 1024)).map(|i| (i * 31 + 7) as u8).collect();
+        let mut s = TextureSlot::from_path("tex/large.png");
+        s.embed_force(&payload, "image/png");
+
+        let mut s_diff = TextureSlot::from_path("tex/large.png");
+        let mut payload2 = payload.clone();
+        let mid = payload2.len() / 2;
+        payload2[mid] ^= 1;
+        s_diff.embed_force(&payload2, "image/png");
+
+        assert_ne!(s, s_diff);
+        assert_ne!(s.key_hash(), s_diff.key_hash());
+        assert_ne!(s.key(), s_diff.key());
+
+        let expected_hash = s.key_hash();
+        let expected_key = s.key();
+        assert_eq!(expected_key, format!("{expected_hash:016x}"));
+
+        // 10,000 repeated key_hash() calls over a ~682 KB base64 string must stay O(1).
+        let t0 = std::time::Instant::now();
+        let mut acc = 0u64;
+        for _ in 0..10_000 {
+            acc ^= s.key_hash();
+        }
+        let elapsed = t0.elapsed();
+        assert_eq!(acc, 0);
+        assert_eq!(s.key_hash(), expected_hash);
+        assert_eq!(s.key(), expected_key);
+        let raw_b64 = &s.embedded.as_ref().unwrap().b64;
+        let t_raw = std::time::Instant::now();
+        let mut raw_acc = 0u64;
+        for _ in 0..100 {
+            raw_acc ^= hash_b64(raw_b64);
+        }
+        assert_eq!(raw_acc, 0);
+        let raw_per_call_ns = t_raw.elapsed().as_nanos() as f64 / 100.0;
+        let cached_per_call_ns = elapsed.as_nanos() as f64 / 10_000.0;
+        eprintln!(
+            "[bench TextureSlot::key_hash (512KB payload, {}B b64)] uncached={:.0}ns/call, cached={:.1}ns/call, speedup={:.0}x",
+            raw_b64.len(),
+            raw_per_call_ns,
+            cached_per_call_ns,
+            raw_per_call_ns / cached_per_call_ns.max(0.1)
+        );
+        assert!(
+            elapsed.as_millis() < 250,
+            "10k cached key_hash calls took {:?}, expected O(1)",
+            elapsed
+        );
     }
 }

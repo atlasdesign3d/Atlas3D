@@ -1323,6 +1323,17 @@ impl Mesh {
     /// Ray hit against all triangles (using concave ear-clipping triangulation).
     /// Returns (distance, face index).
     pub fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<(f32, usize)> {
+        if self.faces.is_empty() || !origin.is_finite() || !dir.is_finite() || dir.length_squared() == 0.0 {
+            return None;
+        }
+        if self.faces.len() > 32 {
+            if let Some((lo, hi)) = self.bounds() {
+                if lo.is_finite() && hi.is_finite() {
+                    let inv_dir = Vec3::new(1.0 / dir.x, 1.0 / dir.y, 1.0 / dir.z);
+                    ray_aabb_slab(origin, inv_dir, lo, hi, 1e-5, f32::INFINITY)?;
+                }
+            }
+        }
         let mut best: Option<(f32, usize)> = None;
         for (fi, f) in self.faces.iter().enumerate() {
             if f.len() < 3 {
@@ -1341,6 +1352,496 @@ impl Mesh {
         }
         best
     }
+}
+
+// ---------------------------------------------------------------------------
+// Flat cache-friendly AABB BVH over ear-clipped mesh triangles
+// ---------------------------------------------------------------------------
+
+const BVH_LEAF_SIZE: usize = 4;
+const BVH_SLAB_PAD: f32 = 1.0 + 1e-5;
+
+#[derive(Clone, Copy, Debug)]
+struct BvhNode {
+    min: Vec3,
+    max: Vec3,
+    /// When `count > 0`, leaf covering `tris[first..first + count]`.
+    /// When `count == 0`, interior node whose children are `first` and `first + 1`.
+    first: u32,
+    count: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct BvhTri {
+    a: Vec3,
+    e1: Vec3,
+    e2: Vec3,
+    face: u32,
+}
+
+#[derive(Clone, Copy)]
+struct BvhBuildItem {
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    centroid: Vec3,
+    min: Vec3,
+    max: Vec3,
+    face: u32,
+}
+
+/// Reusable, flat, cache-friendly AABB Bounding Volume Hierarchy built over a
+/// mesh's ear-clipped triangles for $O(\log T)$ raycasts, occlusion checks,
+/// and sphere-face queries.
+#[derive(Clone, Debug, Default)]
+pub struct MeshBvh {
+    nodes: Vec<BvhNode>,
+    tris: Vec<BvhTri>,
+}
+
+impl MeshBvh {
+    /// Build a median-split AABB BVH over every ear-clipped triangle in `mesh`.
+    pub fn build(mesh: &Mesh) -> Self {
+        let tc = mesh.tri_count();
+        if tc == 0 {
+            return Self::default();
+        }
+        let mut items = Vec::with_capacity(tc);
+        for (fi, f) in mesh.faces.iter().enumerate() {
+            if f.len() < 3 {
+                continue;
+            }
+            mesh.for_each_face_tri(f, |[i0, i1, i2]| {
+                let a = mesh.verts[f[i0] as usize];
+                let b = mesh.verts[f[i1] as usize];
+                let c = mesh.verts[f[i2] as usize];
+                if !a.is_finite() || !b.is_finite() || !c.is_finite() {
+                    return;
+                }
+                let min = a.min(b).min(c);
+                let max = a.max(b).max(c);
+                let centroid = (a + b + c) * (1.0 / 3.0);
+                items.push(BvhBuildItem { a, b, c, centroid, min, max, face: fi as u32 });
+            });
+        }
+        let n = items.len();
+        if n == 0 {
+            return Self::default();
+        }
+        let mut nodes = Vec::with_capacity((n / (BVH_LEAF_SIZE / 2)).max(1) + 1);
+        nodes.push(BvhNode { min: Vec3::ZERO, max: Vec3::ZERO, first: 0, count: n as u32 });
+        let mut stack: Vec<(usize, u32)> = Vec::with_capacity(64);
+        stack.push((0, 0));
+
+        while let Some((ni, depth)) = stack.pop() {
+            let first = nodes[ni].first as usize;
+            let count = nodes[ni].count as usize;
+            let slice = &mut items[first..first + count];
+            let mut bmin = slice[0].min;
+            let mut bmax = slice[0].max;
+            let mut cmin = slice[0].centroid;
+            let mut cmax = slice[0].centroid;
+            for item in &slice[1..] {
+                bmin = bmin.min(item.min);
+                bmax = bmax.max(item.max);
+                cmin = cmin.min(item.centroid);
+                cmax = cmax.max(item.centroid);
+            }
+            nodes[ni].min = bmin;
+            nodes[ni].max = bmax;
+
+            if count <= BVH_LEAF_SIZE || depth >= 60 {
+                continue;
+            }
+
+            let mut extent = cmax - cmin;
+            if extent.max_element() <= 1e-12 {
+                extent = bmax - bmin;
+            }
+            let axis = if extent.x >= extent.y && extent.x >= extent.z {
+                0
+            } else if extent.y >= extent.z {
+                1
+            } else {
+                2
+            };
+
+            let mid = count / 2;
+            slice.select_nth_unstable_by(mid, |x, y| x.centroid[axis].total_cmp(&y.centroid[axis]));
+
+            let left_idx = nodes.len();
+            nodes[ni].first = left_idx as u32;
+            nodes[ni].count = 0;
+            nodes.push(BvhNode {
+                min: Vec3::ZERO,
+                max: Vec3::ZERO,
+                first: first as u32,
+                count: mid as u32,
+            });
+            nodes.push(BvhNode {
+                min: Vec3::ZERO,
+                max: Vec3::ZERO,
+                first: (first + mid) as u32,
+                count: (count - mid) as u32,
+            });
+            // Process left child first for depth-first cache locality.
+            stack.push((left_idx + 1, depth + 1));
+            stack.push((left_idx, depth + 1));
+        }
+
+        let tris = items
+            .into_iter()
+            .map(|it| BvhTri { a: it.a, e1: it.b - it.a, e2: it.c - it.a, face: it.face })
+            .collect();
+        Self { nodes, tris }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.tris.is_empty()
+    }
+
+    #[inline]
+    pub fn tri_count(&self) -> usize {
+        self.tris.len()
+    }
+
+    /// World/local AABB of all indexed triangles, or `None` if empty.
+    #[inline]
+    pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
+        self.nodes.first().map(|n| (n.min, n.max))
+    }
+
+    /// Closest double-sided ray hit (`t > 1e-5`) via near-child-first slab
+    /// traversal. Returns `(distance, face_index)`.
+    pub fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<(f32, usize)> {
+        if self.nodes.is_empty() || !origin.is_finite() || !dir.is_finite() || dir.length_squared() == 0.0 {
+            return None;
+        }
+        let inv_dir = Vec3::new(1.0 / dir.x, 1.0 / dir.y, 1.0 / dir.z);
+        let root = &self.nodes[0];
+        ray_aabb_slab(origin, inv_dir, root.min, root.max, 1e-5, f32::INFINITY)?;
+
+        let mut stack = [(0u32, 0.0f32); 64];
+        let mut sp = 0usize;
+        let mut best_t = f32::INFINITY;
+        let mut best_face = usize::MAX;
+        let mut node_idx = 0usize;
+
+        loop {
+            let node = &self.nodes[node_idx];
+            if node.count > 0 {
+                let start = node.first as usize;
+                let end = start + node.count as usize;
+                for tri in &self.tris[start..end] {
+                    if let Some(t) = ray_tri_edges(origin, dir, tri.a, tri.e1, tri.e2) {
+                        let fi = tri.face as usize;
+                        if t < best_t || (t == best_t && fi < best_face) {
+                            best_t = t;
+                            best_face = fi;
+                        }
+                    }
+                }
+            } else {
+                let left_idx = node.first as usize;
+                let right_idx = left_idx + 1;
+                let left = &self.nodes[left_idx];
+                let right = &self.nodes[right_idx];
+                let t_left = ray_aabb_slab(origin, inv_dir, left.min, left.max, 1e-5, best_t);
+                let t_right = ray_aabb_slab(origin, inv_dir, right.min, right.max, 1e-5, best_t);
+                match (t_left, t_right) {
+                    (Some(tl), Some(tr)) => {
+                        if tl <= tr {
+                            stack[sp] = (right_idx as u32, tr);
+                            sp += 1;
+                            node_idx = left_idx;
+                        } else {
+                            stack[sp] = (left_idx as u32, tl);
+                            sp += 1;
+                            node_idx = right_idx;
+                        }
+                        continue;
+                    }
+                    (Some(_), None) => {
+                        node_idx = left_idx;
+                        continue;
+                    }
+                    (None, Some(_)) => {
+                        node_idx = right_idx;
+                        continue;
+                    }
+                    (None, None) => {}
+                }
+            }
+
+            let mut found = false;
+            while sp > 0 {
+                sp -= 1;
+                let (ni, dist) = stack[sp];
+                if dist <= best_t * BVH_SLAB_PAD + 1e-7 {
+                    node_idx = ni as usize;
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                break;
+            }
+        }
+
+        (best_face != usize::MAX).then_some((best_t, best_face))
+    }
+
+    /// Fast early-exit occlusion test: returns `true` as soon as any triangle
+    /// is hit at `1e-5 < t <= max_t`.
+    pub fn raycast_any_within(&self, origin: Vec3, dir: Vec3, max_t: f32) -> bool {
+        if self.nodes.is_empty()
+            || !max_t.is_finite()
+            || max_t <= 1e-5
+            || !origin.is_finite()
+            || !dir.is_finite()
+            || dir.length_squared() == 0.0
+        {
+            return false;
+        }
+        let inv_dir = Vec3::new(1.0 / dir.x, 1.0 / dir.y, 1.0 / dir.z);
+        let root = &self.nodes[0];
+        if ray_aabb_slab(origin, inv_dir, root.min, root.max, 1e-5, max_t).is_none() {
+            return false;
+        }
+
+        let mut stack = [0u32; 64];
+        let mut sp = 0usize;
+        let mut node_idx = 0usize;
+
+        loop {
+            let node = &self.nodes[node_idx];
+            if node.count > 0 {
+                let start = node.first as usize;
+                let end = start + node.count as usize;
+                for tri in &self.tris[start..end] {
+                    if let Some(t) = ray_tri_edges(origin, dir, tri.a, tri.e1, tri.e2) {
+                        if t <= max_t {
+                            return true;
+                        }
+                    }
+                }
+            } else {
+                let left_idx = node.first as usize;
+                let right_idx = left_idx + 1;
+                let left = &self.nodes[left_idx];
+                let right = &self.nodes[right_idx];
+                let t_left = ray_aabb_slab(origin, inv_dir, left.min, left.max, 1e-5, max_t);
+                let t_right = ray_aabb_slab(origin, inv_dir, right.min, right.max, 1e-5, max_t);
+                match (t_left, t_right) {
+                    (Some(tl), Some(tr)) => {
+                        if tl <= tr {
+                            stack[sp] = right_idx as u32;
+                            sp += 1;
+                            node_idx = left_idx;
+                        } else {
+                            stack[sp] = left_idx as u32;
+                            sp += 1;
+                            node_idx = right_idx;
+                        }
+                        continue;
+                    }
+                    (Some(_), None) => {
+                        node_idx = left_idx;
+                        continue;
+                    }
+                    (None, Some(_)) => {
+                        node_idx = right_idx;
+                        continue;
+                    }
+                    (None, None) => {}
+                }
+            }
+
+            if sp == 0 {
+                return false;
+            }
+            sp -= 1;
+            node_idx = stack[sp] as usize;
+        }
+    }
+
+    /// Populate `out` (cleared first) with sorted, deduplicated face indices
+    /// whose triangulated surface intersects the sphere `(center, radius)`.
+    pub fn query_sphere_faces(&self, center: Vec3, radius: f32, out: &mut Vec<usize>) {
+        out.clear();
+        if self.nodes.is_empty() || !center.is_finite() || !radius.is_finite() || radius < 0.0 {
+            return;
+        }
+        let r2 = radius * radius;
+        let root = &self.nodes[0];
+        if !sphere_intersects_aabb(center, r2, root.min, root.max) {
+            return;
+        }
+
+        let mut stack = [0u32; 64];
+        let mut sp = 0usize;
+        let mut node_idx = 0usize;
+
+        loop {
+            let node = &self.nodes[node_idx];
+            if node.count > 0 {
+                let start = node.first as usize;
+                let end = start + node.count as usize;
+                for tri in &self.tris[start..end] {
+                    if point_tri_dist_sq(center, tri.a, tri.e1, tri.e2) <= r2 {
+                        out.push(tri.face as usize);
+                    }
+                }
+            } else {
+                let left_idx = node.first as usize;
+                let right_idx = left_idx + 1;
+                let hit_left = sphere_intersects_aabb(center, r2, self.nodes[left_idx].min, self.nodes[left_idx].max);
+                let hit_right = sphere_intersects_aabb(center, r2, self.nodes[right_idx].min, self.nodes[right_idx].max);
+                match (hit_left, hit_right) {
+                    (true, true) => {
+                        stack[sp] = right_idx as u32;
+                        sp += 1;
+                        node_idx = left_idx;
+                        continue;
+                    }
+                    (true, false) => {
+                        node_idx = left_idx;
+                        continue;
+                    }
+                    (false, true) => {
+                        node_idx = right_idx;
+                        continue;
+                    }
+                    (false, false) => {}
+                }
+            }
+
+            if sp == 0 {
+                break;
+            }
+            sp -= 1;
+            node_idx = stack[sp] as usize;
+        }
+
+        out.sort_unstable();
+        out.dedup();
+    }
+}
+
+#[inline]
+fn ray_aabb_slab(origin: Vec3, inv_dir: Vec3, lo: Vec3, hi: Vec3, t_min: f32, t_max: f32) -> Option<f32> {
+    let mut tmin = t_min;
+    let mut tmax = t_max;
+
+    if inv_dir.x.is_finite() {
+        let t0 = (lo.x - origin.x) * inv_dir.x;
+        let t1 = (hi.x - origin.x) * inv_dir.x;
+        let (a, b) = if inv_dir.x >= 0.0 { (t0, t1) } else { (t1, t0) };
+        tmin = tmin.max(a);
+        tmax = tmax.min(b);
+    } else if origin.x < lo.x || origin.x > hi.x {
+        return None;
+    }
+
+    if inv_dir.y.is_finite() {
+        let t0 = (lo.y - origin.y) * inv_dir.y;
+        let t1 = (hi.y - origin.y) * inv_dir.y;
+        let (a, b) = if inv_dir.y >= 0.0 { (t0, t1) } else { (t1, t0) };
+        tmin = tmin.max(a);
+        tmax = tmax.min(b);
+    } else if origin.y < lo.y || origin.y > hi.y {
+        return None;
+    }
+
+    if inv_dir.z.is_finite() {
+        let t0 = (lo.z - origin.z) * inv_dir.z;
+        let t1 = (hi.z - origin.z) * inv_dir.z;
+        let (a, b) = if inv_dir.z >= 0.0 { (t0, t1) } else { (t1, t0) };
+        tmin = tmin.max(a);
+        tmax = tmax.min(b);
+    } else if origin.z < lo.z || origin.z > hi.z {
+        return None;
+    }
+
+    if tmax >= 0.0 && tmin <= tmax * BVH_SLAB_PAD + 1e-7 {
+        Some(tmin)
+    } else {
+        None
+    }
+}
+
+#[inline]
+fn sphere_intersects_aabb(center: Vec3, r2: f32, lo: Vec3, hi: Vec3) -> bool {
+    let closest = center.max(lo).min(hi);
+    (closest - center).length_squared() <= r2
+}
+
+#[inline]
+fn ray_tri_edges(o: Vec3, d: Vec3, a: Vec3, e1: Vec3, e2: Vec3) -> Option<f32> {
+    let p = d.cross(e2);
+    let det = e1.dot(p);
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let inv = 1.0 / det;
+    let s = o - a;
+    let u = s.dot(p) * inv;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = d.dot(q) * inv;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = e2.dot(q) * inv;
+    (t > 1e-5).then_some(t)
+}
+
+#[inline]
+fn point_tri_dist_sq(p: Vec3, a: Vec3, e1: Vec3, e2: Vec3) -> f32 {
+    let ap = p - a;
+    let d1 = e1.dot(ap);
+    let d2 = e2.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return ap.length_squared();
+    }
+    let bp = ap - e1;
+    let d3 = e1.dot(bp);
+    let d4 = e2.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return bp.length_squared();
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3);
+        return (ap - e1 * v).length_squared();
+    }
+    let cp = ap - e2;
+    let d5 = e1.dot(cp);
+    let d6 = e2.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return cp.length_squared();
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6);
+        return (ap - e2 * w).length_squared();
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
+        return (bp - (e2 - e1) * w).length_squared();
+    }
+    let sum = va + vb + vc;
+    if sum <= 1e-20 {
+        return ap.length_squared().min(bp.length_squared()).min(cp.length_squared());
+    }
+    let denom = 1.0 / sum;
+    let v = vb * denom;
+    let w = vc * denom;
+    (ap - e1 * v - e2 * w).length_squared()
 }
 
 enum FaceTriIter<'a> {
@@ -1748,5 +2249,185 @@ mod tests {
         assert_eq!(dp.face_materials.len(), 8);
         assert_eq!(dp.face_material(6), cube.face_material(1));
         assert_eq!(dp.face_material(7), cube.face_material(2));
+    }
+
+    #[test]
+    fn bvh_raycast_matches_bruteforce_on_spheres_ngons_and_misses() {
+        // Empty mesh safety
+        let empty = Mesh::default();
+        let empty_bvh = MeshBvh::build(&empty);
+        assert!(empty_bvh.is_empty());
+        assert_eq!(empty_bvh.bounds(), None);
+        assert_eq!(empty_bvh.raycast(Vec3::Z * 5.0, -Vec3::Z), None);
+        assert!(!empty_bvh.raycast_any_within(Vec3::Z * 5.0, -Vec3::Z, 10.0));
+        let mut q = vec![99];
+        empty_bvh.query_sphere_faces(Vec3::ZERO, 1.0, &mut q);
+        assert!(q.is_empty());
+
+        // UV sphere: hits, grazing rays, axis-aligned boundary rays, misses
+        let sphere = primitives::uv_sphere(32, 20, 1.5);
+        let bvh = MeshBvh::build(&sphere);
+        assert_eq!(bvh.tri_count(), sphere.tri_count());
+        let (blo, bhi) = bvh.bounds().unwrap();
+        let (mlo, mhi) = sphere.bounds().unwrap();
+        assert!(blo.distance(mlo) < 1e-5 && bhi.distance(mhi) < 1e-5);
+
+        let mut rays = Vec::new();
+        for i in 0..120 {
+            let fi = i as f32;
+            let theta = fi * 0.6180339 * std::f32::consts::TAU;
+            let phi = ((fi / 120.0) * 2.0 - 1.0) * 1.4;
+            let origin = Vec3::new(theta.cos() * phi.cos(), theta.sin() * phi.cos(), phi.sin()) * 4.0;
+            let offset = Vec3::new((fi * 1.7).sin(), (fi * 2.3).cos(), (fi * 0.9).sin()) * 1.8;
+            let dir = (offset - origin).normalize();
+            rays.push((origin, dir));
+        }
+        // Include axis-aligned rays (dir components == 0.0) and exact misses.
+        rays.extend([
+            (Vec3::new(0.0, 0.0, 5.0), -Vec3::Z),
+            (Vec3::new(1.5, 0.0, 5.0), -Vec3::Z),
+            (Vec3::new(-1.5, 0.0, 5.0), -Vec3::Z),
+            (Vec3::new(0.0, 5.0, 0.0), -Vec3::Y),
+            (Vec3::new(5.0, 0.0, 0.0), -Vec3::X),
+            (Vec3::new(0.0, 0.0, 5.0), Vec3::Z),   // pointing away
+            (Vec3::new(3.0, 3.0, 5.0), -Vec3::Z),  // clear miss
+            (Vec3::new(0.0, 0.0, 0.0), Vec3::X),   // inside sphere
+        ]);
+
+        let mut hit_count = 0usize;
+        let mut miss_count = 0usize;
+        for &(origin, dir) in &rays {
+            let expected = sphere.raycast(origin, dir);
+            let got = bvh.raycast(origin, dir);
+            match (expected, got) {
+                (Some((et, ef)), Some((gt, gf))) => {
+                    hit_count += 1;
+                    assert!((et - gt).abs() < 1e-5, "t mismatch: brute={et} bvh={gt} ray=({origin:?}, {dir:?})");
+                    assert_eq!(ef, gf, "face mismatch at t={et}: brute={ef} bvh={gf}");
+                    assert!(bvh.raycast_any_within(origin, dir, gt + 1e-3));
+                    if gt > 0.02 {
+                        assert!(!bvh.raycast_any_within(origin, dir, gt - 0.01));
+                    }
+                }
+                (None, None) => {
+                    miss_count += 1;
+                    assert!(!bvh.raycast_any_within(origin, dir, 100.0));
+                }
+                _ => panic!("hit/miss mismatch: expected={expected:?} got={got:?} ray=({origin:?}, {dir:?})"),
+            }
+        }
+        assert!(hit_count > 30 && miss_count > 10, "hits={hit_count} misses={miss_count}");
+
+        // Concave L-shape n-gon: solid arms hit, concave notch misses identically.
+        let l_ngon = Mesh::new(
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(2.0, 0.0, 0.0),
+                Vec3::new(2.0, 1.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+                Vec3::new(1.0, 2.0, 0.0),
+                Vec3::new(0.0, 2.0, 0.0),
+            ],
+            vec![vec![0, 1, 2, 3, 4, 5]],
+        );
+        let l_bvh = MeshBvh::build(&l_ngon);
+        for &(x, y) in &[(0.5, 0.5), (1.5, 0.5), (0.5, 1.5), (1.5, 1.5), (2.5, 0.5), (0.0, 0.0)] {
+            let o = Vec3::new(x, y, 5.0);
+            let d = -Vec3::Z;
+            assert_eq!(l_bvh.raycast(o, d), l_ngon.raycast(o, d), "L-ngon mismatch at ({x}, {y})");
+        }
+    }
+
+    #[test]
+    fn bvh_query_sphere_faces_matches_bruteforce() {
+        let sphere = primitives::uv_sphere(24, 16, 1.0);
+        let bvh = MeshBvh::build(&sphere);
+        let mut got = vec![12345]; // pre-filled to confirm clear()
+
+        for &(center, radius) in &[
+            (Vec3::new(0.0, 0.0, 1.0), 0.35),
+            (Vec3::new(1.0, 0.0, 0.0), 0.5),
+            (Vec3::new(5.0, 5.0, 5.0), 0.5),
+            (Vec3::ZERO, 2.0),
+        ] {
+            bvh.query_sphere_faces(center, radius, &mut got);
+            let r2 = radius * radius;
+            let mut expected = Vec::new();
+            for (fi, f) in sphere.faces.iter().enumerate() {
+                let mut hit = false;
+                sphere.for_each_face_tri(f, |[i0, i1, i2]| {
+                    let a = sphere.verts[f[i0] as usize];
+                    let b = sphere.verts[f[i1] as usize];
+                    let c = sphere.verts[f[i2] as usize];
+                    if point_tri_dist_sq(center, a, b - a, c - a) <= r2 {
+                        hit = true;
+                    }
+                });
+                if hit {
+                    expected.push(fi);
+                }
+            }
+            assert_eq!(got, expected, "sphere query mismatch for center={center:?}, r={radius}");
+        }
+    }
+
+    #[test]
+    fn bvh_5k_sphere_benchmark_and_parity() {
+        // 64 x 41 UV sphere = 5,120 triangles.
+        let sphere = primitives::uv_sphere(64, 41, 1.0);
+        assert!(sphere.tri_count() >= 5000, "tri_count={}", sphere.tri_count());
+
+        let t_build = std::time::Instant::now();
+        let bvh = MeshBvh::build(&sphere);
+        let build_us = t_build.elapsed().as_micros();
+
+        // 400 deterministic rays (mix of hits and misses).
+        let rays: Vec<(Vec3, Vec3)> = (0..400)
+            .map(|i| {
+                let f = i as f32;
+                let a = f * 0.73;
+                let b = ((f * 0.37).sin()) * 1.2;
+                let origin = Vec3::new(a.cos() * 3.0, a.sin() * 3.0, b * 2.0);
+                let target = Vec3::new((f * 1.1).sin() * 1.2, (f * 1.9).cos() * 1.2, (f * 0.5).sin() * 1.2);
+                (origin, (target - origin).normalize())
+            })
+            .collect();
+
+        let t_brute = std::time::Instant::now();
+        let brute_res: Vec<Option<(f32, usize)>> = rays.iter().map(|&(o, d)| sphere.raycast(o, d)).collect();
+        let brute_elapsed = t_brute.elapsed();
+
+        let t_bvh = std::time::Instant::now();
+        let bvh_res: Vec<Option<(f32, usize)>> = rays.iter().map(|&(o, d)| bvh.raycast(o, d)).collect();
+        let bvh_elapsed = t_bvh.elapsed();
+
+        assert_eq!(brute_res.len(), bvh_res.len());
+        for (i, (br, bv)) in brute_res.iter().zip(&bvh_res).enumerate() {
+            match (br, bv) {
+                (Some((bt, bf)), Some((vt, vf))) => {
+                    assert!((bt - vt).abs() < 1e-5 && bf == vf, "ray {i}: brute={br:?} bvh={bv:?}");
+                }
+                (None, None) => {}
+                _ => panic!("ray {i}: brute={br:?} bvh={bv:?}"),
+            }
+        }
+
+        let speedup = brute_elapsed.as_secs_f64() / bvh_elapsed.as_secs_f64().max(1e-9);
+        eprintln!(
+            "[bench MeshBvh 5k sphere ({} tris, {} rays)] build={}us, brute={:?}, bvh={:?}, speedup={:.1}x",
+            sphere.tri_count(),
+            rays.len(),
+            build_us,
+            brute_elapsed,
+            bvh_elapsed,
+            speedup
+        );
+        assert!(
+            speedup > 2.0,
+            "expected MeshBvh to beat brute-force by >2x on 5k tris (got {:.2}x: brute={:?}, bvh={:?})",
+            speedup,
+            brute_elapsed,
+            bvh_elapsed
+        );
     }
 }
