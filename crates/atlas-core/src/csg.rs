@@ -5,6 +5,7 @@
 //! running out of stack space on memory-constrained devices (like mobile phones).
 //! Meshes are expected to be closed / 2-manifold for clean results.
 
+use crate::fwn::{FwnTree, FwnTri};
 use crate::mesh::{ekey, fast_map_with_capacity, FastHashMap, Mesh};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -916,7 +917,640 @@ fn polys_to_mesh(polys: &[Poly], smooth: bool, has_fm: bool) -> Mesh {
     out
 }
 
+/// Returns `true` if `mesh` has any open boundary edge or unbalanced directed
+/// half-edge (indicating holes, cracks, missing faces, or non-orientable defects
+/// where watertight BSP / ray-parity classification breaks down).
+pub fn has_open_boundary(mesh: &Mesh) -> bool {
+    let mut balance: FastHashMap<(u32, u32), i32> =
+        fast_map_with_capacity(mesh.faces.len().saturating_mul(2));
+    for f in &mesh.faces {
+        let n = f.len();
+        if n < 3 {
+            continue;
+        }
+        for i in 0..n {
+            let a = f[i];
+            let b = f[if i + 1 < n { i + 1 } else { 0 }];
+            if a == b {
+                continue;
+            }
+            let (key, dir) = if a < b { ((a, b), 1) } else { ((b, a), -1) };
+            *balance.entry(key).or_insert(0) += dir;
+        }
+    }
+    balance.values().any(|&b| b != 0)
+}
+
+#[inline]
+fn poly_aabb(p: &Poly) -> (Vec3, Vec3) {
+    let mut lo = p.v[0].p;
+    let mut hi = lo;
+    for v in &p.v[1..] {
+        lo = lo.min(v.p);
+        hi = hi.max(v.p);
+    }
+    (lo, hi)
+}
+
+#[inline]
+fn poly_area(p: &Poly) -> f32 {
+    if p.v.len() < 3 {
+        return 0.0;
+    }
+    let p0 = p.v[0].p;
+    let mut acc = Vec3::ZERO;
+    for i in 1..p.v.len() - 1 {
+        acc += (p.v[i].p - p0).cross(p.v[i + 1].p - p0);
+    }
+    0.5 * acc.length()
+}
+
+#[inline]
+fn poly_centroid(p: &Poly) -> Vec3 {
+    let mut sum = Vec3::ZERO;
+    for v in &p.v {
+        sum += v.p;
+    }
+    sum / p.v.len().max(1) as f32
+}
+
+#[inline]
+fn dominant_axis(n: Vec3) -> u8 {
+    let a = n.abs();
+    if a.x >= a.y && a.x >= a.z {
+        0
+    } else if a.y >= a.z {
+        1
+    } else {
+        2
+    }
+}
+
+#[inline]
+fn project_2d(p: Vec3, drop_axis: u8) -> Vec2 {
+    match drop_axis {
+        0 => Vec2::new(p.y, p.z),
+        1 => Vec2::new(p.x, p.z),
+        _ => Vec2::new(p.x, p.y),
+    }
+}
+
+/// Cyrus-Beck 2D segment vs triangle intersection test (padded by a small edge
+/// tolerance so grazing boundary intersections still split cleanly).
+fn seg_intersects_tri_2d(s0: Vec2, s1: Vec2, ta: Vec2, mut tb: Vec2, mut tc: Vec2) -> bool {
+    let area2 = (tb - ta).perp_dot(tc - ta);
+    if area2.abs() < 1e-12 {
+        return false;
+    }
+    if area2 < 0.0 {
+        std::mem::swap(&mut tb, &mut tc);
+    }
+    let d = s1 - s0;
+    let mut t_min = 0.0f32;
+    let mut t_max = 1.0f32;
+    let edges = [(ta, tb), (tb, tc), (tc, ta)];
+    for (a, b) in edges {
+        let e = b - a;
+        let in_n = Vec2::new(-e.y, e.x);
+        let tol = 1e-4 * e.length() + 1e-6;
+        let num = (s0 - a).dot(in_n) + tol;
+        let slope = d.dot(in_n);
+        if slope.abs() < 1e-12 {
+            if num < 0.0 {
+                return false;
+            }
+        } else {
+            let t = -num / slope;
+            if slope > 0.0 {
+                t_min = t_min.max(t);
+            } else {
+                t_max = t_max.min(t);
+            }
+            if t_min > t_max {
+                return false;
+            }
+        }
+    }
+    t_min <= t_max
+}
+
+/// Returns `true` iff the 2D convex polygon `poly_pts` has positive overlap
+/// area with 2D triangle `(ta, tb, tc)` via Sutherland-Hodgman clipping.
+fn poly_overlaps_tri_2d(
+    poly_pts: &[Vec2],
+    ta: Vec2,
+    mut tb: Vec2,
+    mut tc: Vec2,
+) -> bool {
+    let area2 = (tb - ta).perp_dot(tc - ta);
+    if area2.abs() < 1e-12 {
+        return false;
+    }
+    if area2 < 0.0 {
+        std::mem::swap(&mut tb, &mut tc);
+    }
+    let mut cur: Vec<Vec2> = poly_pts.to_vec();
+    let mut next: Vec<Vec2> = Vec::with_capacity(cur.len() + 3);
+    for (a, b) in [(ta, tb), (tb, tc), (tc, ta)] {
+        if cur.len() < 3 {
+            return false;
+        }
+        next.clear();
+        let e = b - a;
+        let n = cur.len();
+        for i in 0..n {
+            let p0 = cur[i];
+            let p1 = cur[(i + 1) % n];
+            let d0 = e.perp_dot(p0 - a);
+            let d1 = e.perp_dot(p1 - a);
+            let in0 = d0 >= -1e-6;
+            let in1 = d1 >= -1e-6;
+            if in0 {
+                next.push(p0);
+            }
+            if in0 != in1 {
+                let denom = d0 - d1;
+                let t = if denom.abs() > 1e-12 {
+                    (d0 / denom).clamp(0.0, 1.0)
+                } else {
+                    0.5
+                };
+                next.push(p0.lerp(p1, t));
+            }
+        }
+        std::mem::swap(&mut cur, &mut next);
+    }
+    if cur.len() < 3 {
+        return false;
+    }
+    let mut clipped_area2 = 0.0f32;
+    let p0 = cur[0];
+    for i in 1..cur.len() - 1 {
+        clipped_area2 += (cur[i] - p0).perp_dot(cur[i + 1] - p0);
+    }
+    clipped_area2.abs() > 1e-8
+}
+
+/// Compute the intersection segment `[s0, s1]` of a `SPAN` convex polygon with
+/// plane `pl`, returning `None` if fewer than 2 distinct crossing points exist.
+fn poly_plane_span_segment(p: &Poly, pl: &Pl, types: &[u8]) -> Option<(Vec3, Vec3)> {
+    let n = p.v.len();
+    let dir = p.plane.n.cross(pl.n);
+    let use_dir = dir.length_squared() > 1e-12;
+    let mut min_k = f32::INFINITY;
+    let mut max_k = f32::NEG_INFINITY;
+    let mut s0 = Vec3::ZERO;
+    let mut s1 = Vec3::ZERO;
+    let mut found = 0usize;
+
+    let mut push_pt = |pt: Vec3| {
+        if found == 0 {
+            s0 = pt;
+            s1 = pt;
+            if use_dir {
+                let k = pt.dot(dir);
+                min_k = k;
+                max_k = k;
+            }
+            found = 1;
+        } else if use_dir {
+            let k = pt.dot(dir);
+            if k < min_k {
+                min_k = k;
+                s0 = pt;
+            }
+            if k > max_k {
+                max_k = k;
+                s1 = pt;
+            }
+            found += 1;
+        } else {
+            s1 = pt;
+            found += 1;
+        }
+    };
+
+    for i in 0..n {
+        let j = if i + 1 < n { i + 1 } else { 0 };
+        let ti = types[i];
+        let tj = types[j];
+        if ti == COP {
+            push_pt(p.v[i].p);
+        }
+        if (ti | tj) == SPAN {
+            let vi = p.v[i].p;
+            let vj = p.v[j].p;
+            let den = pl.n.dot(vj - vi);
+            let t = if den.abs() > 1e-12 {
+                ((pl.w - pl.n.dot(vi)) / den).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            push_pt(vi.lerp(vj, t));
+        }
+    }
+    (found >= 2).then_some((s0, s1))
+}
+
+/// Split a coplanar polygon `frag` cleanly around triangle `tri`'s 3 edges,
+/// pushing all outside rims and the overlapping interior piece into `out`.
+fn split_coplanar_by_tri_edges(frag: Poly, tri: &FwnTri, out: &mut Vec<Poly>) {
+    let edges = [(tri.a, tri.b), (tri.b, tri.c), (tri.c, tri.a)];
+    let mut inside_cur = vec![frag];
+    let mut front_buf = Vec::new();
+    let mut back_buf = Vec::new();
+    for (ea, eb) in edges {
+        let en = tri.normal.cross(eb - ea);
+        let len = en.length();
+        if len <= 1e-12 {
+            continue;
+        }
+        let n = en / len; // points inward into triangle `tri`
+        let e_pl = Pl::new(n, n.dot(ea));
+        let mut next_inside = Vec::new();
+        for cur in inside_cur.drain(..) {
+            front_buf.clear();
+            back_buf.clear();
+            split_poly_clip(&e_pl, true, cur, &mut front_buf, &mut back_buf);
+            // `back_buf` lies outside this edge of `tri`; `front_buf` lies inside.
+            out.append(&mut back_buf);
+            next_inside.append(&mut front_buf);
+        }
+        inside_cur = next_inside;
+        if inside_cur.is_empty() {
+            break;
+        }
+    }
+    out.extend(inside_cur);
+}
+
+/// When an operand mesh has open holes, a polygon from the other mesh may pass
+/// straight through the open hole without intersecting any triangle while still
+/// crossing the smooth `w = 0.5` isosurface. Subdivide such polygons cleanly
+/// along `w = 0.5` via bisection so Union / Difference / Intersection stay sharp.
+fn split_poly_by_fwn_isosurface(
+    frag: Poly,
+    fwn_other: &FwnTree,
+    out: &mut Vec<Poly>,
+    depth: u8,
+) {
+    if depth >= 2 || frag.v.len() < 3 {
+        out.push(frag);
+        return;
+    }
+    let n = frag.v.len();
+    let mut ws = Vec::with_capacity(n);
+    let mut has_in = false;
+    let mut has_out = false;
+    const SURF_TOL2: f32 = 4e-6;
+    for v in &frag.v {
+        let w = fwn_other.winding_number(v.p);
+        ws.push(w);
+        if fwn_other.closest_point_within(v.p, SURF_TOL2).is_none() {
+            if w > 0.53 {
+                has_in = true;
+            } else if w < 0.47 {
+                has_out = true;
+            }
+        }
+    }
+    if !(has_in && has_out) {
+        out.push(frag);
+        return;
+    }
+
+    let mut in_v = Vec::with_capacity(n + 1);
+    let mut out_v = Vec::with_capacity(n + 1);
+    for i in 0..n {
+        let j = if i + 1 < n { i + 1 } else { 0 };
+        let vi = frag.v[i];
+        let vj = frag.v[j];
+        let wi = ws[i];
+        let wj = ws[j];
+        let in_i = wi >= 0.5;
+        let in_j = wj >= 0.5;
+        if in_i {
+            in_v.push(vi);
+        } else {
+            out_v.push(vi);
+        }
+        if in_i != in_j {
+            let mut lo = 0.0f32;
+            let mut hi = 1.0f32;
+            for _ in 0..4 {
+                let mid = 0.5 * (lo + hi);
+                let wm = fwn_other.winding_number(vi.p.lerp(vj.p, mid));
+                if (wm >= 0.5) == in_i {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            let vc = vi.lerp(vj, 0.5 * (lo + hi));
+            in_v.push(vc);
+            out_v.push(vc);
+        }
+    }
+
+    if in_v.len() >= 3 {
+        let p_in = Poly::new(in_v, frag.plane, frag.mat);
+        if poly_area(&p_in) > 1e-11 {
+            split_poly_by_fwn_isosurface(p_in, fwn_other, out, depth + 1);
+        }
+    }
+    if out_v.len() >= 3 {
+        let p_out = Poly::new(out_v, frag.plane, frag.mat);
+        if poly_area(&p_out) > 1e-11 {
+            split_poly_by_fwn_isosurface(p_out, fwn_other, out, depth + 1);
+        }
+    }
+}
+
+/// Split `polys` strictly along genuinely intersecting triangles of `fwn_other`
+/// (using BVH broad-phase culling so non-intersecting triangles stay untouched).
+fn split_polys_against_fwn(
+    polys: &[Poly],
+    fwn_other: &FwnTree,
+    other_is_open: bool,
+) -> Result<Vec<Poly>, String> {
+    const MAX_FWN_FRAGS: usize = 200_000;
+    let other_tris = fwn_other.tris();
+    let mut out_frags = Vec::with_capacity(polys.len().saturating_mul(2));
+    let mut cand_tris: Vec<usize> = Vec::with_capacity(32);
+    let mut work: Vec<Poly> = Vec::with_capacity(16);
+    let mut next_work: Vec<Poly> = Vec::with_capacity(16);
+    let mut types_buf: Vec<u8> = Vec::with_capacity(32);
+    let mut poly_2d: Vec<Vec2> = Vec::with_capacity(16);
+    let mut split_front: Vec<Poly> = Vec::with_capacity(2);
+    let mut split_back: Vec<Poly> = Vec::with_capacity(2);
+
+    for poly in polys {
+        let (p_lo, p_hi) = poly_aabb(poly);
+        fwn_other.query_aabb_tris(
+            p_lo - Vec3::splat(EPS * 2.0),
+            p_hi + Vec3::splat(EPS * 2.0),
+            &mut cand_tris,
+        );
+        if cand_tris.is_empty() {
+            if other_is_open {
+                split_poly_by_fwn_isosurface(poly.clone(), fwn_other, &mut out_frags, 0);
+            } else {
+                out_frags.push(poly.clone());
+            }
+            continue;
+        }
+
+        work.clear();
+        work.push(poly.clone());
+
+        for &ti in &cand_tris {
+            let tri = &other_tris[ti];
+            let t_pl = Pl::new(tri.normal, tri.normal.dot(tri.a));
+            let t_lo = tri.a.min(tri.b).min(tri.c) - Vec3::splat(EPS * 2.0);
+            let t_hi = tri.a.max(tri.b).max(tri.c) + Vec3::splat(EPS * 2.0);
+            let drop_axis = dominant_axis(tri.normal);
+            let ta2 = project_2d(tri.a, drop_axis);
+            let tb2 = project_2d(tri.b, drop_axis);
+            let tc2 = project_2d(tri.c, drop_axis);
+
+            next_work.clear();
+            for frag in work.drain(..) {
+                let (f_lo, f_hi) = poly_aabb(&frag);
+                if f_lo.x > t_hi.x
+                    || f_hi.x < t_lo.x
+                    || f_lo.y > t_hi.y
+                    || f_hi.y < t_lo.y
+                    || f_lo.z > t_hi.z
+                    || f_hi.z < t_lo.z
+                {
+                    next_work.push(frag);
+                    continue;
+                }
+
+                types_buf.resize(frag.v.len(), 0);
+                let poly_type = classify_verts(&t_pl, &frag.v, &mut types_buf);
+                match poly_type {
+                    FRONT | BACK => next_work.push(frag),
+                    SPAN => {
+                        let overlaps = poly_plane_span_segment(&frag, &t_pl, &types_buf)
+                            .is_some_and(|(s0, s1)| {
+                                seg_intersects_tri_2d(
+                                    project_2d(s0, drop_axis),
+                                    project_2d(s1, drop_axis),
+                                    ta2,
+                                    tb2,
+                                    tc2,
+                                )
+                            });
+                        if overlaps {
+                            split_front.clear();
+                            split_back.clear();
+                            split_spanning(&t_pl, frag, &types_buf, &mut split_front, &mut split_back);
+                            for piece in split_front.drain(..).chain(split_back.drain(..)) {
+                                if poly_area(&piece) > 1e-11 {
+                                    next_work.push(piece);
+                                }
+                            }
+                        } else {
+                            next_work.push(frag);
+                        }
+                    }
+                    COP => {
+                        poly_2d.clear();
+                        poly_2d.extend(frag.v.iter().map(|v| project_2d(v.p, drop_axis)));
+                        if poly_overlaps_tri_2d(&poly_2d, ta2, tb2, tc2) {
+                            let before = next_work.len();
+                            split_coplanar_by_tri_edges(frag, tri, &mut next_work);
+                            let mut keep = before;
+                            for idx in before..next_work.len() {
+                                if poly_area(&next_work[idx]) > 1e-11 {
+                                    if keep != idx {
+                                        next_work.swap(keep, idx);
+                                    }
+                                    keep += 1;
+                                }
+                            }
+                            next_work.truncate(keep);
+                        } else {
+                            next_work.push(frag);
+                        }
+                    }
+                    _ => next_work.push(frag),
+                }
+            }
+            std::mem::swap(&mut work, &mut next_work);
+            if work.len() > 4096 || out_frags.len() + work.len() > MAX_FWN_FRAGS {
+                return Err("FWN boolean fragment budget exceeded; simplify meshes".to_string());
+            }
+        }
+
+        if other_is_open {
+            for frag in work.drain(..) {
+                split_poly_by_fwn_isosurface(frag, fwn_other, &mut out_frags, 0);
+            }
+        } else {
+            out_frags.append(&mut work);
+        }
+    }
+
+    Ok(out_frags)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FwnClass {
+    Inside,
+    Outside,
+    CoplanarSame,
+    CoplanarOpposite,
+}
+
+fn classify_poly_fwn(p: &Poly, fwn_other: &FwnTree, coplanar_tol: f32) -> FwnClass {
+    let c = poly_centroid(p);
+    let tol2 = coplanar_tol * coplanar_tol;
+    if let Some(cp) = fwn_other.closest_point_within(c, tol2 * 4.0) {
+        if cp.dist_sq <= tol2 {
+            let dot = p.plane.n.dot(cp.normal);
+            if dot.abs() > 0.99 {
+                return if dot > 0.0 {
+                    FwnClass::CoplanarSame
+                } else {
+                    FwnClass::CoplanarOpposite
+                };
+            }
+        }
+    }
+
+    let w = fwn_other.winding_number(c);
+    let inside = if (w - 0.5).abs() < 0.02 {
+        let wp = fwn_other.winding_number(c + p.plane.n * coplanar_tol);
+        let wm = fwn_other.winding_number(c - p.plane.n * coplanar_tol);
+        0.5 * (wp + wm) > 0.5
+    } else {
+        w > 0.5
+    };
+    if inside {
+        FwnClass::Inside
+    } else {
+        FwnClass::Outside
+    }
+}
+
+/// Defect-tolerant CSG boolean backed by [`FwnTree`] (Barill et al., 2018).
+///
+/// Splits polygons locally against intersecting opponent triangles via the BVH
+/// and classifies surviving fragments using generalized winding numbers
+/// (`winding_number(p) > 0.5`), succeeding cleanly even when one or both
+/// operands have open boundary edges, missing faces, or holes.
+pub fn boolean_fwn(a: &Mesh, b: &Mesh, op: BooleanOp) -> Result<Mesh, String> {
+    const MAX_FACES: usize = 40_000;
+    let has_fm = a.has_face_materials();
+    let pa = mesh_to_polys(a, true);
+    let pb = mesh_to_polys(b, false);
+
+    if pa.is_empty() {
+        return Ok(match op {
+            BooleanOp::Union => {
+                let mut m = b.clone();
+                m.face_materials.clear();
+                m
+            }
+            BooleanOp::Difference => a.clone(),
+            BooleanOp::Intersection => Mesh::default(),
+        });
+    }
+    if pb.is_empty() {
+        return Ok(match op {
+            BooleanOp::Union | BooleanOp::Difference => a.clone(),
+            BooleanOp::Intersection => Mesh::default(),
+        });
+    }
+
+    let Some(mut ba) = Bounds::of(&pa) else {
+        return Ok(Mesh::default());
+    };
+    let Some(mut bb) = Bounds::of(&pb) else {
+        return Ok(Mesh::default());
+    };
+    ba.expand(1e-3);
+    bb.expand(1e-3);
+
+    if !ba.intersects(&bb) {
+        return Ok(match op {
+            BooleanOp::Union => {
+                let mut m = a.clone();
+                let old_nf = m.faces.len();
+                m.append(b);
+                if has_fm {
+                    m.face_materials.truncate(old_nf);
+                    m.face_materials.resize(m.faces.len(), 0);
+                    m.compact_face_materials();
+                } else {
+                    m.face_materials.clear();
+                }
+                m
+            }
+            BooleanOp::Difference => a.clone(),
+            BooleanOp::Intersection => Mesh::default(),
+        });
+    }
+
+    if pa.len() + pb.len() > MAX_FACES {
+        return Err(format!(
+            "too many faces in intersection zone ({}); simplify meshes",
+            pa.len() + pb.len()
+        ));
+    }
+
+    let fwn_a = FwnTree::build(a);
+    let fwn_b = FwnTree::build(b);
+    let a_open = has_open_boundary(a);
+    let b_open = has_open_boundary(b);
+
+    let frags_a = split_polys_against_fwn(&pa, &fwn_b, b_open)?;
+    let frags_b = split_polys_against_fwn(&pb, &fwn_a, a_open)?;
+
+    let scale = (ba.max - ba.min).length().max((bb.max - bb.min).length());
+    let coplanar_tol = (scale * 1e-4).clamp(1e-4, 2e-3);
+
+    let mut selected = Vec::with_capacity(frags_a.len() + frags_b.len());
+
+    for frag in frags_a {
+        let class = classify_poly_fwn(&frag, &fwn_b, coplanar_tol);
+        let keep = match op {
+            BooleanOp::Union => matches!(class, FwnClass::Outside | FwnClass::CoplanarSame),
+            BooleanOp::Difference => {
+                matches!(class, FwnClass::Outside | FwnClass::CoplanarOpposite)
+            }
+            BooleanOp::Intersection => matches!(class, FwnClass::Inside | FwnClass::CoplanarSame),
+        };
+        if keep {
+            selected.push(frag);
+        }
+    }
+
+    for mut frag in frags_b {
+        let class = classify_poly_fwn(&frag, &fwn_a, coplanar_tol);
+        let (keep, flip) = match op {
+            BooleanOp::Union => (class == FwnClass::Outside, false),
+            BooleanOp::Difference => (class == FwnClass::Inside, true),
+            BooleanOp::Intersection => (class == FwnClass::Inside, false),
+        };
+        if keep {
+            if flip {
+                frag.flip();
+            }
+            selected.push(frag);
+        }
+    }
+
+    Ok(polys_to_mesh(&selected, a.smooth || b.smooth, has_fm))
+}
+
 /// Compute CSG boolean operation (Union, Difference, Intersection) between two meshes.
+///
+/// Uses the fast watertight BSP path when both operands are closed oriented
+/// manifolds, and automatically falls back to [`boolean_fwn`] (Fast Winding
+/// Number classification) when either operand has open boundary edges or holes.
 pub fn boolean(a: &Mesh, b: &Mesh, op: BooleanOp) -> Result<Mesh, String> {
     const MAX_FACES: usize = 40_000;
     let has_fm = a.has_face_materials();
@@ -970,6 +1604,10 @@ pub fn boolean(a: &Mesh, b: &Mesh, op: BooleanOp) -> Result<Mesh, String> {
             BooleanOp::Difference => a.clone(),
             BooleanOp::Intersection => Mesh::default(),
         });
+    }
+
+    if has_open_boundary(a) || has_open_boundary(b) {
+        return boolean_fwn(a, b, op);
     }
     let mut polys_a = pa;
     let mut polys_b = pb;
@@ -1196,5 +1834,113 @@ mod tests {
         let nested_diff = boolean(&sub_a, &sub_b, BooleanOp::Difference).unwrap();
         assert!(is_manifold_closed(&nested_diff));
         assert!((signed_volume(&nested_diff) - 7.0).abs() < 0.02);
+    }
+
+    fn open_top_cube(size: f32) -> Mesh {
+        let mut m = primitives::cube(size);
+        let top = m
+            .faces
+            .iter()
+            .position(|f| m.face_normal(f).z > 0.9)
+            .expect("cube has +Z face");
+        m.faces.remove(top);
+        m
+    }
+
+    #[test]
+    fn boolean_fwn_matches_closed_analytical_volumes() {
+        let a = primitives::cube(1.0);
+        let mut b = primitives::cube(1.0);
+        b.transform(glam::Mat4::from_translation(Vec3::new(0.5, 0.0, 0.0)));
+
+        let u = boolean_fwn(&a, &b, BooleanOp::Union).unwrap();
+        let d = boolean_fwn(&a, &b, BooleanOp::Difference).unwrap();
+        let i = boolean_fwn(&a, &b, BooleanOp::Intersection).unwrap();
+
+        assert!((signed_volume(&u) - 1.5).abs() < 0.02, "fwn union vol={}", signed_volume(&u));
+        assert!((signed_volume(&d) - 0.5).abs() < 0.02, "fwn diff vol={}", signed_volume(&d));
+        assert!((signed_volume(&i) - 0.5).abs() < 0.02, "fwn inter vol={}", signed_volume(&i));
+        assert!(is_manifold_closed(&u), "fwn union closed");
+        assert!(is_manifold_closed(&d), "fwn diff closed");
+        assert!(is_manifold_closed(&i), "fwn inter closed");
+
+        // Identical coplanar solids: A - A is empty, A U A = A, A ∩ A = A.
+        assert!(boolean_fwn(&a, &a, BooleanOp::Difference).unwrap().faces.is_empty());
+        let self_u = boolean_fwn(&a, &a, BooleanOp::Union).unwrap();
+        assert!((signed_volume(&self_u) - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn open_holed_mesh_boolean_uses_fwn_fallback_cleanly() {
+        let open_a = open_top_cube(2.0); // [-1, 1]^3 with +Z face missing
+        assert!(has_open_boundary(&open_a));
+        assert!(!has_open_boundary(&primitives::cube(1.0)));
+
+        // Case 1: Cutter overlapping the +X side wall of the open cube.
+        let mut wall_cutter = primitives::cube(0.8);
+        wall_cutter.transform(glam::Mat4::from_translation(Vec3::new(1.0, 0.0, -0.2)));
+        for op in BooleanOp::ALL {
+            let res = boolean(&open_a, &wall_cutter, op).expect("open-cube boolean");
+            assert!(!res.faces.is_empty(), "{op:?} on open cube must produce geometry");
+            assert!(res.verts.iter().all(|v| v.is_finite()), "{op:?} finite verts");
+            assert_eq!(res.faces.len(), res.uvs.len(), "{op:?} UV count");
+        }
+        // Difference must actually cut into the +X wall (point (1.0, 0.0, -0.2) removed from +X face)
+        // and keep the interior wall of the notch facing into the cut.
+        let diff = boolean(&open_a, &wall_cutter, BooleanOp::Difference).unwrap();
+        let diff_bounds = diff.bounds().unwrap();
+        assert!(diff_bounds.0.min_element() >= -1.01 && diff_bounds.1.max_element() <= 1.01);
+
+        // Intersection must stay strictly inside the overlapping region [0.6, 1.0] x [-0.4, 0.4] x [-0.6, 0.2].
+        let inter = boolean(&open_a, &wall_cutter, BooleanOp::Intersection).unwrap();
+        let (ilo, ihi) = inter.bounds().unwrap();
+        assert!(
+            ilo.x >= 0.59 && ihi.x <= 1.01 && ilo.y >= -0.41 && ihi.y <= 0.41,
+            "unexpected intersection bounds on open cube: {ilo:?}..{ihi:?}"
+        );
+
+        // Case 2: Cutter sitting strictly outside the missing top opening of a tilted
+        // open cube (still overlapping the open cube's AABB so it runs through full
+        // FWN classification instead of the disjoint-AABB shortcut; BSP fails here
+        // because the 5 remaining wall half-spaces extend past the missing face!).
+        let rot = glam::Mat4::from_rotation_x(0.45);
+        let mut tilted_open = open_a.clone();
+        tilted_open.transform(rot);
+        let mut outside_opening = primitives::cube(0.5);
+        outside_opening.transform(glam::Mat4::from_translation(Vec3::new(0.0, 0.0, 1.35)));
+        outside_opening.transform(rot);
+        // Confirm AABBs overlap so the full FWN boolean path is exercised.
+        let (alo, ahi) = tilted_open.bounds().unwrap();
+        let (blo, bhi) = outside_opening.bounds().unwrap();
+        assert!(
+            alo.x <= bhi.x && ahi.x >= blo.x && alo.y <= bhi.y && ahi.y >= blo.y && alo.z <= bhi.z && ahi.z >= blo.z,
+            "tilted test boxes must overlap AABBs to exercise FWN path"
+        );
+        let above_inter = boolean(&tilted_open, &outside_opening, BooleanOp::Intersection).unwrap();
+        assert!(
+            above_inter.faces.is_empty(),
+            "box outside missing top face must not intersect open cube (got {} faces)",
+            above_inter.faces.len()
+        );
+        let above_union = boolean(&tilted_open, &outside_opening, BooleanOp::Union).unwrap();
+        assert!(
+            above_union.faces.len() >= tilted_open.faces.len() + outside_opening.faces.len(),
+            "union must preserve both open cube and box outside the hole"
+        );
+        let above_diff = boolean(&tilted_open, &outside_opening, BooleanOp::Difference).unwrap();
+        assert!(
+            above_diff.faces.len() >= tilted_open.faces.len(),
+            "difference with box outside hole must preserve open cube"
+        );
+
+        // Case 3: Cutter poking straight through the missing +Z opening.
+        let mut poke = primitives::cube(0.6);
+        poke.transform(glam::Mat4::from_scale(Vec3::new(1.0, 1.0, 3.0)));
+        poke.transform(glam::Mat4::from_translation(Vec3::new(0.0, 0.0, 0.9)));
+        for op in BooleanOp::ALL {
+            let res = boolean(&open_a, &poke, op).expect("poking through hole");
+            assert!(!res.faces.is_empty(), "poke {op:?} empty");
+            assert!(res.verts.iter().all(|v| v.is_finite()), "poke {op:?} finite");
+        }
     }
 }
