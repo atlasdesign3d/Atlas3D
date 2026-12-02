@@ -82,3 +82,7 @@ pub mod retarget;
 
 pub mod attachments;
 pub mod lipsync;
+pub mod atlas_v2;
+pub mod prob_quadric;
+pub mod fwn;
+pub mod xpbd;
