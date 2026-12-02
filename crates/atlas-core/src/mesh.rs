@@ -3,11 +3,79 @@
 //! Coordinates are Z-up like Blender. Faces are counter-clockwise when seen
 //! from the outside.
 
+use crate::mesh_ops::VertexGroup;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use crate::mesh_ops::VertexGroup;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::Arc;
+
+/// Deterministic, fast non-cryptographic hasher (FxHash-style) for internal
+/// geometry tables (edges, spatial hash cells, vertex maps).
+#[derive(Default)]
+pub(crate) struct FastHasher(u64);
+
+const FX_K: u64 = 0x517cc1b727220a95;
+
+impl Hasher for FastHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let mut h = self.0;
+        let (chunks, rem) = bytes.as_chunks::<8>();
+        for &c in chunks {
+            let v = u64::from_ne_bytes(c);
+            h = (h.rotate_left(5) ^ v).wrapping_mul(FX_K);
+        }
+        for &b in rem {
+            h = (h.rotate_left(5) ^ b as u64).wrapping_mul(FX_K);
+        }
+        self.0 = h;
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(FX_K);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0.rotate_left(5) ^ i).wrapping_mul(FX_K);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.0 = (self.0.rotate_left(5) ^ i as u64).wrapping_mul(FX_K);
+    }
+
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.write_u32(i as u32);
+    }
+
+    #[inline]
+    fn write_i64(&mut self, i: i64) {
+        self.write_u64(i as u64);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 33)
+    }
+}
+
+pub(crate) type FastBuildHasher = BuildHasherDefault<FastHasher>;
+pub(crate) type FastHashMap<K, V> = HashMap<K, V, FastBuildHasher>;
+pub(crate) type FastHashSet<K> = HashSet<K, FastBuildHasher>;
+
+#[inline]
+pub(crate) fn fast_map_with_capacity<K, V>(cap: usize) -> FastHashMap<K, V> {
+    HashMap::with_capacity_and_hasher(cap, FastBuildHasher::default())
+}
+
+#[inline]
+pub(crate) fn fast_set_with_capacity<K>(cap: usize) -> FastHashSet<K> {
+    HashSet::with_capacity_and_hasher(cap, FastBuildHasher::default())
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Mesh {
@@ -83,21 +151,51 @@ impl Mesh {
         self.faces.iter().map(|f| f.len().saturating_sub(2)).sum()
     }
 
+    #[inline]
     pub fn face_normal(&self, f: &[u32]) -> Vec3 {
-        // Newell's method: robust for n-gons.
-        let mut n = Vec3::ZERO;
-        for i in 0..f.len() {
-            let a = self.verts[f[i] as usize];
-            let b = self.verts[f[(i + 1) % f.len()] as usize];
-            n.x += (a.y - b.y) * (a.z + b.z);
-            n.y += (a.z - b.z) * (a.x + b.x);
-            n.z += (a.x - b.x) * (a.y + b.y);
+        match f.len() {
+            0..=2 => Vec3::ZERO,
+            3 => {
+                let a = self.verts[f[0] as usize];
+                let b = self.verts[f[1] as usize];
+                let c = self.verts[f[2] as usize];
+                (b - a).cross(c - a).normalize_or_zero()
+            }
+            4 => {
+                // Exact Newell normal for a quad equals (p2 - p0) x (p3 - p1).
+                let a = self.verts[f[0] as usize];
+                let b = self.verts[f[1] as usize];
+                let c = self.verts[f[2] as usize];
+                let d = self.verts[f[3] as usize];
+                (c - a).cross(d - b).normalize_or_zero()
+            }
+            _ => {
+                // Newell's method: robust for general n-gons (without modulo).
+                let mut n = Vec3::ZERO;
+                let mut a = self.verts[*f.last().unwrap() as usize];
+                for &vi in f {
+                    let b = self.verts[vi as usize];
+                    n.x += (a.y - b.y) * (a.z + b.z);
+                    n.y += (a.z - b.z) * (a.x + b.x);
+                    n.z += (a.x - b.x) * (a.y + b.y);
+                    a = b;
+                }
+                n.normalize_or_zero()
+            }
         }
-        n.normalize_or_zero()
     }
 
+    #[inline]
     pub fn face_center(&self, f: &[u32]) -> Vec3 {
-        f.iter().map(|&i| self.verts[i as usize]).sum::<Vec3>() / f.len().max(1) as f32
+        let len = f.len();
+        if len == 0 {
+            return Vec3::ZERO;
+        }
+        let mut sum = Vec3::ZERO;
+        for &i in f {
+            sum += self.verts[i as usize];
+        }
+        sum / len as f32
     }
 
     pub fn vertex_normals(&self) -> Vec<Vec3> {
@@ -108,20 +206,31 @@ impl Mesh {
                 n[i as usize] += fnrm;
             }
         }
-        n.iter_mut().for_each(|v| *v = v.normalize_or(Vec3::Z));
+        for v in &mut n {
+            *v = v.normalize_or(Vec3::Z);
+        }
         n
     }
 
     /// Unique edges.
     pub fn edges(&self) -> Vec<[u32; 2]> {
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
+        let est = self.faces.len().saturating_mul(2).max(self.verts.len());
+        let mut seen = fast_set_with_capacity(est);
+        let mut out = Vec::with_capacity(est);
         for f in &self.faces {
-            for i in 0..f.len() {
-                let k = ekey(f[i], f[(i + 1) % f.len()]);
+            let len = f.len();
+            if len == 0 {
+                continue;
+            }
+            for w in f.windows(2) {
+                let k = ekey(w[0], w[1]);
                 if seen.insert(k) {
                     out.push([k.0, k.1]);
                 }
+            }
+            let k = ekey(f[len - 1], f[0]);
+            if seen.insert(k) {
+                out.push([k.0, k.1]);
             }
         }
         out
@@ -144,6 +253,7 @@ impl Mesh {
         let base = self.verts.len() as u32;
         self.verts.extend_from_slice(&other.verts);
         let nf = self.faces.len();
+        self.faces.reserve(other.faces.len());
         self.faces
             .extend(other.faces.iter().map(|f| f.iter().map(|i| i + base).collect()));
         self.append_uvs(other, nf);
@@ -183,18 +293,21 @@ impl Mesh {
         }
         // Boundary edges of the region: edges used by exactly one selected face,
         // stored with the face winding so the side walls face outward.
-        let mut count: HashMap<(u32, u32), (u32, [u32; 2])> = HashMap::new();
+        let mut count: FastHashMap<(u32, u32), (u32, [u32; 2])> =
+            fast_map_with_capacity(faces.len().saturating_mul(2));
         for &fi in &faces {
             let f = &self.faces[fi];
-            for i in 0..f.len() {
-                let (a, b) = (f[i], f[(i + 1) % f.len()]);
+            let n = f.len();
+            for i in 0..n {
+                let (a, b) = (f[i], f[if i + 1 < n { i + 1 } else { 0 }]);
                 let e = count.entry(ekey(a, b)).or_insert((0, [a, b]));
                 e.0 += 1;
             }
         }
-        let mut map: HashMap<u32, u32> = HashMap::new();
+        let has_uv = !self.uvs.is_empty();
+        let mut map: FastHashMap<u32, u32> = fast_map_with_capacity(sel.len());
         // Corner UVs of the region boundary, before the cap faces are remapped.
-        let edge_uv = self.ordered_edge_uvs(&faces);
+        let edge_uv = if has_uv { Some(self.ordered_edge_uvs(&faces)) } else { None };
         for &fi in &faces {
             for &v in &self.faces[fi] {
                 map.entry(v).or_insert_with(|| {
@@ -211,8 +324,10 @@ impl Mesh {
         for (_, (n, [a, b])) in count {
             if n == 1 {
                 self.faces.push(vec![a, b, map[&b], map[&a]]);
-                let w = edge_uv.get(&(a, b)).copied().unwrap_or((Vec2::ZERO, Vec2::ZERO));
-                self.push_face_uv(vec![w.0, w.1, w.1, w.0]);
+                if let Some(ref euv) = edge_uv {
+                    let w = euv.get(&(a, b)).copied().unwrap_or((Vec2::ZERO, Vec2::ZERO));
+                    self.push_face_uv(vec![w.0, w.1, w.1, w.0]);
+                }
             }
         }
         map.values().copied().collect()
@@ -221,15 +336,29 @@ impl Mesh {
     /// Extrude loose vertices/edges (no full face selected): duplicates them
     /// and connects selected edges with quads.
     fn extrude_verts(&mut self, sel: &HashSet<u32>) -> HashSet<u32> {
-        let mut map = HashMap::new();
+        let mut map: FastHashMap<u32, u32> = fast_map_with_capacity(sel.len());
+        self.verts.reserve(sel.len());
         for &v in sel {
             self.verts.push(self.verts[v as usize]);
             map.insert(v, (self.verts.len() - 1) as u32);
         }
-        for [a, b] in self.edges() {
-            if sel.contains(&a) && sel.contains(&b) {
-                self.faces.push(vec![a, b, map[&b], map[&a]]);
-                self.push_face_uv(Vec::new());
+        let has_uv = !self.uvs.is_empty();
+        let mut seen: FastHashSet<(u32, u32)> = fast_set_with_capacity(sel.len() * 2);
+        let nf = self.faces.len();
+        for fi in 0..nf {
+            let n = self.faces[fi].len();
+            for i in 0..n {
+                let a = self.faces[fi][i];
+                let b = self.faces[fi][if i + 1 < n { i + 1 } else { 0 }];
+                if sel.contains(&a) && sel.contains(&b) {
+                    let k = ekey(a, b);
+                    if seen.insert(k) {
+                        self.faces.push(vec![k.0, k.1, map[&k.1], map[&k.0]]);
+                        if has_uv {
+                            self.push_face_uv(Vec::new());
+                        }
+                    }
+                }
             }
         }
         map.values().copied().collect()
@@ -240,29 +369,40 @@ impl Mesh {
         let faces = self.selected_faces(sel);
         let mut out = HashSet::new();
         let has_uv = !self.uvs.is_empty();
+        let amt = amount.clamp(0.0, 0.99);
         for fi in faces {
             let f = self.faces[fi].clone();
-            let fuv = self.face_uvs(fi);
-            let uc = fuv.iter().sum::<Vec2>() / f.len().max(1) as f32;
-            let inner_uv: Vec<Vec2> = fuv.iter().map(|u| u.lerp(uc, amount.clamp(0.0, 0.99))).collect();
+            let n = f.len();
             let c = self.face_center(&f);
             let start = self.verts.len() as u32;
+            self.verts.reserve(n);
             for &v in &f {
                 let p = self.verts[v as usize];
-                self.verts.push(p.lerp(c, amount.clamp(0.0, 0.99)));
+                self.verts.push(p.lerp(c, amt));
             }
-            let n = f.len() as u32;
-            for i in 0..n {
-                let j = (i + 1) % n;
+            let (fuv, inner_uv) = if has_uv {
+                let fuv = self.face_uvs(fi);
+                let uc = fuv.iter().sum::<Vec2>() / n.max(1) as f32;
+                let inner_uv: Vec<Vec2> = fuv.iter().map(|u| u.lerp(uc, amt)).collect();
+                (fuv, inner_uv)
+            } else {
+                (Vec::new(), Vec::new())
+            };
+            let n32 = n as u32;
+            self.faces.reserve(n);
+            for i in 0..n32 {
+                let j = if i + 1 < n32 { i + 1 } else { 0 };
                 self.faces.push(vec![f[i as usize], f[j as usize], start + j, start + i]);
-                let (a, b) = (i as usize, j as usize);
-                self.push_face_uv(vec![fuv[a], fuv[b], inner_uv[b], inner_uv[a]]);
+                if has_uv {
+                    let (a, b) = (i as usize, j as usize);
+                    self.push_face_uv(vec![fuv[a], fuv[b], inner_uv[b], inner_uv[a]]);
+                }
             }
-            self.faces[fi] = (start..start + n).collect();
+            self.faces[fi] = (start..start + n32).collect();
             if has_uv {
-                self.set_face_uvs(fi, &inner_uv);
+                self.set_face_uvs_owned(fi, inner_uv);
             }
-            out.extend(start..start + n);
+            out.extend(start..start + n32);
         }
         out
     }
@@ -277,8 +417,11 @@ impl Mesh {
 
     /// Delete only the selected faces (vertices that become loose are removed).
     pub fn delete_faces(&mut self, sel: &HashSet<u32>) {
-        let faces: HashSet<usize> = self.selected_faces(sel).into_iter().collect();
-        let keep: Vec<bool> = (0..self.faces.len()).map(|i| !faces.contains(&i)).collect();
+        let keep: Vec<bool> = self
+            .faces
+            .iter()
+            .map(|f| f.is_empty() || !f.iter().all(|v| sel.contains(v)))
+            .collect();
         self.keep_faces(&keep);
         self.remove_loose();
     }
@@ -294,8 +437,11 @@ impl Mesh {
     }
 
     pub(crate) fn compact(&mut self, keep: &[bool]) {
+        if keep.len() == self.verts.len() && keep.iter().all(|&k| k) {
+            return;
+        }
         let mut remap = vec![u32::MAX; self.verts.len()];
-        let mut nv = Vec::new();
+        let mut nv = Vec::with_capacity(self.verts.len());
         for (i, v) in self.verts.iter().enumerate() {
             if keep[i] {
                 remap[i] = nv.len() as u32;
@@ -336,22 +482,66 @@ impl Mesh {
 
     /// Merge vertices closer than `dist` ("Merge by Distance").
     pub fn merge_by_distance(&mut self, dist: f32) -> usize {
+        let nv = self.verts.len();
+        if nv == 0 {
+            return 0;
+        }
         let cell = dist.max(1e-6);
-        let mut grid: HashMap<(i64, i64, i64), Vec<u32>> = HashMap::new();
-        let mut remap: Vec<u32> = (0..self.verts.len() as u32).collect();
-        #[allow(clippy::needless_range_loop)]
-        for i in 0..self.verts.len() {
+        let inv = 1.0 / cell;
+        let dist_sq = if dist.is_finite() && dist > 1e-15 && dist < 1e18 {
+            Some(dist * dist)
+        } else {
+            None
+        };
+        let mut head: FastHashMap<(i64, i64, i64), u32> = fast_map_with_capacity(nv);
+        let mut next = vec![u32::MAX; nv];
+        let mut remap: Vec<u32> = Vec::with_capacity(nv);
+        let mut any_merged = false;
+
+        for i in 0..nv {
             let p = self.verts[i];
-            let k = ((p.x / cell).floor() as i64, (p.y / cell).floor() as i64, (p.z / cell).floor() as i64);
+            let k = (
+                ((p.x * inv).floor() as i64).clamp(i64::MIN + 1, i64::MAX - 1),
+                ((p.y * inv).floor() as i64).clamp(i64::MIN + 1, i64::MAX - 1),
+                ((p.z * inv).floor() as i64).clamp(i64::MIN + 1, i64::MAX - 1),
+            );
             let mut found = None;
-            'search: for dx in -1..=1 {
-                for dy in -1..=1 {
-                    for dz in -1..=1 {
-                        if let Some(list) = grid.get(&(k.0 + dx, k.1 + dy, k.2 + dz)) {
-                            for &j in list {
-                                if self.verts[j as usize].distance(p) <= dist {
-                                    found = Some(j);
-                                    break 'search;
+            // Check home cell first (most exact duplicates hit immediately).
+            if let Some(&h) = head.get(&k) {
+                let mut cur = h;
+                while cur != u32::MAX {
+                    let q = self.verts[cur as usize];
+                    let hit = match dist_sq {
+                        Some(d2) => q.distance_squared(p) <= d2,
+                        None => q.distance(p) <= dist,
+                    };
+                    if hit {
+                        found = Some(cur);
+                        break;
+                    }
+                    cur = next[cur as usize];
+                }
+            }
+            if found.is_none() {
+                'search: for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            if dx == 0 && dy == 0 && dz == 0 {
+                                continue;
+                            }
+                            if let Some(&h) = head.get(&(k.0 + dx, k.1 + dy, k.2 + dz)) {
+                                let mut cur = h;
+                                while cur != u32::MAX {
+                                    let q = self.verts[cur as usize];
+                                    let hit = match dist_sq {
+                                        Some(d2) => q.distance_squared(p) <= d2,
+                                        None => q.distance(p) <= dist,
+                                    };
+                                    if hit {
+                                        found = Some(cur);
+                                        break 'search;
+                                    }
+                                    cur = next[cur as usize];
                                 }
                             }
                         }
@@ -359,21 +549,34 @@ impl Mesh {
                 }
             }
             match found {
-                Some(j) => remap[i] = j,
-                None => grid.entry(k).or_default().push(i as u32),
+                Some(j) => {
+                    remap.push(j);
+                    any_merged = true;
+                }
+                None => {
+                    let iu = i as u32;
+                    remap.push(iu);
+                    if let Some(prev) = head.insert(k, iu) {
+                        next[i] = prev;
+                    }
+                }
             }
         }
         let before = self.verts.len();
-        for f in &mut self.faces {
-            for v in f.iter_mut() {
-                *v = remap[*v as usize];
+        if any_merged {
+            for f in &mut self.faces {
+                for v in f.iter_mut() {
+                    *v = remap[*v as usize];
+                }
             }
         }
         for fi in 0..self.faces.len() {
             self.dedup_face(fi);
         }
-        let keep: Vec<bool> = self.faces.iter().map(|f| f.len() >= 3).collect();
-        self.keep_faces(&keep);
+        if self.faces.iter().any(|f| f.len() < 3) {
+            let keep: Vec<bool> = self.faces.iter().map(|f| f.len() >= 3).collect();
+            self.keep_faces(&keep);
+        }
         self.remove_loose();
         before - self.verts.len()
     }
@@ -418,98 +621,163 @@ impl Mesh {
     /// Catmull-Clark subdivision. With `smooth = false` it only splits faces
     /// (simple subdivide), keeping the shape.
     pub fn subdivide(&self, smooth: bool) -> Mesh {
+        struct EdgeInfo {
+            a: u32,
+            b: u32,
+            f0: u32,
+            f1: u32,
+            count: u32,
+        }
+
         let nv = self.verts.len();
-        let face_pts: Vec<Vec3> = self.faces.iter().map(|f| self.face_center(f)).collect();
-        // Edge -> (index, adjacent faces)
-        let mut edge_idx: HashMap<(u32, u32), usize> = HashMap::new();
-        let mut edge_faces: Vec<Vec<usize>> = Vec::new();
-        let mut edge_verts: Vec<(u32, u32)> = Vec::new();
+        let nf = self.faces.len();
+        let mut total_corners = 0usize;
+        let mut face_pts = Vec::with_capacity(nf);
+        for f in &self.faces {
+            total_corners += f.len();
+            face_pts.push(self.face_center(f));
+        }
+
+        let est_edges = (total_corners / 2).max(nv);
+        let mut edge_idx: FastHashMap<(u32, u32), u32> = fast_map_with_capacity(est_edges);
+        let mut edges: Vec<EdgeInfo> = Vec::with_capacity(est_edges);
+        let mut face_edge_ids: Vec<u32> = Vec::with_capacity(total_corners);
+
         for (fi, f) in self.faces.iter().enumerate() {
-            for i in 0..f.len() {
-                let k = ekey(f[i], f[(i + 1) % f.len()]);
+            let n = f.len();
+            if n == 0 {
+                continue;
+            }
+            for i in 0..n {
+                let next = if i + 1 < n { f[i + 1] } else { f[0] };
+                let k = ekey(f[i], next);
                 let id = *edge_idx.entry(k).or_insert_with(|| {
-                    edge_faces.push(Vec::new());
-                    edge_verts.push(k);
-                    edge_verts.len() - 1
+                    let idx = edges.len() as u32;
+                    edges.push(EdgeInfo { a: k.0, b: k.1, f0: fi as u32, f1: 0, count: 0 });
+                    idx
                 });
-                edge_faces[id].push(fi);
+                let info = &mut edges[id as usize];
+                if info.count == 0 {
+                    info.f0 = fi as u32;
+                } else if info.count == 1 {
+                    info.f1 = fi as u32;
+                }
+                info.count += 1;
+                face_edge_ids.push(id);
             }
         }
-        let edge_pts: Vec<Vec3> = edge_verts
-            .iter()
-            .enumerate()
-            .map(|(i, &(a, b))| {
-                let mid = (self.verts[a as usize] + self.verts[b as usize]) * 0.5;
-                if smooth && edge_faces[i].len() == 2 && !self.sharp_edges.contains(&(a, b)) {
-                    (mid * 2.0 + face_pts[edge_faces[i][0]] + face_pts[edge_faces[i][1]]) * 0.25
-                } else {
-                    mid
-                }
-            })
-            .collect();
-        let mut verts = self.verts.clone();
+
+        let ne = edges.len();
+        let has_sharp = !self.sharp_edges.is_empty();
+        let mut verts = Vec::with_capacity(nv + ne + nf);
+        verts.extend_from_slice(&self.verts);
+
         if smooth {
-            let mut v_faces: Vec<Vec<usize>> = vec![Vec::new(); nv];
+            #[derive(Clone, Copy, Default)]
+            struct VertAccum {
+                face_sum: Vec3,
+                edge_mid_sum: Vec3,
+                boundary_other_sum: Vec3,
+                face_count: u32,
+                edge_count: u32,
+                boundary_count: u32,
+                has_open: bool,
+            }
+
+            let mut acc = vec![VertAccum::default(); nv];
             for (fi, f) in self.faces.iter().enumerate() {
+                let fp = face_pts[fi];
                 for &v in f {
-                    v_faces[v as usize].push(fi);
+                    let a = &mut acc[v as usize];
+                    a.face_sum += fp;
+                    a.face_count += 1;
                 }
             }
-            let mut v_edges: Vec<Vec<usize>> = vec![Vec::new(); nv];
-            for (ei, &(a, b)) in edge_verts.iter().enumerate() {
-                v_edges[a as usize].push(ei);
-                v_edges[b as usize].push(ei);
-            }
-            for v in 0..nv {
-                let p = self.verts[v];
+            for e in &edges {
+                let pa = self.verts[e.a as usize];
+                let pb = self.verts[e.b as usize];
+                let mid = (pa + pb) * 0.5;
+                let is_open = e.count == 1;
+                let is_sharp = has_sharp && self.sharp_edges.contains(&(e.a, e.b));
+                let is_crease = is_open || is_sharp;
                 // Border edges and marked (sharp) edges are creases: the
                 // surface keeps a crisp line along them.
-                let boundary: Vec<usize> = v_edges[v]
-                    .iter()
-                    .copied()
-                    .filter(|&e| edge_faces[e].len() == 1 || self.sharp_edges.contains(&edge_verts[e]))
-                    .collect();
-                if !boundary.is_empty() && (boundary.len() >= 2 || edge_faces[boundary[0]].len() == 1) {
-                    if boundary.len() == 2 {
-                        let other = |e: usize| {
-                            let (a, b) = edge_verts[e];
-                            self.verts[if a as usize == v { b } else { a } as usize]
-                        };
-                        verts[v] = p * 0.75 + (other(boundary[0]) + other(boundary[1])) * 0.125;
+                {
+                    let va = &mut acc[e.a as usize];
+                    va.edge_mid_sum += mid;
+                    va.edge_count += 1;
+                    if is_crease {
+                        va.boundary_count += 1;
+                        if va.boundary_count <= 2 {
+                            va.boundary_other_sum += pb;
+                        }
+                        if is_open {
+                            va.has_open = true;
+                        }
+                    }
+                }
+                {
+                    let vb = &mut acc[e.b as usize];
+                    vb.edge_mid_sum += mid;
+                    vb.edge_count += 1;
+                    if is_crease {
+                        vb.boundary_count += 1;
+                        if vb.boundary_count <= 2 {
+                            vb.boundary_other_sum += pa;
+                        }
+                        if is_open {
+                            vb.has_open = true;
+                        }
+                    }
+                }
+                let pt = if e.count == 2 && !is_sharp {
+                    (mid * 2.0 + face_pts[e.f0 as usize] + face_pts[e.f1 as usize]) * 0.25
+                } else {
+                    mid
+                };
+                verts.push(pt);
+            }
+            for (v, a) in acc.iter().enumerate() {
+                let p = self.verts[v];
+                if a.boundary_count >= 2 || a.has_open {
+                    if a.boundary_count == 2 {
+                        verts[v] = p * 0.75 + a.boundary_other_sum * 0.125;
                     }
                     continue;
                 }
-                let n = v_faces[v].len() as f32;
+                let n = a.face_count as f32;
                 if n < 3.0 {
                     continue;
                 }
-                let f_avg = v_faces[v].iter().map(|&f| face_pts[f]).sum::<Vec3>() / n;
-                let r_avg = v_edges[v]
-                    .iter()
-                    .map(|&e| (self.verts[edge_verts[e].0 as usize] + self.verts[edge_verts[e].1 as usize]) * 0.5)
-                    .sum::<Vec3>()
-                    / v_edges[v].len() as f32;
+                let f_avg = a.face_sum / n;
+                let r_avg = a.edge_mid_sum / a.edge_count as f32;
                 verts[v] = (f_avg + r_avg * 2.0 + p * (n - 3.0)) / n;
             }
+        } else {
+            for e in &edges {
+                verts.push((self.verts[e.a as usize] + self.verts[e.b as usize]) * 0.5);
+            }
         }
-        let e_base = verts.len() as u32;
-        verts.extend_from_slice(&edge_pts);
-        let f_base = verts.len() as u32;
+
+        let e_base = nv as u32;
+        let f_base = (nv + ne) as u32;
         verts.extend_from_slice(&face_pts);
-        let mut faces = Vec::with_capacity(self.faces.len() * 4);
+
+        let mut faces = Vec::with_capacity(total_corners);
+        let mut corner_base = 0usize;
         for (fi, f) in self.faces.iter().enumerate() {
             let n = f.len();
-            for i in 0..n {
-                let prev = f[(i + n - 1) % n];
-                let cur = f[i];
-                let next = f[(i + 1) % n];
-                faces.push(vec![
-                    cur,
-                    e_base + edge_idx[&ekey(cur, next)] as u32,
-                    f_base + fi as u32,
-                    e_base + edge_idx[&ekey(prev, cur)] as u32,
-                ]);
+            if n == 0 {
+                continue;
             }
+            let f_id = f_base + fi as u32;
+            let mut prev_e = face_edge_ids[corner_base + n - 1];
+            for (i, &cur) in f.iter().enumerate() {
+                let next_e = face_edge_ids[corner_base + i];
+                faces.push(vec![cur, e_base + next_e, f_id, e_base + prev_e]);
+                prev_e = next_e;
+            }
+            corner_base += n;
         }
         let uvs = self.subdiv_uvs();
         // Original verts keep their mask; new edge/face points start at 0.
@@ -524,16 +792,30 @@ impl Mesh {
         let vcolors = if self.vcolors.len() == nv {
             let avg = |ids: &[u32]| {
                 let mut c = [0.0f32; 4];
+                let inv = 1.0 / ids.len().max(1) as f32;
                 for &i in ids {
-                    for (k, c) in c.iter_mut().enumerate() {
-                        *c += self.vcolors[i as usize][k] / ids.len() as f32;
+                    let vc = self.vcolors[i as usize];
+                    for k in 0..4 {
+                        c[k] += vc[k] * inv;
                     }
                 }
                 c
             };
-            let mut c = self.vcolors.clone();
-            c.extend(edge_verts.iter().map(|&(a, b)| avg(&[a, b])));
-            c.extend(self.faces.iter().map(|f| avg(f)));
+            let mut c = Vec::with_capacity(verts.len());
+            c.extend_from_slice(&self.vcolors);
+            for e in &edges {
+                let ca = self.vcolors[e.a as usize];
+                let cb = self.vcolors[e.b as usize];
+                c.push([
+                    (ca[0] + cb[0]) * 0.5,
+                    (ca[1] + cb[1]) * 0.5,
+                    (ca[2] + cb[2]) * 0.5,
+                    (ca[3] + cb[3]) * 0.5,
+                ]);
+            }
+            for f in &self.faces {
+                c.push(avg(f));
+            }
             c.resize(verts.len(), [1.0; 4]);
             c
         } else {
@@ -543,9 +825,12 @@ impl Mesh {
         // becomes two marked half edges; new points average their parents.
         let split = |set: &BTreeSet<(u32, u32)>| {
             let mut out = BTreeSet::new();
+            if set.is_empty() {
+                return out;
+            }
             for &(a, b) in set {
                 if let Some(&e) = edge_idx.get(&(a, b)) {
-                    let m = e_base + e as u32;
+                    let m = e_base + e;
                     out.insert(ekey(a, m));
                     out.insert(ekey(m, b));
                 }
@@ -559,8 +844,8 @@ impl Mesh {
                 let mut ng = VertexGroup::new(g.name.clone());
                 ng.weights = g.weights.clone();
                 let w = |v: u32| g.weights.get(&v).copied().unwrap_or(0.0);
-                for (e, &(a, b)) in edge_verts.iter().enumerate() {
-                    let x = (w(a) + w(b)) * 0.5;
+                for (e, info) in edges.iter().enumerate() {
+                    let x = (w(info.a) + w(info.b)) * 0.5;
                     if x > 0.0 {
                         ng.weights.insert(e_base + e as u32, x);
                     }
@@ -591,8 +876,11 @@ impl Mesh {
     pub fn raycast(&self, origin: Vec3, dir: Vec3) -> Option<(f32, usize)> {
         let mut best: Option<(f32, usize)> = None;
         for (fi, f) in self.faces.iter().enumerate() {
-            for i in 1..f.len().saturating_sub(1) {
-                let a = self.verts[f[0] as usize];
+            if f.len() < 3 {
+                continue;
+            }
+            let a = self.verts[f[0] as usize];
+            for i in 1..f.len() - 1 {
                 let b = self.verts[f[i] as usize];
                 let c = self.verts[f[i + 1] as usize];
                 if let Some(t) = ray_tri(origin, dir, a, b, c) {
@@ -607,6 +895,7 @@ impl Mesh {
 }
 
 /// Möller–Trumbore, double-sided.
+#[inline]
 pub fn ray_tri(o: Vec3, d: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
     let e1 = b - a;
     let e2 = c - a;

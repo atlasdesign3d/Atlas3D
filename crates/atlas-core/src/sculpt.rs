@@ -2,7 +2,7 @@
 //! converts the stroke (raycast hit, brush radius, grab motion) from world
 //! space before calling [`Mesh::sculpt_dab`].
 
-use crate::mesh::Mesh;
+use crate::mesh::{ekey, fast_map_with_capacity, FastHashMap, Mesh};
 use glam::Vec3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,15 +115,48 @@ impl Mesh {
     /// edge neighbours, `passes` times (softens hard mask borders).
     pub fn mask_smooth(&mut self, passes: u32) {
         self.ensure_mask();
-        let nb = crate::mesh_tools::neighbors(self);
-        for _ in 0..passes.max(1) {
-            let old = self.sculpt_mask.clone();
-            for (i, m) in self.sculpt_mask.iter_mut().enumerate() {
-                let Some(n) = nb.get(&(i as u32)).filter(|n| !n.is_empty()) else { continue };
-                let sum: f32 = old[i] + n.iter().map(|&j| old[j as usize]).sum::<f32>();
-                *m = (sum / (n.len() + 1) as f32).clamp(0.0, 1.0);
-            }
+        let nv = self.verts.len();
+        if nv == 0 {
+            return;
         }
+        let edges = self.edges();
+        let mut offsets = vec![0u32; nv + 1];
+        for &[a, b] in &edges {
+            offsets[a as usize + 1] += 1;
+            offsets[b as usize + 1] += 1;
+        }
+        for i in 0..nv {
+            offsets[i + 1] += offsets[i];
+        }
+        let mut cursor = offsets[..nv].to_vec();
+        let mut adj = vec![0u32; edges.len() * 2];
+        for &[a, b] in &edges {
+            let pa = cursor[a as usize] as usize;
+            adj[pa] = b;
+            cursor[a as usize] += 1;
+            let pb = cursor[b as usize] as usize;
+            adj[pb] = a;
+            cursor[b as usize] += 1;
+        }
+        let mut cur = std::mem::take(&mut self.sculpt_mask);
+        let mut next = vec![0.0f32; nv];
+        for _ in 0..passes.max(1) {
+            for i in 0..nv {
+                let start = offsets[i] as usize;
+                let end = offsets[i + 1] as usize;
+                if start == end {
+                    next[i] = cur[i];
+                    continue;
+                }
+                let mut sum = cur[i];
+                for &j in &adj[start..end] {
+                    sum += cur[j as usize];
+                }
+                next[i] = (sum / (end - start + 1) as f32).clamp(0.0, 1.0);
+            }
+            std::mem::swap(&mut cur, &mut next);
+        }
+        self.sculpt_mask = cur;
     }
 
     pub fn mask_any(&self) -> bool {
@@ -174,7 +207,11 @@ impl Mesh {
     /// All combinations of local-axis reflections; stamps on a symmetry plane
     /// are applied once, so the center does not receive twice the strength.
     pub fn sculpt_dab_axes(&mut self, brush: Brush, dab: &Dab, axes: [bool; 3], curve: Falloff) {
-        let mut centers = Vec::new();
+        if !axes[0] && !axes[1] && !axes[2] {
+            self.apply_dab_curve(brush, dab, curve, None);
+            return;
+        }
+        let mut centers = Vec::with_capacity(8);
         // Weights come from the pre-stroke positions so mirrored dabs stay symmetric.
         let base = self.verts.clone();
         for bits in 0..8 {
@@ -193,11 +230,17 @@ impl Mesh {
         if dab.radius <= 0.0 || dab.strength <= 0.0 || self.verts.is_empty() {
             return;
         }
+        let r2 = dab.radius * dab.radius;
         if brush == Brush::Mask {
             self.ensure_mask();
-            for (i, v) in self.verts.iter().enumerate() {
-                let v = base.map_or(v, |b| &b[i]);
-                let w = curve.weight(v.distance(dab.center), dab.radius) * dab.strength;
+            let query_verts: &[Vec3] = base.unwrap_or(&self.verts);
+            for (i, &v) in query_verts.iter().enumerate() {
+                let d2 = v.distance_squared(dab.center);
+                if d2 >= r2 {
+                    continue;
+                }
+                let f = if curve == Falloff::Constant { 1.0 } else { curve.weight(d2.sqrt(), dab.radius) };
+                let w = f * dab.strength;
                 if w > 0.0 {
                     let m = &mut self.sculpt_mask[i];
                     *m = (*m + if dab.invert { -w } else { w }).clamp(0.0, 1.0);
@@ -206,10 +249,20 @@ impl Mesh {
             return;
         }
         // Verts under the brush and their weight (falloff x strength x unmasked).
+        let query_verts: &[Vec3] = base.unwrap_or(&self.verts);
+        let has_mask = !self.sculpt_mask.is_empty();
         let mut hits: Vec<(usize, f32)> = Vec::new();
-        for (i, v) in self.verts.iter().enumerate() {
-            let v = base.map_or(v, |b| &b[i]);
-            let w = curve.weight(v.distance(dab.center), dab.radius) * dab.strength * (1.0 - self.mask_at(i));
+        for (i, &v) in query_verts.iter().enumerate() {
+            let d2 = v.distance_squared(dab.center);
+            if d2 >= r2 {
+                continue;
+            }
+            let unmasked = if has_mask { 1.0 - self.mask_at(i) } else { 1.0 };
+            if unmasked <= 0.0 {
+                continue;
+            }
+            let f = if curve == Falloff::Constant { 1.0 } else { curve.weight(d2.sqrt(), dab.radius) };
+            let w = f * dab.strength * unmasked;
             if w > 0.0 {
                 hits.push((i, w));
             }
@@ -221,19 +274,39 @@ impl Mesh {
         let s = if dab.invert { -1.0 } else { 1.0 };
         match brush {
             Brush::Draw => {
+                let step = n * (dab.radius * s);
                 for (i, w) in hits {
-                    self.verts[i] += n * (dab.radius * w * s);
+                    self.verts[i] += step * w;
                 }
             }
             Brush::Inflate => {
-                let vn = self.vertex_normals();
-                for (i, w) in hits {
-                    self.verts[i] += vn[i] * (dab.radius * w * s);
+                // Compute vertex normals ONLY for vertices under the brush.
+                let mut hit_slot = vec![u32::MAX; self.verts.len()];
+                for (k, &(vi, _)) in hits.iter().enumerate() {
+                    hit_slot[vi] = k as u32;
+                }
+                let mut vn = vec![Vec3::ZERO; hits.len()];
+                for f in &self.faces {
+                    if !f.iter().any(|&vi| hit_slot[vi as usize] != u32::MAX) {
+                        continue;
+                    }
+                    let fnrm = self.face_normal(f);
+                    for &vi in f {
+                        let slot = hit_slot[vi as usize];
+                        if slot != u32::MAX {
+                            vn[slot as usize] += fnrm;
+                        }
+                    }
+                }
+                let scale = dab.radius * s;
+                for ((i, w), nrm) in hits.into_iter().zip(vn) {
+                    self.verts[i] += nrm.normalize_or(Vec3::Z) * (scale * w);
                 }
             }
             Brush::Grab | Brush::SnakeHook => {
+                let delta = dab.delta * s;
                 for (i, w) in hits {
-                    self.verts[i] += dab.delta * w * s;
+                    self.verts[i] += delta * w;
                 }
             }
             Brush::Flatten => {
@@ -243,27 +316,61 @@ impl Mesh {
                 }
             }
             Brush::Smooth => {
-                let mut nb: Vec<Vec<u32>> = vec![Vec::new(); self.verts.len()];
-                for [a, b] in self.edges() {
-                    nb[a as usize].push(b);
-                    nb[b as usize].push(a);
+                // Build neighbours ONLY for vertices under the brush (avoids full-mesh edges() & clone()).
+                let mut hit_slot = vec![u32::MAX; self.verts.len()];
+                for (k, &(vi, _)) in hits.iter().enumerate() {
+                    hit_slot[vi] = k as u32;
                 }
-                let prev = self.verts.clone();
-                for (i, w) in hits {
-                    if nb[i].is_empty() {
+                let mut nb: Vec<Vec<u32>> = vec![Vec::new(); hits.len()];
+                for f in &self.faces {
+                    let len = f.len();
+                    if len == 0 {
                         continue;
                     }
-                    let avg = nb[i].iter().map(|&j| prev[j as usize]).sum::<Vec3>() / nb[i].len() as f32;
+                    for k in 0..len {
+                        let a = f[k];
+                        let b = f[if k + 1 < len { k + 1 } else { 0 }];
+                        let sa = hit_slot[a as usize];
+                        if sa != u32::MAX {
+                            let list = &mut nb[sa as usize];
+                            if !list.contains(&b) {
+                                list.push(b);
+                            }
+                        }
+                        let sb = hit_slot[b as usize];
+                        if sb != u32::MAX {
+                            let list = &mut nb[sb as usize];
+                            if !list.contains(&a) {
+                                list.push(a);
+                            }
+                        }
+                    }
+                }
+                let mut updated = Vec::with_capacity(hits.len());
+                for ((i, w), list) in hits.iter().zip(&nb) {
+                    if list.is_empty() {
+                        updated.push(self.verts[*i]);
+                        continue;
+                    }
+                    let mut sum = Vec3::ZERO;
+                    for &j in list {
+                        sum += self.verts[j as usize];
+                    }
+                    let avg = sum / list.len() as f32;
                     let k = w.clamp(0.0, 1.0) * s;
                     // Invert sharpens (pushes away from the average).
-                    self.verts[i] = prev[i].lerp(avg, k);
+                    updated.push(self.verts[*i].lerp(avg, k));
+                }
+                for ((i, _), p) in hits.into_iter().zip(updated) {
+                    self.verts[i] = p;
                 }
             }
             Brush::ClayStrips | Brush::Layer | Brush::Scrape | Brush::Stamp => {
                 let tangent = n.any_orthonormal_vector();
                 let bitangent = n.cross(tangent);
-                for (i,w) in hits {
-                    let rel = self.verts[i]-dab.center;
+                let inv_r_12 = 12.0 / dab.radius;
+                for (i, w) in hits {
+                    let rel = self.verts[i] - dab.center;
                     let height = rel.dot(n);
                     let target = match brush {
                         Brush::Scrape => 0.0,
@@ -273,18 +380,22 @@ impl Mesh {
                     };
                     let alpha = if brush == Brush::Stamp {
                         // Built-in ridged alpha, projected in the hit tangent plane.
-                        ((rel.dot(tangent)/dab.radius*12.0).cos() * (rel.dot(bitangent)/dab.radius*12.0).cos()).max(0.0)
-                    } else { 1.0 };
-                    if brush != Brush::Scrape || height*s > 0.0 {
-                        self.verts[i] += n * ((target-height)*w.clamp(0.0,1.0)*alpha);
+                        ((rel.dot(tangent) * inv_r_12).cos() * (rel.dot(bitangent) * inv_r_12).cos()).max(0.0)
+                    } else {
+                        1.0
+                    };
+                    if brush != Brush::Scrape || height * s > 0.0 {
+                        self.verts[i] += n * ((target - height) * w.clamp(0.0, 1.0) * alpha);
                     }
                 }
             }
             Brush::Pinch | Brush::Crease => {
-                for (i,w) in hits {
-                    let rel = dab.center-self.verts[i];
-                    self.verts[i] += (rel-n*rel.dot(n))*w*s*0.5;
-                    if brush == Brush::Crease { self.verts[i] -= n*dab.radius*w*s*0.2; }
+                for (i, w) in hits {
+                    let rel = dab.center - self.verts[i];
+                    self.verts[i] += (rel - n * rel.dot(n)) * w * s * 0.5;
+                    if brush == Brush::Crease {
+                        self.verts[i] -= n * dab.radius * w * s * 0.2;
+                    }
                 }
             }
             Brush::Mask => unreachable!(),
@@ -411,33 +522,91 @@ impl Mesh {
     /// Conforming local refinement: split long edges under the brush, then
     /// insert the same midpoint in every incident face (no cracks/T-junctions).
     pub fn sculpt_refine(&mut self, centers: &[Vec3], radius: f32, detail: f32) {
-        if self.verts.len() > 100_000 || detail <= 0.0 { return; }
-        let mut splits = std::collections::HashMap::new();
+        if self.verts.len() > 100_000 || detail <= 0.0 || radius <= 0.0 || centers.is_empty() {
+            return;
+        }
+        let detail2 = detail * detail;
+        let r2 = radius * radius;
+        let mut splits: FastHashMap<(u32, u32), u32> = fast_map_with_capacity(64);
         self.ensure_mask();
-        for [a,b] in self.edges() {
-            let p = self.verts[a as usize]; let q = self.verts[b as usize];
-            if p.distance(q) <= detail || !centers.iter().any(|c| ((p+q)*0.5).distance(*c) < radius) { continue; }
-            let i = self.verts.len() as u32;
-            self.verts.push((p+q)*0.5);
-            self.sculpt_mask.push((self.mask_at(a as usize)+self.mask_at(b as usize))*0.5);
-            splits.insert(crate::mesh::ekey(a,b),i);
-        }
-        if splits.is_empty() { return; }
-        let mut faces = Vec::new();
-        for face in &self.faces {
-            let mut ring = Vec::new(); let mut changed = false;
-            for k in 0..face.len() {
-                let a = face[k]; let b = face[(k+1)%face.len()]; ring.push(a);
-                if let Some(&mid) = splits.get(&crate::mesh::ekey(a,b)) { ring.push(mid); changed = true; }
+        let verts = &mut self.verts;
+        let mask = &mut self.sculpt_mask;
+        for f in &self.faces {
+            let len = f.len();
+            if len == 0 {
+                continue;
             }
-            if changed {
-                let center = ring.iter().map(|&i| self.verts[i as usize]).sum::<Vec3>()/ring.len() as f32;
-                let id = self.verts.len() as u32; self.verts.push(center);
-                self.sculpt_mask.push(ring.iter().map(|&i| self.mask_at(i as usize)).sum::<f32>()/ring.len() as f32);
-                for k in 0..ring.len() { faces.push(vec![ring[k],ring[(k+1)%ring.len()],id]); }
-            } else { faces.push(ring); }
+            for k in 0..len {
+                let a = f[k];
+                let b = f[if k + 1 < len { k + 1 } else { 0 }];
+                let p = verts[a as usize];
+                let q = verts[b as usize];
+                if p.distance_squared(q) <= detail2 {
+                    continue;
+                }
+                let mid = (p + q) * 0.5;
+                if !centers.iter().any(|c| mid.distance_squared(*c) < r2) {
+                    continue;
+                }
+                let key = ekey(a, b);
+                splits.entry(key).or_insert_with(|| {
+                    let i = verts.len() as u32;
+                    verts.push(mid);
+                    let ma = mask.get(a as usize).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                    let mb = mask.get(b as usize).copied().unwrap_or(0.0).clamp(0.0, 1.0);
+                    mask.push((ma + mb) * 0.5);
+                    i
+                });
+            }
         }
-        self.faces = faces; self.uvs.clear();
+        if splits.is_empty() {
+            return;
+        }
+        let old_faces = std::mem::take(&mut self.faces);
+        let mut faces = Vec::with_capacity(old_faces.len() + splits.len() * 4);
+        let mut ring = Vec::with_capacity(16);
+        for face in old_faces {
+            let len = face.len();
+            let mut changed = false;
+            for k in 0..len {
+                let a = face[k];
+                let b = face[if k + 1 < len { k + 1 } else { 0 }];
+                if splits.contains_key(&ekey(a, b)) {
+                    changed = true;
+                    break;
+                }
+            }
+            if !changed {
+                faces.push(face);
+                continue;
+            }
+            ring.clear();
+            for k in 0..len {
+                let a = face[k];
+                let b = face[if k + 1 < len { k + 1 } else { 0 }];
+                ring.push(a);
+                if let Some(&mid) = splits.get(&ekey(a, b)) {
+                    ring.push(mid);
+                }
+            }
+            let rn = ring.len();
+            let mut c_sum = Vec3::ZERO;
+            let mut m_sum = 0.0f32;
+            for &i in &ring {
+                c_sum += self.verts[i as usize];
+                m_sum += self.mask_at(i as usize);
+            }
+            let inv = 1.0 / rn as f32;
+            let id = self.verts.len() as u32;
+            self.verts.push(c_sum * inv);
+            self.sculpt_mask.push(m_sum * inv);
+            for k in 0..rn {
+                let next = if k + 1 < rn { k + 1 } else { 0 };
+                faces.push(vec![ring[k], ring[next], id]);
+            }
+        }
+        self.faces = faces;
+        self.uvs.clear();
     }
 }
 
@@ -489,5 +658,34 @@ mod advanced_tests {
             let mid = (mesh.verts[a as usize]+mesh.verts[b as usize])*0.5;
             assert!(!mesh.verts.iter().any(|p| p.distance(mid)<1e-5));
         }
+    }
+    #[test]
+    fn smooth_and_inflate_only_touch_brush_region() {
+        let mut sphere = primitives::uv_sphere(24, 16, 1.0);
+        let before = sphere.verts.clone();
+        let d = Dab {
+            center: Vec3::new(0.0, 0.0, 1.0),
+            normal: Vec3::Z,
+            radius: 0.45,
+            strength: 0.6,
+            delta: Vec3::ZERO,
+            invert: false,
+        };
+        sphere.sculpt_dab(Brush::Inflate, &d, false);
+        for (a, b) in sphere.verts.iter().zip(&before) {
+            if b.distance(d.center) >= d.radius {
+                assert_eq!(a, b, "vertex outside radius moved on Inflate");
+            }
+        }
+        assert!(sphere.verts[0].z > before[0].z + 0.05);
+
+        let before2 = sphere.verts.clone();
+        sphere.sculpt_dab(Brush::Smooth, &d, false);
+        for (a, b) in sphere.verts.iter().zip(&before2) {
+            if b.distance(d.center) >= d.radius {
+                assert_eq!(a, b, "vertex outside radius moved on Smooth");
+            }
+        }
+        assert!(sphere.verts[0].z < before2[0].z);
     }
 }

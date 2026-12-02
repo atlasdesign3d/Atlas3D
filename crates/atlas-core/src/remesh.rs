@@ -20,86 +20,146 @@ impl Mesh {
         if count > 2_000_000 {
             return Err("Voxel grid too large; increase voxel size");
         }
-        let idx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
+        let sy = nx;
+        let sz = nx * ny;
+        let inv_voxel = 1.0 / voxel;
         let mut rays = vec![Vec::<f32>::new(); ny * nz];
         for tri in self.triangles() {
-            let [a, b, c] = tri.map(|i| (self.verts[i as usize] - origin) / voxel);
-            let det = (b.y - a.y) * (c.z - a.z) - (c.y - a.y) * (b.z - a.z);
+            let [a, b, c] = tri.map(|i| (self.verts[i as usize] - origin) * inv_voxel);
+            let by = b.y - a.y;
+            let bz = b.z - a.z;
+            let cy = c.y - a.y;
+            let cz = c.z - a.z;
+            let det = by * cz - cy * bz;
             if det.abs() < 1e-8 {
                 continue;
             }
+            let inv_det = 1.0 / det;
+            let bx = b.x - a.x;
+            let cx = c.x - a.x;
+            let du_dy = cz * inv_det;
+            let dv_dy = -bz * inv_det;
             let min = a.min(b).min(c).floor().max(Vec3::ZERO);
             let max = a.max(b).max(c).ceil();
-            for z in min.z as usize..=(max.z as usize).min(nz - 1) {
-                for y in min.y as usize..=(max.y as usize).min(ny - 1) {
+            let z0 = min.z as usize;
+            let z1 = (max.z as usize).min(nz - 1);
+            let y0 = min.y as usize;
+            let y1 = (max.y as usize).min(ny - 1);
+            for z in z0..=z1 {
+                let pz = z as f32 - a.z;
+                let u_z = -cy * pz * inv_det;
+                let v_z = by * pz * inv_det;
+                let row = z * ny;
+                for y in y0..=y1 {
                     let py = y as f32 - a.y;
-                    let pz = z as f32 - a.z;
-                    let u = (py * (c.z - a.z) - (c.y - a.y) * pz) / det;
-                    let v = ((b.y - a.y) * pz - py * (b.z - a.z)) / det;
+                    let u = py * du_dy + u_z;
+                    let v = py * dv_dy + v_z;
                     if u >= 0.0 && v >= 0.0 && u + v <= 1.0 {
-                        rays[z * ny + y].push(a.x + u * (b.x - a.x) + v * (c.x - a.x));
+                        rays[row + y].push(a.x + u * bx + v * cx);
                     }
                 }
             }
         }
         let mut inside = vec![false; count];
         for z in 0..nz {
+            let zb = z * sz;
+            let row = z * ny;
             for y in 0..ny {
-                let hits = &mut rays[z * ny + y];
+                let hits = &mut rays[row + y];
+                if hits.len() < 2 {
+                    continue;
+                }
                 hits.sort_unstable_by(f32::total_cmp);
                 hits.dedup_by(|a, b| (*a - *b).abs() < 1e-5);
+                let yb = zb + y * sy;
                 for pair in hits.as_chunks::<2>().0 {
-                    for x in (pair[0].ceil() as usize)..=(pair[1].floor() as usize).min(nx - 1) {
-                        inside[idx(x, y, z)] = true;
+                    let x0 = pair[0].ceil() as usize;
+                    let x1 = (pair[1].floor() as usize).min(nx - 1);
+                    if x0 <= x1 {
+                        inside[yb + x0..=yb + x1].fill(true);
                     }
                 }
             }
         }
-        let corners = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0), (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1)];
-        let edges = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)];
+        const CORNERS: [(usize, usize, usize); 8] = [
+            (0, 0, 0), (1, 0, 0), (0, 1, 0), (1, 1, 0),
+            (0, 0, 1), (1, 0, 1), (0, 1, 1), (1, 1, 1),
+        ];
+        const EDGES: [(usize, usize); 12] = [
+            (0, 1), (2, 3), (4, 5), (6, 7),
+            (0, 2), (1, 3), (4, 6), (5, 7),
+            (0, 4), (1, 5), (2, 6), (3, 7),
+        ];
+        // Precompute surface-net offset for all 256 corner occupancy masks.
+        let mut lut = [Vec3::ZERO; 256];
+        for (mask, slot) in lut.iter_mut().enumerate().skip(1).take(254) {
+            let mut p = Vec3::ZERO;
+            let mut n = 0u32;
+            for &(a, b) in &EDGES {
+                if ((mask >> a) & 1) != ((mask >> b) & 1) {
+                    let (ax, ay, az) = CORNERS[a];
+                    let (bx, by, bz) = CORNERS[b];
+                    p += Vec3::new((ax + bx) as f32, (ay + by) as f32, (az + bz) as f32) * 0.5;
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                *slot = p / n as f32;
+            }
+        }
         let mut cells = vec![u32::MAX; count];
         let mut out = Mesh::default();
         for z in 0..nz - 1 {
+            let zb = z * sz;
+            let zf = z as f32;
             for y in 0..ny - 1 {
+                let yb = zb + y * sy;
+                let yf = y as f32;
                 for x in 0..nx - 1 {
-                    let signs = corners.map(|(dx, dy, dz)| inside[idx(x + dx, y + dy, z + dz)]);
-                    let mut p = Vec3::ZERO;
-                    let mut n = 0;
-                    for (a, b) in edges {
-                        if signs[a] != signs[b] {
-                            let (ax, ay, az) = corners[a];
-                            let (bx, by, bz) = corners[b];
-                            p += Vec3::new((ax + bx) as f32, (ay + by) as f32, (az + bz) as f32) * 0.5;
-                            n += 1;
-                        }
+                    let i = yb + x;
+                    let mask = (inside[i] as u8)
+                        | ((inside[i + 1] as u8) << 1)
+                        | ((inside[i + sy] as u8) << 2)
+                        | ((inside[i + sy + 1] as u8) << 3)
+                        | ((inside[i + sz] as u8) << 4)
+                        | ((inside[i + sz + 1] as u8) << 5)
+                        | ((inside[i + sz + sy] as u8) << 6)
+                        | ((inside[i + sz + sy + 1] as u8) << 7);
+                    if mask == 0 || mask == 255 {
+                        continue;
                     }
-                    if n > 0 {
-                        cells[idx(x, y, z)] = out.verts.len() as u32;
-                        out.verts.push(origin + (Vec3::new(x as f32, y as f32, z as f32) + p / n as f32) * voxel);
-                    }
+                    cells[i] = out.verts.len() as u32;
+                    out.verts.push(origin + (Vec3::new(x as f32, yf, zf) + lut[mask as usize]) * voxel);
                 }
             }
         }
+        out.faces.reserve(out.verts.len());
+        let mut emit = |flip: bool, r0: usize, r1: usize, r2: usize, r3: usize| {
+            let (c0, c1, c2, c3) = (cells[r0], cells[r1], cells[r2], cells[r3]);
+            if c0 == u32::MAX || c1 == u32::MAX || c2 == u32::MAX || c3 == u32::MAX {
+                return;
+            }
+            if flip {
+                out.faces.push(vec![c3, c2, c1, c0]);
+            } else {
+                out.faces.push(vec![c0, c1, c2, c3]);
+            }
+        };
         for z in 1..nz - 1 {
+            let zb = z * sz;
             for y in 1..ny - 1 {
+                let yb = zb + y * sy;
                 for x in 1..nx - 1 {
-                    let i = idx(x, y, z);
-                    for (other, ring) in [
-                        (idx(x + 1, y, z), [i, idx(x, y - 1, z), idx(x, y - 1, z - 1), idx(x, y, z - 1)]),
-                        (idx(x, y + 1, z), [i, idx(x, y, z - 1), idx(x - 1, y, z - 1), idx(x - 1, y, z)]),
-                        (idx(x, y, z + 1), [i, idx(x - 1, y, z), idx(x - 1, y - 1, z), idx(x, y - 1, z)]),
-                    ] {
-                        if inside[i] == inside[other] {
-                            continue;
-                        }
-                        let mut face = ring.map(|j| cells[j]).to_vec();
-                        if face.contains(&u32::MAX) {
-                            continue;
-                        }
-                        if !inside[i] {
-                            face.reverse();
-                        }
-                        out.faces.push(face);
+                    let i = yb + x;
+                    let ins_i = inside[i];
+                    if ins_i != inside[i + 1] {
+                        emit(!ins_i, i, i - sy, i - sy - sz, i - sz);
+                    }
+                    if ins_i != inside[i + sy] {
+                        emit(!ins_i, i, i - sz, i - 1 - sz, i - 1);
+                    }
+                    if ins_i != inside[i + sz] {
+                        emit(!ins_i, i, i - 1, i - 1 - sy, i - sy);
                     }
                 }
             }

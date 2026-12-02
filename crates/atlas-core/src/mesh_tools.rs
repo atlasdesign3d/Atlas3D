@@ -1,7 +1,7 @@
 //! Modeling tools: bevel, loop cut, knife, connect, dissolve, bridge, hole filling,
 //! edge loops and edge rings. Ported from ATLAS 3D (Unity).
 
-use crate::mesh::{ekey, Mesh};
+use crate::mesh::{ekey, fast_map_with_capacity, fast_set_with_capacity, FastHashMap, FastHashSet, Mesh};
 use glam::{Vec2, Vec3};
 use std::collections::{HashMap, HashSet};
 
@@ -11,14 +11,35 @@ pub fn edge_key(a: u32, b: u32) -> (u32, u32) {
     ekey(a, b)
 }
 
-/// Map each edge to the indices of the faces that contain it.
-pub fn edge_faces(mesh: &Mesh) -> HashMap<(u32, u32), Vec<usize>> {
-    let mut ef: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+/// Fast internal edge-to-faces map.
+fn edge_faces_fast(mesh: &Mesh) -> FastHashMap<(u32, u32), Vec<usize>> {
+    let est = mesh.faces.len().saturating_mul(2).max(mesh.verts.len());
+    let mut ef: FastHashMap<(u32, u32), Vec<usize>> = fast_map_with_capacity(est);
     for (fi, f) in mesh.faces.iter().enumerate() {
         let n = f.len();
+        if n == 0 {
+            continue;
+        }
         for k in 0..n {
-            let e = edge_key(f[k], f[(k + 1) % n]);
-            ef.entry(e).or_default().push(fi);
+            let next = if k + 1 < n { f[k + 1] } else { f[0] };
+            ef.entry(edge_key(f[k], next)).or_default().push(fi);
+        }
+    }
+    ef
+}
+
+/// Map each edge to the indices of the faces that contain it.
+pub fn edge_faces(mesh: &Mesh) -> HashMap<(u32, u32), Vec<usize>> {
+    let est = mesh.faces.len().saturating_mul(2).max(mesh.verts.len());
+    let mut ef: HashMap<(u32, u32), Vec<usize>> = HashMap::with_capacity(est);
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        let n = f.len();
+        if n == 0 {
+            continue;
+        }
+        for k in 0..n {
+            let next = if k + 1 < n { f[k + 1] } else { f[0] };
+            ef.entry(edge_key(f[k], next)).or_default().push(fi);
         }
     }
     ef
@@ -26,12 +47,15 @@ pub fn edge_faces(mesh: &Mesh) -> HashMap<(u32, u32), Vec<usize>> {
 
 /// Neighboring vertices connected by an edge.
 pub fn neighbors(mesh: &Mesh) -> HashMap<u32, Vec<u32>> {
-    let mut nb: HashMap<u32, Vec<u32>> = HashMap::new();
+    let mut nb: HashMap<u32, Vec<u32>> = HashMap::with_capacity(mesh.verts.len());
     for f in &mesh.faces {
         let n = f.len();
+        if n == 0 {
+            continue;
+        }
         for k in 0..n {
             let a = f[k];
-            let b = f[(k + 1) % n];
+            let b = f[if k + 1 < n { k + 1 } else { 0 }];
             let entry_a = nb.entry(a).or_default();
             if !entry_a.contains(&b) {
                 entry_a.push(b);
@@ -52,8 +76,9 @@ pub fn corner_of(f: &[u32], v: u32) -> Option<usize> {
 }
 
 /// The other face that shares edge `e`, other than `not_face`.
-fn other_face(
-    ef: &HashMap<(u32, u32), Vec<usize>>,
+#[inline]
+fn other_face_fast(
+    ef: &FastHashMap<(u32, u32), Vec<usize>>,
     e: (u32, u32),
     not_face: usize,
 ) -> Option<usize> {
@@ -62,30 +87,38 @@ fn other_face(
 }
 
 /// The opposite edge in a quad across from edge `(a, b)`.
+#[inline]
 pub fn opposite_edge(f: &[u32], a: u32, b: u32) -> Option<(u32, u32)> {
     if f.len() != 4 {
         return None;
     }
     let ka = corner_of(f, a)?;
     let kb = corner_of(f, b)?;
-    let mut rest = Vec::new();
+    let mut rest = [0u32; 2];
+    let mut count = 0usize;
     for (k, &v) in f.iter().enumerate() {
         if k != ka && k != kb {
-            rest.push(v);
+            if count == 2 {
+                return None;
+            }
+            rest[count] = v;
+            count += 1;
         }
     }
-    if rest.len() == 2 {
+    if count == 2 {
         Some(edge_key(rest[0], rest[1]))
     } else {
         None
     }
 }
 
-/// Ring: the edges across a strip of quads (both directions).
-pub fn ring(mesh: &Mesh, start: (u32, u32)) -> Vec<(u32, u32)> {
-    let ef = edge_faces(mesh);
+fn ring_with_ef(
+    mesh: &Mesh,
+    ef: &FastHashMap<(u32, u32), Vec<usize>>,
+    start: (u32, u32),
+) -> Vec<(u32, u32)> {
     let mut res = vec![start];
-    let mut seen: HashSet<(u32, u32)> = HashSet::new();
+    let mut seen: FastHashSet<(u32, u32)> = fast_set_with_capacity(32);
     seen.insert(start);
 
     let Some(fl) = ef.get(&start) else { return res };
@@ -101,7 +134,7 @@ pub fn ring(mesh: &Mesh, start: (u32, u32)) -> Vec<(u32, u32)> {
                 break;
             }
             res.push(o);
-            let nf = other_face(&ef, o, cur_face);
+            let nf = other_face_fast(ef, o, cur_face);
             e = o;
             face = nf;
         }
@@ -109,19 +142,33 @@ pub fn ring(mesh: &Mesh, start: (u32, u32)) -> Vec<(u32, u32)> {
     res
 }
 
+/// Ring: the edges across a strip of quads (both directions).
+pub fn ring(mesh: &Mesh, start: (u32, u32)) -> Vec<(u32, u32)> {
+    let ef = edge_faces_fast(mesh);
+    ring_with_ef(mesh, &ef, start)
+}
+
 /// Loop: edges going straight on through vertices with valence 4.
 pub fn loop_edges(mesh: &Mesh, start: (u32, u32)) -> Vec<(u32, u32)> {
-    let ef = edge_faces(mesh);
-    let nb = neighbors(mesh);
+    let ef = edge_faces_fast(mesh);
+    let mut nb: Vec<Vec<u32>> = vec![Vec::new(); mesh.verts.len()];
+    for &(a, b) in ef.keys() {
+        if (a as usize) < nb.len() {
+            nb[a as usize].push(b);
+        }
+        if (b as usize) < nb.len() {
+            nb[b as usize].push(a);
+        }
+    }
     let mut res = vec![start];
-    let mut seen: HashSet<(u32, u32)> = HashSet::new();
+    let mut seen: FastHashSet<(u32, u32)> = fast_set_with_capacity(32);
     seen.insert(start);
 
     for &dir_v in &[start.0, start.1] {
         let mut from = if dir_v == start.0 { start.1 } else { start.0 };
         let mut at = dir_v;
         for _guard in 0..10_000 {
-            let Some(adj) = nb.get(&at) else { break };
+            let Some(adj) = nb.get(at as usize) else { break };
             if adj.len() != 4 {
                 break;
             }
@@ -169,20 +216,23 @@ fn ratio(va: Vec3, vb: Vec3, vm: Vec3) -> f32 {
 /// Loop cut: a new loop of edges through the strip of quads crossing edge `start`.
 pub fn loop_cut(mesh: &mut Mesh, start: (u32, u32), t: f32) -> usize {
     let start = edge_key(start.0, start.1);
-    if !edge_faces(mesh)
+    let ef = edge_faces_fast(mesh);
+    if !ef
         .get(&start)
         .is_some_and(|fs| fs.iter().any(|&i| mesh.faces[i].len() == 4))
     {
         return 0;
     }
-    let ring_edges = ring(mesh, start);
+    let ring_edges = ring_with_ef(mesh, &ef, start);
     if ring_edges.is_empty() {
         return 0;
     }
-    let ring_set: HashSet<(u32, u32)> = ring_edges.iter().copied().collect();
-    let mut mid: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut ring_set: FastHashSet<(u32, u32)> = fast_set_with_capacity(ring_edges.len());
+    ring_set.extend(ring_edges.iter().copied());
+    let mut mid: FastHashMap<(u32, u32), u32> = fast_map_with_capacity(ring_edges.len());
     let t_clamped = t.clamp(0.01, 0.99);
 
+    mesh.verts.reserve(ring_edges.len());
     for &e in &ring_edges {
         let (a, b) = e;
         let new_idx = mesh.verts.len() as u32;
@@ -196,29 +246,29 @@ pub fn loop_cut(mesh: &mut Mesh, start: (u32, u32), t: f32) -> usize {
     let has_uv = !mesh.uvs.is_empty() && mesh.uvs.len() == nf;
 
     for i in 0..nf {
-        let f = mesh.faces[i].clone();
-        if f.len() != 4 {
+        if mesh.faces[i].len() != 4 {
             continue;
         }
+        let f = [mesh.faces[i][0], mesh.faces[i][1], mesh.faces[i][2], mesh.faces[i][3]];
         let mut e0 = None;
         for k in 0..4 {
-            let ea = edge_key(f[k], f[(k + 1) % 4]);
-            let eb = edge_key(f[(k + 2) % 4], f[(k + 3) % 4]);
+            let ea = edge_key(f[k], f[(k + 1) & 3]);
+            let eb = edge_key(f[(k + 2) & 3], f[(k + 3) & 3]);
             if ring_set.contains(&ea) && ring_set.contains(&eb) {
                 e0 = Some(k);
                 break;
             }
         }
         let Some(k0) = e0 else { continue };
-        let k1 = (k0 + 1) % 4;
-        let k2 = (k0 + 2) % 4;
-        let k3 = (k0 + 3) % 4;
+        let k1 = (k0 + 1) & 3;
+        let k2 = (k0 + 2) & 3;
+        let k3 = (k0 + 3) & 3;
 
         let m01 = mid[&edge_key(f[k0], f[k1])];
         let m23 = mid[&edge_key(f[k2], f[k3])];
 
-        let (u01, u23) = if has_uv {
-            let u = &mesh.uvs[i];
+        if has_uv {
+            let u = [mesh.uvs[i][0], mesh.uvs[i][1], mesh.uvs[i][2], mesh.uvs[i][3]];
             let r01 = ratio(
                 mesh.verts[f[k0] as usize],
                 mesh.verts[f[k1] as usize],
@@ -229,13 +279,8 @@ pub fn loop_cut(mesh: &mut Mesh, start: (u32, u32), t: f32) -> usize {
                 mesh.verts[f[k3] as usize],
                 mesh.verts[m23 as usize],
             );
-            (u[k0].lerp(u[k1], r01), u[k2].lerp(u[k3], r23))
-        } else {
-            (Vec2::ZERO, Vec2::ZERO)
-        };
-
-        if has_uv {
-            let u = mesh.uvs[i].clone();
+            let u01 = u[k0].lerp(u[k1], r01);
+            let u23 = u[k2].lerp(u[k3], r23);
             mesh.uvs[i] = vec![u[k0], u01, u23, u[k3]];
             mesh.uvs.push(vec![u01, u[k1], u[k2], u23]);
         }
@@ -247,31 +292,25 @@ pub fn loop_cut(mesh: &mut Mesh, start: (u32, u32), t: f32) -> usize {
     // Insert new vertex into non-quad or boundary faces touching a ring edge.
     let face_count = mesh.faces.len();
     for i in 0..face_count {
-        let mut f = mesh.faces[i].clone();
         let mut k = 0;
-        while k < f.len() {
-            let e = edge_key(f[k], f[(k + 1) % f.len()]);
-            if let Some(&m) = mid.get(&e) {
-                if !f.contains(&m) {
-                    let mut lf = f.clone();
-                    let mut lu = if has_uv {
-                        mesh.uvs[i].clone()
-                    } else {
-                        Vec::new()
-                    };
+        while k < mesh.faces[i].len() {
+            let flen = mesh.faces[i].len();
+            let kn = if k + 1 < flen { k + 1 } else { 0 };
+            let a = mesh.faces[i][k];
+            let b = mesh.faces[i][kn];
+            if let Some(&m) = mid.get(&edge_key(a, b)) {
+                if !mesh.faces[i].contains(&m) {
                     let r = ratio(
-                        mesh.verts[f[k] as usize],
-                        mesh.verts[f[(k + 1) % f.len()] as usize],
+                        mesh.verts[a as usize],
+                        mesh.verts[b as usize],
                         mesh.verts[m as usize],
                     );
-                    lf.insert(k + 1, m);
+                    mesh.faces[i].insert(k + 1, m);
                     if has_uv {
-                        let next_u = mesh.uvs[i][(k + 1) % f.len()];
-                        lu.insert(k + 1, mesh.uvs[i][k].lerp(next_u, r));
-                        mesh.uvs[i] = lu;
+                        let next_u = mesh.uvs[i][kn];
+                        let cur_u = mesh.uvs[i][k];
+                        mesh.uvs[i].insert(k + 1, cur_u.lerp(next_u, r));
                     }
-                    mesh.faces[i] = lf.clone();
-                    f = lf;
                     k += 1;
                 }
             }
@@ -290,20 +329,19 @@ where
     if nv == 0 {
         return 0;
     }
-    let mut dist = vec![0.0f32; nv];
-    for (i, v) in mesh.verts.iter().enumerate() {
-        dist[i] = (*v - p0).dot(n);
+    let mut dist = Vec::with_capacity(nv);
+    for &v in &mesh.verts {
+        dist.push((v - p0).dot(n));
     }
-    let mut cut_pt: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut cut_pt: FastHashMap<(u32, u32), u32> = fast_map_with_capacity(64);
     let nf = mesh.faces.len();
     let has_uv = !mesh.uvs.is_empty() && mesh.uvs.len() == nf;
 
     for i in 0..nf {
-        let f = &mesh.faces[i];
-        let flen = f.len();
+        let flen = mesh.faces[i].len();
         for k in 0..flen {
-            let a = f[k];
-            let b = f[(k + 1) % flen];
+            let a = mesh.faces[i][k];
+            let b = mesh.faces[i][if k + 1 < flen { k + 1 } else { 0 }];
             let da = dist[a as usize];
             let db = dist[b as usize];
             if (da > 0.0) == (db > 0.0) || (da - db).abs() < 1e-9 {
@@ -332,22 +370,35 @@ where
     }
 
     let mut split = 0;
+    let mut added: Vec<usize> = Vec::with_capacity(4);
     for i in 0..nf {
-        let f = mesh.faces[i].clone();
-        let flen = f.len();
-        let mut lf = Vec::new();
-        let mut lu = Vec::new();
-        let mut added = Vec::new();
+        let flen = mesh.faces[i].len();
+        let mut touches = false;
+        for k in 0..flen {
+            let a = mesh.faces[i][k];
+            let b = mesh.faces[i][if k + 1 < flen { k + 1 } else { 0 }];
+            if cut_pt.contains_key(&edge_key(a, b)) {
+                touches = true;
+                break;
+            }
+        }
+        if !touches {
+            continue;
+        }
+
+        let mut lf = Vec::with_capacity(flen + 2);
+        let mut lu = if has_uv { Vec::with_capacity(flen + 2) } else { Vec::new() };
+        added.clear();
 
         for k in 0..flen {
-            let a = f[k];
-            let b = f[(k + 1) % flen];
+            let kn = if k + 1 < flen { k + 1 } else { 0 };
+            let a = mesh.faces[i][k];
+            let b = mesh.faces[i][kn];
             lf.push(a);
             if has_uv {
                 lu.push(mesh.uvs[i][k]);
             }
-            let e = edge_key(a, b);
-            if let Some(&m) = cut_pt.get(&e) {
+            if let Some(&m) = cut_pt.get(&edge_key(a, b)) {
                 added.push(lf.len());
                 lf.push(m);
                 if has_uv {
@@ -356,26 +407,17 @@ where
                         mesh.verts[b as usize],
                         mesh.verts[m as usize],
                     );
-                    lu.push(mesh.uvs[i][k].lerp(mesh.uvs[i][(k + 1) % flen], r));
+                    lu.push(mesh.uvs[i][k].lerp(mesh.uvs[i][kn], r));
                 }
             }
-        }
-
-        if added.is_empty() {
-            continue;
-        }
-
-        mesh.faces[i] = lf.clone();
-        if has_uv {
-            mesh.uvs[i] = lu.clone();
         }
 
         if added.len() == 2 {
             let ka = added[0];
             let kb = added[1];
             let n2 = lf.len();
-            let mut p1 = Vec::new();
-            let mut u1 = Vec::new();
+            let mut p1 = Vec::with_capacity(n2);
+            let mut u1 = if has_uv { Vec::with_capacity(n2) } else { Vec::new() };
             let mut k = ka;
             loop {
                 p1.push(lf[k]);
@@ -385,10 +427,10 @@ where
                 if k == kb {
                     break;
                 }
-                k = (k + 1) % n2;
+                k = if k + 1 < n2 { k + 1 } else { 0 };
             }
-            let mut p2 = Vec::new();
-            let mut u2 = Vec::new();
+            let mut p2 = Vec::with_capacity(n2);
+            let mut u2 = if has_uv { Vec::with_capacity(n2) } else { Vec::new() };
             let mut k = kb;
             loop {
                 p2.push(lf[k]);
@@ -398,7 +440,7 @@ where
                 if k == ka {
                     break;
                 }
-                k = (k + 1) % n2;
+                k = if k + 1 < n2 { k + 1 } else { 0 };
             }
             if p1.len() >= 3 && p2.len() >= 3 {
                 mesh.faces[i] = p1;
@@ -408,7 +450,13 @@ where
                     mesh.uvs.push(u2);
                 }
                 split += 1;
+                continue;
             }
+        }
+
+        mesh.faces[i] = lf;
+        if has_uv {
+            mesh.uvs[i] = lu;
         }
     }
     split
@@ -482,52 +530,48 @@ pub fn bevel_all(mesh: &mut Mesh, width: f32) {
         return;
     }
     let nf = mesh.faces.len();
-    let ef = edge_faces(mesh);
-    let mut nverts = Vec::new();
-    let mut nfaces = Vec::new();
-    let mut nuvs = Vec::new();
+    let nv = mesh.verts.len();
+    let total_corners: usize = mesh.faces.iter().map(Vec::len).sum();
+    let ef = edge_faces_fast(mesh);
+    let mut nverts = Vec::with_capacity(total_corners);
+    let mut nfaces = Vec::with_capacity(nf + ef.len() + nv);
     let has_uv = !mesh.uvs.is_empty() && mesh.uvs.len() == nf;
+    let mut nuvs = if has_uv { Vec::with_capacity(nf + ef.len() + nv) } else { Vec::new() };
 
-    // Face corners pulled inwards along their two edges.
-    let mut corner_idx: Vec<Vec<u32>> = Vec::with_capacity(nf);
+    // Face corners pulled inwards along their two edges; corner (fi, k) is `face_start[fi] + k`.
+    let mut face_start: Vec<u32> = Vec::with_capacity(nf);
     for i in 0..nf {
         let f = &mesh.faces[i];
         let n = f.len();
-        let mut c_row = vec![0u32; n];
-        let mut u_row = vec![Vec2::ZERO; n];
+        let start = nverts.len() as u32;
+        face_start.push(start);
+        let mut u_row = if has_uv { vec![Vec2::ZERO; n] } else { Vec::new() };
         for k in 0..n {
+            let prev = if k == 0 { n - 1 } else { k - 1 };
+            let next = if k + 1 < n { k + 1 } else { 0 };
             let v = mesh.verts[f[k] as usize];
-            let a = mesh.verts[f[(k + n - 1) % n] as usize];
-            let b = mesh.verts[f[(k + 1) % n] as usize];
+            let a = mesh.verts[f[prev] as usize];
+            let b = mesh.verts[f[next] as usize];
             let da = a - v;
             let db = b - v;
             let la = da.length();
             let lb = db.length();
             let w = width.min(la * 0.45).min(lb * 0.45);
             let p = v
-                + if la > 1e-7 { da / la * w } else { Vec3::ZERO }
-                + if lb > 1e-7 { db / lb * w } else { Vec3::ZERO };
-            c_row[k] = nverts.len() as u32;
+                + if la > 1e-7 { da * (w / la) } else { Vec3::ZERO }
+                + if lb > 1e-7 { db * (w / lb) } else { Vec3::ZERO };
             nverts.push(p);
 
             if has_uv {
-                let ua = mesh.uvs[i][(k + n - 1) % n];
-                let ub = mesh.uvs[i][(k + 1) % n];
+                let ua = mesh.uvs[i][prev];
+                let ub = mesh.uvs[i][next];
                 let uv0 = mesh.uvs[i][k];
-                u_row[k] =
-                    uv0 + if la > 1e-7 {
-                        (ua - uv0) * (w / la)
-                    } else {
-                        Vec2::ZERO
-                    } + if lb > 1e-7 {
-                        (ub - uv0) * (w / lb)
-                    } else {
-                        Vec2::ZERO
-                    };
+                u_row[k] = uv0
+                    + if la > 1e-7 { (ua - uv0) * (w / la) } else { Vec2::ZERO }
+                    + if lb > 1e-7 { (ub - uv0) * (w / lb) } else { Vec2::ZERO };
             }
         }
-        corner_idx.push(c_row.clone());
-        nfaces.push(c_row);
+        nfaces.push((start..start + n as u32).collect());
         if has_uv {
             nuvs.push(u_row);
         }
@@ -555,20 +599,12 @@ pub fn bevel_all(mesh: &mut Mesh, width: f32) {
 
         let f1_len = mesh.faces[f1].len();
         let f1ab = mesh.faces[f1][(a1 + 1) % f1_len] == b;
+        let s1 = face_start[f1];
+        let s2 = face_start[f2];
         let q = if f1ab {
-            vec![
-                corner_idx[f1][b1],
-                corner_idx[f1][a1],
-                corner_idx[f2][a2],
-                corner_idx[f2][b2],
-            ]
+            vec![s1 + b1 as u32, s1 + a1 as u32, s2 + a2 as u32, s2 + b2 as u32]
         } else {
-            vec![
-                corner_idx[f1][a1],
-                corner_idx[f1][b1],
-                corner_idx[f2][b2],
-                corner_idx[f2][a2],
-            ]
+            vec![s1 + a1 as u32, s1 + b1 as u32, s2 + b2 as u32, s2 + a2 as u32]
         };
         nfaces.push(q);
         if has_uv {
@@ -581,21 +617,39 @@ pub fn bevel_all(mesh: &mut Mesh, width: f32) {
         }
     }
 
-    // Corner faces: the face corners around each vertex, in order.
-    let mut vfaces: Vec<Vec<usize>> = vec![Vec::new(); mesh.verts.len()];
+    // Precompute face normals once for corner-face orientation checks.
+    let face_normals: Vec<Vec3> = mesh.faces.iter().map(|f| mesh.face_normal(f)).collect();
+
+    // Corner faces: the face corners around each vertex, in order (CSR layout).
+    let mut offsets = vec![0u32; nv + 1];
+    for f in &mesh.faces {
+        for &v in f {
+            if (v as usize) < nv {
+                offsets[v as usize + 1] += 1;
+            }
+        }
+    }
+    for i in 0..nv {
+        offsets[i + 1] += offsets[i];
+    }
+    let mut cursor = offsets[..nv].to_vec();
+    let mut vfaces = vec![0usize; offsets[nv] as usize];
     for (i, f) in mesh.faces.iter().enumerate() {
         for &v in f {
-            if (v as usize) < vfaces.len() {
-                vfaces[v as usize].push(i);
+            if (v as usize) < nv {
+                let p = cursor[v as usize] as usize;
+                vfaces[p] = i;
+                cursor[v as usize] += 1;
             }
         }
     }
 
-    for (v, fl) in vfaces.iter().enumerate() {
+    for v in 0..nv {
+        let fl = &vfaces[offsets[v] as usize..offsets[v + 1] as usize];
         if fl.len() < 3 {
             continue;
         }
-        let mut ring_corners = Vec::new();
+        let mut ring_corners = Vec::with_capacity(fl.len());
         let mut cur = fl[0];
         let mut closed = false;
         let v_u32 = v as u32;
@@ -603,10 +657,10 @@ pub fn bevel_all(mesh: &mut Mesh, width: f32) {
             let Some(c_k) = corner_of(&mesh.faces[cur], v_u32) else {
                 break;
             };
-            ring_corners.push(corner_idx[cur][c_k]);
+            ring_corners.push(face_start[cur] + c_k as u32);
             let f = &mesh.faces[cur];
             let flen = f.len();
-            let prev_v = f[(c_k + flen - 1) % flen];
+            let prev_v = f[if c_k == 0 { flen - 1 } else { c_k - 1 }];
             let Some(sh) = ef.get(&edge_key(v_u32, prev_v)) else {
                 break;
             };
@@ -628,25 +682,29 @@ pub fn bevel_all(mesh: &mut Mesh, width: f32) {
         let mut ru = Vec::new();
         if has_uv {
             let n = rf.len() as f32;
+            ru.reserve(rf.len());
             for k in 0..rf.len() {
                 let ang = k as f32 * std::f32::consts::TAU / n;
-                ru.push(Vec2::new(0.5 + 0.5 * ang.cos(), 0.5 + 0.5 * ang.sin()));
+                let (s, c) = ang.sin_cos();
+                ru.push(Vec2::new(0.5 + 0.5 * c, 0.5 + 0.5 * s));
             }
         }
 
         let mut want = Vec3::ZERO;
         for &fi in fl {
-            want += mesh.face_normal(&mesh.faces[fi]);
+            want += face_normals[fi];
         }
 
         // Newell normal on rf
         let mut nrm = Vec3::ZERO;
-        for k in 0..rf.len() {
-            let p1 = nverts[rf[k] as usize];
-            let p2 = nverts[rf[(k + 1) % rf.len()] as usize];
+        let rlen = rf.len();
+        let mut p1 = nverts[rf[rlen - 1] as usize];
+        for &idx in &rf {
+            let p2 = nverts[idx as usize];
             nrm.x += (p1.y - p2.y) * (p1.z + p2.z);
             nrm.y += (p1.z - p2.z) * (p1.x + p2.x);
             nrm.z += (p1.x - p2.x) * (p1.y + p2.y);
+            p1 = p2;
         }
         if nrm.dot(want) < 0.0 {
             rf.reverse();
@@ -667,16 +725,31 @@ pub fn bevel_all(mesh: &mut Mesh, width: f32) {
 
 /// Dissolves edges between pairs of faces: each pair becomes one face.
 pub fn dissolve_edges(mesh: &mut Mesh, edges: &[(u32, u32)]) -> usize {
+    if edges.is_empty() || mesh.faces.is_empty() {
+        return 0;
+    }
     let mut done = 0;
     let has_uv = !mesh.uvs.is_empty() && mesh.uvs.len() == mesh.faces.len();
+    let mut ef = edge_faces_fast(mesh);
+    let mut deleted = vec![false; mesh.faces.len()];
+
     for &(a, b) in edges {
         let e = edge_key(a, b);
-        let ef = edge_faces(mesh);
         let Some(fl) = ef.get(&e) else { continue };
-        if fl.len() != 2 || fl[0] == fl[1] {
+        let mut live = [usize::MAX; 2];
+        let mut live_n = 0usize;
+        for &fi in fl {
+            if !deleted[fi] {
+                if live_n < 2 {
+                    live[live_n] = fi;
+                }
+                live_n += 1;
+            }
+        }
+        if live_n != 2 || live[0] == live[1] {
             continue;
         }
-        let (f1, f2) = (fl[0], fl[1]);
+        let (f1, f2) = (live[0], live[1]);
         let fa = &mesh.faces[f1];
         let fb = &mesh.faces[f2];
         let Some(ka) = corner_of(fa, e.0) else {
@@ -690,8 +763,8 @@ pub fn dissolve_edges(mesh: &mut Mesh, edges: &[(u32, u32)]) -> usize {
         let ab = fa[(ka + 1) % n1] == e.1;
         let (start1, end1) = if ab { (kb, ka) } else { (ka, kb) };
 
-        let mut poly = Vec::new();
-        let mut pu = Vec::new();
+        let mut poly = Vec::with_capacity(n1 + n2);
+        let mut pu = if has_uv { Vec::with_capacity(n1 + n2) } else { Vec::new() };
         let mut k = start1;
         loop {
             poly.push(fa[k]);
@@ -701,33 +774,63 @@ pub fn dissolve_edges(mesh: &mut Mesh, edges: &[(u32, u32)]) -> usize {
             if k == end1 {
                 break;
             }
-            k = (k + 1) % n1;
+            k = if k + 1 < n1 { k + 1 } else { 0 };
         }
         let end_v = fa[end1];
         let start_v = fa[start1];
         let Some(kb2) = corner_of(fb, end_v) else {
             continue;
         };
-        let mut k2 = (kb2 + 1) % n2;
+        let mut k2 = if kb2 + 1 < n2 { kb2 + 1 } else { 0 };
         while fb[k2] != start_v {
             poly.push(fb[k2]);
             if has_uv {
                 pu.push(mesh.uvs[f2][k2]);
             }
-            k2 = (k2 + 1) % n2;
+            k2 = if k2 + 1 < n2 { k2 + 1 } else { 0 };
         }
         if poly.len() < 3 {
             continue;
+        }
+        // Incrementally update `ef` instead of rebuilding it for every dissolved edge.
+        for &old_fi in &[f1, f2] {
+            let f = &mesh.faces[old_fi];
+            let flen = f.len();
+            for j in 0..flen {
+                let ek = edge_key(f[j], f[if j + 1 < flen { j + 1 } else { 0 }]);
+                if let Some(list) = ef.get_mut(&ek) {
+                    list.retain(|&x| x != old_fi);
+                }
+            }
+        }
+        let plen = poly.len();
+        for j in 0..plen {
+            let ek = edge_key(poly[j], poly[if j + 1 < plen { j + 1 } else { 0 }]);
+            ef.entry(ek).or_default().push(f1);
         }
         mesh.faces[f1] = poly;
         if has_uv {
             mesh.uvs[f1] = pu;
         }
-        mesh.faces.remove(f2);
-        if has_uv {
-            mesh.uvs.remove(f2);
-        }
+        deleted[f2] = true;
         done += 1;
+    }
+
+    if done > 0 {
+        let mut fi = 0;
+        mesh.faces.retain(|_| {
+            let keep = !deleted[fi];
+            fi += 1;
+            keep
+        });
+        if has_uv {
+            let mut fi = 0;
+            mesh.uvs.retain(|_| {
+                let keep = !deleted[fi];
+                fi += 1;
+                keep
+            });
+        }
     }
     done
 }
@@ -743,13 +846,20 @@ pub fn dissolve_verts(mesh: &mut Mesh, verts: &[u32]) -> usize {
         if around.is_empty() {
             continue;
         }
-        let ef = edge_faces(mesh);
-        let mut edges_at = 0;
-        for &(a, b) in ef.keys() {
-            if a == v || b == v {
-                edges_at += 1;
+        // Edges incident to `v` can only belong to faces in `around`.
+        let mut local_ef: FastHashMap<(u32, u32), usize> = fast_map_with_capacity(around.len() * 2);
+        for &fi in &around {
+            let f = &mesh.faces[fi];
+            let flen = f.len();
+            for k in 0..flen {
+                let a = f[k];
+                let b = f[if k + 1 < flen { k + 1 } else { 0 }];
+                if a == v || b == v {
+                    *local_ef.entry(edge_key(a, b)).or_default() += 1;
+                }
             }
         }
+        let edges_at = local_ef.len();
         if edges_at == 2 {
             for fi in around {
                 if mesh.faces[fi].len() <= 3 {
@@ -765,12 +875,10 @@ pub fn dissolve_verts(mesh: &mut Mesh, verts: &[u32]) -> usize {
             done += 1;
             continue;
         }
-        let mut spokes = Vec::new();
-        for (&(a, b), fl) in &ef {
-            if (a == v || b == v) && fl.len() == 2 {
-                spokes.push((a, b));
-            }
-        }
+        let mut spokes: Vec<(u32, u32)> = local_ef
+            .into_iter()
+            .filter_map(|(e, count)| (count == 2).then_some(e))
+            .collect();
         if spokes.len() < 2 {
             continue;
         }
@@ -818,7 +926,7 @@ pub fn dissolve_verts(mesh: &mut Mesh, verts: &[u32]) -> usize {
 
 /// Open boundary directed edges (a -> b) in the direction of their face.
 pub fn border_next(mesh: &Mesh) -> HashMap<u32, Vec<u32>> {
-    let ef = edge_faces(mesh);
+    let ef = edge_faces_fast(mesh);
     let mut next: HashMap<u32, Vec<u32>> = HashMap::new();
     for (&(a, b), fl) in &ef {
         if fl.len() != 1 {
@@ -828,7 +936,7 @@ pub fn border_next(mesh: &Mesh) -> HashMap<u32, Vec<u32>> {
         let n = f.len();
         for k in 0..n {
             let p = f[k];
-            let q = f[(k + 1) % n];
+            let q = f[if k + 1 < n { k + 1 } else { 0 }];
             if (p == a && q == b) || (p == b && q == a) {
                 next.entry(p).or_default().push(q);
                 break;
@@ -1236,5 +1344,17 @@ mod tests {
         let br = bridge(&mut bridge_mesh, &chosen);
         assert!(br.is_ok());
         assert_eq!(br.unwrap(), 4);
+    }
+
+    #[test]
+    fn dissolve_multiple_edges_updates_topology_incrementally() {
+        let mut m = crate::primitives::grid(4, 4.0);
+        assert_eq!(m.faces.len(), 16);
+        // Dissolve all 3 interior vertical edges of the bottom row of quads.
+        let edges = vec![edge_key(1, 6), edge_key(2, 7), edge_key(3, 8)];
+        let done = dissolve_edges(&mut m, &edges);
+        assert_eq!(done, 3);
+        assert_eq!(m.faces.len(), 13);
+        valid(&m, false);
     }
 }

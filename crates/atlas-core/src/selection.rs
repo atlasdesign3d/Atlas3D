@@ -2,8 +2,8 @@
 //! selection sets and "drop onto surface". Pure scene logic (no GUI), so it
 //! is covered by unit tests and shared by menus, search and touch buttons.
 
-use crate::mesh::ray_tri;
-use crate::scene::{ObjId, ObjKind, Scene};
+use crate::mesh::{fast_set_with_capacity, ray_tri};
+use crate::scene::{ObjId, ObjKind, Object, Scene};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::mem::discriminant;
@@ -20,17 +20,24 @@ fn keeps_visible(k: &ObjKind) -> bool {
     matches!(k, ObjKind::Light(_) | ObjKind::Camera(_))
 }
 
+#[inline]
+fn obj_pickable(scene: &Scene, o: &Object) -> bool {
+    scene.is_obj_visible(o) && !o.locked
+}
+
 fn pickable(scene: &Scene, id: ObjId) -> bool {
-    scene.get(id).is_some_and(|o| scene.is_obj_visible(o) && !o.locked)
+    scene.get(id).is_some_and(|o| obj_pickable(scene, o))
 }
 
 /// Visible, unlocked objects of the same kind as `id` (lights: same light type).
 pub fn same_kind(scene: &Scene, id: ObjId) -> Vec<ObjId> {
     let Some(r) = scene.get(id) else { return Vec::new() };
+    let r_disc = discriminant(&r.kind);
+    let r_name = r.kind_name();
     scene
         .objects
         .iter()
-        .filter(|o| pickable(scene, o.id) && discriminant(&o.kind) == discriminant(&r.kind) && o.kind_name() == r.kind_name())
+        .filter(|o| obj_pickable(scene, o) && discriminant(&o.kind) == r_disc && o.kind_name() == r_name)
         .map(|o| o.id)
         .collect()
 }
@@ -44,7 +51,11 @@ pub fn same_color(scene: &Scene, id: ObjId) -> Vec<ObjId> {
         .objects
         .iter()
         .filter(|o| {
-            pickable(scene, o.id) && (0..3).map(|i| (o.material.base_color[i] - c[i]).abs()).sum::<f32>() < 0.02
+            obj_pickable(scene, o)
+                && (o.material.base_color[0] - c[0]).abs()
+                    + (o.material.base_color[1] - c[1]).abs()
+                    + (o.material.base_color[2] - c[2]).abs()
+                    < 0.02
         })
         .map(|o| o.id)
         .collect()
@@ -56,16 +67,30 @@ pub fn by_name(scene: &Scene, query: &str) -> Vec<ObjId> {
     if q.is_empty() {
         return Vec::new();
     }
-    scene.objects.iter().filter(|o| pickable(scene, o.id) && o.name.to_lowercase().contains(&q)).map(|o| o.id).collect()
+    scene
+        .objects
+        .iter()
+        .filter(|o| obj_pickable(scene, o) && o.name.to_lowercase().contains(&q))
+        .map(|o| o.id)
+        .collect()
 }
 
 /// Isolate: hide everything except `keep` (lights and cameras stay). The ids
 /// hidden are remembered so [`end_isolate`] restores exactly those. Returns
 /// how many objects were hidden.
 pub fn isolate(scene: &mut Scene, keep: &[ObjId]) -> usize {
+    let keep_set = (keep.len() > 16).then(|| {
+        let mut s = fast_set_with_capacity(keep.len());
+        s.extend(keep.iter().copied());
+        s
+    });
     let mut hidden = Vec::new();
     for o in &mut scene.objects {
-        if o.visible && !keep.contains(&o.id) && !keeps_visible(&o.kind) {
+        let kept = match &keep_set {
+            Some(s) => s.contains(&o.id),
+            None => keep.contains(&o.id),
+        };
+        if o.visible && !kept && !keeps_visible(&o.kind) {
             o.visible = false;
             hidden.push(o.id);
         }
@@ -79,11 +104,22 @@ pub fn isolate(scene: &mut Scene, keep: &[ObjId]) -> usize {
 pub fn end_isolate(scene: &mut Scene) -> usize {
     let ids = std::mem::take(&mut scene.isolated_hidden);
     let mut n = 0;
-    for id in ids {
-        if let Some(o) = scene.get_mut(id) {
-            if !o.visible {
+    if ids.len() > 16 {
+        let mut set = fast_set_with_capacity(ids.len());
+        set.extend(ids);
+        for o in &mut scene.objects {
+            if !o.visible && set.contains(&o.id) {
                 o.visible = true;
                 n += 1;
+            }
+        }
+    } else {
+        for id in ids {
+            if let Some(o) = scene.get_mut(id) {
+                if !o.visible {
+                    o.visible = true;
+                    n += 1;
+                }
             }
         }
     }
@@ -128,14 +164,63 @@ pub fn drop_delta(scene: &Scene, id: ObjId, moving: &[ObjId]) -> Option<f32> {
             continue;
         }
         let Some(m) = o.mesh() else { continue };
+        let Some((mlo, mhi)) = m.bounds() else { continue };
         let w = scene.world_matrix(o.id);
-        for f in &m.faces {
-            for k in 1..f.len().saturating_sub(1) {
-                let p = |i: u32| w.transform_point3(m.verts[i as usize]);
-                if let Some(t) = ray_tri(origin, down, p(f[0]), p(f[k]), p(f[k + 1])) {
-                    let z = origin.z - t;
-                    if best.is_none_or(|b| z > b) {
-                        best = Some(z);
+        // Quick world AABB reject using the 8 local-box corners before testing triangles.
+        let mut wlo = Vec3::splat(f32::MAX);
+        let mut whi = Vec3::splat(f32::MIN);
+        for sx in [mlo.x, mhi.x] {
+            for sy in [mlo.y, mhi.y] {
+                for sz in [mlo.z, mhi.z] {
+                    let c = w.transform_point3(Vec3::new(sx, sy, sz));
+                    wlo = wlo.min(c);
+                    whi = whi.max(c);
+                }
+            }
+        }
+        if origin.x < wlo.x - 1e-4
+            || origin.x > whi.x + 1e-4
+            || origin.y < wlo.y - 1e-4
+            || origin.y > whi.y + 1e-4
+            || wlo.z > origin.z
+            || best.is_some_and(|b| whi.z <= b)
+        {
+            continue;
+        }
+        // Transform ray into mesh-local space once when matrix is well-conditioned.
+        let det = w.determinant().abs();
+        if det > 1e-9 && det < 1e9 {
+            let inv = w.inverse();
+            let lo_o = inv.transform_point3(origin);
+            let lo_d = inv.transform_vector3(down);
+            for f in &m.faces {
+                if f.len() < 3 {
+                    continue;
+                }
+                let a = m.verts[f[0] as usize];
+                for k in 1..f.len() - 1 {
+                    if let Some(t) = ray_tri(lo_o, lo_d, a, m.verts[f[k] as usize], m.verts[f[k + 1] as usize]) {
+                        let z = origin.z - t;
+                        if best.is_none_or(|b| z > b) {
+                            best = Some(z);
+                        }
+                    }
+                }
+            }
+        } else {
+            for f in &m.faces {
+                if f.len() < 3 {
+                    continue;
+                }
+                let a = w.transform_point3(m.verts[f[0] as usize]);
+                for k in 1..f.len() - 1 {
+                    let b = w.transform_point3(m.verts[f[k] as usize]);
+                    let c = w.transform_point3(m.verts[f[k + 1] as usize]);
+                    if let Some(t) = ray_tri(origin, down, a, b, c) {
+                        let z = origin.z - t;
+                        if best.is_none_or(|b| z > b) {
+                            best = Some(z);
+                        }
                     }
                 }
             }

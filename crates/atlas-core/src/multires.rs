@@ -16,13 +16,26 @@ impl Multires {
         if old.faces != mesh.faces || old.verts.len() != mesh.verts.len() {
             return false;
         }
+        // Skip expensive subdivision delta propagation when vertices did not change.
+        if old.verts == mesh.verts {
+            if *old != *mesh {
+                self.levels[self.level] = MeshRef::new(mesh.clone());
+            }
+            if target != self.level {
+                self.level = target;
+                *mesh = self.levels[target].get().clone();
+            }
+            return true;
+        }
+        let last = self.levels.len() - 1;
         let mut before = old.clone();
         let mut after = mesh.clone();
         self.levels[self.level] = MeshRef::new(after.clone());
         for i in self.level + 1..self.levels.len() {
             before = before.subdivide(true);
             after = after.subdivide(true);
-            let previous_fine = self.levels[i].get().clone();
+            let need_next = i < last;
+            let previous_fine = if need_next { Some(self.levels[i].get().clone()) } else { None };
             let fine = self.levels[i].make_mut();
             if fine.verts.len() != after.verts.len() {
                 return false;
@@ -30,8 +43,10 @@ impl Multires {
             for ((p, a), b) in fine.verts.iter_mut().zip(&after.verts).zip(&before.verts) {
                 *p += *a - *b;
             }
-            before = previous_fine;
-            after = self.levels[i].get().clone();
+            if let Some(prev) = previous_fine {
+                before = prev;
+                after = self.levels[i].get().clone();
+            }
         }
         self.level = target;
         *mesh = self.levels[target].get().clone();

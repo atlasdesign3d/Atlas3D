@@ -2,7 +2,7 @@
 //! flatten, vertex smoothing, seams and sharp edges, proportional editing
 //! falloffs and vertex groups. Pure geometry, no GUI.
 
-use crate::mesh::{ekey, Mesh};
+use crate::mesh::{ekey, fast_map_with_capacity, fast_set_with_capacity, FastHashMap, FastHashSet, Mesh};
 use glam::{Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -64,34 +64,41 @@ pub fn proportional_weights(pos: &[Vec3], sel: &HashSet<u32>, radius: f32, fallo
     if sel.is_empty() || radius <= 1e-6 {
         return Vec::new();
     }
-    let cell = radius;
-    let key = |p: Vec3| ((p.x / cell).floor() as i32, (p.y / cell).floor() as i32, (p.z / cell).floor() as i32);
-    let mut grid: HashMap<(i32, i32, i32), Vec<Vec3>> = HashMap::new();
+    let inv_cell = 1.0 / radius;
+    let r2 = radius * radius;
+    let key = |p: Vec3| ((p.x * inv_cell).floor() as i32, (p.y * inv_cell).floor() as i32, (p.z * inv_cell).floor() as i32);
+    let mut grid: FastHashMap<(i32, i32, i32), Vec<Vec3>> = fast_map_with_capacity(sel.len());
+    let mut is_sel = vec![false; pos.len()];
     for &s in sel {
-        if let Some(&p) = pos.get(s as usize) {
+        let idx = s as usize;
+        if let Some(&p) = pos.get(idx) {
+            is_sel[idx] = true;
             grid.entry(key(p)).or_default().push(p);
         }
     }
     let mut out = Vec::new();
     for (i, &p) in pos.iter().enumerate() {
-        if sel.contains(&(i as u32)) {
+        if is_sel[i] {
             continue;
         }
         let k = key(p);
-        let mut best = f32::MAX;
+        let mut best_sq = r2;
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for dz in -1..=1 {
                     if let Some(list) = grid.get(&(k.0 + dx, k.1 + dy, k.2 + dz)) {
-                        for q in list {
-                            best = best.min(q.distance(p));
+                        for &q in list {
+                            let d2 = q.distance_squared(p);
+                            if d2 < best_sq {
+                                best_sq = d2;
+                            }
                         }
                     }
                 }
             }
         }
-        if best < radius {
-            let w = falloff.weight(best, radius);
+        if best_sq < r2 {
+            let w = falloff.weight(best_sq.sqrt(), radius);
             if w > 1e-4 {
                 out.push((i as u32, w));
             }
@@ -217,7 +224,28 @@ impl Mesh {
 
     /// Edges whose two ends are selected.
     fn edges_between(&self, sel: &HashSet<u32>) -> Vec<(u32, u32)> {
-        self.edges().into_iter().filter(|e| sel.contains(&e[0]) && sel.contains(&e[1])).map(|e| (e[0], e[1])).collect()
+        if sel.len() < 2 {
+            return Vec::new();
+        }
+        let mut seen: FastHashSet<(u32, u32)> = fast_set_with_capacity(sel.len() * 2);
+        let mut out = Vec::new();
+        for f in &self.faces {
+            let len = f.len();
+            if len == 0 {
+                continue;
+            }
+            for i in 0..len {
+                let a = f[i];
+                let b = f[if i + 1 < len { i + 1 } else { 0 }];
+                if sel.contains(&a) && sel.contains(&b) {
+                    let k = ekey(a, b);
+                    if seen.insert(k) {
+                        out.push(k);
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Copy one vertex (position, mask, group weights). Returns the new index.
@@ -276,11 +304,13 @@ pub fn spin(mesh: &mut Mesh, sel: &HashSet<u32>, params: &SpinParams) -> HashSet
 
     // The profile: edges between selected vertices that are not interior to a
     // selected face region (those would only make hidden faces).
-    let mut face_count: HashMap<(u32, u32), u32> = HashMap::new();
+    let mut face_count: FastHashMap<(u32, u32), u32> = fast_map_with_capacity(sel.len() * 2);
     for f in &mesh.faces {
         if f.iter().all(|v| sel.contains(v)) {
-            for i in 0..f.len() {
-                *face_count.entry(ekey(f[i], f[(i + 1) % f.len()])).or_default() += 1;
+            let n = f.len();
+            for i in 0..n {
+                let next = if i + 1 < n { f[i + 1] } else { f[0] };
+                *face_count.entry(ekey(f[i], next)).or_default() += 1;
             }
         }
     }
@@ -295,9 +325,16 @@ pub fn spin(mesh: &mut Mesh, sel: &HashSet<u32>, params: &SpinParams) -> HashSet
 
     let full_turn = (params.angle_rad.abs() - std::f32::consts::TAU).abs() < 1e-3;
     let closed = params.close && full_turn && params.screw_pitch.abs() < 1e-4;
-    let index_of: HashMap<u32, usize> = sorted.iter().enumerate().map(|(i, &v)| (v, i)).collect();
+    let mut index_of: FastHashMap<u32, usize> = fast_map_with_capacity(sorted.len());
+    for (i, &v) in sorted.iter().enumerate() {
+        index_of.insert(v, i);
+    }
 
-    let mut rings: Vec<Vec<u32>> = vec![sorted.clone()];
+    let new_rings = if closed { steps - 1 } else { steps };
+    mesh.verts.reserve(new_rings * sorted.len());
+    mesh.faces.reserve(steps * profile.len());
+    let mut rings: Vec<Vec<u32>> = Vec::with_capacity(steps + 1);
+    rings.push(sorted.clone());
     for s in 1..=steps {
         if s == steps && closed {
             rings.push(sorted.clone());
@@ -316,6 +353,9 @@ pub fn spin(mesh: &mut Mesh, sel: &HashSet<u32>, params: &SpinParams) -> HashSet
     }
 
     let had_uvs = mesh.uvs.len() == mesh.faces.len() && !mesh.uvs.is_empty();
+    if had_uvs {
+        mesh.uvs.reserve(steps * profile.len());
+    }
     for s in 0..steps {
         let (cur, next) = (&rings[s], &rings[s + 1]);
         for &(a, b) in &profile {
@@ -460,21 +500,33 @@ pub fn rip(mesh: &mut Mesh, sel: &HashSet<u32>) -> HashSet<u32> {
 
 /// Copy the listed faces into a new mesh (keeps UVs, mask, groups, marks).
 fn extract_faces(mesh: &Mesh, faces: &[usize]) -> Mesh {
-    let mut map: HashMap<u32, u32> = HashMap::new();
-    let mut out = Mesh { smooth: mesh.smooth, ..Default::default() };
+    let mut map = vec![u32::MAX; mesh.verts.len()];
+    let mut old_to_new: Vec<(u32, u32)> = Vec::new();
     let has_uvs = mesh.uvs.len() == mesh.faces.len() && !mesh.uvs.is_empty();
     let has_mask = mesh.sculpt_mask.len() == mesh.verts.len();
+    let mut out = Mesh {
+        faces: Vec::with_capacity(faces.len()),
+        uvs: if has_uvs { Vec::with_capacity(faces.len()) } else { Vec::new() },
+        smooth: mesh.smooth,
+        ..Default::default()
+    };
     for &fi in faces {
         let nf: Vec<u32> = mesh.faces[fi]
             .iter()
             .map(|&v| {
-                *map.entry(v).or_insert_with(|| {
+                let slot = &mut map[v as usize];
+                if *slot == u32::MAX {
+                    let nv = out.verts.len() as u32;
                     out.verts.push(mesh.verts[v as usize]);
                     if has_mask {
                         out.sculpt_mask.push(mesh.sculpt_mask[v as usize]);
                     }
-                    out.verts.len() as u32 - 1
-                })
+                    *slot = nv;
+                    old_to_new.push((v, nv));
+                    nv
+                } else {
+                    *slot
+                }
             })
             .collect();
         out.faces.push(nf);
@@ -483,18 +535,20 @@ fn extract_faces(mesh: &Mesh, faces: &[usize]) -> Mesh {
         }
     }
     for &(a, b) in &mesh.seams {
-        if let (Some(&x), Some(&y)) = (map.get(&a), map.get(&b)) {
+        let (x, y) = (map.get(a as usize).copied().unwrap_or(u32::MAX), map.get(b as usize).copied().unwrap_or(u32::MAX));
+        if x != u32::MAX && y != u32::MAX {
             out.seams.insert(ekey(x, y));
         }
     }
     for &(a, b) in &mesh.sharp_edges {
-        if let (Some(&x), Some(&y)) = (map.get(&a), map.get(&b)) {
+        let (x, y) = (map.get(a as usize).copied().unwrap_or(u32::MAX), map.get(b as usize).copied().unwrap_or(u32::MAX));
+        if x != u32::MAX && y != u32::MAX {
             out.sharp_edges.insert(ekey(x, y));
         }
     }
     for g in &mesh.vertex_groups {
         let mut ng = VertexGroup::new(&g.name);
-        for (&old, &new) in &map {
+        for &(old, new) in &old_to_new {
             ng.set_weight(new, g.weight(old));
         }
         out.vertex_groups.push(ng);
@@ -503,7 +557,7 @@ fn extract_faces(mesh: &Mesh, faces: &[usize]) -> Mesh {
 }
 
 /// Remove the listed faces (and the vertices only they used).
-fn drop_faces(mesh: &mut Mesh, faces: &HashSet<usize>) {
+fn drop_faces(mesh: &mut Mesh, faces: &FastHashSet<usize>) {
     let has_uvs = mesh.uvs.len() == mesh.faces.len() && !mesh.uvs.is_empty();
     let mut fi = 0;
     mesh.faces.retain(|_| {
@@ -530,7 +584,9 @@ pub fn separate_selection(mesh: &mut Mesh, sel: &HashSet<u32>) -> Option<Mesh> {
         return None;
     }
     let part = extract_faces(mesh, &faces);
-    drop_faces(mesh, &faces.into_iter().collect());
+    let mut gone = fast_set_with_capacity(faces.len());
+    gone.extend(faces);
+    drop_faces(mesh, &gone);
     Some(part)
 }
 
@@ -546,24 +602,32 @@ pub fn loose_parts(mesh: &Mesh) -> Vec<Vec<usize>> {
         x
     }
     for f in &mesh.faces {
+        if f.len() < 2 {
+            continue;
+        }
+        let r0 = find(&mut parent, f[0]);
         for &v in &f[1..] {
-            let (a, b) = (find(&mut parent, f[0]), find(&mut parent, v));
-            if a != b {
-                parent[a as usize] = b;
+            let b = find(&mut parent, v);
+            if r0 != b {
+                parent[b as usize] = r0;
             }
         }
     }
     let mut parts: Vec<Vec<usize>> = Vec::new();
-    let mut index: HashMap<u32, usize> = HashMap::new();
+    let mut index = vec![usize::MAX; n];
     for (fi, f) in mesh.faces.iter().enumerate() {
         if f.is_empty() {
             continue;
         }
-        let root = find(&mut parent, f[0]);
-        let i = *index.entry(root).or_insert_with(|| {
+        let root = find(&mut parent, f[0]) as usize;
+        let i = if index[root] == usize::MAX {
+            let id = parts.len();
             parts.push(Vec::new());
-            parts.len() - 1
-        });
+            index[root] = id;
+            id
+        } else {
+            index[root]
+        };
         parts[i].push(fi);
     }
     parts
@@ -577,7 +641,8 @@ pub fn separate_loose_parts(mesh: &mut Mesh) -> Vec<Mesh> {
         return Vec::new();
     }
     let out: Vec<Mesh> = parts[1..].iter().map(|p| extract_faces(mesh, p)).collect();
-    let gone: HashSet<usize> = parts[1..].iter().flatten().copied().collect();
+    let mut gone = fast_set_with_capacity(parts[1..].iter().map(Vec::len).sum());
+    gone.extend(parts[1..].iter().flatten().copied());
     drop_faces(mesh, &gone);
     out
 }
@@ -593,13 +658,27 @@ pub fn slide_vertices(mesh: &mut Mesh, sel: &HashSet<u32>, factor: f32) {
     if sel.is_empty() || f.abs() < 1e-6 {
         return;
     }
-    let mut nb: HashMap<u32, Vec<u32>> = HashMap::new();
-    for [a, b] in mesh.edges() {
-        if sel.contains(&a) {
-            nb.entry(a).or_default().push(b);
+    let mut nb: FastHashMap<u32, Vec<u32>> = fast_map_with_capacity(sel.len());
+    for face in &mesh.faces {
+        let len = face.len();
+        if len == 0 {
+            continue;
         }
-        if sel.contains(&b) {
-            nb.entry(b).or_default().push(a);
+        for i in 0..len {
+            let a = face[i];
+            let b = face[if i + 1 < len { i + 1 } else { 0 }];
+            if sel.contains(&a) {
+                let list = nb.entry(a).or_default();
+                if !list.contains(&b) {
+                    list.push(b);
+                }
+            }
+            if sel.contains(&b) {
+                let list = nb.entry(b).or_default();
+                if !list.contains(&a) {
+                    list.push(a);
+                }
+            }
         }
     }
     let start = mesh.verts.clone();
@@ -608,7 +687,7 @@ pub fn slide_vertices(mesh: &mut Mesh, sel: &HashSet<u32>, factor: f32) {
         list.sort_unstable();
         // Prefer edges leaving the selection (slides a selected loop sideways).
         let outside: Vec<u32> = list.iter().copied().filter(|n| !sel.contains(n)).collect();
-        let cand = if outside.is_empty() { list.clone() } else { outside };
+        let cand: &[u32] = if outside.is_empty() { list } else { &outside };
         let p = start[v as usize];
         let a = cand[0];
         let da = (start[a as usize] - p).normalize_or_zero();
@@ -662,23 +741,61 @@ pub fn align_to_axis(mesh: &mut Mesh, sel: &HashSet<u32>, axis: AlignAxis) {
 /// Smooth Vertices: relax the selected vertices toward their neighbours.
 pub fn smooth_vertices(mesh: &mut Mesh, sel: &HashSet<u32>, factor: f32, iterations: usize) {
     let factor = factor.clamp(0.0, 1.0);
-    if sel.is_empty() || factor <= 0.0 || iterations == 0 {
+    let nv = mesh.verts.len();
+    if sel.is_empty() || factor <= 0.0 || iterations == 0 || nv == 0 {
         return;
     }
-    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); mesh.verts.len()];
-    for [a, b] in mesh.edges() {
-        adj[a as usize].push(b);
-        adj[b as usize].push(a);
+    let mut sel_ids: Vec<usize> = sel.iter().map(|&v| v as usize).filter(|&v| v < nv).collect();
+    if sel_ids.is_empty() {
+        return;
     }
+    sel_ids.sort_unstable();
+    let mut sel_slot = vec![u32::MAX; nv];
+    for (k, &vi) in sel_ids.iter().enumerate() {
+        sel_slot[vi] = k as u32;
+    }
+    let mut adj: Vec<Vec<u32>> = vec![Vec::new(); sel_ids.len()];
+    for face in &mesh.faces {
+        let len = face.len();
+        if len == 0 {
+            continue;
+        }
+        for k in 0..len {
+            let a = face[k];
+            let b = face[if k + 1 < len { k + 1 } else { 0 }];
+            let sa = sel_slot[a as usize];
+            if sa != u32::MAX {
+                let list = &mut adj[sa as usize];
+                if !list.contains(&b) {
+                    list.push(b);
+                }
+            }
+            let sb = sel_slot[b as usize];
+            if sb != u32::MAX {
+                let list = &mut adj[sb as usize];
+                if !list.contains(&a) {
+                    list.push(a);
+                }
+            }
+        }
+    }
+    let mut updated = Vec::with_capacity(sel_ids.len());
     for _ in 0..iterations.min(50) {
-        let prev = mesh.verts.clone();
-        for &v in sel {
-            let i = v as usize;
-            if i >= prev.len() || adj[i].is_empty() {
+        updated.clear();
+        for (&vi, list) in sel_ids.iter().zip(&adj) {
+            if list.is_empty() {
+                updated.push(mesh.verts[vi]);
                 continue;
             }
-            let avg = adj[i].iter().map(|&j| prev[j as usize]).sum::<Vec3>() / adj[i].len() as f32;
-            mesh.verts[i] = prev[i].lerp(avg, factor);
+            let mut sum = Vec3::ZERO;
+            for &j in list {
+                sum += mesh.verts[j as usize];
+            }
+            let avg = sum / list.len() as f32;
+            updated.push(mesh.verts[vi].lerp(avg, factor));
+        }
+        for (&vi, &p) in sel_ids.iter().zip(&updated) {
+            mesh.verts[vi] = p;
         }
     }
 }
