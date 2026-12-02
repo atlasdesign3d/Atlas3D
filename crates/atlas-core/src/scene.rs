@@ -221,6 +221,9 @@ pub struct Object {
     pub parent: Option<ObjId>,
     #[serde(default)]
     pub material: Material,
+    /// Additional material slots (slot 0 is `material`; slot `i >= 1` is `extra_materials[i - 1]`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_materials: Vec<Material>,
     #[serde(default)]
     pub modifiers: Vec<Modifier>,
     #[serde(default)]
@@ -342,6 +345,7 @@ impl Object {
             scale: Vec3::ONE,
             parent: None,
             material: Material::default(),
+            extra_materials: Vec::new(),
             modifiers: Vec::new(),
             reduction: 0.0,
             action: Action::default(),
@@ -395,6 +399,61 @@ impl Object {
             ObjKind::Mesh(m) => Some(m.make_mut()),
             _ => None,
         }
+    }
+
+    /// Number of material slots on this object (always >= 1; slot 0 is `material`).
+    #[inline]
+    pub fn material_slot_count(&self) -> usize {
+        1 + self.extra_materials.len()
+    }
+
+    /// Material for `slot` (0 = primary `material`, `i >= 1` = `extra_materials[i - 1]`,
+    /// falling back to `material` if out of bounds).
+    #[inline]
+    pub fn material_at(&self, slot: u16) -> &Material {
+        if slot == 0 {
+            &self.material
+        } else {
+            self.extra_materials.get(slot as usize - 1).unwrap_or(&self.material)
+        }
+    }
+
+    /// Mutable access to material `slot`.
+    #[inline]
+    pub fn material_at_mut(&mut self, slot: u16) -> Option<&mut Material> {
+        if slot == 0 {
+            Some(&mut self.material)
+        } else {
+            self.extra_materials.get_mut(slot as usize - 1)
+        }
+    }
+
+    /// Append a new material slot and return its slot index (`>= 1`).
+    pub fn add_material_slot(&mut self, mat: Material) -> u16 {
+        let idx = self.material_slot_count().min(u16::MAX as usize) as u16;
+        self.extra_materials.push(mat);
+        idx
+    }
+
+    /// Remove an extra material slot (`slot >= 1`), remapping any mesh face indices.
+    pub fn remove_material_slot(&mut self, slot: u16) -> bool {
+        if slot == 0 || (slot as usize - 1) >= self.extra_materials.len() {
+            return false;
+        }
+        self.extra_materials.remove(slot as usize - 1);
+        if let Some(m) = self.mesh_mut() {
+            if !m.face_materials.is_empty() {
+                for s in &mut m.face_materials {
+                    if *s == slot {
+                        *s = 0;
+                    } else if *s > slot {
+                        *s -= 1;
+                    }
+                }
+                m.compact_face_materials();
+            }
+        }
+        true
     }
 
     pub fn armature(&self) -> Option<&Armature> {

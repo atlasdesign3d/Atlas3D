@@ -104,6 +104,11 @@ pub struct Mesh {
     /// means "no colors" (white). See `paint.rs`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vcolors: Vec<[f32; 4]>,
+    /// Material slot index per face, parallel to `faces` (0 = object's primary
+    /// `material`, `i >= 1` = `Object::extra_materials[i - 1]`). Empty means
+    /// all faces use slot 0.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub face_materials: Vec<u16>,
 }
 
 /// Shared, copy-on-write mesh. Cloning a scene (undo history) is cheap.
@@ -149,6 +154,85 @@ impl Mesh {
 
     pub fn tri_count(&self) -> usize {
         self.faces.iter().map(|f| f.len().saturating_sub(2)).sum()
+    }
+
+    #[inline]
+    pub fn has_face_materials(&self) -> bool {
+        !self.face_materials.is_empty()
+    }
+
+    #[inline]
+    pub fn face_material(&self, face_idx: usize) -> u16 {
+        self.face_materials.get(face_idx).copied().unwrap_or(0)
+    }
+
+    pub fn set_face_material(&mut self, face_idx: usize, slot: u16) {
+        if face_idx >= self.faces.len() {
+            return;
+        }
+        if self.face_materials.is_empty() {
+            if slot == 0 {
+                return;
+            }
+            self.face_materials.resize(self.faces.len(), 0);
+        } else if self.face_materials.len() < self.faces.len() {
+            self.face_materials.resize(self.faces.len(), 0);
+        }
+        self.face_materials[face_idx] = slot;
+    }
+
+    pub fn assign_material_to_faces(&mut self, face_indices: &[usize], slot: u16) {
+        if face_indices.is_empty() || (slot == 0 && self.face_materials.is_empty()) {
+            return;
+        }
+        if self.face_materials.len() < self.faces.len() {
+            self.face_materials.resize(self.faces.len(), 0);
+        }
+        for &fi in face_indices {
+            if fi < self.face_materials.len() {
+                self.face_materials[fi] = slot;
+            }
+        }
+        if slot == 0 {
+            self.compact_face_materials();
+        }
+    }
+
+    pub fn material_slot_count(&self) -> usize {
+        self.face_materials.iter().copied().max().map_or(1, |m| m as usize + 1)
+    }
+
+    pub fn compact_face_materials(&mut self) {
+        if self.face_materials.iter().all(|&s| s == 0) {
+            self.face_materials.clear();
+        }
+    }
+
+    pub fn append_face_materials(&mut self, other: &Mesh, old_face_count: usize, slot_offset: u16) {
+        if !self.has_face_materials() && !other.has_face_materials() && slot_offset == 0 {
+            return;
+        }
+        self.face_materials.resize(old_face_count, 0);
+        self.face_materials.reserve(other.faces.len());
+        for fi in 0..other.faces.len() {
+            let s = other.face_material(fi).saturating_add(slot_offset);
+            self.face_materials.push(s);
+        }
+        self.compact_face_materials();
+    }
+
+    pub fn retain_face_materials(&mut self, keep: &[bool]) {
+        if self.face_materials.is_empty() {
+            return;
+        }
+        let mut out = Vec::with_capacity(self.face_materials.len());
+        for (i, &k) in keep.iter().enumerate() {
+            if k {
+                out.push(self.face_material(i));
+            }
+        }
+        self.face_materials = out;
+        self.compact_face_materials();
     }
 
     #[inline]
@@ -859,6 +943,21 @@ impl Mesh {
                 ng
             })
             .collect();
+        let face_materials = if self.has_face_materials() {
+            let mut fm = Vec::with_capacity(faces.len());
+            for (fi, f) in self.faces.iter().enumerate() {
+                if f.len() < 3 {
+                    continue;
+                }
+                let mat = self.face_material(fi);
+                for _ in 0..f.len() {
+                    fm.push(mat);
+                }
+            }
+            fm
+        } else {
+            Vec::new()
+        };
         Mesh {
             verts,
             faces,
@@ -869,6 +968,7 @@ impl Mesh {
             seams: split(&self.seams),
             sharp_edges: split(&self.sharp_edges),
             vertex_groups,
+            face_materials,
         }
     }
 

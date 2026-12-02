@@ -461,6 +461,7 @@ pub fn apply_with(
                 sharp_edges: m.sharp_edges.clone(),
                 vertex_groups: m.vertex_groups.clone(),
                 vcolors: m.vcolors.clone(),
+                face_materials: Vec::new(),
             }
         }
     }
