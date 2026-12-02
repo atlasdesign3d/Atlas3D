@@ -2323,3 +2323,28 @@ Dock panels on the left§Acoplar paneles a la izquierda
 Play Start-up Animation§Reproducir animación de inicio
 Start-up animation§Animación de inicio
 Show the logo animation when the app starts§Mostrar la animación del logo al iniciar la app
+Fresnel§Fresnel
+Voronoi Texture§Textura Voronoi
+Randomness§Aleatoriedad
+Overlay§Superponer
+Math§Matemáticas
+Converter§Conversor
+Divide§Dividir
+Power§Potencia
+Sine§Seno
+Cosine§Coseno
+Abs§Valor absoluto
+Min§Mínimo
+Max§Máximo
+Smoothstep§Paso suave
+Clamp§Limitar
+Mapping§Mapeo
+Vector Math§Matemáticas vectoriales
+Length§Longitud
+Normalize§Normalizar
+Bump§Relieve
+Subdivide Mesh§Subdividir malla
+Catmull-Clark§Catmull-Clark
+Simple§Simple
+Set Shade Smooth§Definir sombreado suave
+Flat§Plano

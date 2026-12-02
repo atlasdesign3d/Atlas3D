@@ -149,7 +149,103 @@ pub fn decode(bytes: &[u8]) -> Result<HdrImage, String> {
     Ok(HdrImage { width: w as u32, height: h as u32, rgb })
 }
 
+/// Maximum finite IEEE-754 binary16 value (`(2 - 2^-10) * 2^15 = 65504.0`).
+const F16_MAX: f32 = 65504.0;
+
+/// Convert an `f32` to IEEE-754 binary16 (`u16`), rounding to nearest even.
+///
+/// `NaN` maps to `0.0` (`0x0000`) and finite or infinite magnitudes beyond
+/// `65504.0` clamp to `±65504.0` (`0x7BFF` / `0xFBFF`) so GPU `RGBA16F`
+/// textures never receive `Inf` or `NaN`.
+#[inline]
+pub fn f32_to_f16(v: f32) -> u16 {
+    if v.is_nan() {
+        return 0;
+    }
+    let bits = v.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let abs_bits = bits & 0x7FFF_FFFF;
+
+    // 65504.0f32 has bit pattern 0x477F_E000. Clamping at or above this avoids
+    // ever rounding up to IEEE-754 binary16 Infinity (0x7C00).
+    if abs_bits >= 0x477F_E000 {
+        return sign | 0x7BFF;
+    }
+
+    let exp = (abs_bits >> 23) as i32;
+    let mant = abs_bits & 0x007F_FFFF;
+
+    // Normal half-float: f32 unbiased exponent >= -14 (biased >= 113).
+    if exp >= 113 {
+        let h_exp = (exp - 112) as u32;
+        let round_bit = 0x0000_1000u32;
+        let sticky = mant & 0x0000_0FFF;
+        let mut h_mant = mant >> 13;
+        if (mant & round_bit) != 0 && (sticky != 0 || (h_mant & 1) != 0) {
+            h_mant += 1;
+        }
+        return sign | (((h_exp << 10) + h_mant) as u16);
+    }
+
+    // Too small to round to the smallest binary16 subnormal (2^-24).
+    if exp < 102 {
+        return sign;
+    }
+
+    // Subnormal half-float: unbiased exponent in -25..=-15 (biased 102..=112).
+    let sig = mant | 0x0080_0000;
+    let shift = (126 - exp) as u32;
+    let mut h_mant = sig >> shift;
+    let half = 1u32 << (shift - 1);
+    let rem = sig & ((1u32 << shift) - 1);
+    if rem > half || (rem == half && (h_mant & 1) != 0) {
+        h_mant += 1;
+    }
+    sign | (h_mant as u16)
+}
+
+#[inline]
+fn sanitize_hdr(v: f32) -> f32 {
+    if v.is_nan() || v <= 0.0 {
+        0.0
+    } else if v.is_infinite() {
+        F16_MAX
+    } else {
+        v
+    }
+}
+
 impl HdrImage {
+    /// Linear HDR RGBA32F pixels for GPU `GL_RGBA32F` sky textures.
+    /// Non-finite or negative channels are sanitized to finite values `>= 0.0`
+    /// and alpha is `1.0`.
+    pub fn to_sky_rgba32f(&self) -> Vec<f32> {
+        let mut out = vec![0.0f32; self.rgb.len() / 3 * 4];
+        for (p, dst) in self.rgb.as_chunks::<3>().0.iter().zip(out.as_chunks_mut::<4>().0) {
+            dst[0] = sanitize_hdr(p[0]);
+            dst[1] = sanitize_hdr(p[1]);
+            dst[2] = sanitize_hdr(p[2]);
+            dst[3] = 1.0;
+        }
+        out
+    }
+
+    /// Packed linear HDR RGBA16F half-floats ready for `GL_RGBA16F` /
+    /// `GL_HALF_FLOAT` upload in OpenGL 3.3 and OpenGL ES 3.0.
+    /// Negative or `NaN` channels clamp to `0.0`; values above `65504.0` clamp
+    /// to `65504.0` (`0x7BFF`); alpha is `1.0` (`0x3C00`).
+    pub fn to_sky_rgba16f(&self) -> Vec<u16> {
+        const ONE_F16: u16 = 0x3C00;
+        let mut out = vec![0u16; self.rgb.len() / 3 * 4];
+        for (p, dst) in self.rgb.as_chunks::<3>().0.iter().zip(out.as_chunks_mut::<4>().0) {
+            dst[0] = f32_to_f16(sanitize_hdr(p[0]));
+            dst[1] = f32_to_f16(sanitize_hdr(p[1]));
+            dst[2] = f32_to_f16(sanitize_hdr(p[2]));
+            dst[3] = ONE_F16;
+        }
+        out
+    }
+
     /// sRGB RGBA8 for the sky. Reinhard curve with a white point, so the
     /// bright parts keep some shape; dim areas stay almost unchanged.
     pub fn to_sky_rgba8(&self) -> Vec<u8> {
@@ -257,5 +353,105 @@ mod tests {
             }
             assert_eq!(got[i * 4 + 3], 255);
         }
+    }
+
+    fn f16_to_f32(h: u16) -> f32 {
+        let sign = ((h & 0x8000) as u32) << 16;
+        let exp = ((h >> 10) & 0x1F) as u32;
+        let mant = (h & 0x03FF) as u32;
+        if exp == 0 {
+            if mant == 0 {
+                f32::from_bits(sign)
+            } else {
+                let v = (mant as f32) * 2.0f32.powi(-24);
+                if sign != 0 { -v } else { v }
+            }
+        } else if exp == 31 {
+            if mant == 0 {
+                f32::from_bits(sign | 0x7F80_0000)
+            } else {
+                f32::NAN
+            }
+        } else {
+            f32::from_bits(sign | ((exp + 112) << 23) | (mant << 13))
+        }
+    }
+
+    #[test]
+    fn f32_to_f16_encodes_exact_ieee754_and_clamps_safely() {
+        assert_eq!(f32_to_f16(0.0), 0x0000);
+        assert_eq!(f32_to_f16(-0.0), 0x8000);
+        assert_eq!(f32_to_f16(1.0), 0x3C00);
+        assert_eq!(f32_to_f16(-1.0), 0xBC00);
+        assert_eq!(f32_to_f16(0.5), 0x3800);
+        assert_eq!(f32_to_f16(2.0), 0x4000);
+        assert_eq!(f32_to_f16(65504.0), 0x7BFF);
+        assert_eq!(f32_to_f16(-65504.0), 0xFBFF);
+
+        // Values above 65504.0 and +/-Inf must clamp to finite max half (never Inf).
+        assert_eq!(f32_to_f16(65520.0), 0x7BFF);
+        assert_eq!(f32_to_f16(100_000.0), 0x7BFF);
+        assert_eq!(f32_to_f16(f32::INFINITY), 0x7BFF);
+        assert_eq!(f32_to_f16(-100_000.0), 0xFBFF);
+        assert_eq!(f32_to_f16(f32::NEG_INFINITY), 0xFBFF);
+
+        // NaN maps cleanly to 0.0.
+        assert_eq!(f32_to_f16(f32::NAN), 0x0000);
+
+        // Subnormals and subnormal->normal boundary.
+        let min_sub = 2.0f32.powi(-24);
+        assert_eq!(f32_to_f16(min_sub), 0x0001);
+        assert_eq!(f32_to_f16(2.0f32.powi(-25)), 0x0000); // exact tie to even -> 0
+        assert_eq!(f32_to_f16(f32::from_bits(2.0f32.powi(-25).to_bits() + 1)), 0x0001);
+        let min_norm = 2.0f32.powi(-14);
+        assert_eq!(f32_to_f16(min_norm), 0x0400);
+        assert_eq!(f32_to_f16(min_norm - 2.0f32.powi(-26)), 0x0400); // rounds up to smallest normal
+
+        // Round-trip every finite binary16 value (positive and negative).
+        for h in 0u16..=0xFFFF {
+            let exp = (h >> 10) & 0x1F;
+            if exp == 31 {
+                continue;
+            }
+            let f = f16_to_f32(h);
+            assert_eq!(f32_to_f16(f), h, "round-trip failed for 0x{h:04X} ({f})");
+        }
+    }
+
+    #[test]
+    fn sky_rgba32f_and_rgba16f_preserve_hdr_sun_and_sanitize_bad_values() {
+        // Pixel 0: bright HDR sun (> 10.0), Pixel 1: negative & NaN & >65504 clamp.
+        let img = HdrImage {
+            width: 2,
+            height: 1,
+            rgb: vec![42.5, 18.0, 12.25, -3.5, f32::NAN, 120_000.0],
+        };
+
+        let f32_px = img.to_sky_rgba32f();
+        assert_eq!(f32_px.len(), 8);
+        assert!((f32_px[0] - 42.5).abs() < 1e-6);
+        assert!((f32_px[1] - 18.0).abs() < 1e-6);
+        assert!((f32_px[2] - 12.25).abs() < 1e-6);
+        assert_eq!(f32_px[3], 1.0);
+        assert_eq!(f32_px[4], 0.0); // negative clamped to 0
+        assert_eq!(f32_px[5], 0.0); // NaN sanitized to 0
+        assert_eq!(f32_px[6], 120_000.0);
+        assert_eq!(f32_px[7], 1.0);
+        assert!(f32_px.iter().all(|v| v.is_finite() && *v >= 0.0));
+
+        let f16_px = img.to_sky_rgba16f();
+        assert_eq!(f16_px.len(), 8);
+        // Sun pixel > 10.0 is preserved without 8-bit clipping.
+        assert!((f16_to_f32(f16_px[0]) - 42.5).abs() < 0.05);
+        assert!((f16_to_f32(f16_px[1]) - 18.0).abs() < 0.02);
+        assert!((f16_to_f32(f16_px[2]) - 12.25).abs() < 0.02);
+        assert_eq!(f16_px[3], 0x3C00); // alpha = 1.0
+        // Negative and NaN clamp to 0.0; >65504 clamps to 65504.0 (0x7BFF).
+        assert_eq!(f16_px[4], 0x0000);
+        assert_eq!(f16_px[5], 0x0000);
+        assert_eq!(f16_px[6], 0x7BFF);
+        assert_eq!(f16_px[7], 0x3C00);
+        // Never emit Inf/NaN exponent (31).
+        assert!(f16_px.iter().all(|&h| ((h >> 10) & 0x1F) < 31));
     }
 }
