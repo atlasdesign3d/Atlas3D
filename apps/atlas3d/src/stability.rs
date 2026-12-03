@@ -272,9 +272,6 @@ fn auto_quality(app: &mut App, dt: f32) {
         }
         if app.prefs.quality != Some(p) {
             apply_profile(app, p);
-            if p != Profile::Balanced && p != Profile::Advanced {
-                app.toast(format!("{}: {}", tr("Quality chosen for this computer"), tr(p.name())));
-            }
         }
         return;
     }

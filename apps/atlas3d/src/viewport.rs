@@ -930,7 +930,16 @@ impl App {
                         rm
                     };
                     let edit = !for_render && self.mode == Mode::Edit && Some(id) == active;
-                    let mut color = o.material.base_color;
+                    let (eff_mat, fx_glsl) = if o.has_surface_fx() {
+                        match self.effective_object_material(id, for_render || !textured) {
+                            Some((m, g)) => (Some(m), g),
+                            None => (None, None),
+                        }
+                    } else {
+                        (None, None)
+                    };
+                    let mat = eff_mat.as_ref().unwrap_or(&o.material);
+                    let mut color = mat.base_color;
                     if shading == Shading::Solid && !for_render {
                         color[3] = color[3].max(0.999);
                     }
@@ -938,33 +947,40 @@ impl App {
                     if color[3] <= 0.0 { continue; }
                     let (bt, nt, et) = if textured {
                         // A texture being painted is shown straight from its canvas.
-                        let live = if for_render { None } else { self.paint.live_image(id, &o.material.base_tex.key()) };
+                        let live = if for_render { None } else { self.paint.live_image(id, &mat.base_tex.key()) };
                         (
-                            live.or_else(|| self.tex_cache.get(&o.material.base_tex, base_dir.as_deref())),
-                            self.tex_cache.get_normal(&o.material.normal_tex, base_dir.as_deref()),
-                            self.tex_cache.get(&o.material.emit_tex, base_dir.as_deref()),
+                            live.or_else(|| self.tex_cache.get(&mat.base_tex, base_dir.as_deref())),
+                            self.tex_cache.get_normal(&mat.normal_tex, base_dir.as_deref()),
+                            self.tex_cache.get(&mat.emit_tex, base_dir.as_deref()),
                         )
                     } else {
                         (None, None, None)
                     };
+                    let mut surface = crate::render::SurfaceDraw::of(mat, &mut self.tex_cache, base_dir.as_deref(), textured);
+                    if textured {
+                        if let Some((glsl, knobs)) = fx_glsl {
+                            surface.glsl_mat = Some(glsl);
+                            surface.fx_knobs = knobs;
+                        }
+                    }
                     items.push(DrawItem {
                         mesh: rm.clone(),
                         model: w,
                         color,
                         cast_shadow: o.cast_shadow,
                         receive_shadow: o.receive_shadow,
-                        metallic: o.material.metallic,
-                        roughness: o.material.roughness,
-                        emission: o.material.emission,
-                        toon: o.material.toon,
-                        toon_style: o.material.toon_style.clone(),
-                        pure_emission: o.material.pure_emission,
-                        uv_transform: o.material.uv_transform,
-                        bump: o.material.bump,
+                        metallic: mat.metallic,
+                        roughness: mat.roughness,
+                        emission: mat.emission,
+                        toon: mat.toon,
+                        toon_style: mat.toon_style.clone(),
+                        pure_emission: mat.pure_emission,
+                        uv_transform: mat.uv_transform,
+                        bump: mat.bump,
                         base_tex: bt,
                         norm_tex: nt,
                         emit_tex: et,
-                        surface: crate::render::SurfaceDraw::of(&o.material, &mut self.tex_cache, base_dir.as_deref(), textured),
+                        surface,
                         selected: if edit { 0 } else { selected },
                         wire: None,
                     });
@@ -1000,15 +1016,9 @@ impl App {
                             },
                         },
                     });
-                    if !for_render {
+                    if !for_render && l.kind != LightKind::Point {
                         let c = if selected > 0 { SELECT } else { [0.1, 0.1, 0.1, 1.0] };
-                        let r = 0.25;
-                        for a in Vec3::AXES {
-                            extras.line(pos - a * r, pos + a * r, c);
-                        }
-                        if l.kind != LightKind::Point {
-                            extras.line(pos, pos - z * 2.0, c);
-                        }
+                        extras.line(pos, pos - z * 2.0, c);
                     }
                 }
                 ObjKind::Camera(c) => {
@@ -1120,7 +1130,7 @@ impl App {
             p.motion = self.motion_desc(eye, for_render, &items, &owners);
         }
         let world = self.scene.world.clone();
-        let mut lighting = self.scene.look.clone();
+        let mut lighting = self.scene.effective_look();
         let perf = self.perf();
         if !for_render {
             // The view never pays for more than the quality profile allows.
@@ -1758,42 +1768,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     crate::dopesheet::draw_paths(app, &painter, &eye);
     crate::ux::draw_marks(app, &painter, &eye, rect);
-    // Light icons so lights are easy to see and click.
+    // Light icons so lights are easy to see and click (native vector icon, zero emoji).
     for o in app.scene.objects.iter().filter(|o| app.scene.is_obj_visible(o) && matches!(o.kind, ObjKind::Light(_))) {
         if let Some(s) = eye.project(app.scene.world_matrix(o.id).w_axis.truncate()) {
             let sel = app.selection.contains(&o.id);
-            painter.circle(p2(s), 9.0, Color32::from_black_alpha(120), Stroke::new(1.5, if sel { Color32::from_rgb(255, 150, 40) } else { Color32::from_gray(30) }));
-            painter.text(p2(s), egui::Align2::CENTER_CENTER, "💡", egui::FontId::proportional(12.0), Color32::from_rgb(255, 230, 150));
+            crate::ui::viewport_hud::draw_light_marker(&painter, p2(s), sel, ui.visuals().dark_mode);
         }
     }
     if let Some(e) = GL_ERROR.get().and_then(|m| m.lock().unwrap().clone()) {
         painter.text(rect.center(), egui::Align2::CENTER_CENTER, format!("{}\n{e}", tr("OpenGL error")), egui::FontId::proportional(14.0), Color32::RED);
     }
 
-    // View name and active object (top-left).
-    let view_name = if app.camera_view {
-        tr("Camera View")
-    } else if app.view.ortho {
-        tr("User Orthographic")
-    } else {
-        tr("User Perspective")
-    };
-    let obj_name = app.active_object().map(|o| o.name.clone()).unwrap_or_default();
-    let mode_name = match app.mode {
-        Mode::Edit => format!(" · {}", tr("Edit Mode")),
-        Mode::Pose => format!(" · {}", tr("Pose Mode")),
-        Mode::Sculpt => format!(" · {}", tr("Sculpt Mode")),
-        Mode::Paint if app.paint.target == crate::paint_tool::PaintTarget::Vertex => format!(" · {}", tr("Vertex Paint Mode")),
-        Mode::Paint => format!(" · {}", tr("Texture Paint Mode")),
-        Mode::Object => String::new(),
-    };
-    painter.text(
-        rect.min + egui::vec2(10.0, 8.0),
-        egui::Align2::LEFT_TOP,
-        format!("{view_name}{mode_name}\n({}) {obj_name}", app.frame as i32),
-        egui::FontId::proportional(13.0),
-        Color32::from_gray(225),
-    );
+    // Contrast-safe top-left Viewport HUD (Dark & Light WCAG compliant).
+    crate::ui::viewport_hud::draw_top_left_hud(app, &ctx, &painter, rect);
     let ppp = ctx.pixels_per_point();
     crate::stability::stats_overlay(app, &painter, rect, [rect.width() * ppp, rect.height() * ppp]);
 
@@ -1806,18 +1793,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             (op, _) => tr(App::special_label(op)),
         };
         let axis = match (x.custom_axis, x.axis) {
-            (Some(_), _) => format!(" · {}", tr("along normal")),
-            (None, Some(i)) => format!(" · {} {}", tr("axis"), ["X", "Y", "Z"][i]),
+            (Some(_), _) => format!(" | {}", tr("along normal")),
+            (None, Some(i)) => format!(" | {} {}", tr("axis"), ["X", "Y", "Z"][i]),
             _ => String::new(),
         };
         let val = if x.numeric.is_empty() { x.value_text.clone() } else { format!("[{}]", x.numeric) };
-        let help = if x.from_gizmo { String::new() } else { format!("   {}", tr("X/Y/Z: lock axis · type a number · Ctrl: snap · Click/Enter: confirm · Esc/Right-click: cancel")) };
-        let prop = if x.prop_start.is_empty() { String::new() } else { format!(" · {} {:.2}", tr("Proportional size"), app.mt.prop_radius) };
+        let help = if x.from_gizmo { String::new() } else { format!("   {}", tr("X/Y/Z: lock axis | type a number | Ctrl: snap | Click/Enter: confirm | Esc: cancel")) };
+        let prop = if x.prop_start.is_empty() { String::new() } else { format!(" | {} {:.2}", tr("Proportional size"), app.mt.prop_radius) };
         let text = format!("{what}{axis}: {val}{prop}{help}");
-        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(14.0), Color32::WHITE);
-        let pos = Pos2::new(rect.center().x - galley.size().x / 2.0, rect.min.y + 8.0);
-        painter.rect_filled(Rect::from_min_size(pos - egui::vec2(8.0, 4.0), galley.size() + egui::vec2(16.0, 8.0)), 6.0, Color32::from_black_alpha(170));
-        painter.galley(pos, galley, Color32::WHITE);
+        crate::ui::viewport_hud::draw_modal_banner(&ctx, &painter, rect, &text, false);
         // Proportional influence circle around the selection centre.
         if !x.prop_start.is_empty() {
             if let Some(c) = eye.project(x.pivot) {
@@ -1837,10 +1821,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     if app.knife_active {
         let help_text = tr("Knife: drag across mesh to cut (Esc to cancel)");
-        let galley = painter.layout_no_wrap(help_text.to_string(), egui::FontId::proportional(14.0), Color32::WHITE);
-        let pos = Pos2::new(rect.center().x - galley.size().x / 2.0, rect.min.y + 12.0);
-        painter.rect_filled(Rect::from_min_size(pos - egui::vec2(8.0, 4.0), galley.size() + egui::vec2(16.0, 8.0)), 6.0, Color32::from_rgb(180, 40, 40));
-        painter.galley(pos, galley, Color32::WHITE);
+        crate::ui::viewport_hud::draw_modal_banner(&ctx, &painter, rect, help_text, true);
         if let (Some(p0), Some(p1)) = (app.knife_start, pointer) {
             if primary_down && p0.distance(p1) > 2.0 {
                 painter.line_segment([p0, p1], Stroke::new(2.5, Color32::from_rgb(255, 60, 60)));
@@ -1974,22 +1955,30 @@ fn place_drag(app: &mut App, ctx: &egui::Context, resp: &egui::Response, eye: &E
 }
 
 /// Navigation gizmo (top-right): click an axis to look along it, drag the
-/// ball to orbit, and big buttons for zoom / pan / camera / perspective.
+/// ball to orbit, and 4 themed vector helper buttons (Zoom, Pan, Ortho, Frame All).
 fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactive: bool) {
+    let t = crate::ui::tokens::of(ui);
     let scale = if app.prefs.touch { atlas_core::touch::metrics(rect.height(), app.prefs.touch_button_size).gizmo_scale } else { 1.0 };
-    let r = 42.0 * scale;
-    // Touch: keep clear of the edge where the system "back" swipe starts.
-    let edge = if app.prefs.touch { atlas_core::touch::EDGE_SAFE } else { 14.0 };
-    // The mobile floating bar sits at the top right: the gizmo goes under it.
+    let compact_short = app.prefs.touch && rect.height() < 460.0;
+    let r = if compact_short { (32.0 * scale).min(28.0) } else { 38.0 * scale };
+    let edge = 14.0;
     let inset = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("mobile_top_inset"))).unwrap_or(0.0);
-    let center = Pos2::new(rect.max.x - r - edge, rect.min.y + r + 14.0 + inset);
+    let right_inset = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("right_drawer_inset"))).unwrap_or(0.0);
+    let nav_rect = Rect::from_min_max(
+        rect.min,
+        Pos2::new((rect.max.x - right_inset).max(rect.min.x + 120.0), rect.max.y),
+    );
+    let top_pad = if compact_short { 4.0 } else { 10.0 };
+    let center = Pos2::new(nav_rect.max.x - r - edge, nav_rect.min.y + r + top_pad + inset);
     let ball = Rect::from_center_size(center, egui::vec2(r * 2.0, r * 2.0));
     let resp = ui.interact(ball, ui.scope_id().with("navball"), Sense::click_and_drag());
-    let painter = ui.painter_at(rect);
+    let painter = ui.painter_at(nav_rect);
     if resp.hovered() || resp.dragged() {
-        painter.circle_filled(center, r, Color32::from_white_alpha(18));
+        painter.circle_filled(center, r, t.bg_hover.gamma_multiply(0.55));
+        painter.circle_stroke(center, r, Stroke::new(1.0, t.hairline));
     }
     let rot = Mat4::from_quat(Quat::from_mat4(&eye.view));
+    let axis_cols = [t.ax_x, t.ax_y, t.ax_z];
     let mut axes: Vec<(f32, Pos2, usize, bool)> = Vec::new();
     for i in 0..3 {
         for neg in [false, true] {
@@ -2002,14 +1991,15 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactiv
     let mouse = ui.ctx().pointer_latest_pos();
     let mut clicked_axis = None;
     for (_, p, i, neg) in &axes {
-        let col = AXIS_COLORS[*i];
+        let col = axis_cols[*i];
         let hot = mouse.is_some_and(|m| m.distance(*p) < 9.0 * scale);
         if !neg {
             painter.line_segment([center, *p], Stroke::new(2.0, col));
-            painter.circle_filled(*p, 8.0 * scale, if hot { Color32::WHITE } else { col });
-            painter.text(*p, egui::Align2::CENTER_CENTER, ["X", "Y", "Z"][*i], egui::FontId::proportional(10.0 * scale), Color32::BLACK);
+            painter.circle_filled(*p, 8.0 * scale, if hot { t.ink_primary } else { col });
+            let label_ink = if t.dark { t.bg_deep } else { Color32::WHITE };
+            painter.text(*p, egui::Align2::CENTER_CENTER, ["X", "Y", "Z"][*i], egui::FontId::proportional(10.0 * scale), label_ink);
         } else {
-            painter.circle(*p, 7.0 * scale, if hot { Color32::WHITE } else { col.gamma_multiply(0.35) }, Stroke::new(1.0, col));
+            painter.circle(*p, 6.5 * scale, if hot { t.ink_primary } else { col.gamma_multiply(0.35) }, Stroke::new(1.0, col));
         }
         if interactive && hot && resp.clicked() {
             clicked_axis = Some((*i, *neg));
@@ -2030,58 +2020,31 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactiv
         let d = resp.drag_delta();
         app.view.orbit(Vec2::new(d.x, d.y));
     }
-    resp.on_hover_text(tr("Drag to orbit · click an axis to view along it"));
+    resp.on_hover_text(tr("Drag to orbit | click an axis to view along it"));
 
-    // Buttons under the ball.
-    let bs = 30.0 * scale;
-    let mut y = center.y + r + 10.0;
-    let horizontal = app.prefs.touch && y + 5.0 * (bs + 6.0) > rect.max.y;
-    let mut x = if horizontal { (rect.max.x - 5.0 * (bs + 6.0) - edge).max(rect.min.x) } else { center.x - bs / 2.0 };
-    let mut button = |ui: &mut egui::Ui, icon: &str, tip: &str, sense: Sense, on: bool| -> egui::Response {
-        let br = Rect::from_min_size(Pos2::new(x, y), egui::vec2(bs, bs));
-        if horizontal {
-            x += bs + 6.0;
-        } else {
-            y += bs + 6.0;
-        }
-        let resp = ui.interact(br, ui.scope_id().with(tip), sense);
-        let fill = if on {
-            Color32::from_rgb(70, 110, 170)
-        } else if resp.hovered() || resp.dragged() {
-            Color32::from_gray(90)
-        } else {
-            Color32::from_black_alpha(110)
-        };
-        ui.painter().circle_filled(br.center(), bs / 2.0, fill);
-        ui.painter().text(br.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(15.0 * scale), Color32::WHITE);
-        resp.on_hover_text(tr(tip))
+    // Desktop keeps the 4 crisp vector nav gizmo buttons under the 3D axis ball.
+    // Mobile relies on native touch gestures (1-finger orbit, 2-finger pan, pinch zoom)
+    // and keeps ONLY the clean 3D orientation axis gizmo for an unobstructed canvas.
+    let is_mobile = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(egui::Id::unique("atlas_is_mobile")))
+        .unwrap_or(false);
+    let gizmo_rect = if is_mobile {
+        ball
+    } else {
+        let btns_rect = crate::ui::viewport_hud::draw_nav_buttons(
+            app,
+            ui,
+            nav_rect,
+            center,
+            r,
+            edge,
+            scale,
+            interactive,
+        );
+        ball.union(btns_rect)
     };
-    let z = button(ui, "🔍", "Drag up/down to zoom", Sense::drag(), false);
-    if interactive && z.dragged() {
-        leave_camera_view(app);
-        app.view.zoom(1.0 + z.drag_delta().y * 0.01);
-    }
-    let p = button(ui, "✋", "Drag to pan the view", Sense::drag(), false);
-    if interactive && p.dragged() {
-        leave_camera_view(app);
-        let d = p.drag_delta();
-        app.view.pan(Vec2::new(d.x, d.y), rect.height());
-    }
-    let has_cam = app.scene.active_camera.is_some();
-    if button(ui, "🎥", "Look through the scene camera (0)", Sense::click(), app.camera_view).clicked() && interactive {
-        if has_cam {
-            app.camera_view = !app.camera_view;
-        } else {
-            app.toast(tr("Add a camera first (Add → Camera)"));
-        }
-    }
-    let ortho = app.view.ortho;
-    if button(ui, if ortho { "▦" } else { "⛶" }, "Perspective / Orthographic (5)", Sense::click(), ortho).clicked() && interactive {
-        app.view.ortho = !app.view.ortho;
-    }
-    if button(ui, "⌂", "Frame all objects (Home)", Sense::click(), false).clicked() && interactive {
-        app.frame_all();
-    }
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("atlas_nav_gizmo_rect"), gizmo_rect));
 }
 
 

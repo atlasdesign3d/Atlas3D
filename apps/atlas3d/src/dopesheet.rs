@@ -16,7 +16,6 @@ use std::collections::HashSet;
 const ROW_H: f32 = 20.0;
 const RULER_H: f32 = 16.0;
 const MARK_H: f32 = 18.0;
-const BLUE: Color32 = Color32::from_rgb(80, 140, 230);
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Op {
@@ -284,17 +283,39 @@ pub fn toggle_preview_range(app: &mut App) {
     app.label("Preview Range");
 }
 
-/// "Markers" menu of the timeline and dope sheet headers.
+/// "Markers" menu of the timeline and dope sheet headers (vector icon, zero emoji).
 pub fn marker_menu(app: &mut App, ui: &mut egui::Ui) {
     let n = app.scene.markers.len();
-    let title = if n == 0 { format!("🔖 {}", tr("Markers")) } else { format!("🔖 {} ({n})", tr("Markers")) };
-    ui.menu_button(title, |ui| {
-        for a in [Act::AddMarker, Act::BindCameraToMarker, Act::UnbindCameraFromMarker, Act::RenameMarker, Act::DeleteMarker, Act::PrevMarker, Act::NextMarker] {
-            crate::panels::act_button(ui, app, a, true);
-        }
-    })
-    .response
+    let title = if n == 0 {
+        tr("Markers").to_string()
+    } else {
+        format!("{} ({n})", tr("Markers"))
+    };
+    let btn = crate::ui::primitives::dropdown_button(
+        ui,
+        Some(crate::ui::icons::Icon::Star),
+        &title,
+        n > 0,
+        false,
+        egui::Vec2::new(0.0, crate::ui::tokens::row_height(ui)),
+    )
     .on_hover_text(tr("Markers: named flags on the timeline. A marker can switch the active camera (Ctrl+B). M adds one."));
+    egui::Popup::menu(&btn).show(|ui| {
+        ui.set_min_width(210.0);
+        crate::ui::top_bar::menu_act_rows(
+            ui,
+            app,
+            &[
+                Act::AddMarker,
+                Act::BindCameraToMarker,
+                Act::UnbindCameraFromMarker,
+                Act::RenameMarker,
+                Act::DeleteMarker,
+                Act::PrevMarker,
+                Act::NextMarker,
+            ],
+        );
+    });
 }
 
 fn rename_window(app: &mut App, ctx: &egui::Context) {
@@ -581,12 +602,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, compact: bool) {
     }
     let hit: Option<Vec<KeyRef>> = hit.map(|h| h.1);
 
-    // Playhead.
+    // Playhead (Cool Slate-Lavender accent).
+    let t = crate::ui::tokens::of(ui);
     let px = x_of(app.frame);
     if (grid.min.x..=grid.max.x).contains(&px) {
-        painter.line_segment([egui::pos2(px, grid.min.y), egui::pos2(px, grid.max.y)], Stroke::new(2.0, BLUE));
-        painter.rect_filled(Rect::from_center_size(egui::pos2(px, grid.min.y + 7.0), egui::vec2(30.0, 14.0)), 3.0, BLUE);
-        painter.text(egui::pos2(px, grid.min.y + 7.0), egui::Align2::CENTER_CENTER, (app.frame as i32).to_string(), egui::FontId::proportional(10.0), Color32::WHITE);
+        painter.line_segment([egui::pos2(px, grid.min.y), egui::pos2(px, grid.max.y)], Stroke::new(2.0, t.accent));
+        painter.rect_filled(Rect::from_center_size(egui::pos2(px, grid.min.y + 7.0), egui::vec2(30.0, 14.0)), 3.0, t.accent);
+        let ink = if t.dark { t.bg_deep } else { Color32::WHITE };
+        painter.text(egui::pos2(px, grid.min.y + 7.0), egui::Align2::CENTER_CENTER, (app.frame as i32).to_string(), egui::FontId::monospace(11.0), ink);
     }
     painter.line_segment([egui::pos2(grid.min.x, rect.min.y), egui::pos2(grid.min.x, rect.max.y)], Stroke::new(1.0, Color32::from_white_alpha(40)));
 
@@ -695,7 +718,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, compact: bool) {
             Drag::Scrub => app.set_frame(f_of(m.x).round()),
             Drag::Box { start } => {
                 let r = Rect::from_two_pos(*start, m);
-                painter.rect(r, 0.0, Color32::from_rgba_unmultiplied(80, 140, 230, 30), Stroke::new(1.0, BLUE), egui::StrokeKind::Inside);
+                painter.rect(r, 0.0, t.accent_subtle, Stroke::new(1.0, t.accent), egui::StrokeKind::Inside);
                 if !keep {
                     if !mods.shift {
                         app.graph.selected.clear();

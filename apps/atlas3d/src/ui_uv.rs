@@ -466,9 +466,15 @@ fn point_in_poly(p: Pos2, poly: &[Pos2]) -> bool {
 /// Texture rows for the Material tab (works on the edited copy; the caller
 /// commits it like the other material fields).
 pub fn material_textures_ui(app: &mut App, ui: &mut egui::Ui, m: &mut Material) {
-    ui.separator();
-    ui.label(egui::RichText::new(tr("Textures")).strong());
-    ui.label(egui::RichText::new(tr("Textures show in Material Preview and renders. Small images are embedded in the file.")).weak().small());
+    use crate::ui::icons::Icon;
+    use crate::ui::primitives::{hairline_sep, icon_button, secondary_button};
+    use crate::ui::tokens::{self, space};
+    let t = tokens::of(ui);
+    let row_h = tokens::row_height(ui);
+    hairline_sep(ui);
+    ui.label(egui::RichText::new(tr("Textures")).color(t.ink_primary));
+    ui.label(egui::RichText::new(tr("Textures show in Material Preview and renders. Small images are embedded in the file.")).color(t.ink_muted).small());
+    ui.add_space(space::XS);
     let base_dir = app.file.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
     for (slot, tag) in [(&mut m.base_tex, "base"), (&mut m.normal_tex, "normal"), (&mut m.emit_tex, "emit")] {
         // Literals stay inside tr() so the translation test sees them.
@@ -478,7 +484,13 @@ pub fn material_textures_ui(app: &mut App, ui: &mut egui::Ui, m: &mut Material) 
             _ => (tr("Emission"), tr("Image multiplied with the emission")),
         };
         ui.horizontal(|ui| {
-            ui.label(name);
+            ui.allocate_ui_with_layout(
+                egui::Vec2::new(72.0, row_h),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(name).color(t.ink_secondary)).truncate());
+                },
+            );
             let img = app.tex_cache.get(slot, base_dir.as_deref());
             if let Some(im) = &img {
                 if app.tex_handles.len() > 64 {
@@ -492,7 +504,7 @@ pub fn material_textures_ui(app: &mut App, ui: &mut egui::Ui, m: &mut Material) 
                 ui.image((handle.id(), egui::vec2(28.0, 28.0))).on_hover_text(tip);
             }
             if slot.empty() {
-                if ui.button(tr("Choose image…")).on_hover_text(tip).clicked() {
+                if secondary_button(ui, None, tr("Choose image..."), egui::Vec2::ZERO).on_hover_text(tip).clicked() {
                     #[cfg(not(target_os = "android"))]
                     crate::textures::TextureCache::pick_file(slot);
                     #[cfg(target_os = "android")]
@@ -502,16 +514,25 @@ pub fn material_textures_ui(app: &mut App, ui: &mut egui::Ui, m: &mut Material) 
                 }
             } else {
                 ui.label(slot.display_name()).on_hover_text(slot.path.clone());
-                if ui.small_button("🗑").on_hover_text(tr("Remove texture")).clicked() {
+                if icon_button(ui, Some(Icon::Trash), "", false, egui::Vec2::splat(row_h))
+                    .on_hover_text(tr("Remove texture"))
+                    .clicked()
+                {
                     slot.clear();
                 }
             }
         });
     }
-    if ui.button(format!("◩ {}", tr("Open UV Editor"))).on_hover_text("U").clicked() {
-        app.uv_open = true;
-    }
-    if ui.button(format!("🔥 {}", tr("Bake Textures…"))).on_hover_text(tr("Bake occlusion, normals or lighting into an image")).clicked() {
-        crate::ui_bake::open(app);
-    }
+    ui.add_space(space::XS);
+    ui.horizontal_wrapped(|ui| {
+        if secondary_button(ui, Some(Icon::Uv), tr("Open UV Editor"), egui::Vec2::ZERO).on_hover_text("U").clicked() {
+            app.uv_open = true;
+        }
+        if secondary_button(ui, Some(Icon::Sun), tr("Bake Textures..."), egui::Vec2::ZERO)
+            .on_hover_text(tr("Bake occlusion, normals or lighting into an image"))
+            .clicked()
+        {
+            crate::ui_bake::open(app);
+        }
+    });
 }

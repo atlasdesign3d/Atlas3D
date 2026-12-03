@@ -17,13 +17,12 @@ pub const ICON: &str = "🎨";
 impl App {
     /// Post settings for this frame (`None` = draw without post-processing).
     pub fn post_desc(&self, eye: &crate::camera::Eye, for_render: bool) -> Option<PostDesc> {
-        let look = &self.scene.look;
+        let mut look = self.scene.effective_look();
         if !look.enabled || (!for_render && self.shading != Shading::Material) {
             return None;
         }
         let perf = self.perf();
         let quality = if for_render { Quality::High } else { perf.view_quality(self.prefs.render_quality) };
-        let mut look = look.clone();
         if !for_render {
             perf.limit_look(&mut look);
         }
@@ -46,7 +45,7 @@ impl App {
     /// renders, while playing and in camera view (a still free view has
     /// nothing to blur).
     pub fn motion_desc(&self, eye: &crate::camera::Eye, for_render: bool, items: &[crate::render::DrawItem], owners: &[ObjId]) -> Option<crate::postfx::MotionDesc> {
-        let look = &self.scene.look;
+        let look = self.scene.effective_look();
         if !look.enabled || !look.lens.motion_blur || look.lens.shutter() <= 0.0 || (!for_render && !self.perf().realistic_fx) {
             return None;
         }
@@ -88,7 +87,8 @@ impl App {
         let bg_only = !c.dof.enabled;
         // No camera blur: the "Blur background" switch of the Look still
         // blurs what is behind the subject (the focus point of the camera).
-        let bg = &self.scene.look.bg_blur;
+        let eff_look = self.scene.effective_look();
+        let bg = &eff_look.bg_blur;
         if bg_only && !bg.is_on() {
             return None;
         }
@@ -276,39 +276,6 @@ pub fn looks_grid(app: &mut App, ui: &mut egui::Ui) -> bool {
     clicked
 }
 
-/// Quick "Look" button for the header (desktop and touch).
-pub fn looks_button(app: &mut App, ui: &mut egui::Ui) {
-    let on = app.scene.look.enabled;
-    let name = match LookPreset::matching(&app.scene.look) {
-        _ if !on => tr("Off").to_string(),
-        Some(p) => tr(p.name()).to_string(),
-        None => tr("Custom").to_string(),
-    };
-    let r = ui.menu_button(format!("{ICON} {name}"), |ui| {
-        ui.set_max_width(if app.prefs.touch { 420.0 } else { 340.0 });
-        let mut en = app.scene.look.enabled;
-        if ui.checkbox(&mut en, tr("Effects on")).changed() {
-            crate::actions::Act::ToggleLook.run(app, ui.ctx());
-        }
-        if looks_grid(app, ui) {
-            ui.close();
-        }
-        ui.separator();
-        ui.horizontal_wrapped(|ui| {
-            if crate::panels::act_button(ui, app, crate::actions::Act::SaveLook, false) {
-                ui.close();
-            }
-            if crate::panels::act_button(ui, app, crate::actions::Act::LookSettings, false) {
-                ui.close();
-            }
-        });
-        if app.shading != Shading::Material {
-            ui.label(RichText::new(tr("Looks show in Material Preview (🌕) and renders.")).weak());
-        }
-    });
-    r.response.on_hover_text(tr("Look: one-click post-processing (bloom, fog, grain…)"));
-}
-
 /// Self-check only: scroll the Render tab to the screen filters once.
 static SCROLL_TO_FILTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -431,6 +398,7 @@ pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
         });
     }
     looks_grid(app, ui);
+    crate::ui::fx_rack::scene_fx_rack(app, ui);
     realism_check(app, ui);
     ui.horizontal(|ui| {
         crate::panels::act_button(ui, app, crate::actions::Act::SaveLook, false);

@@ -1,57 +1,207 @@
+use crate::ui::icons::Icon;
+use crate::ui::primitives::{disclosure, hairline_sep, icon_button, secondary_button};
+use crate::ui::scrub::{elastic_scrub, elastic_vec3};
+use crate::ui::tokens::{self, space, type_scale};
 use crate::{actions::Act, app::App, tr};
 use atlas_core::{lipsync::MouthTarget, scene::ObjId};
-use eframe::egui::{self, DragValue};
+use eframe::egui::{self, RichText, Vec2};
 
 pub fn props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
-    egui::CollapsingHeader::new(tr("Attachments and Lip Sync")).default_open(true).show(ui, |ui| {
-        let mut object = app.scene.get(id).unwrap().clone();
-        egui::ComboBox::from_id_salt("anchor_target").selected_text(object.anchor_target.and_then(|t| app.scene.get(t)).map(|o| o.name.as_str()).unwrap_or(tr("Object"))).show_ui(ui, |ui| {
-            for target in &app.scene.objects {
-                if target.id != id { ui.selectable_value(&mut object.anchor_target, Some(target.id), &target.name); }
-            }
-        });
-        egui::ComboBox::from_id_salt("anchor_bone").selected_text(object.anchor_bone.as_deref().unwrap_or(tr("Object"))).show_ui(ui, |ui| {
-            ui.selectable_value(&mut object.anchor_bone, None, tr("Object"));
-            if let Some(arm) = object.anchor_target.and_then(|t| app.scene.get(t)).and_then(|o| o.armature()) {
-                for bone in &arm.bones { ui.selectable_value(&mut object.anchor_bone, Some(bone.name.clone()), &bone.name); }
-            }
-        });
-        ui.label(tr("Grip Offset"));
-        if let Some(event) = object.attachments.iter_mut().filter(|e| e.frame <= app.frame && e.target.is_some()).last() {
-            let (scale, rotation, mut position) = event.offset.to_scale_rotation_translation();
-            for axis in 0..3 { ui.add(DragValue::new(&mut position[axis]).speed(0.01)); }
-            event.offset = glam::Mat4::from_scale_rotation_translation(scale, rotation, position);
-        }
-        let mut remove = None;
-        for (index,event) in object.attachments.iter().enumerate() {
+    let Some(snapshot) = app.scene.get(id).cloned() else { return };
+    let lip_active = matches!(&snapshot.lip_settings.target, MouthTarget::Jaw(n) if !n.is_empty())
+        || matches!(&snapshot.lip_settings.target, MouthTarget::Shapes(v) if !v.is_empty());
+    let has_data = snapshot.anchor_target.is_some() || !snapshot.attachments.is_empty() || lip_active;
+    let count_str = if !snapshot.attachments.is_empty() {
+        Some(snapshot.attachments.len().to_string())
+    } else if has_data {
+        Some(String::new())
+    } else {
+        None
+    };
+
+    disclosure(
+        ui,
+        ("attach_lip", id),
+        tr("Attachments and Lip Sync"),
+        has_data,
+        count_str.as_deref(),
+        |ui| {
+            let t = tokens::of(ui);
+            let mut object = snapshot;
+
             ui.horizontal(|ui| {
-                ui.label(format!("{}: {:?} {:?}", event.frame, event.target, event.bone));
-                if ui.button(tr("Delete")).clicked() { remove = Some(index); }
+                ui.label(RichText::new(tr("Target Object")).color(t.ink_secondary));
+                egui::ComboBox::from_id_salt(("anchor_target", id))
+                    .selected_text(
+                        object
+                            .anchor_target
+                            .and_then(|tid| app.scene.get(tid))
+                            .map(|o| o.name.as_str())
+                            .unwrap_or(tr("None")),
+                    )
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut object.anchor_target, None, tr("None"));
+                        for target in &app.scene.objects {
+                            if target.id != id {
+                                ui.selectable_value(&mut object.anchor_target, Some(target.id), &target.name);
+                            }
+                        }
+                    });
             });
-        }
-        if let Some(index) = remove { object.attachments.remove(index); }
-        ui.separator();
-        ui.label(tr("Audio"));
-        egui::ComboBox::from_id_salt("lip_audio").selected_text(app.scene.sounds.get(object.lip_settings.audio_index).map(|c| c.short_name()).unwrap_or_default()).show_ui(ui, |ui| {
-            for (index, clip) in app.scene.sounds.iter().enumerate() { ui.selectable_value(&mut object.lip_settings.audio_index, index, clip.short_name()); }
-        });
-        ui.label(tr("Mouth Target"));
-        if let Some(arm) = object.armature() {
-            let names: Vec<_> = arm.bones.iter().map(|b| b.name.clone()).collect();
-            for name in names { if ui.selectable_label(matches!(&object.lip_settings.target, MouthTarget::Jaw(n) if *n == name), &name).clicked() { object.lip_settings.target = MouthTarget::Jaw(name); } }
-        }
-        for shape in &object.shape_keys.keys {
-            let mut selected = matches!(&object.lip_settings.target, MouthTarget::Shapes(names) if names.contains(&shape.name));
-            if ui.checkbox(&mut selected, &shape.name).changed() {
-                if !matches!(object.lip_settings.target, MouthTarget::Shapes(_)) { object.lip_settings.target = MouthTarget::Shapes(Vec::new()); }
-                if let MouthTarget::Shapes(names) = &mut object.lip_settings.target { names.retain(|n| n != &shape.name); if selected { names.push(shape.name.clone()); } }
+
+            if object.anchor_target.is_some() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Target Bone")).color(t.ink_secondary));
+                    egui::ComboBox::from_id_salt(("anchor_bone", id))
+                        .selected_text(object.anchor_bone.as_deref().unwrap_or(tr("Object")))
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut object.anchor_bone, None, tr("Object"));
+                            if let Some(arm) = object
+                                .anchor_target
+                                .and_then(|tid| app.scene.get(tid))
+                                .and_then(|o| o.armature())
+                            {
+                                for bone in &arm.bones {
+                                    ui.selectable_value(
+                                        &mut object.anchor_bone,
+                                        Some(bone.name.clone()),
+                                        &bone.name,
+                                    );
+                                }
+                            }
+                        });
+                });
             }
-        }
-        ui.label(tr("Preset")); ui.text_edit_singleline(&mut object.lip_settings.name);
-        for (label,value,range) in [(tr("Attack"), &mut object.lip_settings.attack, 0. ..=1.), (tr("Release"), &mut object.lip_settings.release, 0. ..=1.), (tr("Jaw Angle"), &mut object.lip_settings.angle, 0. ..=45.)] { ui.label(label); ui.add(DragValue::new(value).range(range).speed(0.01)); }
-        if object != *app.scene.get(id).unwrap() { *app.scene.get_mut(id).unwrap() = object; app.commit(); }
-        for (act,label) in [(Act::AttachHere,"Attach Here"),(Act::ReleaseHere,"Release Here"),(Act::BakeAttachments,"Bake Attachments to New Copy"),(Act::GenerateLipSync,"Generate Lip Sync Copy")] { if ui.button(tr(label)).clicked() { act.run(app,ui.ctx()); } }
-    });
+
+            if let Some(event) = object
+                .attachments
+                .iter_mut()
+                .filter(|e| e.frame <= app.frame && e.target.is_some())
+                .last()
+            {
+                ui.add_space(space::XS);
+                ui.label(RichText::new(tr("Grip Offset")).color(t.ink_secondary));
+                let (scale, rotation, mut position) = event.offset.to_scale_rotation_translation();
+                if elastic_vec3(ui, ("grip_off", id), &mut position, 0.01, " m", None) {
+                    event.offset = glam::Mat4::from_scale_rotation_translation(scale, rotation, position);
+                }
+            }
+
+            let mut remove = None;
+            let row_h = tokens::row_height(ui);
+            for (index, event) in object.attachments.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    let tgt_name = event
+                        .target
+                        .and_then(|tid| app.scene.get(tid))
+                        .map(|o| o.name.as_str())
+                        .unwrap_or(tr("None"));
+                    let bone_suffix = event
+                        .bone
+                        .as_deref()
+                        .map(|b| format!(" / {b}"))
+                        .unwrap_or_default();
+                    ui.label(
+                        RichText::new(format!("f{:.0}: {tgt_name}{bone_suffix}", event.frame))
+                            .size(type_scale::META)
+                            .color(t.ink_secondary),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_button(ui, Some(Icon::Trash), "", false, Vec2::splat(row_h))
+                            .on_hover_text(tr("Delete"))
+                            .clicked()
+                        {
+                            remove = Some(index);
+                        }
+                    });
+                });
+            }
+            if let Some(index) = remove {
+                object.attachments.remove(index);
+            }
+
+            ui.horizontal_wrapped(|ui| {
+                if secondary_button(ui, Some(Icon::Constraints), tr("Attach Here"), Vec2::ZERO).clicked() {
+                    Act::AttachHere.run(app, ui.ctx());
+                }
+                if secondary_button(ui, Some(Icon::Close), tr("Release Here"), Vec2::ZERO).clicked() {
+                    Act::ReleaseHere.run(app, ui.ctx());
+                }
+                if !object.attachments.is_empty()
+                    && secondary_button(ui, None, tr("Bake Attachments to New Copy"), Vec2::ZERO).clicked()
+                {
+                    Act::BakeAttachments.run(app, ui.ctx());
+                }
+            });
+
+            hairline_sep(ui);
+
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("Audio")).color(t.ink_secondary));
+                let audio_text = app
+                    .scene
+                    .sounds
+                    .get(object.lip_settings.audio_index)
+                    .map(|c| c.short_name())
+                    .unwrap_or_else(|| tr("None").to_string());
+                egui::ComboBox::from_id_salt(("lip_audio", id))
+                    .selected_text(audio_text)
+                    .show_ui(ui, |ui| {
+                        for (index, clip) in app.scene.sounds.iter().enumerate() {
+                            ui.selectable_value(&mut object.lip_settings.audio_index, index, clip.short_name());
+                        }
+                    });
+            });
+
+            let has_mouth_targets = object.armature().is_some() || !object.shape_keys.keys.is_empty();
+            if has_mouth_targets {
+                ui.label(RichText::new(tr("Mouth Target")).color(t.ink_secondary));
+                if let Some(arm) = object.armature() {
+                    let names: Vec<_> = arm.bones.iter().map(|b| b.name.clone()).collect();
+                    ui.horizontal_wrapped(|ui| {
+                        for name in names {
+                            let selected = matches!(&object.lip_settings.target, MouthTarget::Jaw(n) if *n == name);
+                            if ui.selectable_label(selected, &name).clicked() {
+                                object.lip_settings.target = MouthTarget::Jaw(name);
+                            }
+                        }
+                    });
+                }
+                for shape in &object.shape_keys.keys {
+                    let mut selected = matches!(&object.lip_settings.target, MouthTarget::Shapes(names) if names.contains(&shape.name));
+                    if ui.checkbox(&mut selected, &shape.name).changed() {
+                        if !matches!(object.lip_settings.target, MouthTarget::Shapes(_)) {
+                            object.lip_settings.target = MouthTarget::Shapes(Vec::new());
+                        }
+                        if let MouthTarget::Shapes(names) = &mut object.lip_settings.target {
+                            names.retain(|n| n != &shape.name);
+                            if selected {
+                                names.push(shape.name.clone());
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !app.scene.sounds.is_empty() || has_mouth_targets {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Preset")).color(t.ink_secondary));
+                    ui.text_edit_singleline(&mut object.lip_settings.name);
+                });
+                elastic_scrub(ui, ("lip_attack", id), tr("Attack"), &mut object.lip_settings.attack, 0.0, 1.0, 0.01, "", false);
+                elastic_scrub(ui, ("lip_release", id), tr("Release"), &mut object.lip_settings.release, 0.0, 1.0, 0.01, "", false);
+                elastic_scrub(ui, ("lip_angle", id), tr("Jaw Angle"), &mut object.lip_settings.angle, 0.0, 45.0, 0.5, " deg", false);
+                if secondary_button(ui, Some(Icon::Audio), tr("Generate Lip Sync Copy"), Vec2::ZERO).clicked() {
+                    Act::GenerateLipSync.run(app, ui.ctx());
+                }
+            }
+
+            if object != *app.scene.get(id).unwrap() {
+                *app.scene.get_mut(id).unwrap() = object;
+                app.commit();
+            }
+        },
+    );
 }
 
 pub fn run(app: &mut App, act: Act) {

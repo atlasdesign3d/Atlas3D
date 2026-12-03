@@ -6,8 +6,8 @@
 use crate::actions::{set_keymap, shortcut_to_combo, Act, Shortcut};
 use crate::app::{App, Mode, PropsTab};
 use crate::render::Shading;
-use crate::theme::ACCENT;
 use crate::tr;
+use crate::ui::tokens;
 use atlas_core::ux::{self, Workspace, WsMode, WsShading, WsTab, PIE_SLOTS};
 use eframe::egui::{self, Color32, Key, Pos2, Rect, RichText, Sense, Vec2};
 
@@ -118,12 +118,13 @@ pub struct PieState {
     touch: bool,
 }
 
-/// Which mobile panel a workspace asks for.
+/// Which panel a workspace or selftest preset asks for.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum PanelHint {
     Close,
     Timeline,
     Properties,
+    Outliner,
 }
 
 #[derive(Default)]
@@ -272,15 +273,15 @@ pub fn pie_window(app: &mut App, ctx: &egui::Context) {
     egui::Area::new(egui::Id::unique("pie_menu")).order(egui::Order::Foreground).fixed_pos(area_rect.min).show(ctx, |ui| {
         let (rect, resp) = ui.allocate_exact_size(area_rect.size(), Sense::click());
         let painter = ui.painter_at(rect);
-        let v = ui.visuals().clone();
-        painter.rect_filled(rect, 0.0, Color32::from_black_alpha(80));
+        let t = tokens::of(ui);
+        painter.rect_filled(rect, 0.0, Color32::from_black_alpha(96));
         if let Some(s) = hover {
             let (dx, dy) = ux::pie_dir(s);
-            painter.line_segment([pie.center, pie.center + Vec2::new(dx * rx, dy * ry)], egui::Stroke::new(3.0, ACCENT));
+            painter.line_segment([pie.center, pie.center + Vec2::new(dx * rx, dy * ry)], egui::Stroke::new(2.5, t.accent));
         }
-        painter.circle(pie.center, dead, v.window_fill, egui::Stroke::new(2.0, ACCENT));
-        let title = painter.layout(format!("{}\n{}", pie.kind.icon(), tr(pie.kind.title())), egui::FontId::proportional(12.0), v.text_color(), dead * 2.0 - 6.0);
-        painter.galley(pie.center - title.size() * 0.5, title, v.text_color());
+        painter.circle(pie.center, dead, t.bg_panel, egui::Stroke::new(1.5, t.accent));
+        let title = painter.layout(format!("{}\n{}", pie.kind.icon(), tr(pie.kind.title())), egui::FontId::proportional(12.0), t.ink_primary, dead * 2.0 - 6.0);
+        painter.galley(pie.center - title.size() * 0.5, title, t.ink_primary);
         for (slot, item) in items.iter().enumerate() {
             let Some(item) = item else { continue };
             let (dx, dy) = ux::pie_dir(slot);
@@ -291,17 +292,25 @@ pub fn pie_window(app: &mut App, ctx: &egui::Context) {
             };
             let is_hover = hover == Some(slot);
             let active = item_active(app, *item);
-            let fill = if is_hover { ACCENT } else { v.window_fill };
-            let stroke = if active { egui::Stroke::new(2.5, ACCENT.gamma_multiply(1.3)) } else { v.window_stroke };
-            painter.rect(r, 8.0, fill, stroke, egui::StrokeKind::Inside);
-            let color = if is_hover {
-                Color32::WHITE
-            } else if enabled {
-                v.text_color()
+            let fill = if active || is_hover { t.bg_active } else { t.bg_panel };
+            let border = if is_hover {
+                t.accent
+            } else if active {
+                t.accent_edge
             } else {
-                v.weak_text_color()
+                t.hairline
             };
-                        let suffix = if matches!(item, PieItem::Sub(_)) { " ›" } else { "" };
+            let rad = egui::CornerRadius::same(8);
+            painter.rect_filled(r, rad, fill);
+            painter.rect_stroke(r, rad, egui::Stroke::new(if is_hover { 1.5 } else { 1.0 }, border), egui::StrokeKind::Inside);
+            let color = if !enabled {
+                t.ink_muted.gamma_multiply(0.55)
+            } else if is_hover || active {
+                t.ink_primary
+            } else {
+                t.ink_secondary
+            };
+            let suffix = if matches!(item, PieItem::Sub(_)) { " ›" } else { "" };
             let galley = painter.layout(format!("{icon} {label}{suffix}"), egui::FontId::proportional(13.0), color, btn.x - 10.0);
             painter.galley(r.center() - galley.size() * 0.5, galley, color);
         }
@@ -361,6 +370,7 @@ pub fn apply_workspace(app: &mut App, ws: Workspace) {
     app.prefs.show_toolbar = l.toolbar;
     app.prefs.show_sidebar = l.sidebar;
     app.prefs.show_timeline = l.timeline;
+    app.prefs.adaptive_timeline = l.timeline;
     app.ui_state.props_tab = match l.tab {
         WsTab::Object => PropsTab::Object,
         WsTab::Modifiers => PropsTab::Modifiers,
@@ -399,20 +409,6 @@ pub fn apply_workspace(app: &mut App, ws: Workspace) {
         Workspace::Animation => PanelHint::Timeline,
         Workspace::Render => PanelHint::Properties,
         _ => PanelHint::Close,
-    });
-}
-
-/// The row of workspace tabs under the menu bar.
-pub fn workspace_tabs(app: &mut App, ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
-        ui.label(RichText::new(tr("Workspace")).weak());
-        for ws in Workspace::ALL {
-            let selected = app.prefs.workspace == ws;
-            let r = ui.add(egui::Button::selectable(selected, format!("{} {}", ws.icon(), tr(ws.name()))));
-            if r.on_hover_text(tr(ws.tip())).clicked() {
-                apply_workspace(app, ws);
-            }
-        }
     });
 }
 
@@ -693,7 +689,7 @@ pub fn shortcuts_editor(app: &mut App, ui: &mut egui::Ui, max_h: f32) {
                 let changed = app.prefs.keymap.is_changed(&id);
                 let mut rt = RichText::new(text).monospace();
                 if changed {
-                    rt = rt.color(ACCENT);
+                    rt = rt.color(tokens::of(ui).accent);
                 }
                 if ui.add(egui::Button::selectable(recording, rt).min_size(Vec2::new(130.0, 0.0))).clicked() {
                     start = Some(id.clone());

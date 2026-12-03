@@ -3,7 +3,7 @@
 
 use crate::actions::Act;
 use crate::app::App;
-use crate::theme::ACCENT;
+use crate::ui::tokens;
 use crate::tr;
 use atlas_core::projects::{self, clean_project_name, ProjectInfo};
 use eframe::egui::{self, Color32, RichText};
@@ -13,16 +13,18 @@ static CARD_HUES: [f32; 8] = [0.78, 0.6, 0.52, 0.08, 0.92, 0.36, 0.68, 0.0];
 
 /// Draws all project, versions, library, and download dialogs.
 pub fn show(app: &mut App, ctx: &egui::Context) {
-    if (app.ui_state.welcome || app.ui_state.home_open)
+    let home_showing = (app.ui_state.welcome || app.ui_state.home_open)
         && app.ui_state.new_project_dialog.is_none()
         && app.ui_state.rename_project_dialog.is_none()
         && app.ui_state.delete_project_dialog.is_none()
         && !app.ui_state.library_open
         && !app.ui_state.downloads_open
         && !app.ui_state.prefs_open
-        && !app.ui_state.about_open
-    {
+        && !app.ui_state.about_open;
+    if home_showing {
         home_screen(app, ctx);
+    } else if app.pending_recovery.is_some() {
+        floating_recovery_banner(app, ctx);
     }
 
     crate::ui_batch_backup::show(app, ctx);
@@ -50,6 +52,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 
     if let Some(name) = app.ui_state.delete_project_dialog.clone() {
         delete_project_modal(app, ctx, name);
+    }
+
+    if let Some((scene_idx, current_input)) = app.ui_state.rename_scene_dialog.clone() {
+        rename_scene_modal(app, ctx, scene_idx, current_input);
     }
 
     if let Some((path, label)) = app.ui_state.restore_version_confirm.clone() {
@@ -123,7 +129,7 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
 
         // Header: Logo, title, actions
         ui.horizontal(|ui| {
-            ui.heading(RichText::new("ATLAS 3D").size(28.0).color(ACCENT).strong());
+            ui.heading(RichText::new("ATLAS 3D").size(28.0).color(tokens::of(ui).accent).strong());
             ui.label(RichText::new(format!("v{}", crate::app::VERSION)).weak());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button(format!("✕  {}", tr("Close"))).clicked() {
@@ -142,6 +148,10 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
         });
 
         ui.label(RichText::new(tr("3D creation studio · model, animate and render")).weak());
+        if app.pending_recovery.is_some() {
+            ui.add_space(6.0);
+            recovery_banner_card(app, ui, &mut close);
+        }
         ui.add_space(8.0);
 
         // Action buttons
@@ -154,7 +164,7 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                     egui::Button::new(
                         RichText::new(format!("➕ {}", tr("New Project")))
                             .strong()
-                            .color(ACCENT),
+                            .color(tokens::of(ui).accent),
                     ),
                 )
                 .clicked()
@@ -515,12 +525,127 @@ fn format_relative_time(timestamp: u64) -> String {
 // Modals for Home Screen actions
 // ---------------------------------------------------------------------------
 
+fn recovery_banner_card(app: &mut App, ui: &mut egui::Ui, close_home: &mut bool) {
+    use crate::ui::icons::{self, Icon};
+    use crate::ui::primitives::{primary_cta, secondary_button, show_card};
+    use crate::ui::tokens::{self, space, type_scale};
+
+    let Some((meta, _)) = app.pending_recovery.clone() else {
+        return;
+    };
+    let t = tokens::of(ui);
+    let has_saved_proj = !meta.project_name.is_empty()
+        && crate::platform::projects_dir()
+            .join(&meta.project_name)
+            .exists();
+    let ago = format_relative_time(meta.saved_unix);
+    let title = if meta.project_name.is_empty() {
+        format!("{} ({ago})", tr("Unsaved session recovered"))
+    } else {
+        format!("{} - {} ({ago})", tr("Unsaved session recovered"), meta.project_name)
+    };
+
+    show_card(ui, &t, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = space::SM;
+            let (ic_r, _) = ui.allocate_exact_size(egui::Vec2::splat(16.0), egui::Sense::hover());
+            icons::paint(ui.painter(), ic_r, Icon::Warning, t.warn);
+            ui.label(
+                RichText::new(title)
+                    .font(tokens::font_semibold(type_scale::BODY))
+                    .color(t.ink_primary),
+            );
+            if primary_cta(
+                ui,
+                Some(Icon::Undo),
+                tr("Recover Session"),
+                egui::Vec2::new(0.0, tokens::row_height(ui)),
+            )
+            .clicked()
+            {
+                app.recover_pending_session();
+                *close_home = true;
+            }
+            if has_saved_proj
+                && secondary_button(
+                    ui,
+                    Some(Icon::Folder),
+                    tr("Open Last Saved"),
+                    egui::Vec2::new(0.0, tokens::row_height(ui)),
+                )
+                .clicked()
+            {
+                app.open_last_saved_from_recovery();
+                *close_home = true;
+            }
+            if secondary_button(
+                ui,
+                Some(Icon::Close),
+                tr("Dismiss"),
+                egui::Vec2::new(0.0, tokens::row_height(ui)),
+            )
+            .clicked()
+            {
+                app.dismiss_pending_recovery();
+            }
+        });
+    });
+}
+
+fn floating_recovery_banner(app: &mut App, ctx: &egui::Context) {
+    let rect = ctx.content_rect();
+    let max_w = (rect.width() - 32.0).clamp(260.0, 620.0);
+    let mut unused_close = false;
+    egui::Area::new(egui::Id::unique("atlas_floating_recovery_banner"))
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 52.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            ui.set_max_width(max_w);
+            recovery_banner_card(app, ui, &mut unused_close);
+        });
+}
+
+fn rename_scene_modal(
+    app: &mut App,
+    ctx: &egui::Context,
+    scene_idx: usize,
+    mut name_input: String,
+) {
+    let mut close = false;
+    let mut confirmed = false;
+
+    egui::Modal::new(egui::Id::unique("rename_scene_modal")).show(ctx, |ui| {
+        ui.heading(tr("Rename Scene"));
+        ui.add_space(6.0);
+        let resp = ui.text_edit_singleline(&mut name_input);
+        if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            confirmed = true;
+        }
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            if ui.button(tr("Rename")).clicked() || confirmed {
+                app.rename_bundle_scene_at(scene_idx, &name_input);
+                close = true;
+            }
+            if ui.button(tr("Cancel")).clicked() {
+                close = true;
+            }
+        });
+    });
+
+    if confirmed || close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.ui_state.rename_scene_dialog = None;
+    } else {
+        app.ui_state.rename_scene_dialog = Some((scene_idx, name_input));
+    }
+}
+
 fn new_project_modal(app: &mut App, ctx: &egui::Context, mut name_input: String) {
     let mut close = false;
     let mut confirmed = false;
 
     egui::Modal::new(egui::Id::unique("new_project_modal")).show(ctx, |ui| {
-        ui.heading(RichText::new(tr("New Project")).color(ACCENT));
+        ui.heading(RichText::new(tr("New Project")).color(tokens::of(ui).accent));
         ui.label(tr("What is the name of the new project?"));
         ui.add_space(8.0);
 
@@ -814,7 +939,7 @@ fn library_dialog(app: &mut App, ctx: &egui::Context) {
                     my_models.retain(|m| m.name.to_lowercase().contains(&filter));
                 }
 
-                ui.label(RichText::new(format!("{} ({})", tr("My Models (with materials and pose)"), my_models.len())).strong().color(ACCENT));
+                ui.label(RichText::new(format!("{} ({})", tr("My Models (with materials and pose)"), my_models.len())).strong().color(tokens::of(ui).accent));
                 ui.add_space(4.0);
 
                 if my_models.is_empty() {
@@ -831,7 +956,7 @@ fn library_dialog(app: &mut App, ctx: &egui::Context) {
 
                 // Section 2: Saved / Downloaded models
                 let saved_files = list_saved_models(&downloads_root, &filter);
-                ui.label(RichText::new(format!("{} ({})", tr("Saved and Downloaded Models"), saved_files.len())).strong().color(ACCENT));
+                ui.label(RichText::new(format!("{} ({})", tr("Saved and Downloaded Models"), saved_files.len())).strong().color(tokens::of(ui).accent));
                 ui.add_space(4.0);
 
                 if saved_files.is_empty() {
@@ -909,7 +1034,7 @@ fn render_library_row(
                 .button(
                     RichText::new(format!("➕ {}", tr("Use")))
                         .strong()
-                        .color(ACCENT),
+                        .color(tokens::of(ui).accent),
                 )
                 .clicked()
             {
@@ -934,7 +1059,7 @@ fn save_to_library_modal(
     let mut confirmed = false;
 
     egui::Modal::new(egui::Id::unique("save_to_library_modal")).show(ctx, |ui| {
-        ui.heading(RichText::new(tr("Save to My Models")).color(ACCENT));
+        ui.heading(RichText::new(tr("Save to My Models")).color(tokens::of(ui).accent));
         ui.label(tr("Name for the object in your model library:"));
         ui.add_space(8.0);
 
@@ -1030,7 +1155,7 @@ fn downloads_dialog(app: &mut App, ctx: &egui::Context) {
                 if ui
                     .add_enabled(
                         can_download,
-                        egui::Button::new(RichText::new(tr("Download")).strong().color(ACCENT)),
+                        egui::Button::new(RichText::new(tr("Download")).strong().color(tokens::of(ui).accent)),
                     )
                     .clicked()
                 {
@@ -1040,7 +1165,7 @@ fn downloads_dialog(app: &mut App, ctx: &egui::Context) {
 
             if let Some(status) = &app.ui_state.download_status {
                 ui.add_space(4.0);
-                ui.label(RichText::new(status).color(ACCENT));
+                ui.label(RichText::new(status).color(tokens::of(ui).accent));
             }
 
             // Desktop: catch what the web browser downloads.

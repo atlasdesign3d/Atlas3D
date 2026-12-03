@@ -212,7 +212,9 @@ impl BrowserKind {
                     }
                 }
             }
-            BrowserKind::SaveScene { .. } => app.save_to(path),
+            BrowserKind::SaveScene { .. } => {
+                app.save_to(path);
+            }
             BrowserKind::Import => app.import_path(&path),
             BrowserKind::ImportPcf => app.import_pcf(&path),
             BrowserKind::Media { file, .. } => match file {

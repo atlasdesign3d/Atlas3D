@@ -84,6 +84,8 @@ pub enum Act {
     ShadeFlat,
     ApplyModifiers,
     AddModifier(usize),
+    AddFx,
+    CrackOpenFx,
     Boolean(atlas_core::csg::BooleanOp),
     ReducePolygons,
     Parent,
@@ -378,6 +380,7 @@ const NONE: Modifiers = Modifiers::NONE;
 const CTRL: Modifiers = Modifiers::COMMAND;
 const SHIFT: Modifiers = Modifiers::SHIFT;
 const ALT: Modifiers = Modifiers::ALT;
+const CTRL_ALT: Modifiers = Modifiers { alt: true, ctrl: false, shift: false, mac_cmd: false, command: true };
 const CTRL_SHIFT: Modifiers = Modifiers { alt: false, ctrl: false, shift: true, mac_cmd: false, command: true };
 
 impl Act {
@@ -401,6 +404,7 @@ impl Act {
             SculptClayStrips, SculptPinch, SculptCrease, SculptSnakeHook, SculptLayer, SculptScrape, SculptStamp, SculptRemesh, SculptDynamic, MultiresAdd, MultiresLower, MultiresHigher, SculptRadius, SculptStrength, AddMenu,
         ];
         v.extend((0..atlas_core::modifiers::ModKind::TEMPLATES.len()).map(AddModifier));
+        v.extend([AddFx, CrackOpenFx]);
         v.extend(atlas_core::csg::BooleanOp::ALL.map(Boolean));
         v.push(ReducePolygons);
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
@@ -526,6 +530,8 @@ impl Act {
             ShadeFlat => "Shade Flat",
             ApplyModifiers => "Apply Modifiers",
             AddModifier(i) => atlas_core::modifiers::ModKind::TEMPLATES[i].0,
+            AddFx => "Add FX",
+            CrackOpenFx => "Crack Open FX",
             Boolean(atlas_core::csg::BooleanOp::Union) => "Boolean Union",
             Boolean(atlas_core::csg::BooleanOp::Difference) => "Boolean Difference",
             Boolean(atlas_core::csg::BooleanOp::Intersection) => "Boolean Intersection",
@@ -1063,6 +1069,7 @@ impl Act {
             Open => sc(CTRL, Key::O),
             Save => sc(CTRL, Key::S),
             SaveAs => sc(CTRL_SHIFT, Key::S),
+            SaveVersion => sc(CTRL_ALT, Key::S),
             Import => sc(CTRL_SHIFT, Key::I),
             Quit => sc(CTRL, Key::Q),
             Undo => sc(CTRL, Key::Z),
@@ -1489,6 +1496,10 @@ impl Act {
             ShadeFlat => app.set_smooth(false),
             ApplyModifiers => app.apply_modifiers(),
             AddModifier(i) => app.add_modifier(i),
+            AddFx => {
+                app.fx_ui.browser_open = true;
+            }
+            CrackOpenFx => app.crack_open_active_fx(),
             Boolean(op) => app.boolean_operation(op),
             ReducePolygons => app.ui_state.props_tab = crate::app::PropsTab::Modifiers,
             Parent => app.parent_to_active(),
@@ -1739,8 +1750,9 @@ impl Act {
             ToggleToolbar => app.prefs.show_toolbar = !app.prefs.show_toolbar,
             ToggleSidebar => app.prefs.show_sidebar = !app.prefs.show_sidebar,
             ToggleTimeline => {
-                app.prefs.show_timeline = !app.prefs.show_timeline;
-                app.prefs.adaptive_timeline = !app.prefs.adaptive_timeline;
+                let next = !app.prefs.adaptive_timeline;
+                app.prefs.show_timeline = next;
+                app.prefs.adaptive_timeline = next;
             }
             ToggleStatusBar => app.prefs.show_status = !app.prefs.show_status,
             CleanView => app.clean_view = !app.clean_view,

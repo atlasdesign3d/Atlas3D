@@ -122,6 +122,10 @@ pub struct SurfaceDraw {
     pub metal_tex: Option<Arc<crate::textures::TexImage>>,
     pub ao_tex: Option<Arc<crate::textures::TexImage>>,
     pub height_tex: Option<Arc<crate::textures::TexImage>>,
+    /// Optional live `.atlas-fx` GLSL PBR shader program source & hash.
+    pub glsl_mat: Option<atlas_core::nodes::GlslMaterial>,
+    /// Packed `u_fx_knobs[4]` uniform values uploaded when `glsl_mat.uses_fx_knobs`.
+    pub fx_knobs: [[f32; 4]; 4],
 }
 
 impl SurfaceDraw {
@@ -134,6 +138,8 @@ impl SurfaceDraw {
             metal_tex: get(&m.metal_tex),
             ao_tex: get(&m.ao_tex),
             height_tex: get(&m.height_tex),
+            glsl_mat: None,
+            fx_knobs: [[0.0; 4]; 4],
         }
     }
 
@@ -338,7 +344,10 @@ pub struct Renderer {
     /// How many shadow maps were drawn (shown by the benchmark).
     pub shadow_draws: u64,
     /// Some item left surface maps bound (they are cleared by the next item).
-    surf_maps_on: bool,}
+    surf_maps_on: bool,
+    /// Compiled `.atlas-fx` live GLSL PBR programs keyed by `GlslMaterial.hash`.
+    fx_progs: HashMap<u64, Option<glow::Program>>,
+}
 
 struct ShadowTarget {
     fb: glow::Framebuffer,
@@ -617,6 +626,8 @@ vec3 aces(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
+// ATLAS_FX_DECLS
+
 void main() {
     if (u_mode == 2) {
         if (u_art_outline == 1 && u_has_tex == 1 && texture(u_tex, v_uv*u_uv.xy+u_uv.zw).a < 0.5) discard;
@@ -628,6 +639,7 @@ void main() {
     vec3 base = u_color.rgb * v_col.rgb;
     float alpha = u_color.a;
     vec3 emit_map = vec3(1.0);
+    vec3 fx_emit_add = vec3(0.0);
     vec2 uv = v_uv * u_uv.xy + u_uv.zw;
     float metal = u_metal;
     float roughv = u_rough;
@@ -672,6 +684,7 @@ void main() {
                 n = normalize(S * (mapN.x / lS) + T * (mapN.y / lT) + n * mapN.z);
             }
         }
+        // ATLAS_FX_HOOK
     }
     if (alpha <= 0.0) discard;
     if (u_pure_emission == 1 && u_mode == 1) {
@@ -826,7 +839,7 @@ void main() {
             float bands = max(u_bands.x, 2.0);
             col = floor(base*bands+0.5)/bands * clamp(floor(length(col)*bands+0.5)/bands,0.25,1.0);
         }
-        col += base * u_emit * emit_map;
+        col += base * u_emit * emit_map + fx_emit_add;
         if (u_hdr == 1) { o_color = vec4(max(col, vec3(0.0)) * fm, fa); return; }
         if (u_hdr == 2) { col = max(col, vec3(0.0)); o_color = vec4(pow(col / (vec3(1.0) + col), vec3(1.0 / 2.2)) * fm, fa); return; }
         col = aces(col);
@@ -1224,7 +1237,9 @@ impl Renderer {
                 box_vao,
                 box_vbo,
                 shadow_draws: 0,
-                surf_maps_on: false,            })
+                surf_maps_on: false,
+                fx_progs: HashMap::new(),
+            })
         }
     }
 
@@ -1249,6 +1264,11 @@ impl Renderer {
             gl.delete_program(self.stretch_prog);
             gl.delete_vertex_array(self.stretch_vao);
             gl.delete_program(self.mesh_prog);
+            for (_, prog) in self.fx_progs.drain() {
+                if let Some(p) = prog {
+                    gl.delete_program(p);
+                }
+            }
             gl.delete_program(self.line_prog);
             gl.delete_program(self.tex_prog);
             gl.delete_program(self.part_prog);
@@ -1955,6 +1975,111 @@ impl Renderer {
     /// Draw the scene (`scene`: meshes, video planes, particles) and/or the
     /// viewport helpers (`overlays`: grid, edit tint, outline, wires, gizmo
     /// lines). The post pipeline draws them in two passes.
+    unsafe fn fx_program(&mut self, gl: &glow::Context, glsl: &atlas_core::nodes::GlslMaterial) -> Option<glow::Program> {
+        if let Some(&cached) = self.fx_progs.get(&glsl.hash) {
+            return cached;
+        }
+        let fs = build_fx_mesh_fs(glsl);
+        let prog = compile(gl, self.embedded, MESH_VS, &fs).ok();
+        self.fx_progs.insert(glsl.hash, prog);
+        prog
+    }
+
+    unsafe fn bind_mesh_frame_uniforms(
+        &mut self,
+        gl: &glow::Context,
+        p: glow::Program,
+        d: &FrameDesc,
+        shadow: Option<(usize, Mat4)>,
+        vp_px: [f32; 2],
+        mode: i32,
+    ) {
+        self.environment_uniforms(gl, p, d);
+        let u = |n: &str| gl.get_uniform_location(p, n);
+        gl.uniform_matrix_4_f32_slice(u("u_view").as_ref(), false, &d.view.to_cols_array());
+        gl.uniform_matrix_4_f32_slice(u("u_proj").as_ref(), false, &d.proj.to_cols_array());
+        gl.uniform_3_f32_slice(u("u_campos").as_ref(), &d.cam_pos.to_array());
+        gl.uniform_3_f32_slice(u("u_ambient").as_ref(), &d.ambient);
+        gl.uniform_1_i32(u("u_shadow_light").as_ref(), shadow.map_or(-1, |s| s.0 as i32));
+        if let Some((_, matrix)) = shadow {
+            gl.active_texture(glow::TEXTURE3);
+            gl.bind_texture(glow::TEXTURE_2D, self.shadow.as_ref().map(|s| s.tex));
+            gl.uniform_1_i32(u("u_shadow").as_ref(), 3);
+            gl.uniform_matrix_4_f32_slice(u("u_shadow_vp").as_ref(), false, &matrix.to_cols_array());
+        }
+        gl.uniform_1_f32(u("u_shadow_bias").as_ref(), d.lighting.shadow_bias.clamp(0.00001, 0.05));
+        gl.uniform_1_f32(u("u_soft_k").as_ref(), crate::postfx::soft_shadow_k(d.lighting.shadow_softness));
+        gl.uniform_1_i32(u("u_soft_n").as_ref(), d.lighting.lighting_quality.soft_shadow_samples());
+        gl.uniform_1_i32(u("u_environment").as_ref(), d.lighting.environment as i32);
+        gl.uniform_3_f32_slice(u("u_horizon").as_ref(), &d.lighting.horizon);
+        gl.uniform_3_f32_slice(u("u_zenith").as_ref(), &d.lighting.zenith);
+        gl.uniform_1_f32(u("u_env_strength").as_ref(), d.lighting.environment_strength.clamp(0.0, 10.0));
+        gl.uniform_2_f32(u("u_vp").as_ref(), vp_px[0], vp_px[1]);
+        gl.uniform_1_f32(u("u_outline").as_ref(), 0.0);
+        gl.uniform_1_i32(u("u_hdr").as_ref(), self.hdr.0);
+        gl.uniform_1_i32(u("u_matcap").as_ref(), if d.shading == Shading::Solid { d.matcap as i32 } else { 0 });
+        gl.uniform_1_i32(u("u_face").as_ref(), d.face_orient as i32);
+        let n = d.lights.len().min(8);
+        gl.uniform_1_i32(u("u_nlights").as_ref(), n as i32);
+        for (i, l) in d.lights.iter().take(8).enumerate() {
+            gl.uniform_4_f32_slice(u(&format!("u_lpos[{i}]")).as_ref(), &l.pos);
+            gl.uniform_4_f32_slice(u(&format!("u_lcol[{i}]")).as_ref(), &l.color);
+            gl.uniform_3_f32_slice(u(&format!("u_ldir[{i}]")).as_ref(), &l.dir);
+            gl.uniform_3_f32_slice(u(&format!("u_lgobo[{i}]")).as_ref(), &l.gobo);
+            gl.uniform_3_f32_slice(u(&format!("u_lgobo_u[{i}]")).as_ref(), &l.gobo_u);
+        }
+        gl.uniform_1_i32(u("u_mode").as_ref(), mode);
+    }
+
+    unsafe fn bind_fx_item_uniforms(
+        gl: &glow::Context,
+        p: glow::Program,
+        d: &FrameDesc,
+        it: &DrawItem,
+        alpha: f32,
+        uses_fx_knobs: bool,
+    ) {
+        let u = |n: &str| gl.get_uniform_location(p, n);
+        gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &it.model.to_cols_array());
+        gl.uniform_matrix_4_f32_slice(u("u_nmat").as_ref(), false, &it.model.inverse().transpose().to_cols_array());
+        let c = it.color;
+        gl.uniform_4_f32(u("u_color").as_ref(), c[0], c[1], c[2], c[3] * alpha);
+        gl.uniform_1_f32(u("u_metal").as_ref(), it.metallic);
+        gl.uniform_1_f32(u("u_rough").as_ref(), it.roughness);
+        gl.uniform_1_f32(u("u_emit").as_ref(), it.emission);
+        gl.uniform_4_f32_slice(u("u_uv").as_ref(), &it.uv_transform);
+        gl.uniform_1_f32(u("u_bump").as_ref(), it.bump);
+        gl.uniform_1_i32(u("u_pure_emission").as_ref(), it.pure_emission as i32);
+        gl.uniform_1_i32(u("u_receive_shadow").as_ref(), it.receive_shadow as i32);
+        gl.uniform_1_i32(u("u_toon").as_ref(), it.toon as i32);
+        let t = &it.toon_style;
+        gl.uniform_1_i32(u("u_style").as_ref(), t.style.min(3) as i32);
+        gl.uniform_4_f32(u("u_bands").as_ref(), t.bands.clamp(2, 8) as f32, t.threshold.clamp(0.0, 1.0), t.softness.clamp(0.0, 0.5), 0.0);
+        gl.uniform_3_f32_slice(u("u_shade").as_ref(), &t.shadow);
+        gl.uniform_2_f32(u("u_anime").as_ref(), t.rim.clamp(0.0, 2.0), t.specular.clamp(0.0, 1.0));
+        let s = &it.surface.s;
+        gl.uniform_1_i32(u("u_fx").as_ref(), s.fx_mask() as i32);
+        gl.uniform_1_i32(u("u_fxq").as_ref(), (d.lighting.lighting_quality != atlas_core::look::Quality::Low) as i32);
+        gl.uniform_4_f32(u("u_sf0").as_ref(), s.transmission, s.ior, s.specular, s.specular_tint);
+        gl.uniform_4_f32(u("u_sf1").as_ref(), s.subsurface, s.subsurface_radius, s.sheen, s.sheen_tint);
+        gl.uniform_4_f32(u("u_sf2").as_ref(), s.clearcoat, s.clearcoat_roughness, s.anisotropy, s.aniso_rotation);
+        gl.uniform_3_f32_slice(u("u_glass").as_ref(), &s.glass_tint);
+        gl.uniform_3_f32_slice(u("u_sss_col").as_ref(), &s.subsurface_color);
+        gl.uniform_2_f32(u("u_sf3").as_ref(), s.height_scale, s.ao_strength);
+        if uses_fx_knobs {
+            if let Some(loc) = gl.get_uniform_location(p, "u_fx_knobs") {
+                let k = &it.surface.fx_knobs;
+                let flat: [f32; 16] = [
+                    k[0][0], k[0][1], k[0][2], k[0][3],
+                    k[1][0], k[1][1], k[1][2], k[1][3],
+                    k[2][0], k[2][1], k[2][2], k[2][3],
+                    k[3][0], k[3][1], k[3][2], k[3][3],
+                ];
+                gl.uniform_4_f32_slice(Some(&loc), &flat);
+            }
+        }
+    }
+
     pub(crate) unsafe fn draw_scene(&mut self, gl: &glow::Context, d: &FrameDesc, vp_px: [f32; 2], scene: bool, overlays: bool) {
         let shadow = if scene && d.shading == Shading::Material { self.draw_shadow(gl, d) } else { None };
         if scene { self.shadow_matrix = shadow.map(|s| s.1); }
@@ -1988,47 +2113,15 @@ impl Renderer {
 
         // --- meshes
         let p = self.mesh_prog;
-        gl.use_program(Some(p));
-        self.environment_uniforms(gl,p,d);
-        // Meshes without vertex colors leave attribute 4 disabled: white.
-        gl.vertex_attrib_4_f32(4, 1.0, 1.0, 1.0, 1.0);
-        let u = |n: &str| gl.get_uniform_location(p, n);
-        gl.uniform_matrix_4_f32_slice(u("u_view").as_ref(), false, &d.view.to_cols_array());
-        gl.uniform_matrix_4_f32_slice(u("u_proj").as_ref(), false, &d.proj.to_cols_array());
-        gl.uniform_3_f32_slice(u("u_campos").as_ref(), &d.cam_pos.to_array());
-        gl.uniform_3_f32_slice(u("u_ambient").as_ref(), &d.ambient);
-        gl.uniform_1_i32(u("u_shadow_light").as_ref(), shadow.map_or(-1, |s| s.0 as i32));
-        if let Some((_, matrix)) = shadow {
-            gl.active_texture(glow::TEXTURE3);
-            gl.bind_texture(glow::TEXTURE_2D, self.shadow.as_ref().map(|s| s.tex));
-            gl.uniform_1_i32(u("u_shadow").as_ref(), 3);
-            gl.uniform_matrix_4_f32_slice(u("u_shadow_vp").as_ref(), false, &matrix.to_cols_array());
-        }
-        gl.uniform_1_f32(u("u_shadow_bias").as_ref(), d.lighting.shadow_bias.clamp(0.00001,0.05));
-        gl.uniform_1_f32(u("u_soft_k").as_ref(), crate::postfx::soft_shadow_k(d.lighting.shadow_softness));
-        gl.uniform_1_i32(u("u_soft_n").as_ref(), d.lighting.lighting_quality.soft_shadow_samples());
-        gl.uniform_1_i32(u("u_environment").as_ref(), d.lighting.environment as i32);
-        gl.uniform_3_f32_slice(u("u_horizon").as_ref(), &d.lighting.horizon);
-        gl.uniform_3_f32_slice(u("u_zenith").as_ref(), &d.lighting.zenith);
-        gl.uniform_1_f32(u("u_env_strength").as_ref(), d.lighting.environment_strength.clamp(0.0,10.0));
-        gl.uniform_2_f32(u("u_vp").as_ref(), vp_px[0], vp_px[1]);
-        gl.uniform_1_f32(u("u_outline").as_ref(), 0.0);
-        gl.uniform_1_i32(u("u_hdr").as_ref(), self.hdr.0);
-        gl.uniform_1_i32(u("u_matcap").as_ref(), if d.shading == Shading::Solid { d.matcap as i32 } else { 0 });
-        gl.uniform_1_i32(u("u_face").as_ref(), d.face_orient as i32);
-        let n = d.lights.len().min(8);
-        gl.uniform_1_i32(u("u_nlights").as_ref(), n as i32);
-        for (i, l) in d.lights.iter().take(8).enumerate() {
-            gl.uniform_4_f32_slice(u(&format!("u_lpos[{i}]")).as_ref(), &l.pos);
-            gl.uniform_4_f32_slice(u(&format!("u_lcol[{i}]")).as_ref(), &l.color);
-            gl.uniform_3_f32_slice(u(&format!("u_ldir[{i}]")).as_ref(), &l.dir);
-            gl.uniform_3_f32_slice(u(&format!("u_lgobo[{i}]")).as_ref(), &l.gobo);
-            gl.uniform_3_f32_slice(u(&format!("u_lgobo_u[{i}]")).as_ref(), &l.gobo_u);
-        }
         let mode = match d.shading {
             Shading::Material => 1,
             _ => 0,
         };
+        gl.use_program(Some(p));
+        self.bind_mesh_frame_uniforms(gl, p, d, shadow, vp_px, mode);
+        // Meshes without vertex colors leave attribute 4 disabled: white.
+        gl.vertex_attrib_4_f32(4, 1.0, 1.0, 1.0, 1.0);
+        let u = |n: &str| gl.get_uniform_location(p, n);
         let (u_model, u_nmat, u_color, u_metal, u_rough, u_emit, u_mode, u_toon, u_outline) = (
             u("u_model"),
             u("u_nmat"),
@@ -2128,6 +2221,37 @@ impl Renderer {
                         gl.stencil_func(glow::ALWAYS, if it.selected > 0 { 1 } else { 0 }, 0xff);
                         gl.stencil_mask(if it.selected > 0 { 0xff } else { 0x00 });
                         last_state = Some(state);
+                    }
+                    let custom_fx = if mode == 1 {
+                        it.surface.glsl_mat.as_ref().and_then(|glsl| {
+                            self.fx_program(gl, glsl).map(|fp| (fp, glsl.uses_fx_knobs))
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some((fx_prog, uses_fx_knobs)) = custom_fx {
+                        gl.use_program(Some(fx_prog));
+                        self.bind_mesh_frame_uniforms(gl, fx_prog, d, shadow, vp_px, mode);
+                        Self::bind_fx_item_uniforms(gl, fx_prog, d, it, xray_a, uses_fx_knobs);
+                        let fu = |n: &str| gl.get_uniform_location(fx_prog, n);
+                        let fx_tex_locs: TexLocs = (
+                            fu("u_tex"),
+                            fu("u_has_tex"),
+                            fu("u_norm"),
+                            fu("u_has_norm"),
+                            fu("u_emit_tex"),
+                            fu("u_has_emit"),
+                        );
+                        self.bind_item_tex(gl, &fx_tex_locs, it);
+                        self.bind_surface_tex(gl, fx_prog, it);
+                        if last_vao != Some(vao) {
+                            gl.bind_vertex_array(Some(vao));
+                            last_vao = Some(vao);
+                        }
+                        gl.draw_arrays(glow::TRIANGLES, 0, count);
+                        gl.use_program(Some(p));
+                        no_textures = false;
+                        continue;
                     }
                     set_item(it, xray_a);
                     if it.base_tex.is_none() && it.norm_tex.is_none() && it.emit_tex.is_none() {
@@ -2487,10 +2611,54 @@ impl Renderer {
     }
 }
 
+/// Splice a compiled `.atlas-fx` [`atlas_core::nodes::GlslMaterial`] into
+/// `MESH_FS` so `atlas_material_pbr(...)` drives PBR shading and live
+/// `u_fx_knobs[4]` uniforms on the GPU without per-frame CPU baking.
+fn build_fx_mesh_fs(glsl: &atlas_core::nodes::GlslMaterial) -> String {
+    const HOOK: &str = r#"{
+            vec4 fx_base;
+            float fx_metal;
+            float fx_rough;
+            vec3 fx_emit;
+            float fx_trans;
+            float fx_ior;
+            float fx_sss;
+            float fx_cc;
+            float fx_sheen;
+            float fx_spec;
+            float fx_bump;
+            atlas_material_pbr(uv, v_wpos, n, V, fx_base, fx_metal, fx_rough, fx_emit, fx_trans, fx_ior, fx_sss, fx_cc, fx_sheen, fx_spec, fx_bump);
+            base = fx_base.rgb * v_col.rgb;
+            alpha = fx_base.a * u_color.a;
+            metal = fx_metal;
+            roughv = fx_rough;
+            fx_emit_add = fx_emit;
+        }"#;
+    MESH_FS
+        .replace("// ATLAS_FX_DECLS", &glsl.source)
+        .replace("// ATLAS_FX_HOOK", HOOK)
+}
+
 #[cfg(test)]
 mod base_mesh_cache_tests {
     use super::*;
     use atlas_core::{mesh::MeshRef, primitives};
+
+    #[test]
+    fn fx_mesh_fs_splices_glsl_pbr_and_u_fx_knobs() {
+        let pkg = atlas_core::fx_macro::builtin_by_id("atlas.surface.worn_titanium").unwrap();
+        let fx = atlas_core::fx_macro::FxInstance::from_package(pkg);
+        let g = fx.apply_fx_to_material_graph().unwrap();
+        let glsl = g.to_glsl_pbr().unwrap();
+        let fs = build_fx_mesh_fs(&glsl);
+        assert!(fs.contains("void atlas_material_pbr("));
+        assert!(fs.contains("atlas_material_pbr(uv, v_wpos, n, V,"));
+        if glsl.uses_fx_knobs {
+            assert!(fs.contains("uniform vec4 u_fx_knobs[4];"));
+        }
+        assert!(!fs.contains("// ATLAS_FX_DECLS"));
+        assert!(!fs.contains("// ATLAS_FX_HOOK"));
+    }
 
     #[test]
     fn reuses_idle_mesh_and_rebuilds_after_in_place_edit() {

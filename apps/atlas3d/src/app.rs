@@ -73,7 +73,7 @@ pub struct Prefs {
     /// Touch-friendly: bigger buttons, one-finger drag orbits the view.
     pub touch: bool,
     /// Mobile or desktop layout (automatic by default).
-    pub ui_style: crate::ui_mobile::UiStyle,
+    pub ui_style: crate::ui::shell::UiStyle,
     pub panel_width: f32,
     pub timeline_height: f32,
     pub panels_left: bool,
@@ -239,6 +239,7 @@ pub struct UiState {
     pub new_project_dialog: Option<String>,
     pub rename_project_dialog: Option<(String, String)>,
     pub delete_project_dialog: Option<String>,
+    pub rename_scene_dialog: Option<(usize, String)>,
     pub versions_open: bool,
     pub restore_version_confirm: Option<(PathBuf, String)>,
     pub library_open: bool,
@@ -304,6 +305,12 @@ pub struct EvalEntry {
     pub render: Arc<RenderMesh>,
 }
 
+/// Non-destructive effective material plus optional live GPU `.atlas-fx` shader & knobs.
+pub type EffectiveMaterial = (
+    atlas_core::scene::Material,
+    Option<(atlas_core::nodes::GlslMaterial, [[f32; 4]; 4])>,
+);
+
 pub struct App {
     pub scene: Scene,
     /// Start-up animation (drawn over everything until it ends).
@@ -311,7 +318,7 @@ pub struct App {
     pub history: History,
     pub script: crate::ui_script::State,
     last_snapshot: Scene,
-    saved_scene: Scene,
+    pub(crate) saved_scene: Scene,
     pub pending_label: Option<String>,
     pub mode: Mode,
     pub tool: Tool,
@@ -355,6 +362,10 @@ pub struct App {
     pub video_cache: crate::media::VideoCache,
     pub eval: HashMap<ObjId, EvalEntry>,
     pub fx_cache: crate::ui_fx::FxCache,
+    /// Non-destructive CPU fallback cache for Surface `.atlas-fx` materials,
+    /// keyed by `ObjId -> (hash, effective Material)` so `o.material` is never
+    /// overwritten when dragging knobs or toggling Surface FX on/off.
+    pub surface_fx_cache: HashMap<ObjId, (u64, atlas_core::scene::Material)>,
     pub tex_cache: crate::textures::TextureCache,
     pub renderer: Arc<Mutex<Option<Renderer>>>,
     pub render_job: Option<RenderJob>,
@@ -365,6 +376,23 @@ pub struct App {
     pub render_tex: Option<egui::TextureHandle>,
     pub last_eye: Option<Eye>,
     pub last_autosave: f64,
+    /// Background binary `.atlas` v2 persistence & recovery worker.
+    pub save_worker: crate::save_worker::SaveWorker,
+    /// Monotonic edit counter incremented only on real `App::commit()` changes (`B_T18`).
+    pub edit_generation: u64,
+    /// App time of the most recent real commit (drives 4-second dripfeed debounce).
+    pub last_commit_at: f64,
+    /// Last `edit_generation` submitted to the A/B recovery ring.
+    pub last_recovery_gen: u64,
+    /// Unrecovered crash snapshot found on startup, if any.
+    pub pending_recovery: Option<(atlas_core::projects::RecoveryMeta, PathBuf)>,
+    /// Tracks window focus to flush recovery immediately on focus loss.
+    pub last_focused: bool,
+    /// Safe-mode boot guard state (`B_T9`).
+    pub boot_strikes_cleared: bool,
+    pub safe_mode_active: bool,
+    /// Active multi-scene bundle for the open project, if any.
+    pub project_bundle: Option<atlas_core::projects::ProjectBundle>,
     pub thumbnail_request: Option<(PathBuf, crate::render::FrameDesc)>,
     pub project_thumbnails: HashMap<String, egui::TextureHandle>,
     pub last_version_at: f64,
@@ -387,6 +415,7 @@ pub struct App {
     pub uv_margin: f32,
     pub material_editor: crate::ui_material::MaterialEditor,
     pub node_editor: crate::ui_nodes::NodeEditor,
+    pub fx_ui: crate::ui::fx_rack::FxRackUi,
     pub bake: crate::ui_bake::BakeState,
     /// Selected UV corners (face, corner).
     pub uv_sel: HashSet<(u32, u32)>,
@@ -476,6 +505,7 @@ impl App {
                 new_project_dialog: None,
                 rename_project_dialog: None,
                 delete_project_dialog: None,
+                rename_scene_dialog: None,
                 versions_open: false,
                 restore_version_confirm: None,
                 library_open: false,
@@ -510,6 +540,7 @@ impl App {
             video_cache: crate::media::VideoCache::new(),
             eval: HashMap::new(),
             fx_cache: HashMap::new(),
+            surface_fx_cache: HashMap::new(),
             tex_cache: crate::textures::TextureCache::new(),
             renderer: Arc::new(Mutex::new(None)),
             render_job: None,
@@ -519,6 +550,15 @@ impl App {
             render_tex: None,
             last_eye: None,
             last_autosave: 0.0,
+            save_worker: crate::save_worker::SaveWorker::spawn(),
+            edit_generation: 0,
+            last_commit_at: 0.0,
+            last_recovery_gen: 0,
+            pending_recovery: None,
+            last_focused: true,
+            boot_strikes_cleared: false,
+            safe_mode_active: false,
+            project_bundle: None,
             thumbnail_request: None,
             project_thumbnails: HashMap::new(),
             last_version_at: 0.0,
@@ -540,6 +580,7 @@ impl App {
             uv_margin: 0.02,
             material_editor: crate::ui_material::MaterialEditor::default(),
             node_editor: Default::default(),
+            fx_ui: Default::default(),
             bake: Default::default(),
             uv_sel: HashSet::new(),
             uv_drag: None,
@@ -563,10 +604,29 @@ impl App {
         crate::stability::choose_first_profile(&mut app);
         crate::theme::sync_fonts(&cc.egui_ctx, app.prefs.lang);
         crate::theme::apply(&cc.egui_ctx, &app.prefs);
-        // Open a file given on the command line.
-        if let Some(p) = std::env::args().nth(1) {
-            app.load_path(PathBuf::from(p));
-            app.ui_state.welcome = false;
+        // Safe-mode boot guard (B_T9) & startup recovery ring check (skip in automated shot/bench runs).
+        let automated = std::env::var_os("ATLAS_SHOT").is_some() || std::env::var_os("ATLAS_BENCH").is_some();
+        if !automated {
+            if let Some(dir) = crate::platform::storage_dir() {
+                let strikes = atlas_core::stability::record_boot_start(&dir);
+                if atlas_core::stability::is_safe_mode_needed(strikes) {
+                    app.safe_mode_active = true;
+                    app.prefs.render_quality = atlas_core::look::Quality::Low;
+                    app.toast(tr("Safe mode active after repeated crashes"));
+                }
+            }
+            if let Some(rec_dir) = Self::recovery_root() {
+                app.pending_recovery = atlas_core::projects::check_pending_recovery(&rec_dir);
+            }
+        } else {
+            app.boot_strikes_cleared = true;
+        }
+        // Open a file given on the command line (skipped if safe mode tripped).
+        if !app.safe_mode_active {
+            if let Some(p) = std::env::args().nth(1) {
+                app.load_path(PathBuf::from(p));
+                app.ui_state.welcome = false;
+            }
         }
         app
     }
@@ -609,6 +669,8 @@ impl App {
             let label = self.pending_label.take().unwrap_or_else(|| "Edit".into());
             let prev = std::mem::replace(&mut self.last_snapshot, self.scene.clone());
             self.history.push(prev, label);
+            self.edit_generation = self.edit_generation.saturating_add(1);
+            self.last_commit_at = self.time;
         } else {
             self.pending_label = None;
         }
@@ -697,10 +759,26 @@ impl App {
         } else {
             format!("{:?}", o.modifiers).hash(&mut h);
         }
+        o.fx_rack.len().hash(&mut h);
+        let mut fx_has_subdiv = false;
+        let mut fx_animated = false;
+        for fx in &o.fx_rack {
+            fx.hash_state(&mut h);
+            if fx.enabled {
+                if let atlas_core::fx_macro::FxPayload::ModifierStack(mods) = &fx.package.payload {
+                    if mods.iter().any(|m| matches!(m.kind, ModKind::Subdivision { .. })) {
+                        fx_has_subdiv = true;
+                    }
+                    if mods.iter().any(|m| m.enabled && m.kind.animated()) {
+                        fx_animated = true;
+                    }
+                }
+            }
+        }
         o.reduction.to_bits().hash(&mut h);
         // Subdivision levels depend on view vs render and on the face limit.
         let quality = self.subdiv_quality();
-        if o.modifiers.iter().any(|m| matches!(m.kind, ModKind::Subdivision { .. })) {
+        if fx_has_subdiv || o.modifiers.iter().any(|m| matches!(m.kind, ModKind::Subdivision { .. })) {
             (quality.render, quality.max_faces).hash(&mut h);
         }
         // A referenced stack may itself depend on another object. Hash the
@@ -715,7 +793,7 @@ impl App {
                 self.scene.world_matrix(target.id).to_cols_array().map(f32::to_bits).hash(&mut h);
             }
         }
-        if o.sim.cloth.is_some() || o.has_vertex_cache() || o.sim.fluid.is_some() || o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) || rigged {
+        if fx_animated || o.sim.cloth.is_some() || o.has_vertex_cache() || o.sim.fluid.is_some() || o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) || rigged {
             self.frame.to_bits().hash(&mut h);
         }
         if o.sim.cloth.is_some() || o.skin.is_some() {
@@ -779,6 +857,218 @@ impl App {
         Some((mesh, render))
     }
 
+    /// Invalidate the non-destructive Surface `.atlas-fx` material cache for
+    /// `id` without mutating `o.material`, so toggling off or removing a
+    /// Surface FX card restores the original material cleanly.
+    pub fn sync_object_surface_fx(&mut self, id: ObjId) {
+        self.surface_fx_cache.remove(&id);
+    }
+
+    /// Evaluate the non-destructive effective material and optional live GPU
+    /// `GlslMaterial` + `u_fx_knobs[4]` uniforms for `id` without modifying
+    /// `o.material`.
+    pub fn effective_object_material(
+        &mut self,
+        id: ObjId,
+        allow_cpu_bake: bool,
+    ) -> Option<EffectiveMaterial> {
+        let o = self.scene.get(id)?;
+        if !o.has_surface_fx() {
+            self.surface_fx_cache.remove(&id);
+            return Some((o.material.clone(), None));
+        }
+        let glsl = o.active_surface_fx_glsl();
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for fx in &o.fx_rack {
+            fx.hash_state(&mut h);
+        }
+        o.material.metallic.to_bits().hash(&mut h);
+        o.material.roughness.to_bits().hash(&mut h);
+        o.material.emission.to_bits().hash(&mut h);
+        for c in o.material.base_color {
+            c.to_bits().hash(&mut h);
+        }
+        let key = h.finish();
+        if let Some((cached_key, cached_mat)) = self.surface_fx_cache.get(&id) {
+            if *cached_key == key {
+                return Some((cached_mat.clone(), glsl));
+            }
+        }
+        let mut mat = o.material.clone();
+        if allow_cpu_bake {
+            let mut last_graph = None;
+            for fx in &o.fx_rack {
+                if fx.enabled {
+                    if let Some(g) = fx.apply_fx_to_material_graph() {
+                        last_graph = Some(g);
+                    }
+                }
+            }
+            if let Some(g) = last_graph {
+                crate::ui_nodes::apply_material(&g, &mut mat);
+            }
+        }
+        for fx in &o.fx_rack {
+            if fx.enabled {
+                fx.apply_fx_to_material(&mut mat);
+            }
+        }
+        if allow_cpu_bake || glsl.is_none() {
+            self.surface_fx_cache.insert(id, (key, mat.clone()));
+        }
+        Some((mat, glsl))
+    }
+
+    /// Execute a `RhaiGenerator` `.atlas-fx` instance safely on a copy of the
+    /// scene with its live knob variables injected into scope.
+    pub fn run_generator_fx(&mut self, fx: &atlas_core::fx_macro::FxInstance) {
+        let Some(src) = fx.rhai_source() else { return };
+        let vars = fx.rhai_vars();
+        // Sandbox .atlas-fx generators from filesystem access so untrusted
+        // imported packages cannot read or overwrite project files on disk.
+        let opts = atlas_core::script::Options {
+            project_dir: None,
+            files_anywhere: false,
+        };
+        let out = atlas_core::script::run_with_vars(
+            src,
+            &vars,
+            &self.scene,
+            &self.selection,
+            self.frame,
+            &opts,
+        );
+        if let Some(err) = out.error {
+            self.toast(format!("{}: {err}", tr("Generator error")));
+            return;
+        }
+        self.scene = out.scene;
+        self.selection = out.selection;
+        self.eval.clear();
+        self.label("Run Generator");
+        self.toast(format!("{}: {}", tr("Generated"), fx.package.name));
+    }
+
+    /// Add an `.atlas-fx` package to the appropriate rack (Scene rack for
+    /// `PostFx` / `LookRecipe`, active object rack for `Surface` / `Geometry` /
+    /// `Generator` / `Composite`).
+    pub fn add_fx_package(&mut self, pkg: atlas_core::fx_macro::FxPackage) {
+        let name = pkg.name.clone();
+        let is_look = pkg.category == atlas_core::fx_macro::FxCategory::PostFx
+            || matches!(pkg.payload, atlas_core::fx_macro::FxPayload::LookRecipe(_));
+        let inst = atlas_core::fx_macro::FxInstance::from_package(pkg);
+        if is_look {
+            self.scene.fx_rack.push(inst);
+            self.scene.look.enabled = true;
+            if self.shading != Shading::Material {
+                self.shading = Shading::Material;
+            }
+            self.label("Add FX");
+            self.toast(format!("{}: {name}", tr("Added FX")));
+            return;
+        }
+        let Some(id) = self.active() else {
+            self.toast(tr("Select an object first"));
+            return;
+        };
+        let is_surface = inst.package.category == atlas_core::fx_macro::FxCategory::Surface
+            || matches!(inst.package.payload, atlas_core::fx_macro::FxPayload::MaterialGraph(_));
+        if let Some(o) = self.scene.get_mut(id) {
+            o.fx_rack.push(inst);
+        }
+        if is_surface {
+            self.sync_object_surface_fx(id);
+            if self.shading == Shading::Solid {
+                self.shading = Shading::Material;
+            }
+        }
+        self.eval.remove(&id);
+        self.label("Add FX");
+        self.toast(format!("{}: {name}", tr("Added FX")));
+    }
+
+    /// Toggle `cracked_open` on the latest FX card of the active object (or scene).
+    pub fn crack_open_active_fx(&mut self) {
+        if let Some(id) = self.active() {
+            if let Some(last) = self.scene.get_mut(id).and_then(|o| o.fx_rack.last_mut()) {
+                last.cracked_open = !last.cracked_open;
+                self.ui_state.props_tab = PropsTab::Modifiers;
+                self.label("Crack Open FX");
+                return;
+            }
+        }
+        if let Some(last) = self.scene.fx_rack.last_mut() {
+            last.cracked_open = !last.cracked_open;
+            self.ui_state.props_tab = PropsTab::Render;
+            self.label("Crack Open FX");
+            return;
+        }
+        self.toast(tr("No FX cards on this object or scene yet"));
+    }
+
+    /// Import a portable `.atlas-fx` JSON file from disk and add it to the rack.
+    pub fn import_fx_from_disk(&mut self) {
+        #[cfg(not(target_os = "android"))]
+        {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("ATLAS FX", &["atlas-fx", "json"])
+                .pick_file()
+            else {
+                return;
+            };
+            match std::fs::read_to_string(&path) {
+                Ok(text) => match atlas_core::fx_macro::FxPackage::from_json(&text) {
+                    Ok(pkg) => self.add_fx_package(pkg),
+                    Err(e) => self.toast(format!("{}: {e}", tr("Invalid FX file"))),
+                },
+                Err(e) => self.toast(format!("{}: {e}", tr("Could not read file"))),
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.toast(tr("Place .atlas-fx files in your project folder"));
+        }
+    }
+
+    /// Export an `.atlas-fx` package to disk as portable pretty JSON.
+    pub fn export_fx_to_disk(&mut self, pkg: &atlas_core::fx_macro::FxPackage) {
+        let json = match pkg.to_json_pretty() {
+            Ok(j) => j,
+            Err(e) => {
+                self.toast(format!("{}: {e}", tr("Export failed")));
+                return;
+            }
+        };
+        let stem = pkg.id.replace('.', "_");
+        #[cfg(not(target_os = "android"))]
+        {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("ATLAS FX", &["atlas-fx", "json"])
+                .set_file_name(format!("{stem}.atlas-fx"))
+                .save_file()
+            else {
+                return;
+            };
+            match std::fs::write(&path, json) {
+                Ok(()) => self.toast(format!("{}: {}", tr("Exported FX"), path.display())),
+                Err(e) => self.toast(format!("{}: {e}", tr("Export failed"))),
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            if let Some(dir) = self.project_dir() {
+                let path = dir.join(format!("{stem}.atlas-fx"));
+                match std::fs::write(&path, json) {
+                    Ok(()) => self.toast(format!("{}: {}", tr("Exported FX"), path.display())),
+                    Err(e) => self.toast(format!("{}: {e}", tr("Export failed"))),
+                }
+            } else {
+                self.toast(tr("Save the project first"));
+            }
+        }
+    }
+
     /// Temporary scene changes (a queue job's settings) are not edits: no undo step.
     pub(crate) fn accept_scene_state(&mut self) {
         self.last_snapshot = self.scene.clone();
@@ -825,8 +1115,13 @@ impl App {
         self.audio.clear();
         self.video_cache.clear();
         self.fx_cache.clear();
+        self.surface_fx_cache.clear();
+        self.save_worker.clear_cache();
         self.xform = None;
         self.file = file;
+        self.project_bundle = self
+            .project_dir()
+            .map(|d| atlas_core::projects::load_project_bundle(&d));
         self.frame = self.scene.frame_start as f32;
         self.scene.apply_animation(self.frame);
         self.last_snapshot = self.scene.clone();
@@ -854,7 +1149,7 @@ impl App {
     }
 
     pub fn load_path(&mut self, p: PathBuf) {
-        match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {
+        match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| Scene::from_bytes(&b)) {
             Ok(s) => {
                 self.reset_to(s, Some(p.clone()));
                 self.add_recent(&p);
@@ -874,7 +1169,9 @@ impl App {
 
     pub fn save(&mut self, ask: bool) {
         match (&self.file, ask) {
-            (Some(p), false) => self.save_to(p.clone()),
+            (Some(p), false) => {
+                self.save_to(p.clone());
+            }
             _ => crate::file_dialog::request_save_scene(self),
         }
     }
@@ -884,26 +1181,66 @@ impl App {
         self.file.as_ref().and_then(|f| f.file_name()).and_then(|f| f.to_str()).unwrap_or("scene.atlas").to_string()
     }
 
-    pub fn save_to(&mut self, p: PathBuf) {
+    pub fn save_to(&mut self, p: PathBuf) -> bool {
         self.commit();
         self.embed_small_textures();
-        let result = if p.file_name().is_some_and(|name| name == "scene.atlas") && p.parent().and_then(|d| d.parent()) == Some(crate::platform::projects_dir().as_path()) {
-            atlas_core::projects::save_project_scene(p.parent().unwrap(), &self.scene.to_json()).map(|_| ()).map_err(std::io::Error::other)
-        } else { write_atomic(&p, self.scene.to_json().as_bytes()) };
+        self.scene.saved_by_version = VERSION.to_string();
+        let is_managed_project = p.parent().and_then(|d| d.parent())
+            == Some(crate::platform::projects_dir().as_path());
+        let result: Result<(), String> = if is_managed_project {
+            let dir = p.parent().unwrap().to_path_buf();
+            let file_name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("scene.atlas")
+                .to_string();
+            self.save_worker.clear_project_error();
+            self.save_worker.submit(crate::save_worker::SaveJob::ProjectSave {
+                scene: self.scene.clone(),
+                project_dir: dir,
+                scene_file: file_name,
+                version_label: None,
+                version_keep: self.prefs.version_keep,
+            });
+            let flushed = self
+                .save_worker
+                .flush_blocking(std::time::Duration::from_secs(5));
+            let st = self.save_worker.poll_status();
+            if !flushed {
+                Err(tr("Save timed out").to_string())
+            } else if let Some(e) = st.last_project_error {
+                Err(e)
+            } else {
+                Ok(())
+            }
+        } else {
+            self.scene
+                .to_bytes_v2()
+                .and_then(|bytes| write_atomic(&p, &bytes).map_err(|e| e.to_string()))
+        };
         match result {
             Ok(()) => {
                 self.saved_scene = self.scene.clone();
+                self.last_snapshot = self.scene.clone();
                 self.file = Some(p.clone());
                 self.add_recent(&p);
                 self.save_project_thumbnail();
+                if let Some(rec_dir) = Self::recovery_root() {
+                    atlas_core::projects::mark_recovery_clean_exit(&rec_dir);
+                }
                 self.toast(format!("{} {}", tr("Saved"), p.display()));
+                true
             }
-            Err(e) => self.toast(format!("{}: {e}", tr("Could not save"))),
+            Err(e) => {
+                self.toast(format!("{}: {e}", tr("Could not save")));
+                false
+            }
         }
     }
 
-    /// Embed small file-backed textures so the `.atlas` stays portable.
-    /// Quiet (no undo step): it only caches bytes the file already uses.
+    /// Embed small file-backed textures so the `.atlas` stays portable, and
+    /// populate FNV-1a `content_hash` on all file-backed textures for `B_T26` relinking.
+    /// Quiet (no undo step): it only caches bytes/hashes the file already uses.
     pub(crate) fn embed_small_textures(&mut self) {
         let base = self.file.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
         let mut touched = false;
@@ -917,7 +1254,10 @@ impl App {
                 &mut o.material.ao_tex,
                 &mut o.material.height_tex,
             ] {
-                if slot.embedded.is_some() || slot.path.is_empty() {
+                if slot.path.is_empty() {
+                    continue;
+                }
+                if slot.embedded.is_some() && slot.content_hash != 0 {
                     continue;
                 }
                 let p = std::path::Path::new(&slot.path);
@@ -926,8 +1266,14 @@ impl App {
                     None => Err(std::io::Error::other("no base dir")),
                 });
                 if let Ok(bytes) = bytes {
-                    let mime = atlas_core::texture::mime_for_path(&slot.path).to_string();
-                    touched |= slot.embed(&bytes, &mime);
+                    if slot.content_hash == 0 {
+                        slot.compute_hash_from_bytes(&bytes);
+                        touched = true;
+                    }
+                    if slot.embedded.is_none() {
+                        let mime = atlas_core::texture::mime_for_path(&slot.path).to_string();
+                        touched |= slot.embed(&bytes, &mime);
+                    }
                 }
             }
         }
@@ -936,19 +1282,61 @@ impl App {
         }
     }
 
+    /// Directory for the dual-slot A/B atomic dripfeed recovery ring.
+    pub fn recovery_root() -> Option<PathBuf> {
+        crate::platform::storage_dir().map(|d| d.join("recovery"))
+    }
+
+    /// Submits a non-blocking recovery snapshot to the background `SaveWorker`
+    /// (no-op when `edit_generation == 0` to honor the `B_T18` anti-overwrite guard).
+    pub fn submit_recovery_snapshot(&mut self) {
+        if self.edit_generation == 0 {
+            return;
+        }
+        let Some(root) = Self::recovery_root() else {
+            return;
+        };
+        let meta = atlas_core::projects::RecoveryMeta {
+            active_slot: 0,
+            project_dir: self.project_dir(),
+            project_name: self.project_name().unwrap_or_default(),
+            saved_unix: atlas_core::stability::unix_now(),
+            edit_generation: self.edit_generation,
+            app_version: VERSION.to_string(),
+            clean_exit: false,
+        };
+        self.last_recovery_gen = self.edit_generation;
+        self.save_worker.submit(crate::save_worker::SaveJob::Recovery {
+            scene: self.scene.clone(),
+            root,
+            meta,
+        });
+    }
+
     pub fn autosave(&mut self) {
         self.embed_small_textures();
         if let Some(project) = self.project_dir() {
-            if let Err(e) = atlas_core::projects::save_project_scene(&project, &self.scene.to_json()) { self.toast(e); }
+            let scene_file = self.active_scene_file();
+            self.save_worker.submit(crate::save_worker::SaveJob::ProjectSave {
+                scene: self.scene.clone(),
+                project_dir: project,
+                scene_file,
+                version_label: None,
+                version_keep: self.prefs.version_keep,
+            });
         }
-        if let Some(dir) = crate::platform::storage_dir() {
-            let _ = std::fs::create_dir_all(&dir);
-            let _ = write_atomic(&dir.join("autosave.atlas"), self.scene.to_json().as_bytes());
-        }
+        self.submit_recovery_snapshot();
     }
 
     pub fn autosave_path() -> Option<PathBuf> {
-        crate::platform::storage_dir().map(|d| d.join("autosave.atlas")).filter(|p| p.exists())
+        if let Some(rec_dir) = Self::recovery_root() {
+            if let Some((_, p)) = atlas_core::projects::check_pending_recovery(&rec_dir) {
+                return Some(p);
+            }
+        }
+        crate::platform::storage_dir()
+            .map(|d| d.join("autosave.atlas"))
+            .filter(|p| p.exists())
     }
 
     pub fn import_dialog(&mut self) {
@@ -961,8 +1349,8 @@ impl App {
             return;
         }
         if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("atlas")) {
-            // Append another ATLAS scene's objects.
-            match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {
+            // Append another ATLAS scene's objects (reads v2 binary and legacy v1 JSON).
+            match std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| Scene::from_bytes(&b)) {
                 Ok(other) => {
                     self.set_object_mode();
                     self.selection.clear();
@@ -2842,6 +3230,33 @@ impl eframe::App for App {
             self.commit();
         }
 
+        // Dripfeed A/B recovery: 4-second debounce after commit(), plus immediate flush on focus loss.
+        if self.edit_generation > 0 && self.edit_generation != self.last_recovery_gen {
+            let focused = ctx.input(|i| i.focused);
+            let lost_focus = self.last_focused && !focused;
+            let debounced = (self.time - self.last_commit_at) >= 4.0;
+            if lost_focus || debounced {
+                self.submit_recovery_snapshot();
+            }
+            self.last_focused = focused;
+        } else {
+            self.last_focused = ctx.input(|i| i.focused);
+        }
+
+        // Poll background SaveWorker notifications.
+        let sw = self.save_worker.poll_status();
+        if let Some(err) = sw.last_error {
+            self.toast(format!("{}: {err}", tr("Could not save")));
+        }
+
+        // Safe-mode boot guard: clear strikes after 10 stable seconds.
+        if !self.boot_strikes_cleared && self.time >= 10.0 {
+            if let Some(dir) = crate::platform::storage_dir() {
+                atlas_core::stability::clear_boot_strikes(&dir);
+            }
+            self.boot_strikes_cleared = true;
+        }
+
         if self.prefs.version_every_min > 0 && self.time - self.last_version_at >= f64::from(self.prefs.version_every_min) * 60.0 {
             self.last_version_at = self.time;
             if self.project_dir().is_some() && self.is_dirty() { self.keep_version_now(); }
@@ -2872,12 +3287,39 @@ impl eframe::App for App {
         }
         eframe::set_value(storage, "prefs", &self.prefs);
         eframe::set_value(storage, "view", &self.view);
+        // Android / pause safety: submit unrecorded edits and ALWAYS flush if any
+        // recovery or project save job is queued or in-flight before suspension.
+        if self.edit_generation > 0 && self.edit_generation != self.last_recovery_gen {
+            self.submit_recovery_snapshot();
+        }
+        if self.save_worker.has_pending_work() {
+            let _ = self
+                .save_worker
+                .flush_blocking(std::time::Duration::from_secs(2));
+        }
     }
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
         crate::stability::on_exit();
-        if self.is_dirty() {
-            self.autosave();
+        if let Some(dir) = crate::platform::storage_dir() {
+            atlas_core::stability::clear_boot_strikes(&dir);
+        }
+        if self.edit_generation > 0 || self.save_worker.has_pending_work() {
+            if self.is_dirty() {
+                self.autosave();
+            }
+            let flushed = self
+                .save_worker
+                .flush_blocking(std::time::Duration::from_secs(3));
+            let st = self.save_worker.poll_status();
+            let clean_and_saved =
+                flushed && st.last_error.is_none() && st.last_project_error.is_none()
+                    && (!self.is_dirty() || self.project_dir().is_some());
+            if clean_and_saved {
+                if let Some(rec_dir) = Self::recovery_root() {
+                    atlas_core::projects::mark_recovery_clean_exit(&rec_dir);
+                }
+            }
         }
         if let (Some(gl), Some(mut r)) = (gl, self.renderer.lock().unwrap().take()) {
             r.destroy(gl);

@@ -3,7 +3,7 @@
 //! file only holds the window state and drawing (logic: `atlas_core::batch_backup`).
 
 use crate::app::App;
-use crate::theme::ACCENT;
+use crate::ui::tokens;
 use crate::tr;
 use atlas_core::backup_import::{self as bi, ImportReport, ImportStatus, Integrity};
 use atlas_core::batch_backup::{self as bb, Report, Status};
@@ -301,7 +301,7 @@ fn restore_tab(app: &mut App, ui: &mut egui::Ui, screen: egui::Rect, row_h: f32,
         }
     } else {
         let n = app.batch_backup.imp_rows.iter().filter(|r| r.selected).count();
-        let text = RichText::new(format!("📥 {} ({n})", tr("Restore selected"))).strong().color(ACCENT);
+        let text = RichText::new(format!("📥 {} ({n})", tr("Restore selected"))).strong().color(tokens::of(ui).accent);
         if ui.add_enabled(n > 0, egui::Button::new(text).min_size(egui::vec2(ui.available_width(), row_h))).clicked() {
             start_import(app);
         }
@@ -413,7 +413,7 @@ fn backup_tab(app: &mut App, ui: &mut egui::Ui, screen: egui::Rect, row_h: f32, 
             } else {
                 let n = app.batch_backup.rows.iter().filter(|r| r.selected).count();
                 let total: u64 = app.batch_backup.rows.iter().filter(|r| r.selected).map(|r| r.bytes).sum();
-                let text = RichText::new(format!("💾 {} ({n} · {})", tr("Back up selected"), human(total))).strong().color(ACCENT);
+                let text = RichText::new(format!("💾 {} ({n} · {})", tr("Back up selected"), human(total))).strong().color(tokens::of(ui).accent);
                 if ui.add_enabled(n > 0, egui::Button::new(text).min_size(egui::vec2(ui.available_width(), row_h))).clicked() {
                     start(app);
                 }

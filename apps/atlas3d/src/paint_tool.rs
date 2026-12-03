@@ -639,11 +639,11 @@ pub fn toolbar(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     });
-    ui.add(egui::Slider::new(&mut app.paint.size, 3.0..=200.0).logarithmic(true).text(tr("Size")));
-    ui.add(egui::Slider::new(&mut app.paint.strength, 0.0..=1.0).text(tr("Strength")));
-    ui.add(egui::Slider::new(&mut app.paint.hardness, 0.0..=1.0).text(tr("Hardness")));
-    ui.checkbox(&mut app.paint.mirror_x, tr("Mirror X")).on_hover_text(tr("Mirror every stroke on the local X axis"));
-    ui.checkbox(&mut app.paint.use_pressure, tr("Pen pressure")).on_hover_text(tr("Use pen or finger pressure when the device reports it"));
+    crate::ui::scrub::elastic_scrub(ui, "paint_size", tr("Size"), &mut app.paint.size, 3.0, 200.0, 1.0, " px", false);
+    crate::ui::scrub::elastic_scrub(ui, "paint_strength", tr("Strength"), &mut app.paint.strength, 0.0, 1.0, 0.02, "", false);
+    crate::ui::scrub::elastic_scrub(ui, "paint_hardness", tr("Hardness"), &mut app.paint.hardness, 0.0, 1.0, 0.02, "", false);
+    crate::ui::primitives::toggle_row(ui, tr("Mirror X"), &mut app.paint.mirror_x).on_hover_text(tr("Mirror every stroke on the local X axis"));
+    crate::ui::primitives::toggle_row(ui, tr("Pen pressure"), &mut app.paint.use_pressure).on_hover_text(tr("Use pen or finger pressure when the device reports it"));
     ui.separator();
     if app.paint.target == PaintTarget::Texture {
         let id = app.active();
@@ -693,9 +693,9 @@ pub fn uv_bar(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         ui.color_edit_button_rgba_unmultiplied(&mut app.paint.color).on_hover_text(tr("Brush color"));
-        ui.add(egui::Slider::new(&mut app.paint.size, 3.0..=200.0).logarithmic(true).text(tr("Size")));
-        ui.add(egui::Slider::new(&mut app.paint.strength, 0.0..=1.0).text(tr("Strength")));
-        ui.add(egui::Slider::new(&mut app.paint.hardness, 0.0..=1.0).text(tr("Hardness")));
+        crate::ui::scrub::elastic_scrub_w(ui, "uv_paint_size", tr("Size"), &mut app.paint.size, 3.0, 200.0, 1.0, " px", false, Some(130.0));
+        crate::ui::scrub::elastic_scrub_w(ui, "uv_paint_strength", tr("Strength"), &mut app.paint.strength, 0.0, 1.0, 0.02, "", false, Some(130.0));
+        crate::ui::scrub::elastic_scrub_w(ui, "uv_paint_hardness", tr("Hardness"), &mut app.paint.hardness, 0.0, 1.0, 0.02, "", false, Some(130.0));
         if app.paint.brush == PaintBrush::Clone {
             ui.toggle_value(&mut app.paint.picking_source, tr("Set clone source")).on_hover_text(tr("Then tap the place to copy from (same as Ctrl+click)"));
         }

@@ -69,21 +69,6 @@ fn chain_keys(app: &App, id: ObjId) -> Vec<f32> {
     keys
 }
 
-/// Toggle plus a settings menu, for the timeline header.
-pub fn header_controls(app: &mut App, ui: &mut egui::Ui) {
-    let on = app.prefs.onion.enabled;
-    let col = if on { egui::Color32::from_rgb(255, 150, 90) } else { ui.visuals().text_color() };
-    let text = egui::RichText::new(format!("◐ {}", tr("Onion Skin"))).color(col);
-    if ui
-        .add(egui::Button::selectable(on, text))
-        .on_hover_text(tr("Show ghosts of earlier frames (warm) and later frames (cool) in the viewport"))
-        .clicked()
-    {
-        app.prefs.onion.enabled = !on;
-    }
-    ui.menu_button("⚙", |ui| settings_ui(app, ui)).response.on_hover_text(tr("Onion skin settings"));
-}
-
 /// Onion skin settings (timeline menu and View menu).
 pub fn settings_ui(app: &mut App, ui: &mut egui::Ui) {
     let s = &mut app.prefs.onion;

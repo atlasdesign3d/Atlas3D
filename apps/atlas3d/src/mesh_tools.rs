@@ -349,27 +349,35 @@ pub fn group_panel(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
-/// Proportional editing controls for the header bar (Edit Mode). Compact:
-/// a toggle plus a small menu with the falloff curve and the radius.
+/// Proportional editing controls for Edit Mode popovers (pure-ASCII vector icon).
 pub fn proportional_controls(app: &mut App, ui: &mut egui::Ui) {
-    ui.separator();
-    ui.toggle_value(&mut app.mt.prop_on, "◎").on_hover_text(format!("{} (O)", tr("Proportional Editing")));
-    ui.menu_button("▾", |ui| {
-        ui.label(RichText::new(tr("Proportional Editing")).strong());
-        ui.checkbox(&mut app.mt.prop_on, tr("Proportional"));
-        ui.horizontal(|ui| {
+    use crate::ui::primitives::{hairline_sep, toggle_row};
+    use crate::ui::scrub::elastic_scrub;
+    use crate::ui::tokens::{self, space};
+
+    let t = tokens::of(ui);
+    toggle_row(ui, tr("Proportional Editing"), &mut app.mt.prop_on);
+    if app.mt.prop_on {
+        ui.add_space(space::XS);
+        elastic_scrub(
+            ui,
+            "edit_prop_radius",
+            tr("Size"),
+            &mut app.mt.prop_radius,
+            0.05,
+            20.0,
+            0.05,
+            " m",
+            false,
+        );
+        ui.horizontal_wrapped(|ui| {
             for f in PropFalloff::ALL {
                 ui.selectable_value(&mut app.mt.prop_falloff, f, tr(f.name()));
             }
         });
-        ui.horizontal(|ui| {
-            ui.label(tr("Size"));
-            ui.add(egui::DragValue::new(&mut app.mt.prop_radius).speed(0.02).range(0.01..=1000.0));
-        });
-        ui.label(RichText::new(tr("Mouse wheel changes the size while moving")).weak());
-    })
-    .response
-    .on_hover_text(tr("Falloff"));
+        ui.label(RichText::new(tr("Mouse wheel changes the size while moving")).color(t.ink_muted).small());
+    }
+    hairline_sep(ui);
 }
 
 #[cfg(test)]

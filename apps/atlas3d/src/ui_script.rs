@@ -5,7 +5,7 @@
 //! showing output, and loading add-ons from the add-ons folder.
 
 use crate::app::{App, Mode};
-use crate::theme::ACCENT;
+use crate::ui::tokens;
 use crate::tr;
 use atlas_core::addon::{self, Addon};
 use atlas_core::script::{self, Options, Session};
@@ -193,7 +193,8 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
         ui.spacing_mut().interact_size.y = app.prefs.touch_button_size.min(44.0);
     }
     ui.horizontal_wrapped(|ui| {
-        if ui.add(egui::Button::new(RichText::new(format!("▶ {}", tr("Run"))).strong()).fill(ACCENT.gamma_multiply(0.6))).on_hover_text(format!("{} (Alt+P)", tr("Run the script"))).clicked() {
+        let t = tokens::of(ui);
+        if ui.add(egui::Button::new(RichText::new(format!("▶ {}", tr("Run"))).strong().color(t.cta_ink)).fill(t.cta_bg)).on_hover_text(format!("{} (Alt+P)", tr("Run the script"))).clicked() {
             run_editor(app);
         }
         if ui.button(format!("🗋 {}", tr("New"))).clicked() {
