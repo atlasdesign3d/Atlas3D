@@ -69,12 +69,33 @@ impl PartialEq for Embedded {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct TextureSlot {
     #[serde(default)]
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedded: Option<Shared<Embedded>>,
+    /// Deterministic FNV-1a 64-bit hash of the raw image bytes (used for hash-based relinking).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub content_hash: u64,
+}
+
+impl PartialEq for TextureSlot {
+    fn eq(&self, other: &Self) -> bool {
+        if self.path != other.path || self.embedded != other.embedded {
+            return false;
+        }
+        // When both slots carry identical embedded bytes, `embedded == other.embedded`
+        // already proves content equality (even if one came from legacy JSON without `content_hash`).
+        if self.embedded.is_some() {
+            return true;
+        }
+        self.content_hash == other.content_hash
+    }
 }
 
 impl TextureSlot {
@@ -87,7 +108,12 @@ impl TextureSlot {
     }
 
     pub fn from_path(path: impl Into<String>) -> Self {
-        Self { path: path.into(), embedded: None }
+        Self { path: path.into(), embedded: None, content_hash: 0 }
+    }
+
+    /// Populate `content_hash` from raw image file bytes using FNV-1a 64-bit.
+    pub fn compute_hash_from_bytes(&mut self, bytes: &[u8]) {
+        self.content_hash = crate::atlas_v2::fnv1a_64(bytes);
     }
 
     /// The embedded image bytes, if any.
@@ -108,6 +134,7 @@ impl TextureSlot {
     /// Embed without a size check. Importers use this: dropped bytes would
     /// silently lose the texture, and the source file has no other home.
     pub fn embed_force(&mut self, bytes: &[u8], mime: &str) {
+        self.content_hash = crate::atlas_v2::fnv1a_64(bytes);
         self.embedded = Some(Shared::new(Embedded::new(mime, base64_encode(bytes))));
     }
 

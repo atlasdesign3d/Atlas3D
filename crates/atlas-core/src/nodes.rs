@@ -62,6 +62,8 @@ pub enum NodeKind {
     Bump,
     Value,
     Rgb,
+    MacroInputs,
+    Remap,
     Principled,
     MaterialOutput,
     // geometry
@@ -90,17 +92,19 @@ const fn sd(name: &'static str, ty: SockTy, d: [f32; 4]) -> SockDef {
 const G: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 impl NodeKind {
-    pub const MATERIAL: [NodeKind; 15] = [
+    pub const MATERIAL: [NodeKind; 17] = [
         NodeKind::TexCoord,
         NodeKind::Fresnel,
         NodeKind::Value,
         NodeKind::Rgb,
+        NodeKind::MacroInputs,
         NodeKind::Noise,
         NodeKind::Voronoi,
         NodeKind::Texture,
         NodeKind::Mix,
         NodeKind::ColorRamp,
         NodeKind::Math,
+        NodeKind::Remap,
         NodeKind::Mapping,
         NodeKind::VectorMath,
         NodeKind::Bump,
@@ -139,6 +143,8 @@ impl NodeKind {
             NodeKind::Bump => "Bump",
             NodeKind::Value => "Value",
             NodeKind::Rgb => "RGB",
+            NodeKind::MacroInputs => "Macro Inputs",
+            NodeKind::Remap => "Remap",
             NodeKind::Principled => "Principled BSDF",
             NodeKind::MaterialOutput => "Material Output",
             NodeKind::GroupInput => "Group Input",
@@ -157,10 +163,10 @@ impl NodeKind {
     /// Menu group in the Add menu.
     pub fn category(self) -> &'static str {
         match self {
-            NodeKind::TexCoord | NodeKind::Fresnel | NodeKind::Value | NodeKind::Rgb => "Input",
+            NodeKind::TexCoord | NodeKind::Fresnel | NodeKind::Value | NodeKind::Rgb | NodeKind::MacroInputs => "Input",
             NodeKind::Noise | NodeKind::Voronoi | NodeKind::Texture => "Texture",
             NodeKind::Mix | NodeKind::ColorRamp => "Color",
-            NodeKind::Math => "Converter",
+            NodeKind::Math | NodeKind::Remap => "Converter",
             NodeKind::Mapping | NodeKind::VectorMath | NodeKind::Bump => "Vector",
             NodeKind::Principled | NodeKind::MaterialOutput => "Shader",
             NodeKind::GroupInput | NodeKind::GroupOutput => "Group",
@@ -205,13 +211,14 @@ impl NodeKind {
             NodeKind::PrimitiveNode => &["Cube", "Sphere", "Cylinder", "Cone", "Torus", "Plane"],
             NodeKind::SubdivideGeo => &["Catmull-Clark", "Simple"],
             NodeKind::SetShadeSmooth => &["Smooth", "Flat"],
+            NodeKind::Remap => &["Clamp", "Unclamped"],
             _ => &[],
         }
     }
 
-    /// Value/RGB nodes keep their value in a field, not in a socket.
+    /// Value/RGB/MacroInputs nodes keep their values in fields, not in input sockets.
     pub fn field_only(self) -> bool {
-        matches!(self, NodeKind::Value | NodeKind::Rgb)
+        matches!(self, NodeKind::Value | NodeKind::Rgb | NodeKind::MacroInputs)
     }
 
     /// Every fixed text of the nodes (names, groups, modes, sockets) so the
@@ -276,6 +283,20 @@ impl NodeKind {
         ];
         const VALUE: &[SockDef] = &[sd("Value", Float, [1.0, 0.0, 0.0, 1.0])];
         const RGB: &[SockDef] = &[sd("Color", Color, [0.8, 0.8, 0.8, 1.0])];
+        const MACRO_IN: &[SockDef] = &[
+            sd("Knob 0", Float, [0.5, 0.0, 0.0, 1.0]),
+            sd("Knob 1", Float, [0.5, 0.0, 0.0, 1.0]),
+            sd("Knob 2", Float, [0.5, 0.0, 0.0, 1.0]),
+            sd("Knob 3", Float, [0.5, 0.0, 0.0, 1.0]),
+        ];
+        const REMAP: &[SockDef] = &[
+            sd("Value", Float, [0.5, 0.0, 0.0, 1.0]),
+            sd("From Min", Float, [0.0, 0.0, 0.0, 1.0]),
+            sd("From Max", Float, [1.0, 0.0, 0.0, 1.0]),
+            sd("To Min", Float, [0.0, 0.0, 0.0, 1.0]),
+            sd("To Max", Float, [1.0, 0.0, 0.0, 1.0]),
+            sd("Curve", Float, [1.0, 0.0, 0.0, 1.0]),
+        ];
         const PRINCIPLED: &[SockDef] = &[
             sd("Base Color", Color, [0.8, 0.8, 0.8, 1.0]),
             sd("Metallic", Float, G),
@@ -338,6 +359,8 @@ impl NodeKind {
             NodeKind::Bump => BUMP,
             NodeKind::Value => VALUE,
             NodeKind::Rgb => RGB,
+            NodeKind::MacroInputs => MACRO_IN,
+            NodeKind::Remap => REMAP,
             NodeKind::Principled => PRINCIPLED,
             NodeKind::MaterialOutput => MAT_OUT,
             NodeKind::GroupOutput => GRP_OUT,
@@ -362,6 +385,12 @@ impl NodeKind {
         const TEX: &[(&str, SockTy)] = &[("Color", Color), ("Factor", Float)];
         const COL: &[(&str, SockTy)] = &[("Color", Color)];
         const VAL: &[(&str, SockTy)] = &[("Value", Float)];
+        const MACRO_OUT: &[(&str, SockTy)] = &[
+            ("Knob 0", Float),
+            ("Knob 1", Float),
+            ("Knob 2", Float),
+            ("Knob 3", Float),
+        ];
         const VEC: &[(&str, SockTy)] = &[("Vector", Vector)];
         const VEC_MATH: &[(&str, SockTy)] = &[("Vector", Vector), ("Value", Float)];
         const BUMP: &[(&str, SockTy)] = &[("Normal", Vector), ("Height", Float)];
@@ -375,7 +404,8 @@ impl NodeKind {
             NodeKind::Voronoi => VORONOI,
             NodeKind::Texture => TEX,
             NodeKind::Mix | NodeKind::ColorRamp | NodeKind::Rgb => COL,
-            NodeKind::Math | NodeKind::Value => VAL,
+            NodeKind::Math | NodeKind::Value | NodeKind::Remap => VAL,
+            NodeKind::MacroInputs => MACRO_OUT,
             NodeKind::Mapping => VEC,
             NodeKind::VectorMath => VEC_MATH,
             NodeKind::Bump => BUMP,
@@ -621,6 +651,29 @@ fn eval_math(mode: u32, a: f32, b: f32) -> f32 {
         _ => a + b,
     };
     if r.is_finite() { r } else { 0.0 }
+}
+
+/// Remap `val` from `[in_min, in_max]` into `[out_min, out_max]` with power `curve`
+/// and optional clamping of the normalized `0..=1` factor.
+#[inline]
+pub fn eval_remap(
+    val: f32,
+    in_min: f32,
+    in_max: f32,
+    out_min: f32,
+    out_max: f32,
+    curve: f32,
+    clamp: bool,
+) -> f32 {
+    let span = in_max - in_min;
+    let mut t = if span.abs() > 1e-6 { (val - in_min) / span } else { 0.0 };
+    if clamp {
+        t = t.clamp(0.0, 1.0);
+    }
+    let c = curve.max(0.01);
+    let shaped = if t >= 0.0 { t.powf(c) } else { -(-t).powf(c) };
+    let r = out_min + (out_max - out_min) * shaped;
+    if r.is_finite() { r } else { out_min }
 }
 
 #[inline]
@@ -971,6 +1024,23 @@ impl NodeGraph {
                 [v, v, v, 1.0]
             }
             NodeKind::Rgb => inp(0),
+            NodeKind::MacroInputs => {
+                let k = sock.min(3);
+                let v = inp(k)[0];
+                [v, v, v, 1.0]
+            }
+            NodeKind::Remap => {
+                let r = eval_remap(
+                    inp(0)[0],
+                    inp(1)[0],
+                    inp(2)[0],
+                    inp(3)[0],
+                    inp(4)[0],
+                    inp(5)[0],
+                    n.mode == 0,
+                );
+                [r, r, r, 1.0]
+            }
             _ => G,
         }
     }
@@ -1247,6 +1317,9 @@ impl NodeGraph {
         let mut c = Glsl::new(self, false);
         let args: Vec<String> = (0..5).map(|i| c.input(p, i)).collect();
         let mut s = String::from(GLSL_PRELUDE);
+        if c.uses_fx_knobs {
+            s.push_str("uniform vec4 u_fx_knobs[4];\n");
+        }
         s.push_str("void atlas_material(vec2 uv, out vec4 base, out float metallic, out float roughness, out vec3 emission) {\n");
         for l in &c.lines {
             s.push_str("    ");
@@ -1269,7 +1342,11 @@ impl NodeGraph {
         let args: Vec<String> = (0..12).map(|i| c.input(p, i)).collect();
         let uses_bump = c.uses_bump || self.is_linked(p.id, 11);
         let uses_view_normal = c.uses_view_normal;
+        let uses_fx_knobs = c.uses_fx_knobs;
         let mut source = String::from(GLSL_PRELUDE);
+        if uses_fx_knobs {
+            source.push_str("uniform vec4 u_fx_knobs[4];\n");
+        }
         source.push_str(
             "void atlas_material_pbr(vec2 uv, vec3 world_pos, vec3 N, vec3 V, out vec4 base, out float metallic, out float roughness, out vec3 emission, out float transmission, out float ior, out float subsurface, out float clearcoat, out float sheen, out float specular, out float bump_height) {\n",
         );
@@ -1283,9 +1360,9 @@ impl NodeGraph {
             args[0], args[1], args[2], args[3], args[4], args[5], args[6], args[7], args[8], args[9], args[10], args[11]
         ));
         let mut hash = fnv1a_64(source.as_bytes());
-        hash ^= (u64::from(uses_view_normal) << 1) | u64::from(uses_bump);
+        hash ^= (u64::from(uses_fx_knobs) << 2) | (u64::from(uses_view_normal) << 1) | u64::from(uses_bump);
         hash = hash.wrapping_mul(0x0100_0000_01b3);
-        Some(GlslMaterial { source, hash, uses_view_normal, uses_bump })
+        Some(GlslMaterial { source, hash, uses_view_normal, uses_bump, uses_fx_knobs })
     }
 
     // ------------------------------------------------------- geometry
@@ -1413,6 +1490,16 @@ enum MatOp {
     Bump { strength: OpSrc, distance: OpSrc, height: OpSrc },
     Value { v: OpSrc },
     Rgb { v: OpSrc },
+    MacroInput { v: OpSrc },
+    Remap {
+        val: OpSrc,
+        in_min: OpSrc,
+        in_max: OpSrc,
+        out_min: OpSrc,
+        out_max: OpSrc,
+        curve: OpSrc,
+        clamp: bool,
+    },
 }
 
 struct CompiledMaterial {
@@ -1612,6 +1699,27 @@ impl CompiledMaterial {
                         let is_v = src_varying(v, &self.varying);
                         (MatOp::Rgb { v }, is_v)
                     }
+                    NodeKind::MacroInputs => {
+                        let k = sock.min(3);
+                        let v = self.input(n, k, depth);
+                        let is_v = src_varying(v, &self.varying);
+                        (MatOp::MacroInput { v }, is_v)
+                    }
+                    NodeKind::Remap => {
+                        let val = self.input(n, 0, depth);
+                        let in_min = self.input(n, 1, depth);
+                        let in_max = self.input(n, 2, depth);
+                        let out_min = self.input(n, 3, depth);
+                        let out_max = self.input(n, 4, depth);
+                        let curve = self.input(n, 5, depth);
+                        let is_v = src_varying(val, &self.varying)
+                            || src_varying(in_min, &self.varying)
+                            || src_varying(in_max, &self.varying)
+                            || src_varying(out_min, &self.varying)
+                            || src_varying(out_max, &self.varying)
+                            || src_varying(curve, &self.varying);
+                        (MatOp::Remap { val, in_min, in_max, out_min, out_max, curve, clamp: n.mode == 0 }, is_v)
+                    }
                     _ => {
                         self.visiting.remove(&(id, sock));
                         return None;
@@ -1745,6 +1853,22 @@ impl CompiledMaterial {
                     [x, x, x, 1.0]
                 }
                 MatOp::Rgb { v } => eval_src(*v, uv, regs),
+                MatOp::MacroInput { v } => {
+                    let x = eval_src(*v, uv, regs)[0];
+                    [x, x, x, 1.0]
+                }
+                MatOp::Remap { val, in_min, in_max, out_min, out_max, curve, clamp } => {
+                    let r = eval_remap(
+                        eval_src(*val, uv, regs)[0],
+                        eval_src(*in_min, uv, regs)[0],
+                        eval_src(*in_max, uv, regs)[0],
+                        eval_src(*out_min, uv, regs)[0],
+                        eval_src(*out_max, uv, regs)[0],
+                        eval_src(*curve, uv, regs)[0],
+                        *clamp,
+                    );
+                    [r, r, r, 1.0]
+                }
             };
         }
         let e = eval_src(self.inputs[3], uv, regs);
@@ -1796,6 +1920,7 @@ pub struct GlslMaterial {
     pub hash: u64,
     pub uses_view_normal: bool,
     pub uses_bump: bool,
+    pub uses_fx_knobs: bool,
 }
 
 /// Most points / faces the geometry nodes produce (keeps phones responsive).
@@ -1981,6 +2106,14 @@ float atlas_fresnel(float ior, float ndotv) {
     float c2 = c * c;
     return clamp(f0 + (1.0 - f0) * c2 * c2 * c, 0.0, 1.0);
 }
+float atlas_remap(float v, float in_min, float in_max, float out_min, float out_max, float curve, float do_clamp) {
+    float span = in_max - in_min;
+    float t = abs(span) > 0.000001 ? (v - in_min) / span : 0.0;
+    if (do_clamp > 0.5) t = clamp(t, 0.0, 1.0);
+    float c = max(curve, 0.01);
+    float shaped = t >= 0.0 ? pow(max(t, 0.0), c) : -pow(max(-t, 0.0), c);
+    return out_min + (out_max - out_min) * shaped;
+}
 ";
 
 fn glsl_f(v: f32) -> String {
@@ -2015,6 +2148,8 @@ fn glsl_can_emit(kind: NodeKind) -> bool {
             | NodeKind::Bump
             | NodeKind::Value
             | NodeKind::Rgb
+            | NodeKind::MacroInputs
+            | NodeKind::Remap
     )
 }
 
@@ -2026,6 +2161,7 @@ struct Glsl<'a> {
     has_view_normal: bool,
     uses_view_normal: bool,
     uses_bump: bool,
+    uses_fx_knobs: bool,
 }
 
 impl<'a> Glsl<'a> {
@@ -2038,6 +2174,7 @@ impl<'a> Glsl<'a> {
             has_view_normal,
             uses_view_normal: false,
             uses_bump: false,
+            uses_fx_knobs: false,
         }
     }
 
@@ -2236,6 +2373,20 @@ impl<'a> Glsl<'a> {
             }
             NodeKind::Value => self.lines.push(format!("vec4 {} = vec4(vec3(({}).x), 1.0);", v(0), a[0])),
             NodeKind::Rgb => self.lines.push(format!("vec4 {} = {};", v(0), a[0])),
+            NodeKind::MacroInputs => {
+                self.uses_fx_knobs = true;
+                for k in 0..4 {
+                    self.lines.push(format!("vec4 {} = vec4(vec3(u_fx_knobs[{k}].x), 1.0);", v(k)));
+                }
+            }
+            NodeKind::Remap => {
+                let do_clamp = if n.mode == 0 { "1.0" } else { "0.0" };
+                self.lines.push(format!(
+                    "float n{id}_r = atlas_remap(({}).x, ({}).x, ({}).x, ({}).x, ({}).x, ({}).x, {do_clamp});",
+                    a[0], a[1], a[2], a[3], a[4], a[5]
+                ));
+                self.lines.push(format!("vec4 {} = vec4(vec3(n{id}_r), 1.0);", v(0)));
+            }
             _ => {}
         }
         self.visiting.remove(&id);
@@ -2951,5 +3102,52 @@ mod tests {
         duplicated.dedup();
         assert!(missing.is_empty(), "missing from crates/atlas-core/src/lang.txt: {missing:#?}");
         assert!(duplicated.is_empty(), "duplicate keys in crates/atlas-core/src/lang.txt: {duplicated:#?}");
+    }
+
+    #[test]
+    fn macro_inputs_and_remap_cpu_and_glsl() {
+        let mut g = NodeGraph::default_material();
+        let p = g.nodes.iter().find(|n| n.kind == NodeKind::Principled).unwrap().id;
+        let mi = g.add_node(NodeKind::MacroInputs, [-420.0, 0.0]).unwrap();
+        let rm = g.add_node(NodeKind::Remap, [-220.0, 0.0]).unwrap();
+
+        // Knob 0 = 0.5 -> Remap [0, 1] -> [0.2, 1.0] with curve 2.0: 0.5^2 = 0.25 -> 0.4
+        g.node_mut(mi).unwrap().values[0] = [0.5, 0.0, 0.0, 1.0];
+        let rnode = g.node_mut(rm).unwrap();
+        rnode.values[1] = [0.0, 0.0, 0.0, 1.0];
+        rnode.values[2] = [1.0, 0.0, 0.0, 1.0];
+        rnode.values[3] = [0.2, 0.0, 0.0, 1.0];
+        rnode.values[4] = [1.0, 0.0, 0.0, 1.0];
+        rnode.values[5] = [2.0, 0.0, 0.0, 1.0];
+
+        g.connect(mi, 0, rm, 0).unwrap();
+        g.connect(rm, 0, p, 2).unwrap(); // Roughness
+        g.connect(mi, 1, p, 1).unwrap(); // Metallic
+        g.node_mut(mi).unwrap().values[1] = [0.75, 0.0, 0.0, 1.0];
+
+        let s = g.sample_material([0.5, 0.5]).unwrap();
+        assert!((s.roughness - 0.4).abs() < 1e-5, "roughness={}", s.roughness);
+        assert!((s.metallic - 0.75).abs() < 1e-5, "metallic={}", s.metallic);
+
+        // Baked PBR matches CPU sample_material.
+        let baked = g.bake_pbr(4).unwrap();
+        assert!((baked.baked.roughness - 0.4).abs() < 1e-5);
+        assert!((baked.baked.metallic - 0.75).abs() < 1e-5);
+
+        // Unclamped remap mode (mode = 1) extrapolates beyond 1.0.
+        assert!((eval_remap(1.5, 0.0, 1.0, 0.0, 10.0, 1.0, true) - 10.0).abs() < 1e-5);
+        assert!((eval_remap(1.5, 0.0, 1.0, 0.0, 10.0, 1.0, false) - 15.0).abs() < 1e-5);
+
+        // GLSL emits u_fx_knobs uniform and atlas_remap, and changing knob defaults does NOT change hash!
+        let pbr1 = g.to_glsl_pbr().unwrap();
+        assert!(pbr1.uses_fx_knobs);
+        assert!(pbr1.source.contains("uniform vec4 u_fx_knobs[4];"));
+        assert!(pbr1.source.contains("atlas_remap("));
+        assert!(pbr1.source.contains("u_fx_knobs[0].x"));
+        assert!(pbr1.source.contains("u_fx_knobs[1].x"));
+
+        g.node_mut(mi).unwrap().values[0] = [0.9, 0.0, 0.0, 1.0];
+        let pbr2 = g.to_glsl_pbr().unwrap();
+        assert_eq!(pbr1.hash, pbr2.hash, "updating MacroInputs values must not trigger shader recompile");
     }
 }

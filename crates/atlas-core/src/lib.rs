@@ -86,3 +86,4 @@ pub mod atlas_v2;
 pub mod prob_quadric;
 pub mod fwn;
 pub mod xpbd;
+pub mod fx_macro;

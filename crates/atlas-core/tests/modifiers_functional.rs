@@ -202,7 +202,7 @@ fn extreme_parameters_do_not_panic_or_produce_nan() {
             ModKind::Screw { angle_deg: x, offset: x, steps: 0, iterations: 0 },
             ModKind::Wireframe { thickness: x, depth: x },
             ModKind::Skin { radius: x },
-            ModKind::Bevel { width: x },
+            ModKind::Bevel { width: x, segments: 1, profile: 0.5 },
             ModKind::Hook { target: Some(EMPTY_T), rest: None, radius: x, strength: x },
             ModKind::Lattice { target: Some(LAT_T), strength: x },
             ModKind::Shrinkwrap { target: Some(MESH_T), mode: ShrinkMode::Project, offset: x },
@@ -557,7 +557,7 @@ fn skin_makes_volume_around_edges() {
 #[test]
 fn bevel_adds_faces_stays_closed_oriented_and_keeps_most_volume() {
     let c = primitives::cube(2.0);
-    let out = eval(&c, &ModKind::Bevel { width: 0.1 }, 0.0);
+    let out = eval(&c, &ModKind::Bevel { width: 0.1, segments: 1, profile: 0.5 }, 0.0);
     assert!(out.faces.len() > c.faces.len(), "{} faces", out.faces.len());
     check_valid("Bevel", "cube", &out);
     assert!(is_closed(&out), "bevelled cube must be watertight");
@@ -577,7 +577,7 @@ fn bevel_adds_faces_stays_closed_oriented_and_keeps_most_volume() {
     assert!((hi.x - lo.x - 2.0).abs() < 0.05);
     let (v, v0) = (signed_volume(&out), signed_volume(&c));
     assert!(v < v0 && v > 0.9 * v0, "volume {v} of {v0}");
-    assert_eq!(eval(&c, &ModKind::Bevel { width: 0.0 }, 0.0).faces.len(), out.faces.len(), "zero width keeps the same topology");
+    assert_eq!(eval(&c, &ModKind::Bevel { width: 0.0, segments: 1, profile: 0.5 }, 0.0).faces.len(), c.faces.len(), "zero width keeps the original mesh");
 }
 
 #[test]
@@ -671,7 +671,7 @@ fn material_slots_survive_modifiers_that_keep_faces() {
     let mut s = Scene::default();
     let mut o = Object::new(0, "Cube", ObjKind::Mesh(MeshRef::new(primitives::cube(2.0))));
     o.material.base_color = [0.2, 0.4, 0.6, 1.0];
-    o.modifiers = vec![Modifier { kind: ModKind::Bevel { width: 0.1 }, enabled: true }, Modifier { kind: ModKind::Triangulate, enabled: true }];
+    o.modifiers = vec![Modifier { kind: ModKind::Bevel { width: 0.1, segments: 1, profile: 0.5 }, enabled: true }, Modifier { kind: ModKind::Triangulate, enabled: true }];
     let id = s.add(o);
     s.evaluated(id, 1.0).unwrap();
     assert_eq!(s.get(id).unwrap().material.base_color, [0.2, 0.4, 0.6, 1.0]);
@@ -747,7 +747,7 @@ fn per_face_materials_survive_all_face_preserving_and_splitting_modifiers() {
         ("Boolean-Diff", &cube, ModKind::Boolean { target: Some(EMPTY_T), op: BooleanOp::Difference }),
         ("Boolean-Union", &cube, ModKind::Boolean { target: Some(EMPTY_T), op: BooleanOp::Union }),
         ("Boolean-Inter", &cube, ModKind::Boolean { target: Some(EMPTY_T), op: BooleanOp::Intersection }),
-        ("Bevel", &cube, ModKind::Bevel { width: 0.1 }),
+        ("Bevel", &cube, ModKind::Bevel { width: 0.1, segments: 1, profile: 0.5 }),
         ("Wireframe", &cube, ModKind::Wireframe { thickness: 0.08, depth: 0.05 }),
         ("Shrinkwrap", &grid, ModKind::Shrinkwrap { target: Some(MESH_T), mode: ShrinkMode::Nearest, offset: 0.0 }),
         ("Hook", &cube, ModKind::Hook { target: Some(EMPTY_T), rest: Some(Mat4::IDENTITY), radius: 3.0, strength: 1.0 }),

@@ -2348,3 +2348,124 @@ Catmull-Clark§Catmull-Clark
 Simple§Simple
 Set Shade Smooth§Definir sombreado suave
 Flat§Plano
+Add Constraint...§Añadir restricción...
+Alpha§Alfa
+Animations are saved as numbered PNG images (frame_0001.png...).§Las animaciones se guardan como imágenes PNG numeradas (frame_0001.png...).
+Bake Textures...§Hornear texturas...
+Choose image...§Elegir imagen...
+Click to make active - double-click to rename - drag objects here§Clic para activarla - doble clic para renombrar - arrastra objetos aquí
+Click to select - Shift+click to add - double-click to rename - drag onto another object to parent, onto a collection to move§Clic para seleccionar - Mayús+clic para añadir - doble clic para renombrar - arrastra sobre otro objeto para emparentar, o sobre una colección para mover
+Grow (end size x)§Crecimiento (tamaño final x)
+Lights are visible in Material Preview and renders.§Las luces se ven en Vista de material y en los renders.
+Metaballs with the same name (Ball, Ball.001...) fuse into one surface. Add > Metaball again to add more.§Las metabolas con el mismo nombre (Ball, Ball.001...) se funden en una sola superficie. Usa Añadir > Metabola otra vez para añadir más.
+New objects go into the active collection - drop here to take things out of collections§Los objetos nuevos van a la colección activa - suelta aquí para sacar cosas de las colecciones
+Object Opacity§Opacidad del objeto
+Physics & Simulation§Física y simulación
+Quick Decimate§Reducir polígonos rápido
+Render Animation as GIF...§Renderizar animación como GIF...
+Render Animation as MP4...§Renderizar animación como MP4...
+Render Animation...§Renderizar animación...
+Render Queue...§Cola de render...
+Target Bone§Hueso destino
+Target Object§Objeto destino
+The scene is empty. Use Add to create an object.§La escena está vacía. Usa Añadir para crear un objeto.
+Click bone | E extrude | G/R/S transform | Tab Object Mode§Clic hueso | E extruir | G/R/S transformar | Tab Modo Objeto
+Click bone | R rotate | G move | I keyframe | Alt+R reset | Ctrl+Tab Object Mode§Clic hueso | R rotar | G mover | I clave | Alt+R restablecer | Ctrl+Tab Modo Objeto
+Click or drag to scrub frame - drag a diamond to move - right-click a diamond to delete§Clic o arrastra para cambiar fotograma - arrastra un rombo para moverlo - clic derecho para borrarlo
+Click select | Drag empty box select | Alt+drag orbit | Shift+A add | F3 search§Clic seleccionar | Arrastrar vacío caja | Alt+arrastrar orbitar | Mayús+A añadir | F3 buscar
+Click select | Shift add | G/R/S transform | E extrude | Tab Object Mode§Clic seleccionar | Mayús añadir | G/R/S transformar | E extruir | Tab Modo Objeto
+Cycle Vertex / Edge / Face§Alternar Vértice / Arista / Cara
+Dope§Planilla
+Drag paint | Ctrl+click clone source | Alt+drag orbit | P Object Mode§Arrastrar pintar | Ctrl+clic origen de clonado | Alt+arrastrar orbitar | P Modo Objeto
+Drag sculpt | Shift+drag invert | Alt+drag orbit | V Object Mode§Arrastrar esculpir | Mayús+arrastrar invertir | Alt+arrastrar orbitar | V Modo Objeto
+Drag to orbit | click an axis to view along it§Arrastra para orbitar | pulsa un eje para mirar desde él
+Inspector§Inspector
+Joining the video and the sound...§Uniendo el vídeo y el sonido...
+Key§Clave
+Move pointer | X/Y/Z lock axis | Click confirm | Esc cancel§Mueve el puntero | X/Y/Z bloquear eje | Clic confirmar | Esc cancelar
+Orthographic§Ortográfica
+Perspective§Perspectiva
+Playback§Reproducción
+Props§Props
+Rendering...§Renderizando...
+Tap to place - drag to move§Toca para colocar - arrastra para mover
+Unsaved§Sin guardar
+X/Y/Z: lock axis | type a number | Ctrl: snap | Click/Enter: confirm | Esc: cancel§X/Y/Z: bloquear eje | escribe un número | Ctrl: ajustar | Clic/Intro: confirmar | Esc: cancelar
+obj§obj
+tri§tri
+Brushes§Brochas
+Carve§Tallar
+Drag to resize or close§Arrastra para cambiar el tamaño o cerrar
+Invert brush stroke to carve inward (same as holding Shift)§Invierte el trazo de la brocha para tallar hacia dentro (igual que mantener Shift)
+Mods§Mods
+Outliner§Esquema
+Rig§Rig
+Profile§Perfil
+More Brushes§Más brochas
+Safe mode active after repeated crashes§Modo seguro activo tras varios cierres inesperados
+Unsaved session recovered§Sesión sin guardar recuperada
+Recover Session§Recuperar sesión
+Open Last Saved§Abrir último guardado
+Dismiss§Descartar
+Session recovered§Sesión recuperada
+Open a project to save a version§Abre un proyecto para guardar una versión
+Open a project to add more scenes§Abre un proyecto para añadir más escenas
+Scene duplicated§Escena duplicada
+Scene renamed§Escena renombrada
+Scene deleted§Escena eliminada
+Rename Scene§Renombrar escena
+Switch or manage scenes§Cambiar o gestionar escenas
+Save Image...§Guardar imagen...
+Type to search any command...§Escribe para buscar cualquier orden...
+Export...§Exportar...
+Macro Inputs§Entradas de macro
+Remap§Remapear
+Unclamped§Sin límite
+Knob 0§Perilla 0
+Knob 1§Perilla 1
+Knob 2§Perilla 2
+Knob 3§Perilla 3
+From Min§Mínimo origen
+From Max§Máximo origen
+To Min§Mínimo destino
+To Max§Máximo destino
+Add FX§Añadir FX
+Crack Open FX§Abrir motor FX
+FX Catalog§Catálogo FX
+Filter effects...§Filtrar efectos...
+Import .atlas-fx...§Importar .atlas-fx...
+FX Rack§Rack de FX
+Promoted FX modifiers to stack§Modificadores FX promovidos a la pila
+Look FX Rack§Rack de Look FX
+Crack Open§Abrir motor
+Toggle FX§Activar/desactivar FX
+Run Generator§Ejecutar generador
+Internal Engine§Motor interno
+Export .atlas-fx...§Exportar .atlas-fx...
+Promote to Stack§Promover a pila
+Unlock knob range§Desbloquear rango de perilla
+Material Graph§Grafo de material
+Geometry Graph§Grafo de geometría
+Open in Node Editor§Abrir en editor de nodos
+Rhai Generator Script§Script generador Rhai
+Composite Layers§Capas compuestas
+Generator error§Error del generador
+Generated§Generado
+Added FX§FX añadido
+Select an object first§Selecciona un objeto primero
+No FX cards on this object or scene yet§Aún no hay tarjetas FX en este objeto o escena
+Invalid FX file§Archivo FX no válido
+Could not read file§No se pudo leer el archivo
+Place .atlas-fx files in your project folder§Coloca los archivos .atlas-fx en la carpeta de tu proyecto
+Exported FX§FX exportado
+Export failed§Error al exportar
+Generator§Generador
+Composite§Compuesto
+Iterations§Iteraciones
+Tonemap§Mapeo de tonos
+Grain§Grano
+Save the project first§Guarda el proyecto primero
+Edit FX Nodes§Editar nodos FX
+Look FX§Look FX
+Confirm§Confirmar
+Save timed out§Tiempo de guardado agotado

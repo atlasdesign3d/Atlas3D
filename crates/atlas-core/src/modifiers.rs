@@ -92,6 +92,14 @@ fn yes() -> bool {
     true
 }
 
+fn default_bevel_segments() -> u32 {
+    1
+}
+
+fn default_bevel_profile() -> f32 {
+    0.5
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum ModKind {
     Subdivision {
@@ -172,7 +180,13 @@ pub enum ModKind {
     Screw { angle_deg: f32, offset: f32, steps: u32, iterations: u32 },
     Wireframe { thickness: f32, depth: f32 },
     Skin { radius: f32 },
-    Bevel { width: f32 },
+    Bevel {
+        width: f32,
+        #[serde(default = "default_bevel_segments")]
+        segments: u32,
+        #[serde(default = "default_bevel_profile")]
+        profile: f32,
+    },
     /// Geometry node graph (non-destructive).
     Nodes { graph: Box<crate::nodes::NodeGraph> },
 }
@@ -224,7 +238,7 @@ impl ModKind {
         ("Screw", || ModKind::Screw { angle_deg: 360.0, offset: 0.0, steps: 16, iterations: 1 }),
         ("Wireframe", || ModKind::Wireframe { thickness: 0.05, depth: 0.0 }),
         ("Skin", || ModKind::Skin { radius: 0.1 }),
-        ("Bevel", || ModKind::Bevel { width: 0.1 }),
+        ("Bevel", || ModKind::Bevel { width: 0.1, segments: 1, profile: 0.5 }),
         ("Geometry Nodes", || ModKind::Nodes { graph: Box::new(crate::nodes::NodeGraph::default_geometry()) }),
     ];
 
@@ -397,9 +411,11 @@ impl ModKind {
                 21u8.hash(h);
                 hash_f32(h, *radius);
             }
-            ModKind::Bevel { width } => {
+            ModKind::Bevel { width, segments, profile } => {
                 22u8.hash(h);
                 hash_f32(h, *width);
+                segments.hash(h);
+                hash_f32(h, *profile);
             }
             ModKind::Nodes { graph } => {
                 23u8.hash(h);
@@ -634,7 +650,15 @@ pub fn apply_with(
         ModKind::Screw { angle_deg, offset, steps, iterations } => deform::screw(m, angle_deg, offset, steps, iterations),
         ModKind::Wireframe { thickness, depth } => deform::wireframe(m, thickness, depth),
         ModKind::Skin { radius } => deform::skin(m, radius),
-        ModKind::Bevel { width } => deform::bevel(m, width),
+        ModKind::Bevel { width, segments, profile } => deform::bevel_ex(
+            m,
+            deform::BevelParams {
+                width,
+                segments: segments.clamp(1, 8),
+                profile: profile.clamp(0.0, 1.0),
+                ..Default::default()
+            },
+        ),
         ModKind::Nodes { ref graph } => graph.eval_geometry(m),
         ModKind::Triangulate => {
             let tc = m.tri_count();
@@ -1328,7 +1352,18 @@ mod subsurf_tests {
                 ModKind::Cast { shape: CastShape::Sphere, factor: 0.5, radius: 1.0 },
                 ModKind::Cast { shape: CastShape::Cube, factor: 0.5, radius: 1.0 },
             ),
-            (ModKind::Bevel { width: 0.1 }, ModKind::Bevel { width: 0.25 }),
+            (
+                ModKind::Bevel { width: 0.1, segments: 1, profile: 0.5 },
+                ModKind::Bevel { width: 0.25, segments: 1, profile: 0.5 },
+            ),
+            (
+                ModKind::Bevel { width: 0.1, segments: 1, profile: 0.5 },
+                ModKind::Bevel { width: 0.1, segments: 3, profile: 0.5 },
+            ),
+            (
+                ModKind::Bevel { width: 0.1, segments: 2, profile: 0.5 },
+                ModKind::Bevel { width: 0.1, segments: 2, profile: 0.25 },
+            ),
         ];
         for (a, b) in cases {
             let ha = hash_mod(&Modifier { kind: a.clone(), enabled: true });
@@ -1348,5 +1383,32 @@ mod subsurf_tests {
             hash_mod(&Modifier { kind: ModKind::Nodes { graph: Box::new(g1) }, enabled: true }),
             hash_mod(&Modifier { kind: ModKind::Nodes { graph: Box::new(crate::nodes::NodeGraph::default_geometry()) }, enabled: true })
         );
+    }
+
+    #[test]
+    fn bevel_legacy_json_deserializes_with_default_segments_and_profile() {
+        let kind: ModKind = serde_json::from_str(r#"{"Bevel":{"width":0.1}}"#).unwrap();
+        assert_eq!(kind, ModKind::Bevel { width: 0.1, segments: 1, profile: 0.5 });
+    }
+
+    #[test]
+    fn bevel_multi_segment_increases_geometry_and_changes_hash() {
+        use std::collections::hash_map::DefaultHasher;
+        let cube = crate::primitives::cube(2.0);
+        let k1 = ModKind::Bevel { width: 0.15, segments: 1, profile: 0.5 };
+        let k3 = ModKind::Bevel { width: 0.15, segments: 3, profile: 0.5 };
+        let k3_concave = ModKind::Bevel { width: 0.15, segments: 3, profile: 0.15 };
+        let m1 = apply(&cube, &k1, 0.0);
+        let m3 = apply(&cube, &k3, 0.0);
+        assert!(m3.faces.len() > m1.faces.len(), "segments=3 ({}) should exceed segments=1 ({})", m3.faces.len(), m1.faces.len());
+        assert!(m3.verts.len() > m1.verts.len(), "segments=3 verts ({}) should exceed segments=1 ({})", m3.verts.len(), m1.verts.len());
+
+        let hash_k = |k: &ModKind| {
+            let mut h = DefaultHasher::new();
+            k.hash_state(&mut h);
+            h.finish()
+        };
+        assert_ne!(hash_k(&k1), hash_k(&k3));
+        assert_ne!(hash_k(&k3), hash_k(&k3_concave));
     }
 }

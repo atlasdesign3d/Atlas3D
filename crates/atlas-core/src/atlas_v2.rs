@@ -151,7 +151,7 @@ fn crc32(data: &[u8]) -> u32 {
 
 /// Deterministic 64-bit FNV-1a hash (stable across Rust versions and platforms).
 #[inline]
-fn fnv1a_64(data: &[u8]) -> u64 {
+pub fn fnv1a_64(data: &[u8]) -> u64 {
     const OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
     const PRIME: u64 = 0x0000_0100_0000_01b3;
     let mut h = OFFSET;

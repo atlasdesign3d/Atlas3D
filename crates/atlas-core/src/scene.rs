@@ -303,6 +303,9 @@ pub struct Object {
     /// Joints, force fields, soft body and fluid settings plus their baked caches.
     #[serde(default)]
     pub sim: crate::sim::ObjSim,
+    /// Non-destructive `.atlas-fx` rack (surface, geometry, generator instances).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx_rack: Vec<crate::fx_macro::FxInstance>,
 }
 
 fn default_uv() -> [f32; 4] { [1.0, 1.0, 0.0, 0.0] }
@@ -378,6 +381,7 @@ impl Object {
             drivers: Vec::new(),
             constraint_state: ConstraintState::default(),
             sim: Default::default(),
+            fx_rack: Vec::new(),
         }
     }
 
@@ -572,12 +576,82 @@ impl Object {
         self.evaluated_mesh_q(frame, SubdivQuality::VIEW)
     }
 
+    /// Modifiers plus any enabled Geometry / ModifierStack `.atlas-fx` instances.
+    pub fn effective_modifiers(&self) -> Vec<Modifier> {
+        let mut out = self.modifiers.clone();
+        for fx in &self.fx_rack {
+            if !fx.enabled {
+                continue;
+            }
+            out = fx.apply_fx_to_modifiers(&out);
+            if let Some(g) = fx.apply_fx_to_geometry_graph() {
+                out.push(Modifier {
+                    kind: crate::modifiers::ModKind::Nodes { graph: Box::new(g) },
+                    enabled: true,
+                });
+            }
+        }
+        out
+    }
+
+    /// True if any enabled `.atlas-fx` instance contributes geometry modifiers or graphs.
+    pub fn has_geometry_fx(&self) -> bool {
+        self.fx_rack.iter().any(|fx| {
+            fx.enabled
+                && matches!(
+                    fx.package.payload,
+                    crate::fx_macro::FxPayload::ModifierStack(_)
+                        | crate::fx_macro::FxPayload::GeometryGraph(_)
+                        | crate::fx_macro::FxPayload::Composite(_)
+                )
+        })
+    }
+
+    /// Base material with enabled `.atlas-fx` `MaterialField` bindings applied.
+    pub fn effective_material(&self) -> Material {
+        let mut mat = self.material.clone();
+        for fx in &self.fx_rack {
+            if fx.enabled {
+                fx.apply_fx_to_material(&mut mat);
+            }
+        }
+        mat
+    }
+
+    /// True if any enabled `.atlas-fx` card affects this object's surface material.
+    pub fn has_surface_fx(&self) -> bool {
+        self.fx_rack.iter().any(|fx| {
+            fx.enabled
+                && (fx.package.category == crate::fx_macro::FxCategory::Surface
+                    || matches!(fx.package.payload, crate::fx_macro::FxPayload::MaterialGraph(_))
+                    || fx.has_material_bindings())
+        })
+    }
+
+    /// Compiled live GPU `GlslMaterial` and packed `u_fx_knobs[4]` uniforms from
+    /// the last enabled Surface `MaterialGraph` FX on this object, if any.
+    pub fn active_surface_fx_glsl(&self) -> Option<(crate::nodes::GlslMaterial, [[f32; 4]; 4])> {
+        for fx in self.fx_rack.iter().rev() {
+            if !fx.enabled {
+                continue;
+            }
+            if let Some(g) = fx.apply_fx_to_material_graph() {
+                if let Some(glsl) = g.to_glsl_pbr() {
+                    return Some((glsl, fx.knob_uniform_array()));
+                }
+            }
+        }
+        None
+    }
+
     /// Same, choosing the subdivision levels (view, render or export).
     pub fn evaluated_mesh_q(&self, frame: f32, quality: SubdivQuality) -> Option<Mesh> {
-        let ev = |base: &Mesh| modifiers::evaluate_with(base, &self.modifiers, frame, &|_| None, &|_| None, &EvalCtx { quality, ..EvalCtx::none() });
+        let eff_mods = if self.has_geometry_fx() { Some(self.effective_modifiers()) } else { None };
+        let mods_slice: &[Modifier] = eff_mods.as_deref().unwrap_or(&self.modifiers);
+        let ev = |base: &Mesh| modifiers::evaluate_with(base, mods_slice, frame, &|_| None, &|_| None, &EvalCtx { quality, ..EvalCtx::none() });
         if let Some(crate::world::WorldPiece::Water(w)) = &self.world {
             let base = w.evaluate_mesh(frame, 24.0);
-            return Some(if self.modifiers.is_empty() {
+            return Some(if mods_slice.is_empty() {
                 base
             } else {
                 ev(&base)
@@ -770,6 +844,10 @@ impl Object {
         self.modifiers.len().hash(h);
         for md in &self.modifiers {
             md.hash_state(h);
+        }
+        self.fx_rack.len().hash(h);
+        for fx in &self.fx_rack {
+            fx.hash_state(h);
         }
         h.write_u32(self.reduction.to_bits());
 
@@ -1172,6 +1250,9 @@ pub struct Scene {
     pub actions: Vec<NamedAction>,
     #[serde(default)]
     pub version: u32,
+    /// App version that last saved this scene (used for pre-upgrade backups).
+    #[serde(default)]
+    pub saved_by_version: String,
     pub objects: Vec<Object>,
     pub next_id: ObjId,
     pub frame_start: i32,
@@ -1233,6 +1314,9 @@ pub struct Scene {
     /// Frame overlay (mask, thirds, safe zone) in camera view.
     #[serde(default)]
     pub frame_guides: crate::cam_format::FrameGuides,
+    /// Non-destructive scene-wide `.atlas-fx` rack (Look / PostFX recipes).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx_rack: Vec<crate::fx_macro::FxInstance>,
 }
 
 /// The evaluated frame. Not saved and never counts as a change, so moving
@@ -1341,6 +1425,7 @@ impl Default for Scene {
         Self {
             actions: Vec::new(),
             version: FILE_VERSION,
+            saved_by_version: String::new(),
             objects: Vec::new(),
             next_id: 1,
             frame_start: 1,
@@ -1366,6 +1451,7 @@ impl Default for Scene {
             sel_sets: Vec::new(),
             isolated_hidden: Vec::new(),
             frame_guides: Default::default(),
+            fx_rack: Vec::new(),
         }
     }
 }
@@ -1450,12 +1536,26 @@ impl Scene {
         self.evaluate_stack(id, mods, frame, &[], SubdivQuality::APPLY)
     }
 
+    /// Effective scene [`crate::look::Look`] with enabled scene `fx_rack`
+    /// `LookRecipe` instances applied in order.
+    pub fn effective_look(&self) -> crate::look::Look {
+        let mut look = self.look.clone();
+        for fx in &self.fx_rack {
+            if fx.enabled {
+                fx.apply_fx_to_look(&mut look);
+            }
+        }
+        look
+    }
+
     pub fn evaluated_mesh(&self, id: ObjId, frame: f32) -> Option<Mesh> {
         let o = self.get(id)?;
         if matches!(o.kind, ObjKind::Meta(_)) {
             return Some(self.metaball_mesh(id));
         }
-        self.evaluate_modifiers(id, &o.modifiers, frame)
+        let eff = if o.has_geometry_fx() { Some(o.effective_modifiers()) } else { None };
+        let mods = eff.as_deref().unwrap_or(&o.modifiers);
+        self.evaluate_modifiers(id, mods, frame)
     }
 
     /// Blender's startup scene: a cube, a light and a camera.
@@ -2214,12 +2314,14 @@ impl Scene {
         if keep < 1.0 {
             m = crate::decimate::decimate(&m, keep);
         }
-        Some(if o.modifiers.is_empty() {
+        let eff_mods = if o.has_geometry_fx() { Some(o.effective_modifiers()) } else { None };
+        let mods_slice: &[Modifier] = eff_mods.as_deref().unwrap_or(&o.modifiers);
+        Some(if mods_slice.is_empty() {
             m
         } else {
             let path = vec![id];
             let t = |target| if target == id { None } else { self.target_data(target) };
-            modifiers::evaluate_with(&m, &o.modifiers, frame,
+            modifiers::evaluate_with(&m, mods_slice, frame,
                 &|target| self.resolve_modifier_target(id, target, frame, &path, quality),
                 &|target| self.resolve_modifier_target(id, target, frame, &path, quality).map(|m| m.verts),
                 &EvalCtx { world: self.world_matrix(id), target: &t, quality })
@@ -2712,6 +2814,129 @@ impl Scene {
         }
         self.id_index.rebuild(&self.objects);
         Ok(())
+    }
+
+    /// Relink missing file-backed texture paths by matching their FNV-1a `content_hash`
+    /// against image files discovered recursively inside `dir` (`B_T26`).
+    /// Returns the number of texture slots successfully relinked.
+    pub fn relink_textures_in_dir(&mut self, dir: &std::path::Path) -> usize {
+        use std::collections::HashMap;
+        use std::path::{Path, PathBuf};
+
+        fn collect_image_hashes(
+            root: &Path,
+            depth: usize,
+            budget: &mut usize,
+            out: &mut HashMap<u64, PathBuf>,
+        ) {
+            if depth > 8 || *budget == 0 {
+                return;
+            }
+            let Ok(entries) = std::fs::read_dir(root) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                if *budget == 0 {
+                    break;
+                }
+                let Ok(ft) = entry.file_type() else { continue };
+                if ft.is_symlink() {
+                    continue;
+                }
+                let path = entry.path();
+                if ft.is_dir() {
+                    collect_image_hashes(&path, depth + 1, budget, out);
+                } else if ft.is_file() {
+                    let is_img = path
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| {
+                            matches!(
+                                e.to_ascii_lowercase().as_str(),
+                                "png" | "jpg" | "jpeg" | "hdr" | "webp" | "bmp" | "tga"
+                            )
+                        });
+                    if !is_img {
+                        continue;
+                    }
+                    *budget = budget.saturating_sub(1);
+                    if let Ok(bytes) = std::fs::read(&path) {
+                        let h = crate::atlas_v2::fnv1a_64(&bytes);
+                        out.entry(h).or_insert(path);
+                    }
+                }
+            }
+        }
+
+        // Only scan the directory if at least one slot actually needs relinking.
+        let needs_relink = |slot: &crate::texture::TextureSlot| -> bool {
+            !slot.path.is_empty()
+                && slot.content_hash != 0
+                && !Path::new(&slot.path).exists()
+        };
+
+        let mut any_needed = needs_relink(&self.look.panorama);
+        if !any_needed {
+            'scan: for o in &self.objects {
+                for mat in std::iter::once(&o.material).chain(o.extra_materials.iter()) {
+                    for slot in [
+                        &mat.base_tex,
+                        &mat.normal_tex,
+                        &mat.emit_tex,
+                        &mat.rough_tex,
+                        &mat.metal_tex,
+                        &mat.ao_tex,
+                        &mat.height_tex,
+                    ] {
+                        if needs_relink(slot) {
+                            any_needed = true;
+                            break 'scan;
+                        }
+                    }
+                }
+            }
+        }
+        if !any_needed {
+            return 0;
+        }
+
+        let mut index: HashMap<u64, PathBuf> = HashMap::new();
+        let mut budget = 4096usize;
+        collect_image_hashes(dir, 0, &mut budget, &mut index);
+        if index.is_empty() {
+            return 0;
+        }
+
+        let mut relinked = 0usize;
+        let try_relink = |slot: &mut crate::texture::TextureSlot, relinked: &mut usize| {
+            if !slot.path.is_empty()
+                && slot.content_hash != 0
+                && !Path::new(&slot.path).exists()
+            {
+                if let Some(found) = index.get(&slot.content_hash) {
+                    slot.path = found.to_string_lossy().into_owned();
+                    *relinked += 1;
+                }
+            }
+        };
+
+        try_relink(&mut self.look.panorama, &mut relinked);
+        for o in &mut self.objects {
+            for mat in std::iter::once(&mut o.material).chain(o.extra_materials.iter_mut()) {
+                for slot in [
+                    &mut mat.base_tex,
+                    &mut mat.normal_tex,
+                    &mut mat.emit_tex,
+                    &mut mat.rough_tex,
+                    &mut mat.metal_tex,
+                    &mut mat.ao_tex,
+                    &mut mat.height_tex,
+                ] {
+                    try_relink(slot, &mut relinked);
+                }
+            }
+        }
+        relinked
     }
 
     pub fn from_json(s: &str) -> Result<Self, String> {
@@ -3753,5 +3978,36 @@ mod nla_name_tests {
         // Verify O(1) id_index was rebuilt cleanly on v2 load.
         let cube_id = from_v2.objects[0].id;
         assert_eq!(from_v2.get(cube_id).unwrap().name, "Cube");
+    }
+
+    #[test]
+    fn relink_textures_in_dir_matches_moved_and_renamed_file_by_hash() {
+        let root = std::env::temp_dir().join(format!("atlas_test_relink_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sub = root.join("moved_assets");
+        std::fs::create_dir_all(&sub).unwrap();
+
+        let payload = b"unique-png-texture-payload-for-b_t26-test";
+        let moved_path = sub.join("renamed_albedo.png");
+        std::fs::write(&moved_path, payload).unwrap();
+
+        let mut s = Scene::startup();
+        let mut slot = crate::texture::TextureSlot::from_path(
+            root.join("missing/original_brick.png").to_string_lossy().into_owned(),
+        );
+        slot.compute_hash_from_bytes(payload);
+        assert_ne!(slot.content_hash, 0);
+        s.objects[0].material.base_tex = slot;
+
+        let count = s.relink_textures_in_dir(&root);
+        assert_eq!(count, 1);
+        assert_eq!(
+            std::path::Path::new(&s.objects[0].material.base_tex.path),
+            moved_path.as_path()
+        );
+        // Running again when the file exists is a no-op.
+        assert_eq!(s.relink_textures_in_dir(&root), 0);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

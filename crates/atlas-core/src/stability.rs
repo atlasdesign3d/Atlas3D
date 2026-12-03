@@ -12,6 +12,7 @@
 //! Nothing here uploads anything: the log never leaves the device unless
 //! the user copies it into a report themselves.
 
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -342,6 +343,59 @@ impl Default for LowMemoryWatch {
     }
 }
 
+// ------------------------------------------------------------ safe-mode boot guard (B_T9)
+
+/// Persisted startup crash counter. Incremented on launch and reset to 0 after
+/// 10 stable seconds (or on clean exit). When `boot_strikes >= 2`, the app
+/// enters safe mode (skips auto-reopen and drops viewport lighting quality).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BootGuardState {
+    pub boot_strikes: u8,
+}
+
+const BOOT_GUARD_FILE: &str = "boot_guard.json";
+
+/// Returns `true` when consecutive incomplete launches warrant safe mode.
+#[inline]
+pub fn is_safe_mode_needed(boot_strikes: u8) -> bool {
+    boot_strikes >= 2
+}
+
+/// Increments and atomically persists `boot_strikes` inside `dir`, returning
+/// the new strike count (saturating at `u8::MAX`).
+pub fn record_boot_start(dir: &Path) -> u8 {
+    let path = dir.join(BOOT_GUARD_FILE);
+    let mut state: BootGuardState = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+    state.boot_strikes = state.boot_strikes.saturating_add(1);
+    let _ = write_boot_guard(&path, &state);
+    state.boot_strikes
+}
+
+/// Resets `boot_strikes` back to `0` once the app has run stably (or on clean exit).
+pub fn clear_boot_strikes(dir: &Path) {
+    let path = dir.join(BOOT_GUARD_FILE);
+    let state = BootGuardState { boot_strikes: 0 };
+    let _ = write_boot_guard(&path, &state);
+}
+
+fn write_boot_guard(path: &Path, state: &BootGuardState) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    let json = serde_json::to_string(state).unwrap_or_else(|_| "{\"boot_strikes\":0}".into());
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(json.as_bytes())?;
+        f.sync_all()?;
+    }
+    std::fs::rename(tmp, path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,5 +507,27 @@ mod tests {
         assert!(w.should_react(70.0, &low));
         let fine = MemInfo { total_kb: 4 * 1024 * 1024, available_kb: 2 * 1024 * 1024 };
         assert!(!w.should_react(500.0, &fine));
+    }
+
+    #[test]
+    fn boot_guard_triggers_safe_mode_after_two_strikes_and_clears() {
+        let dir = std::env::temp_dir().join(format!("atlas3d-boot-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let s1 = record_boot_start(&dir);
+        assert_eq!(s1, 1);
+        assert!(!is_safe_mode_needed(s1));
+
+        let s2 = record_boot_start(&dir);
+        assert_eq!(s2, 2);
+        assert!(is_safe_mode_needed(s2));
+
+        clear_boot_strikes(&dir);
+        let s3 = record_boot_start(&dir);
+        assert_eq!(s3, 1);
+        assert!(!is_safe_mode_needed(s3));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
