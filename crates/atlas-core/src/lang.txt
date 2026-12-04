@@ -2469,3 +2469,181 @@ Edit FX Nodes§Editar nodos FX
 Look FX§Look FX
 Confirm§Confirmar
 Save timed out§Tiempo de guardado agotado
+Download from Link...§Descargar desde enlace...
+Search library...§Buscar en la biblioteca...
+Then tap the place to copy from§Después toca el lugar desde donde copiar
+Touch gestures: 1-finger drag orbits, 2-finger drag pans, pinch zooms, press and hold opens the menu.§Gestos táctiles: arrastra con 1 dedo para orbitar, con 2 dedos para desplazar, pellizca para acercar y mantén pulsado para abrir el menú.
+No help topic matches. Try another word, or use Search in the menu.§No coincide ningún tema de ayuda. Prueba con otra palabra o usa Buscar en el menú.
+Tap + Add to add a node. Drag from a socket to connect.§Toca + Añadir para agregar un nodo. Arrastra desde un conector para enlazar.
+Edit the points in Edit Mode: select them and move with the gizmo.§Edita los puntos en Modo Edición: selecciónalos y muévelos con el gizmo.
+Added Look FX§Look FX añadido
+Export Project Backup...§Exportar copia de seguridad...
+Import Project Backup...§Importar copia de seguridad...
+Import Unity Project...§Importar proyecto Unity...
+Search projects...§Buscar proyectos...
+Surface FX§FX de superficie
+1. Starting Point§1. Punto de partida
+2. Name, Category & Knobs§2. Nombre, categoría y controles
+3. Save & Apply§3. Guardar y aplicar
+3D Cursor§Cursor 3D
+Add Knob§Añadir control
+Add an armature first (Add -> Armature).§Añade primero un esqueleto (Añadir -> Esqueleto).
+Align Camera to View§Alinear cámara a la vista
+Apply & Origin§Aplicar y origen
+Apply All§Aplicar todo
+Apply All Transforms§Aplicar todas las transformaciones
+Apply Location§Aplicar ubicación
+Apply Rotation§Aplicar rotación
+Apply Scale§Aplicar escala
+Apply Transforms§Aplicar transformaciones
+Apply to Scene§Aplicar a la escena
+Attachments§Anclajes
+Blank Rhai Generator§Generador Rhai en blanco
+Camera Framing§Encuadre de cámara
+Camera aligned to view§Cámara alineada a la vista
+Category§Categoría
+Choose...§Elegir...
+Clay Check§Revisión de arcilla
+Color, Lens & PostFX§Color, lente y PostFX
+Create Effect§Crear efecto
+Create a custom .atlas-fx effect§Crea un efecto personalizado .atlas-fx
+Description§Descripción
+Effect deleted from My Effects§Efecto eliminado de Mis efectos
+Exit§Salir
+Exit isolated view and show all objects§Salir de la vista aislada y mostrar todos los objetos
+Export PNG§Exportar PNG
+Export Video (WebM)§Exportar vídeo (WebM)
+Float§Decimal
+From Current Look§Desde el estilo actual
+From Current Material§Desde el material actual
+From Current Modifiers§Desde los modificadores actuales
+Gravity & Physics§Gravedad y física
+HDRI Sky§Cielo HDRI
+High Contrast§Alto contraste
+Int§Entero
+Isolated§Aislado
+Knob§Control
+Label§Etiqueta
+Live Knob Preview§Vista previa de controles
+Load HDRI / Sky...§Cargar HDRI / cielo...
+Load a 360 .hdr, PNG or JPG environment map§Carga un mapa de entorno 360 .hdr, PNG o JPG
+Look & Sky§Estilo y cielo
+Merge§Fusionar
+My Effects§Mis efectos
+No custom effects saved yet.§Aún no hay efectos personalizados guardados.
+Origin to 3D Cursor§Origen al cursor 3D
+Origin to Bottom§Origen a la base
+Output§Salida
+PNG Seq§Secuencia PNG
+Pack§Empaquetar
+Platforms, Guides & Memory§Plataformas, guías y memoria
+Quick Rig & Retargeting§Rig rápido y retargeting
+Quick Save§Guardado rápido
+Render Animation as GIF§Renderizar animación como GIF
+Render Animation as MP4§Renderizar animación como MP4
+Render Animation as WebM (transparent)§Renderizar animación como WebM (transparente)
+Render Still (PNG)§Renderizar imagen (PNG)
+Render a 360-degree turntable GIF around the model§Renderiza un GIF giratorio de 360 grados alrededor del modelo
+Render a PNG image with transparent alpha background§Renderiza una imagen PNG con fondo transparente
+Rendering 360 turntable...§Renderizando giro 360...
+Resolution & Aspect§Resolución y aspecto
+Save a tweaked variant into My Effects§Guarda una variante ajustada en Mis efectos
+Save as Custom FX§Guardar como FX propio
+Save immediately into the renders folder§Guardar al instante en la carpeta de renders
+Save to My Effects§Guardar en Mis efectos
+Saved to My Effects§Guardado en Mis efectos
+Script OK§Script correcto
+Set Origin§Definir origen
+Short description...§Descripción corta...
+Skinning & Auto-Rig§Piel y Auto-Rig
+Soft Rim§Contraluz suave
+Spring Bones§Huesos con resorte
+Square 1:1§Cuadrado 1:1
+Stretch§Estiramiento
+Stretch: blue shrunk | green average | red enlarged§Estiramiento: azul encogido | verde normal | rojo estirado
+Studio Lighting§Iluminación de estudio
+Studio Neutral§Estudio neutro
+Switch to Material Preview to see lighting and look effects.§Cambia a Vista de materiales para ver la iluminación y los efectos de estilo.
+Test Script§Probar script
+Toggle§Interruptor
+Transparent PNG§PNG transparente
+Turntable 360§Giro 360
+Unwrap§Desplegar
+Vertical 9:16§Vertical 9:16
+Warm Golden§Dorado cálido
+1080p 16:9§1080p 16:9
+4K§4K
+x§x
+Add Material Slot§Añadir ranura de material
+Add Slot§Añadir ranura
+All vertex weights normalized§Todos los pesos de vértices normalizados
+Analytic 2-Bone§Analítico 2 huesos
+Assign Material Slot§Asignar ranura de material
+Assign to Selected Faces§Asignar a caras seleccionadas
+Auto-Seam§Costuras automáticas
+Auto-seam edges marked§Aristas de costura marcadas
+Automatically mark seams on sharp edges§Marcar costuras automáticamente en aristas agudas
+Base§Base
+Bijective low-distortion SLIM unwrap with Skyline packing§Despliegue SLIM biyectivo de baja distorsión con empaquetado Skyline
+Bind a mesh to an armature first§Vincula primero una malla a un esqueleto
+Binding Method§Método de vinculación
+Bones are matched by role (Hips, UpperArm.L...), so Mixamo-style names work.§Los huesos se emparejan por rol (Hips, UpperArm.L...), así funcionan nombres estilo Mixamo.
+CCD§CCD
+Click a corner or face to select | drag to move | right-drag to scale | drag empty space to box-select | Shift adds§Pulsa una esquina o cara para seleccionar | arrastra para mover | arrastra con botón derecho para escalar | arrastra en vacío para seleccionar con caja | Mayús añade
+Copy Pose§Copiar pose
+Copy a pose first§Copia una pose primero
+Drag the orange markers in the viewport or adjust below. The right side mirrors the left.§Arrastra los marcadores naranjas en el visor o ajústalos abajo. El lado derecho refleja el izquierdo.
+Drag to paint on the texture | Ctrl+click sets the clone source§Arrastra para pintar en la textura | Ctrl+clic fija el origen de clonado
+Dual Contour Remesh§Remallado Dual Contour
+FABRIK§FABRIK
+Fast Distance§Distancia rápida
+Flipped§Invertidos
+Geodesic Voxel§Vóxel geodésico
+Heatmap: blue 0, cyan 0.25, green 0.5, yellow 0.75, red 1§Mapa de calor: azul 0, cian 0,25, verde 0,5, amarillo 0,75, rojo 1
+IK Pole Target§Objetivo de polo IK
+Limit 4 Bones§Limitar a 4 huesos
+Limited to top 4 bone influences per vertex§Limitado a los 4 huesos principales por vértice
+Material Slots§Ranuras de material
+Mirror Weights X§Reflejar pesos X
+Mirror X (L <-> R)§Reflejar X (I <-> D)
+Mirrored pose pasted§Pose reflejada pegada
+Move NLA Strip§Mover pista NLA
+Move the pole target to the 3D cursor§Mover el objetivo de polo al cursor 3D
+NLA§NLA
+NLA Tracks§Pistas NLA
+No matching L/R bone pair to mirror§No hay pares de huesos I/D para reflejar
+No matching bones in armature§No hay huesos coincidentes en el esqueleto
+No strips§Sin pistas
+Normalize All§Normalizar todo
+Normalize Weights§Normalizar pesos
+Paste Mirrored§Pegar reflejada
+Paste Pose§Pegar pose
+Paste Pose Mirrored§Pegar pose reflejada
+Pick Bone§Elegir hueso
+Pole§Polo
+Pole Target§Objetivo de polo
+Pole from Cursor§Polo desde cursor
+Pose copied§Pose copiada
+Pose pasted§Pose pegada
+Preserve sharp features§Conservar bordes afilados
+Remesh§Remallar
+Remesh failed: try a smaller or larger voxel size§Falló el remallado: prueba un tamaño de vóxel menor o mayor
+Remeshed§Remallado
+Remove Material Slot§Quitar ranura de material
+Remove Slot§Quitar ranura
+Reset Pose§Restablecer pose
+SLIM Unwrap§Despliegue SLIM
+Save an action first.§Guarda una acción primero.
+Select Faces§Seleccionar caras
+Select an animated object and click Save Action to stack NLA strips.§Selecciona un objeto animado y pulsa Guardar acción para apilar pistas NLA.
+Select faces in Edit Mode first§Selecciona caras en Modo Edición primero
+Skyline Pack§Empaquetar Skyline
+Slot§Ranura
+Smooth Weights§Suavizar pesos
+Solver§Solucionador
+Step§Paso
+Tap or click any bone in the viewport to paint its weights§Toca o pulsa cualquier hueso en el visor para pintar sus pesos
+UV Efficiency§Eficiencia UV
+Weight Paint§Pintar pesos
+Weights§Pesos
+Weights mirrored across X§Pesos reflejados en X

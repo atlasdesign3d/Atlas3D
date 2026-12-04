@@ -1026,8 +1026,8 @@ impl NodeGraph {
             NodeKind::Rgb => inp(0),
             NodeKind::MacroInputs => {
                 let k = sock.min(3);
-                let v = inp(k)[0];
-                [v, v, v, 1.0]
+                let v = inp(k);
+                [v[0], v[1], v[2], 1.0]
             }
             NodeKind::Remap => {
                 let r = eval_remap(
@@ -2376,7 +2376,10 @@ impl<'a> Glsl<'a> {
             NodeKind::MacroInputs => {
                 self.uses_fx_knobs = true;
                 for k in 0..4 {
-                    self.lines.push(format!("vec4 {} = vec4(vec3(u_fx_knobs[{k}].x), 1.0);", v(k)));
+                    self.lines.push(format!(
+                        "vec4 {} = vec4(u_fx_knobs[{k}].x, u_fx_knobs[{k}].y, u_fx_knobs[{k}].z, 1.0);",
+                        v(k)
+                    ));
                 }
             }
             NodeKind::Remap => {

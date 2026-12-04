@@ -61,6 +61,7 @@ pub struct ExMaterial {
     pub emit_tex: Option<ExTexture>,
 }
 
+#[allow(clippy::large_enum_variant)]
 pub enum ExKind {
     Empty,
     Mesh {

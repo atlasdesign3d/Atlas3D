@@ -163,7 +163,7 @@ fn arm_chain() -> Armature {
 fn ik_reaches_a_reachable_target() {
     for target in [Vec3::new(1.0, 0.0, 1.0), Vec3::new(0.0, 1.2, 0.8), Vec3::new(-0.5, -0.5, 1.5)] {
         let mut a = arm_chain();
-        a.ik.push(IkChain { tip: 1, target, chain_len: 2, enabled: true });
+        a.ik.push(IkChain { tip: 1, target, chain_len: 2, enabled: true, ..Default::default() });
         let (_, tail) = a.solved_endpoints()[1];
         assert!(tail.distance(target) < 0.02, "tip {tail:?} vs target {target:?}");
         // Bone lengths are preserved by a rotation-only solver.
@@ -177,19 +177,19 @@ fn ik_reaches_a_reachable_target() {
 fn ik_with_an_unreachable_or_degenerate_target_stays_finite_and_points_at_it() {
     for target in [Vec3::new(0.0, 0.0, 50.0), Vec3::ZERO, Vec3::new(f32::NAN, 0.0, 0.0), Vec3::splat(1.0e9)] {
         let mut a = arm_chain();
-        a.ik.push(IkChain { tip: 1, target, chain_len: 2, enabled: true });
+        a.ik.push(IkChain { tip: 1, target, chain_len: 2, enabled: true, ..Default::default() });
         let ends = a.solved_endpoints();
         if target.is_finite() {
             assert!(ends.iter().all(|(h, t)| h.is_finite() && t.is_finite()), "target {target:?}");
         }
     }
     let mut a = arm_chain();
-    a.ik.push(IkChain { tip: 1, target: Vec3::new(5.0, 0.0, 0.0), chain_len: 2, enabled: true });
+    a.ik.push(IkChain { tip: 1, target: Vec3::new(5.0, 0.0, 0.0), chain_len: 2, enabled: true, ..Default::default() });
     assert!(a.solved_endpoints()[1].1.x > 1.5, "stretches toward the target");
     // Disabled chains do nothing; out-of-range tips are ignored.
     let mut b = arm_chain();
-    b.ik.push(IkChain { tip: 7, target: Vec3::X, chain_len: 2, enabled: true });
-    b.ik.push(IkChain { tip: 1, target: Vec3::X, chain_len: 2, enabled: false });
+    b.ik.push(IkChain { tip: 7, target: Vec3::X, chain_len: 2, enabled: true, ..Default::default() });
+    b.ik.push(IkChain { tip: 1, target: Vec3::X, chain_len: 2, enabled: false, ..Default::default() });
     assert_eq!(b.solved_endpoints(), arm_chain().solved_endpoints());
 }
 
@@ -205,7 +205,7 @@ fn bone_parent_loops_are_refused() {
 fn armature_survives_save_reopen_with_its_pose_and_ik() {
     let mut a = arm_chain();
     a.bones[0].rot = Vec3::new(10.0, 20.0, 30.0);
-    a.ik.push(IkChain { tip: 1, target: Vec3::new(1.0, 0.0, 1.0), chain_len: 2, enabled: true });
+    a.ik.push(IkChain { tip: 1, target: Vec3::new(1.0, 0.0, 1.0), chain_len: 2, enabled: true, ..Default::default() });
     let mut s = Scene::default();
     s.add(Object::new(0, "Rig", ObjKind::Armature(a.clone())));
     let back = Scene::from_json(&s.to_json()).unwrap();

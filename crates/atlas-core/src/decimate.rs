@@ -1603,6 +1603,7 @@ pub fn decimate_with_config(m: &Mesh, ratio: f32, cfg: &DecimateConfig) -> Mesh 
         vertex_groups: final_groups,
         vcolors: final_vcolors,
         face_materials: final_mats,
+        rev: crate::mesh::MeshRev::next(),
     };
     out.compact_face_materials();
     out

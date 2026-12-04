@@ -703,6 +703,7 @@ pub fn apply_with(
                 vertex_groups: m.vertex_groups.clone(),
                 vcolors: m.vcolors.clone(),
                 face_materials,
+                rev: crate::mesh::MeshRev::next(),
             };
             out.compact_face_materials();
             out

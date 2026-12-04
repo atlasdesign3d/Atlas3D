@@ -808,7 +808,7 @@ impl Object {
         match &self.kind {
             ObjKind::Mesh(m) => {
                 0u8.hash(h);
-                m.ptr().hash(h);
+                m.cache_key().hash(h);
             }
             ObjKind::Curve(c) => {
                 1u8.hash(h);
@@ -1764,7 +1764,7 @@ impl Scene {
                     mat(h, self.world_matrix(t));
                     match &to.kind {
                         ObjKind::Mesh(m) => {
-                            m.ptr().hash(h);
+                            m.cache_key().hash(h);
                             // Target's own modifiers can change its shape too.
                             to.modifiers.len().hash(h);
                             for md in &to.modifiers {

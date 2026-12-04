@@ -279,6 +279,42 @@ pub struct LookPatch {
 }
 
 impl LookPatch {
+    /// Snapshot the current [`Look`] state into a declarative [`LookPatch`].
+    pub fn from_look(look: &Look) -> Self {
+        Self {
+            enabled: Some(true),
+            tonemap: Some(look.tonemap),
+            exposure: Some(look.exposure),
+            contrast: Some(look.contrast),
+            saturation: Some(look.saturation),
+            warmth: Some(look.warmth),
+            temperature: Some(look.temperature),
+            bloom: Some(look.bloom),
+            bloom_intensity: Some(look.bloom_intensity),
+            bloom_threshold: Some(look.bloom_threshold),
+            bloom_radius: Some(look.bloom_radius),
+            vignette: Some(look.vignette),
+            vignette_amount: Some(look.vignette_amount),
+            vignette_size: Some(look.vignette_size),
+            grain: Some(look.grain),
+            grain_amount: Some(look.grain_amount),
+            chroma: Some(look.chroma),
+            chroma_amount: Some(look.chroma_amount),
+            fog: Some(look.fog),
+            fog_world_color: Some(look.fog_world_color),
+            fog_color: Some(look.fog_color),
+            fog_density: Some(look.fog_density),
+            fog_start: Some(look.fog_start),
+            volumetric: Some(look.volumetric),
+            volumetric_density: Some(look.volumetric_density),
+            screen_filter: Some(look.screen.kind),
+            screen_amount: Some(look.screen.amount),
+            screen_size: Some(look.screen.size),
+            screen_shadow: Some(look.screen.shadow),
+            screen_highlight: Some(look.screen.highlight),
+        }
+    }
+
     pub fn apply_to(&self, look: &mut Look) {
         if let Some(v) = self.enabled {
             look.enabled = v;
@@ -635,7 +671,11 @@ impl FxInstance {
     pub fn knob_uniform_array(&self) -> [[f32; 4]; 4] {
         let mut out = [[0.0f32; 4]; 4];
         for (slot, k) in self.package.knobs.iter().filter(|k| k.featured).take(4).enumerate() {
-            out[slot] = self.get_value(&k.id);
+            let v = self.get_value(&k.id);
+            out[slot] = match k.kind {
+                KnobKind::ColorRgb => [v[0], v[1], v[2], 1.0],
+                _ => [v[0], v[0], v[0], 1.0],
+            };
         }
         out
     }
@@ -870,12 +910,18 @@ impl FxInstance {
             .iter()
             .filter(|k| k.featured)
             .take(4)
-            .map(|k| self.get_value(&k.id))
+            .map(|k| {
+                let v = self.get_value(&k.id);
+                match k.kind {
+                    KnobKind::ColorRgb => [v[0], v[1], v[2], 1.0],
+                    _ => [v[0], v[0], v[0], 1.0],
+                }
+            })
             .collect();
         for node in &mut g.nodes {
             if node.kind == NodeKind::MacroInputs {
                 if node.values.len() < 4 {
-                    node.values.resize(4, [0.5, 0.0, 0.0, 1.0]);
+                    node.values.resize(4, [0.5, 0.5, 0.5, 1.0]);
                 }
                 for (slot, val) in featured.iter().enumerate() {
                     node.values[slot] = *val;
@@ -1137,8 +1183,500 @@ fn apply_modifier_field(m: &mut Modifier, field: &str, val: f32) {
         ModKind::Twist { angle_deg } if field == "angle" || field == "strength" => {
             *angle_deg = val;
         }
+        ModKind::Bend { angle_deg, .. } if field == "angle" || field == "strength" => {
+            *angle_deg = val;
+        }
+        ModKind::Taper { factor, .. } if field == "factor" || field == "strength" => {
+            *factor = val;
+        }
+        ModKind::Cast { factor, radius, .. } => match field {
+            "factor" | "strength" => *factor = val,
+            "radius" => *radius = val.max(0.0),
+            _ => {}
+        },
+        ModKind::Screw { angle_deg, offset, steps, iterations } => match field {
+            "angle" => *angle_deg = val,
+            "offset" => *offset = val,
+            "steps" => *steps = val.round().clamp(3.0, 128.0) as u32,
+            "iterations" => *iterations = val.round().clamp(1.0, 16.0) as u32,
+            _ => {}
+        },
+        ModKind::Skin { radius } if field == "radius" => {
+            *radius = val.max(0.002);
+        }
+        ModKind::Lattice { strength, .. } if field == "strength" => {
+            *strength = val.clamp(0.0, 2.0);
+        }
+        ModKind::Shrinkwrap { offset, .. } if field == "offset" => {
+            *offset = val;
+        }
+        ModKind::Hook { radius, strength, .. } => match field {
+            "radius" => *radius = val.max(0.0),
+            "strength" => *strength = val.clamp(0.0, 2.0),
+            _ => {}
+        },
         _ => {}
     }
+}
+
+/// Convert a human effect name into a filesystem- and id-safe lowercase ASCII slug.
+pub fn slugify_fx_id(name: &str) -> String {
+    let mut out = String::new();
+    let mut prev_sep = false;
+    for ch in name.chars() {
+        let c = ch.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+            prev_sep = false;
+        } else if !prev_sep && !out.is_empty() {
+            out.push('_');
+            prev_sep = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "custom_fx".into()
+    } else {
+        out
+    }
+}
+
+/// Snapshot a material (and optional existing material node graph) into a
+/// portable `MaterialGraph` `.atlas-fx` package wired with `MacroInputs`.
+pub fn package_from_material(name: &str, mat: &Material, graph: Option<&NodeGraph>) -> FxPackage {
+    let clean_name = if name.trim().is_empty() { "Custom Material" } else { name.trim() };
+    let slug = slugify_fx_id(clean_name);
+
+    let g = if let Some(existing) = graph {
+        let mut g = existing.clone();
+        if !g.nodes.iter().any(|n| n.kind == NodeKind::MacroInputs) {
+            let mi = g.add_node(NodeKind::MacroInputs, [-720.0, 180.0]).unwrap();
+            if let Some(n) = g.node_mut(mi) {
+                n.values[0] = [mat.base_color[0], mat.base_color[1], mat.base_color[2], 1.0];
+                n.values[1] = [mat.roughness, mat.roughness, mat.roughness, 1.0];
+                n.values[2] = [mat.metallic, mat.metallic, mat.metallic, 1.0];
+                n.values[3] = [mat.emission, mat.emission, mat.emission, 1.0];
+            }
+        }
+        g
+    } else {
+        let mut g = NodeGraph::default_material();
+        let p = g.nodes.iter().find(|n| n.kind == NodeKind::Principled).unwrap().id;
+        let mi = g.add_node(NodeKind::MacroInputs, [-360.0, 40.0]).unwrap();
+        if let Some(n) = g.node_mut(mi) {
+            n.values[0] = [mat.base_color[0], mat.base_color[1], mat.base_color[2], 1.0];
+            n.values[1] = [mat.roughness, mat.roughness, mat.roughness, 1.0];
+            n.values[2] = [mat.metallic, mat.metallic, mat.metallic, 1.0];
+            n.values[3] = [mat.emission, mat.emission, mat.emission, 1.0];
+        }
+        if let Some(pr) = g.node_mut(p) {
+            pr.values[0] = mat.base_color;
+            pr.values[1] = [mat.metallic, 0.0, 0.0, 1.0];
+            pr.values[2] = [mat.roughness, 0.0, 0.0, 1.0];
+            pr.values[4] = [mat.emission, 0.0, 0.0, 1.0];
+            pr.values[5] = [mat.surface.transmission, 0.0, 0.0, 1.0];
+            pr.values[6] = [mat.surface.ior, 0.0, 0.0, 1.0];
+            pr.values[7] = [mat.surface.subsurface, 0.0, 0.0, 1.0];
+            pr.values[8] = [mat.surface.clearcoat, 0.0, 0.0, 1.0];
+        }
+        let _ = g.connect(mi, 0, p, 0);
+        let _ = g.connect(mi, 1, p, 2);
+        let _ = g.connect(mi, 2, p, 1);
+        let _ = g.connect(mi, 3, p, 4);
+        g
+    };
+
+    let tint = [mat.base_color[0], mat.base_color[1], mat.base_color[2]];
+    FxPackage {
+        format_version: FX_FORMAT_VERSION,
+        id: format!("user.surface.{slug}"),
+        name: clean_name.into(),
+        category: FxCategory::Surface,
+        author: "User".into(),
+        description: "Custom procedural surface captured from material.".into(),
+        tags: vec!["custom".into(), "surface".into()],
+        builtin: false,
+        knobs: vec![
+            ExposedKnob::color(
+                "tint",
+                "Base Color",
+                tint,
+                vec![KnobBinding::new(BindingTarget::MaterialField { field: "base_color".into() }, 0.0, 1.0)],
+            ),
+            ExposedKnob::float(
+                "roughness",
+                "Roughness",
+                mat.roughness,
+                0.0,
+                1.0,
+                vec![KnobBinding::new(BindingTarget::MaterialField { field: "roughness".into() }, 0.0, 1.0)],
+            )
+            .with_hard(0.0, 1.0),
+            ExposedKnob::float(
+                "metallic",
+                "Metallic",
+                mat.metallic,
+                0.0,
+                1.0,
+                vec![KnobBinding::new(BindingTarget::MaterialField { field: "metallic".into() }, 0.0, 1.0)],
+            )
+            .with_hard(0.0, 1.0),
+            ExposedKnob::float(
+                "emission",
+                "Emission",
+                mat.emission,
+                0.0,
+                5.0,
+                vec![KnobBinding::new(BindingTarget::MaterialField { field: "emission".into() }, 0.0, 5.0)],
+            )
+            .with_hard(0.0, 50.0),
+        ],
+        payload: FxPayload::MaterialGraph(g),
+    }
+}
+
+/// Snapshot a modifier stack into a `ModifierStack` `.atlas-fx` package with up
+/// to 4 automatically wired featured knobs.
+pub fn package_from_modifiers(name: &str, mods: &[Modifier]) -> FxPackage {
+    let clean_name = if name.trim().is_empty() { "Custom Modifier FX" } else { name.trim() };
+    let slug = slugify_fx_id(clean_name);
+    let stack = if mods.is_empty() {
+        vec![Modifier {
+            kind: ModKind::Bevel { width: 0.08, segments: 2, profile: 0.5 },
+            enabled: true,
+        }]
+    } else {
+        mods.to_vec()
+    };
+
+    let mut knobs = Vec::new();
+    for (mi, m) in stack.iter().enumerate() {
+        for (field, label, val, lo, hi, is_int) in modifier_bindable_fields(&m.kind) {
+            if knobs.len() >= 4 {
+                break;
+            }
+            let kid = format!("m{mi}_{field}");
+            let binding = KnobBinding::new(
+                BindingTarget::ModifierField { mod_index: mi, field: field.into() },
+                lo,
+                hi,
+            );
+            let knob = if is_int {
+                ExposedKnob::int(&kid, label, val.round() as i32, lo as i32, hi as i32, lo as i32, (hi as i32).max(16), vec![binding])
+            } else {
+                ExposedKnob::float(&kid, label, val, lo, hi, vec![binding])
+            };
+            knobs.push(knob);
+        }
+        if knobs.len() >= 4 {
+            break;
+        }
+    }
+
+    FxPackage {
+        format_version: FX_FORMAT_VERSION,
+        id: format!("user.geo.{slug}"),
+        name: clean_name.into(),
+        category: FxCategory::Geometry,
+        author: "User".into(),
+        description: "Custom geometry effect captured from modifier stack.".into(),
+        tags: vec!["custom".into(), "geometry".into()],
+        builtin: false,
+        knobs,
+        payload: FxPayload::ModifierStack(stack),
+    }
+}
+
+/// Snapshot the current scene [`Look`] into a `LookRecipe` `.atlas-fx` package.
+pub fn package_from_look(name: &str, look: &Look) -> FxPackage {
+    let clean_name = if name.trim().is_empty() { "Custom Look" } else { name.trim() };
+    let slug = slugify_fx_id(clean_name);
+    FxPackage {
+        format_version: FX_FORMAT_VERSION,
+        id: format!("user.look.{slug}"),
+        name: clean_name.into(),
+        category: FxCategory::PostFx,
+        author: "User".into(),
+        description: "Custom post-processing recipe captured from Scene Look.".into(),
+        tags: vec!["custom".into(), "look".into()],
+        builtin: false,
+        knobs: vec![
+            ExposedKnob::float(
+                "exposure",
+                "Exposure",
+                look.exposure,
+                -2.0,
+                2.0,
+                vec![KnobBinding::new(BindingTarget::LookField { field: "exposure".into() }, -2.0, 2.0)],
+            )
+            .with_hard(-4.0, 4.0),
+            ExposedKnob::float(
+                "contrast",
+                "Contrast",
+                look.contrast,
+                0.6,
+                1.6,
+                vec![KnobBinding::new(BindingTarget::LookField { field: "contrast".into() }, 0.6, 1.6)],
+            )
+            .with_hard(0.2, 2.5),
+            ExposedKnob::float(
+                "saturation",
+                "Saturation",
+                look.saturation,
+                0.0,
+                2.0,
+                vec![KnobBinding::new(BindingTarget::LookField { field: "saturation".into() }, 0.0, 2.0)],
+            )
+            .with_hard(0.0, 2.5),
+            ExposedKnob::float(
+                "bloom",
+                "Bloom",
+                if look.bloom { look.bloom_intensity } else { 0.0 },
+                0.0,
+                1.5,
+                vec![KnobBinding::new(BindingTarget::LookField { field: "bloom".into() }, 0.0, 1.5)],
+            )
+            .with_hard(0.0, 3.0),
+        ],
+        payload: FxPayload::LookRecipe(LookPatch::from_look(look)),
+    }
+}
+
+/// Starter `RhaiGenerator` `.atlas-fx` package with clean `count`, `radius`, `height` vars.
+pub fn package_blank_rhai(name: &str) -> FxPackage {
+    let clean_name = if name.trim().is_empty() { "Custom Generator" } else { name.trim() };
+    let slug = slugify_fx_id(clean_name);
+    let source = r#"let n = count.to_int();
+for i in 0..n {
+    let a = (i.to_float() / n.to_float()) * 6.2831853;
+    let id = add_cube();
+    rename(id, "Pillar");
+    set_scale(id, 0.35, 0.35, height * 0.5);
+    set_location(id, cos(a) * radius, sin(a) * radius, height * 0.5);
+}"#;
+    FxPackage {
+        format_version: FX_FORMAT_VERSION,
+        id: format!("user.gen.{slug}"),
+        name: clean_name.into(),
+        category: FxCategory::Generator,
+        author: "User".into(),
+        description: "Custom Rhai procedural generator.".into(),
+        tags: vec!["custom".into(), "generator".into()],
+        builtin: false,
+        knobs: vec![
+            ExposedKnob::int(
+                "count",
+                "Count",
+                6,
+                2,
+                16,
+                1,
+                64,
+                vec![KnobBinding::new(BindingTarget::RhaiVar { name: "count".into() }, 2.0, 16.0)],
+            ),
+            ExposedKnob::float(
+                "radius",
+                "Radius",
+                2.5,
+                0.5,
+                8.0,
+                vec![KnobBinding::new(BindingTarget::RhaiVar { name: "radius".into() }, 0.5, 8.0)],
+            )
+            .with_hard(0.1, 30.0),
+            ExposedKnob::float(
+                "height",
+                "Height",
+                1.5,
+                0.2,
+                5.0,
+                vec![KnobBinding::new(BindingTarget::RhaiVar { name: "height".into() }, 0.2, 5.0)],
+            )
+            .with_hard(0.05, 20.0),
+        ],
+        payload: FxPayload::RhaiGenerator { source: source.into() },
+    }
+}
+
+/// Bake a live [`FxInstance`] (including current knob values & cracked-open edits)
+/// into a standalone user `.atlas-fx` package suitable for saving to `My Effects`.
+pub fn fx_package_from_instance(inst: &FxInstance, new_name: &str) -> FxPackage {
+    let mut live = inst.clone();
+    live.sync_values_into_payload();
+    let mut pkg = live.package;
+    let clean = new_name.trim();
+    if !clean.is_empty() {
+        pkg.name = clean.to_string();
+    }
+    let slug = slugify_fx_id(&pkg.name);
+    pkg.id = format!("user.{}.{slug}", pkg.category.name().to_ascii_lowercase());
+    pkg.builtin = false;
+    pkg.author = "User".into();
+    for knob in &mut pkg.knobs {
+        if let Some(val) = live.values.get(&knob.id) {
+            knob.default = *val;
+        }
+    }
+    pkg
+}
+
+fn modifier_bindable_fields(kind: &ModKind) -> Vec<(&'static str, &'static str, f32, f32, f32, bool)> {
+    match kind {
+        ModKind::Bevel { width, segments, profile } => vec![
+            ("width", "Bevel Width", *width, 0.0, 0.4, false),
+            ("segments", "Segments", *segments as f32, 1.0, 6.0, true),
+            ("profile", "Profile", *profile, 0.0, 1.0, false),
+        ],
+        ModKind::Subdivision { levels, .. } => vec![("levels", "Subdiv Levels", *levels as f32, 0.0, 3.0, true)],
+        ModKind::Solidify { thickness } => vec![("thickness", "Thickness", *thickness, 0.005, 0.6, false)],
+        ModKind::Smooth { factor, iterations } => vec![
+            ("factor", "Smooth Factor", *factor, 0.0, 1.0, false),
+            ("iterations", "Iterations", *iterations as f32, 0.0, 12.0, true),
+        ],
+        ModKind::Displace { strength, scale, .. } => vec![
+            ("strength", "Displace Strength", *strength, 0.0, 1.5, false),
+            ("scale", "Noise Scale", *scale, 0.1, 8.0, false),
+        ],
+        ModKind::Wave { height, width, speed } => vec![
+            ("height", "Wave Height", *height, 0.0, 1.5, false),
+            ("width", "Wave Width", *width, 0.2, 6.0, false),
+            ("speed", "Wave Speed", *speed, 0.0, 3.0, false),
+        ],
+        ModKind::Wireframe { thickness, depth } => vec![
+            ("thickness", "Wire Thickness", *thickness, 0.005, 0.25, false),
+            ("depth", "Wire Depth", *depth, 0.0, 0.25, false),
+        ],
+        ModKind::Decimate { ratio } => vec![("ratio", "Decimate Ratio", *ratio, 0.05, 1.0, false)],
+        ModKind::Array { count, offset } => vec![
+            ("count", "Array Count", *count as f32, 1.0, 16.0, true),
+            ("offset_x", "Offset X", offset.x, -5.0, 5.0, false),
+            ("offset_y", "Offset Y", offset.y, -5.0, 5.0, false),
+            ("offset_z", "Offset Z", offset.z, -5.0, 5.0, false),
+        ],
+        ModKind::Weld { distance } => vec![("distance", "Weld Distance", *distance, 0.0, 0.2, false)],
+        ModKind::Twist { angle_deg } => vec![("angle", "Twist Angle", *angle_deg, -360.0, 360.0, false)],
+        ModKind::Bend { angle_deg, .. } => vec![("angle", "Bend Angle", *angle_deg, -180.0, 180.0, false)],
+        ModKind::Taper { factor, .. } => vec![("factor", "Taper Factor", *factor, -2.0, 2.0, false)],
+        ModKind::Cast { factor, radius, .. } => vec![
+            ("factor", "Cast Factor", *factor, 0.0, 1.0, false),
+            ("radius", "Cast Radius", *radius, 0.0, 5.0, false),
+        ],
+        ModKind::Screw { angle_deg, offset, steps, .. } => vec![
+            ("angle", "Screw Angle", *angle_deg, 15.0, 720.0, false),
+            ("offset", "Screw Offset", *offset, -3.0, 3.0, false),
+            ("steps", "Screw Steps", *steps as f32, 4.0, 48.0, true),
+        ],
+        ModKind::Skin { radius } => vec![("radius", "Skin Radius", *radius, 0.01, 1.0, false)],
+        ModKind::Lattice { strength, .. } => vec![("strength", "Lattice Strength", *strength, 0.0, 1.0, false)],
+        ModKind::Shrinkwrap { offset, .. } => vec![("offset", "Shrinkwrap Offset", *offset, -0.5, 0.5, false)],
+        ModKind::Hook { radius, strength, .. } => vec![
+            ("strength", "Hook Strength", *strength, 0.0, 1.0, false),
+            ("radius", "Hook Radius", *radius, 0.0, 5.0, false),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+/// Contextual target-binding choices matching a payload's engine type, used by
+/// the In-App Effect Maker knob binding picker.
+pub fn bindable_targets_for_payload(payload: &FxPayload) -> Vec<(String, BindingTarget, f32, f32)> {
+    let mut out = Vec::new();
+    match payload {
+        FxPayload::MaterialGraph(g) => {
+            for (field, label, lo, hi) in [
+                ("base_color", "Material: Base Color", 0.0, 1.0),
+                ("roughness", "Material: Roughness", 0.0, 1.0),
+                ("metallic", "Material: Metallic", 0.0, 1.0),
+                ("emission", "Material: Emission", 0.0, 10.0),
+                ("alpha", "Material: Alpha", 0.0, 1.0),
+                ("clearcoat", "Material: Clearcoat", 0.0, 1.0),
+                ("transmission", "Material: Transmission", 0.0, 1.0),
+                ("subsurface", "Material: Subsurface", 0.0, 1.0),
+                ("ior", "Material: IOR", 1.0, 2.5),
+            ] {
+                out.push((label.into(), BindingTarget::MaterialField { field: field.into() }, lo, hi));
+            }
+            for node in &g.nodes {
+                let defs = node.kind.input_defs();
+                for (si, def) in defs.iter().enumerate() {
+                    if !g.is_linked(node.id, si) {
+                        out.push((
+                            format!("Node #{} {}: {}", node.id, node.kind.name(), def.name),
+                            BindingTarget::NodeInput { node_id: node.id, sock: si as u32 },
+                            0.0,
+                            1.0,
+                        ));
+                    }
+                }
+            }
+        }
+        FxPayload::GeometryGraph(g) => {
+            for node in &g.nodes {
+                let defs = node.kind.input_defs();
+                for (si, def) in defs.iter().enumerate() {
+                    if !g.is_linked(node.id, si) {
+                        out.push((
+                            format!("Node #{} {}: {}", node.id, node.kind.name(), def.name),
+                            BindingTarget::NodeInput { node_id: node.id, sock: si as u32 },
+                            0.0,
+                            2.0,
+                        ));
+                    }
+                }
+            }
+        }
+        FxPayload::ModifierStack(mods) => {
+            for (mi, m) in mods.iter().enumerate() {
+                for (field, label, _, lo, hi, _) in modifier_bindable_fields(&m.kind) {
+                    out.push((
+                        format!("#{} {} - {}", mi + 1, m.kind.name(), label),
+                        BindingTarget::ModifierField { mod_index: mi, field: field.into() },
+                        lo,
+                        hi,
+                    ));
+                }
+            }
+        }
+        FxPayload::LookRecipe(_) => {
+            for (field, label, lo, hi) in [
+                ("exposure", "Look: Exposure", -2.0, 2.0),
+                ("contrast", "Look: Contrast", 0.5, 1.8),
+                ("saturation", "Look: Saturation", 0.0, 2.0),
+                ("warmth", "Look: Warmth", -1.0, 1.0),
+                ("bloom", "Look: Bloom", 0.0, 1.5),
+                ("vignette", "Look: Vignette", 0.0, 1.0),
+                ("grain", "Look: Film Grain", 0.0, 0.5),
+                ("chroma", "Look: Chroma Fringe", 0.0, 1.0),
+                ("fog_density", "Look: Fog Density", 0.0, 0.25),
+                ("fog_start", "Look: Fog Start", 0.0, 30.0),
+                ("fog_color", "Look: Fog Color", 0.0, 1.0),
+                ("volumetric_density", "Look: Volumetric", 0.0, 0.1),
+                ("screen_amount", "Look: Filter Mix", 0.0, 1.0),
+                ("screen_size", "Look: Filter Size", 2.0, 300.0),
+            ] {
+                out.push((label.into(), BindingTarget::LookField { field: field.into() }, lo, hi));
+            }
+        }
+        FxPayload::RhaiGenerator { .. } => {
+            for (var, label, lo, hi) in [
+                ("count", "Rhai: count", 1.0, 24.0),
+                ("radius", "Rhai: radius", 0.5, 10.0),
+                ("height", "Rhai: height", 0.2, 6.0),
+                ("spacing", "Rhai: spacing", 0.2, 6.0),
+                ("scale", "Rhai: scale", 0.1, 3.0),
+                ("turns", "Rhai: turns", 0.25, 4.0),
+            ] {
+                out.push((label.into(), BindingTarget::RhaiVar { name: var.into() }, lo, hi));
+            }
+        }
+        FxPayload::Composite(items) => {
+            for item in items {
+                out.extend(bindable_targets_for_payload(item));
+            }
+        }
+    }
+    out
 }
 
 fn apply_look_field(look: &mut Look, field: &str, val: f32, full: [f32; 4]) {
@@ -1259,12 +1797,68 @@ fn surface_graph_noise(
     (g, p, mi, noise, mix, remap, bump)
 }
 
+/// Wire a `MacroInputs` slot through a `Remap` node into `(dst_node, dst_sock)`
+/// so dragging the knob updates `u_fx_knobs[slot]` with zero shader recompile.
+#[allow(clippy::too_many_arguments)]
+fn wire_macro_remap(
+    g: &mut NodeGraph,
+    mi: u32,
+    slot: usize,
+    in_min: f32,
+    in_max: f32,
+    out_min: f32,
+    out_max: f32,
+    clamp: bool,
+    pos: [f32; 2],
+    dst_node: u32,
+    dst_sock: usize,
+) {
+    let rm = g.add_node(NodeKind::Remap, pos).unwrap();
+    if let Some(r) = g.node_mut(rm) {
+        r.mode = if clamp { 0 } else { 1 };
+        r.values[1] = [in_min, 0.0, 0.0, 1.0];
+        r.values[2] = [in_max, 0.0, 0.0, 1.0];
+        r.values[3] = [out_min, 0.0, 0.0, 1.0];
+        r.values[4] = [out_max, 0.0, 0.0, 1.0];
+        r.values[5] = [1.0, 0.0, 0.0, 1.0];
+    }
+    let _ = g.connect(mi, slot, rm, 0);
+    let _ = g.connect(rm, 0, dst_node, dst_sock);
+}
+
+/// Wire a color `MacroInputs` slot into both inputs of `mix` (darker/lighter
+/// shades of the chosen tint) via `VectorMath::Scale`, fixing half-baked tint
+/// blending and keeping shader compilation constant on color drags.
+fn wire_macro_tint_pair(
+    g: &mut NodeGraph,
+    mi: u32,
+    slot: usize,
+    dark_scale: f32,
+    light_scale: f32,
+    mix: u32,
+) {
+    let dark = g.add_node(NodeKind::VectorMath, [-480.0, -160.0]).unwrap();
+    if let Some(d) = g.node_mut(dark) {
+        d.mode = 3; // Scale
+        d.values[2] = [dark_scale, 0.0, 0.0, 1.0];
+    }
+    let light = g.add_node(NodeKind::VectorMath, [-480.0, -280.0]).unwrap();
+    if let Some(l) = g.node_mut(light) {
+        l.mode = 3; // Scale
+        l.values[2] = [light_scale, 0.0, 0.0, 1.0];
+    }
+    let _ = g.connect(mi, slot, dark, 0);
+    let _ = g.connect(mi, slot, light, 0);
+    let _ = g.connect(dark, 0, mix, 1);
+    let _ = g.connect(light, 0, mix, 2);
+}
+
 fn surface_builtins() -> Vec<FxPackage> {
     let mut list = Vec::with_capacity(8);
 
     // 1. Anodized Slate
     {
-        let (g, p, _mi, noise, mix, remap, bump) = surface_graph_noise(
+        let (mut g, p, mi, noise, mix, remap, bump) = surface_graph_noise(
             [0.14, 0.16, 0.20, 1.0],
             [0.22, 0.25, 0.30, 1.0],
             14.0,
@@ -1278,6 +1872,12 @@ fn surface_builtins() -> Vec<FxPackage> {
             0.0,
             1.5,
         );
+        // Featured slots: 0=tint, 1=roughness, 2=grain, 3=metallic.
+        wire_macro_tint_pair(&mut g, mi, 0, 0.74, 1.18, mix);
+        wire_macro_remap(&mut g, mi, 1, 0.05, 0.85, 0.05, 0.70, true, [-480.0, 140.0], remap, 3);
+        wire_macro_remap(&mut g, mi, 1, 0.05, 0.85, 0.15, 0.90, true, [-480.0, 240.0], remap, 4);
+        let _ = g.connect(mi, 2, noise, 1);
+        let _ = g.connect(mi, 3, p, 1);
         list.push(FxPackage {
             format_version: FX_FORMAT_VERSION,
             id: "atlas.surface.anodized_slate".into(),
@@ -1289,19 +1889,14 @@ fn surface_builtins() -> Vec<FxPackage> {
             builtin: true,
             knobs: vec![
                 ExposedKnob::color("tint", "Tint", [0.16, 0.19, 0.24], vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: mix, sock: 1 }, 0.0, 1.0),
                     KnobBinding::new(BindingTarget::MaterialField { field: "base_color".into() }, 0.0, 1.0),
                 ]),
                 ExposedKnob::float("roughness", "Roughness", 0.28, 0.05, 0.85, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 3 }, 0.05, 0.70),
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 4 }, 0.15, 0.90),
                     KnobBinding::new(BindingTarget::MaterialField { field: "roughness".into() }, 0.05, 0.85),
                 ]).with_hard(0.02, 1.0),
-                ExposedKnob::float("grain", "Micro Grain", 14.0, 2.0, 40.0, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: noise, sock: 1 }, 2.0, 40.0),
-                ]).with_hard(0.5, 120.0),
+                ExposedKnob::float("grain", "Micro Grain", 14.0, 2.0, 40.0, vec![])
+                    .with_hard(0.5, 120.0),
                 ExposedKnob::float("metallic", "Metallic", 0.82, 0.0, 1.0, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: p, sock: 1 }, 0.0, 1.0),
                     KnobBinding::new(BindingTarget::MaterialField { field: "metallic".into() }, 0.0, 1.0),
                 ]).with_hard(0.0, 1.0),
                 ExposedKnob::float("bump", "Bump", 0.12, 0.0, 1.0, vec![
@@ -1314,7 +1909,7 @@ fn surface_builtins() -> Vec<FxPackage> {
 
     // 2. Worn Titanium
     {
-        let (g, p, _mi, noise, mix, remap, bump) = surface_graph_noise(
+        let (mut g, p, mi, noise, mix, remap, bump) = surface_graph_noise(
             [0.44, 0.45, 0.48, 1.0],
             [0.68, 0.69, 0.72, 1.0],
             9.0,
@@ -1328,6 +1923,12 @@ fn surface_builtins() -> Vec<FxPackage> {
             0.0,
             1.5,
         );
+        // Featured slots: 0=wear, 1=roughness, 2=scale, 3=alloy.
+        wire_macro_remap(&mut g, mi, 0, 0.0, 1.0, 0.20, 0.78, true, [-480.0, 140.0], remap, 4);
+        wire_macro_remap(&mut g, mi, 0, 0.0, 1.0, 0.05, 0.55, true, [-480.0, 280.0], bump, 0);
+        wire_macro_remap(&mut g, mi, 1, 0.06, 0.85, 0.06, 0.65, true, [-480.0, 210.0], remap, 3);
+        let _ = g.connect(mi, 2, noise, 1);
+        wire_macro_tint_pair(&mut g, mi, 3, 0.76, 1.18, mix);
         list.push(FxPackage {
             format_version: FX_FORMAT_VERSION,
             id: "atlas.surface.worn_titanium".into(),
@@ -1338,19 +1939,14 @@ fn surface_builtins() -> Vec<FxPackage> {
             tags: vec!["metal".into(), "titanium".into(), "worn".into()],
             builtin: true,
             knobs: vec![
-                ExposedKnob::float("wear", "Edge Wear", 0.35, 0.0, 1.0, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 4 }, 0.20, 0.78),
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: bump, sock: 0 }, 0.05, 0.55),
-                ]).with_hard(0.0, 1.5),
+                ExposedKnob::float("wear", "Edge Wear", 0.35, 0.0, 1.0, vec![])
+                    .with_hard(0.0, 1.5),
                 ExposedKnob::float("roughness", "Roughness", 0.30, 0.06, 0.85, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 3 }, 0.06, 0.65),
                     KnobBinding::new(BindingTarget::MaterialField { field: "roughness".into() }, 0.06, 0.85),
                 ]).with_hard(0.02, 1.0),
-                ExposedKnob::float("scale", "Scuff Scale", 9.0, 2.0, 32.0, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: noise, sock: 1 }, 2.0, 32.0),
-                ]).with_hard(0.5, 100.0),
+                ExposedKnob::float("scale", "Scuff Scale", 9.0, 2.0, 32.0, vec![])
+                    .with_hard(0.5, 100.0),
                 ExposedKnob::color("alloy", "Alloy Tint", [0.56, 0.57, 0.60], vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: mix, sock: 2 }, 0.0, 1.0),
                     KnobBinding::new(BindingTarget::MaterialField { field: "base_color".into() }, 0.0, 1.0),
                 ]),
                 ExposedKnob::float("metallic", "Metallic", 0.94, 0.5, 1.0, vec![
@@ -1364,7 +1960,7 @@ fn surface_builtins() -> Vec<FxPackage> {
 
     // 3. Brushed Brass
     {
-        let (mut g, p, _mi, noise, mix, remap, bump) = surface_graph_noise(
+        let (mut g, p, mi, noise, mix, remap, bump) = surface_graph_noise(
             [0.72, 0.53, 0.22, 1.0],
             [0.86, 0.70, 0.34, 1.0],
             18.0,
@@ -1387,6 +1983,12 @@ fn surface_builtins() -> Vec<FxPackage> {
             let _ = g.connect(tc, 0, map, 0);
             let _ = g.connect(map, 0, noise, 0);
         }
+        // Featured slots: 0=tone, 1=brush, 2=roughness, 3=patina.
+        wire_macro_tint_pair(&mut g, mi, 0, 0.82, 1.12, mix);
+        let _ = g.connect(mi, 1, noise, 1);
+        wire_macro_remap(&mut g, mi, 2, 0.05, 0.65, 0.05, 0.55, true, [-480.0, 140.0], remap, 3);
+        wire_macro_remap(&mut g, mi, 2, 0.05, 0.65, 0.14, 0.72, true, [-480.0, 220.0], remap, 4);
+        wire_macro_remap(&mut g, mi, 3, 0.0, 1.0, 0.02, 0.50, true, [-480.0, 300.0], bump, 0);
         list.push(FxPackage {
             format_version: FX_FORMAT_VERSION,
             id: "atlas.surface.brushed_brass".into(),
@@ -1398,20 +2000,15 @@ fn surface_builtins() -> Vec<FxPackage> {
             builtin: true,
             knobs: vec![
                 ExposedKnob::color("tone", "Brass Tone", [0.80, 0.62, 0.28], vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: mix, sock: 2 }, 0.0, 1.0),
                     KnobBinding::new(BindingTarget::MaterialField { field: "base_color".into() }, 0.0, 1.0),
                 ]),
-                ExposedKnob::float("brush", "Brush Density", 18.0, 4.0, 48.0, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: noise, sock: 1 }, 4.0, 48.0),
-                ]).with_hard(1.0, 120.0),
+                ExposedKnob::float("brush", "Brush Density", 18.0, 4.0, 48.0, vec![])
+                    .with_hard(1.0, 120.0),
                 ExposedKnob::float("roughness", "Roughness", 0.22, 0.05, 0.65, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 3 }, 0.05, 0.55),
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 4 }, 0.14, 0.72),
                     KnobBinding::new(BindingTarget::MaterialField { field: "roughness".into() }, 0.05, 0.65),
                 ]).with_hard(0.02, 1.0),
-                ExposedKnob::float("patina", "Patina", 0.18, 0.0, 1.0, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: bump, sock: 0 }, 0.02, 0.50),
-                ]).with_hard(0.0, 1.5),
+                ExposedKnob::float("patina", "Patina", 0.18, 0.0, 1.0, vec![])
+                    .with_hard(0.0, 1.5),
                 ExposedKnob::float("metallic", "Metallic", 0.96, 0.5, 1.0, vec![
                     KnobBinding::new(BindingTarget::NodeInput { node_id: p, sock: 1 }, 0.5, 1.0),
                     KnobBinding::new(BindingTarget::MaterialField { field: "metallic".into() }, 0.5, 1.0),
@@ -1423,7 +2020,7 @@ fn surface_builtins() -> Vec<FxPackage> {
 
     // 4. Frosted Glass
     {
-        let (g, p, _mi, noise, mix, remap, bump) = surface_graph_noise(
+        let (mut g, p, mi, noise, mix, remap, bump) = surface_graph_noise(
             [0.86, 0.94, 0.98, 1.0],
             [0.94, 0.98, 1.0, 1.0],
             24.0,
@@ -1437,6 +2034,12 @@ fn surface_builtins() -> Vec<FxPackage> {
             0.0,
             1.48,
         );
+        // Featured slots: 0=frost, 1=transmission, 2=ior, 3=tint.
+        wire_macro_remap(&mut g, mi, 0, 0.02, 0.80, 0.02, 0.65, true, [-480.0, 140.0], remap, 3);
+        wire_macro_remap(&mut g, mi, 0, 0.02, 0.80, 0.06, 0.85, true, [-480.0, 220.0], remap, 4);
+        let _ = g.connect(mi, 1, p, 5);
+        let _ = g.connect(mi, 2, p, 6);
+        wire_macro_tint_pair(&mut g, mi, 3, 0.94, 1.04, mix);
         list.push(FxPackage {
             format_version: FX_FORMAT_VERSION,
             id: "atlas.surface.frosted_glass".into(),
@@ -1448,20 +2051,15 @@ fn surface_builtins() -> Vec<FxPackage> {
             builtin: true,
             knobs: vec![
                 ExposedKnob::float("frost", "Frost", 0.24, 0.02, 0.80, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 3 }, 0.02, 0.65),
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 4 }, 0.06, 0.85),
                     KnobBinding::new(BindingTarget::MaterialField { field: "roughness".into() }, 0.02, 0.80),
                 ]).with_hard(0.01, 1.0),
                 ExposedKnob::float("transmission", "Transmission", 0.92, 0.2, 1.0, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: p, sock: 5 }, 0.2, 1.0),
                     KnobBinding::new(BindingTarget::MaterialField { field: "transmission".into() }, 0.2, 1.0),
                 ]).with_hard(0.0, 1.0),
                 ExposedKnob::float("ior", "IOR", 1.48, 1.1, 2.2, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: p, sock: 6 }, 1.1, 2.2),
                     KnobBinding::new(BindingTarget::MaterialField { field: "ior".into() }, 1.1, 2.2),
                 ]).with_hard(1.0, 2.8),
                 ExposedKnob::color("tint", "Glass Tint", [0.88, 0.95, 0.99], vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: mix, sock: 1 }, 0.0, 1.0),
                     KnobBinding::new(BindingTarget::MaterialField { field: "base_color".into() }, 0.0, 1.0),
                 ]),
                 ExposedKnob::float("grain", "Etch Grain", 24.0, 4.0, 60.0, vec![
@@ -1475,7 +2073,7 @@ fn surface_builtins() -> Vec<FxPackage> {
 
     // 5. Sculpt Clay
     {
-        let (g, p, _mi, noise, mix, remap, bump) = surface_graph_noise(
+        let (mut g, p, mi, noise, mix, remap, bump) = surface_graph_noise(
             [0.64, 0.34, 0.24, 1.0],
             [0.74, 0.43, 0.32, 1.0],
             12.0,
@@ -1489,6 +2087,13 @@ fn surface_builtins() -> Vec<FxPackage> {
             0.22,
             1.45,
         );
+        // Featured slots: 0=color, 1=roughness, 2=subsurface, 3=tooth.
+        wire_macro_tint_pair(&mut g, mi, 0, 0.88, 1.12, mix);
+        wire_macro_remap(&mut g, mi, 1, 0.25, 0.95, 0.25, 0.85, true, [-480.0, 140.0], remap, 3);
+        wire_macro_remap(&mut g, mi, 1, 0.25, 0.95, 0.40, 0.98, true, [-480.0, 220.0], remap, 4);
+        let _ = g.connect(mi, 2, p, 7);
+        let _ = g.connect(mi, 3, bump, 0);
+        wire_macro_remap(&mut g, mi, 3, 0.0, 0.8, 4.0, 26.0, false, [-480.0, 300.0], noise, 1);
         list.push(FxPackage {
             format_version: FX_FORMAT_VERSION,
             id: "atlas.surface.sculpt_clay".into(),
@@ -1500,22 +2105,16 @@ fn surface_builtins() -> Vec<FxPackage> {
             builtin: true,
             knobs: vec![
                 ExposedKnob::color("color", "Clay Color", [0.68, 0.38, 0.28], vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: mix, sock: 1 }, 0.0, 1.0),
                     KnobBinding::new(BindingTarget::MaterialField { field: "base_color".into() }, 0.0, 1.0),
                 ]),
                 ExposedKnob::float("roughness", "Roughness", 0.65, 0.25, 0.95, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 3 }, 0.25, 0.85),
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 4 }, 0.40, 0.98),
                     KnobBinding::new(BindingTarget::MaterialField { field: "roughness".into() }, 0.25, 0.95),
                 ]).with_hard(0.05, 1.0),
                 ExposedKnob::float("subsurface", "Subsurface", 0.22, 0.0, 0.8, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: p, sock: 7 }, 0.0, 0.8),
                     KnobBinding::new(BindingTarget::MaterialField { field: "subsurface".into() }, 0.0, 0.8),
                 ]).with_hard(0.0, 1.0),
-                ExposedKnob::float("tooth", "Clay Grain", 0.22, 0.0, 0.8, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: bump, sock: 0 }, 0.0, 0.8),
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: noise, sock: 1 }, 4.0, 26.0),
-                ]).with_hard(0.0, 1.5),
+                ExposedKnob::float("tooth", "Clay Grain", 0.22, 0.0, 0.8, vec![])
+                    .with_hard(0.0, 1.5),
             ],
             payload: FxPayload::MaterialGraph(g),
         });
@@ -1523,7 +2122,7 @@ fn surface_builtins() -> Vec<FxPackage> {
 
     // 6. Car Paint Clearcoat
     {
-        let (g, p, _mi, noise, mix, remap, _bump) = surface_graph_noise(
+        let (mut g, p, mi, noise, mix, remap, _bump) = surface_graph_noise(
             [0.62, 0.06, 0.08, 1.0],
             [0.86, 0.14, 0.16, 1.0],
             36.0,
@@ -1531,12 +2130,19 @@ fn surface_builtins() -> Vec<FxPackage> {
             0.78,
             0.14,
             0.24,
-            0.03,
+            0.04,
             1.0,
             0.0,
             0.0,
             1.5,
         );
+        // Featured slots: 0=paint, 1=clearcoat, 2=flake, 3=roughness.
+        wire_macro_tint_pair(&mut g, mi, 0, 0.78, 1.18, mix);
+        let _ = g.connect(mi, 1, p, 8);
+        let _ = g.connect(mi, 2, p, 1);
+        wire_macro_remap(&mut g, mi, 2, 0.0, 1.0, 12.0, 64.0, false, [-480.0, 300.0], noise, 1);
+        wire_macro_remap(&mut g, mi, 3, 0.03, 0.55, 0.03, 0.45, true, [-480.0, 140.0], remap, 3);
+        wire_macro_remap(&mut g, mi, 3, 0.03, 0.55, 0.08, 0.60, true, [-480.0, 220.0], remap, 4);
         list.push(FxPackage {
             format_version: FX_FORMAT_VERSION,
             id: "atlas.surface.car_paint_clearcoat".into(),
@@ -1548,21 +2154,15 @@ fn surface_builtins() -> Vec<FxPackage> {
             builtin: true,
             knobs: vec![
                 ExposedKnob::color("paint", "Base Paint", [0.74, 0.08, 0.10], vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: mix, sock: 1 }, 0.0, 1.0),
                     KnobBinding::new(BindingTarget::MaterialField { field: "base_color".into() }, 0.0, 1.0),
                 ]),
                 ExposedKnob::float("clearcoat", "Clearcoat", 1.0, 0.0, 1.0, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: p, sock: 8 }, 0.0, 1.0),
                     KnobBinding::new(BindingTarget::MaterialField { field: "clearcoat".into() }, 0.0, 1.0),
                 ]).with_hard(0.0, 1.0),
                 ExposedKnob::float("flake", "Metallic Flake", 0.78, 0.0, 1.0, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: p, sock: 1 }, 0.0, 1.0),
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: noise, sock: 1 }, 12.0, 64.0),
                     KnobBinding::new(BindingTarget::MaterialField { field: "metallic".into() }, 0.0, 1.0),
                 ]).with_hard(0.0, 1.0),
                 ExposedKnob::float("roughness", "Polish", 0.16, 0.03, 0.55, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 3 }, 0.03, 0.45),
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 4 }, 0.08, 0.60),
                     KnobBinding::new(BindingTarget::MaterialField { field: "roughness".into() }, 0.03, 0.55),
                 ]).with_hard(0.01, 1.0),
             ],
@@ -1572,7 +2172,7 @@ fn surface_builtins() -> Vec<FxPackage> {
 
     // 7. Procedural Wood
     {
-        let (mut g, _p, _mi, noise, mix, remap, bump) = surface_graph_noise(
+        let (mut g, _p, mi, noise, mix, remap, bump) = surface_graph_noise(
             [0.34, 0.19, 0.10, 1.0],
             [0.58, 0.38, 0.21, 1.0],
             8.0,
@@ -1594,6 +2194,12 @@ fn surface_builtins() -> Vec<FxPackage> {
             let _ = g.connect(tc, 0, map, 0);
             let _ = g.connect(map, 0, noise, 0);
         }
+        // Featured slots: 0=heartwood, 1=grain, 2=lacquer, 3=relief.
+        wire_macro_tint_pair(&mut g, mi, 0, 0.68, 1.24, mix);
+        let _ = g.connect(mi, 1, noise, 1);
+        wire_macro_remap(&mut g, mi, 2, 0.15, 0.90, 0.15, 0.78, true, [-480.0, 140.0], remap, 3);
+        wire_macro_remap(&mut g, mi, 2, 0.15, 0.90, 0.30, 0.95, true, [-480.0, 220.0], remap, 4);
+        let _ = g.connect(mi, 3, bump, 0);
         list.push(FxPackage {
             format_version: FX_FORMAT_VERSION,
             id: "atlas.surface.procedural_wood".into(),
@@ -1605,20 +2211,15 @@ fn surface_builtins() -> Vec<FxPackage> {
             builtin: true,
             knobs: vec![
                 ExposedKnob::color("heartwood", "Wood Tone", [0.46, 0.28, 0.14], vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: mix, sock: 2 }, 0.0, 1.0),
                     KnobBinding::new(BindingTarget::MaterialField { field: "base_color".into() }, 0.0, 1.0),
                 ]),
-                ExposedKnob::float("grain", "Grain Scale", 8.0, 2.0, 24.0, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: noise, sock: 1 }, 2.0, 24.0),
-                ]).with_hard(0.5, 80.0),
+                ExposedKnob::float("grain", "Grain Scale", 8.0, 2.0, 24.0, vec![])
+                    .with_hard(0.5, 80.0),
                 ExposedKnob::float("lacquer", "Roughness", 0.50, 0.15, 0.90, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 3 }, 0.15, 0.78),
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 4 }, 0.30, 0.95),
                     KnobBinding::new(BindingTarget::MaterialField { field: "roughness".into() }, 0.15, 0.90),
                 ]).with_hard(0.05, 1.0),
-                ExposedKnob::float("relief", "Grain Depth", 0.24, 0.0, 0.85, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: bump, sock: 0 }, 0.0, 0.85),
-                ]).with_hard(0.0, 1.5),
+                ExposedKnob::float("relief", "Grain Depth", 0.24, 0.0, 0.85, vec![])
+                    .with_hard(0.0, 1.5),
             ],
             payload: FxPayload::MaterialGraph(g),
         });
@@ -1626,7 +2227,7 @@ fn surface_builtins() -> Vec<FxPackage> {
 
     // 8. Weathered Rust
     {
-        let (g, p, _mi, noise, mix, remap, bump) = surface_graph_noise(
+        let (mut g, p, mi, noise, mix, remap, bump) = surface_graph_noise(
             [0.24, 0.22, 0.21, 1.0],
             [0.54, 0.20, 0.08, 1.0],
             6.5,
@@ -1640,6 +2241,12 @@ fn surface_builtins() -> Vec<FxPackage> {
             0.0,
             1.5,
         );
+        // Featured slots: 0=rust, 1=scale, 2=pitting, 3=oxide.
+        wire_macro_remap(&mut g, mi, 0, 0.0, 1.0, 0.85, 0.05, true, [-480.0, 140.0], p, 1);
+        wire_macro_remap(&mut g, mi, 0, 0.0, 1.0, 0.40, 0.98, true, [-480.0, 220.0], remap, 4);
+        let _ = g.connect(mi, 1, noise, 1);
+        let _ = g.connect(mi, 2, bump, 0);
+        let _ = g.connect(mi, 3, mix, 2);
         list.push(FxPackage {
             format_version: FX_FORMAT_VERSION,
             id: "atlas.surface.weathered_rust".into(),
@@ -1651,18 +2258,13 @@ fn surface_builtins() -> Vec<FxPackage> {
             builtin: true,
             knobs: vec![
                 ExposedKnob::float("rust", "Oxidation", 0.55, 0.0, 1.0, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: p, sock: 1 }, 0.85, 0.05),
                     KnobBinding::new(BindingTarget::MaterialField { field: "metallic".into() }, 0.85, 0.05),
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: remap, sock: 4 }, 0.40, 0.98),
                 ]).with_hard(0.0, 1.0),
-                ExposedKnob::float("scale", "Patch Scale", 6.5, 1.5, 22.0, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: noise, sock: 1 }, 1.5, 22.0),
-                ]).with_hard(0.5, 80.0),
-                ExposedKnob::float("pitting", "Pitting Depth", 0.55, 0.0, 1.0, vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: bump, sock: 0 }, 0.0, 1.0),
-                ]).with_hard(0.0, 2.0),
+                ExposedKnob::float("scale", "Patch Scale", 6.5, 1.5, 22.0, vec![])
+                    .with_hard(0.5, 80.0),
+                ExposedKnob::float("pitting", "Pitting Depth", 0.55, 0.0, 1.0, vec![])
+                    .with_hard(0.0, 2.0),
                 ExposedKnob::color("oxide", "Oxide Hue", [0.54, 0.20, 0.08], vec![
-                    KnobBinding::new(BindingTarget::NodeInput { node_id: mix, sock: 2 }, 0.0, 1.0),
                     KnobBinding::new(BindingTarget::MaterialField { field: "base_color".into() }, 0.0, 1.0),
                 ]),
             ],
@@ -2517,5 +3119,143 @@ mod tests {
         if opened.nodes.iter().any(|n| n.kind == NodeKind::MacroInputs) {
             assert!((after[0][0] - 0.77).abs() < 1e-4);
         }
+    }
+
+    #[test]
+    fn all_8_surface_builtins_use_macro_inputs_with_zero_recompile_on_drag() {
+        let surface_pkgs: Vec<&FxPackage> = builtin_catalog()
+            .iter()
+            .filter(|p| p.category == FxCategory::Surface)
+            .collect();
+        assert_eq!(surface_pkgs.len(), 8);
+
+        for pkg in surface_pkgs {
+            let mut fx = FxInstance::from_package(pkg.clone());
+            let g0 = fx.apply_fx_to_material_graph().expect("material graph");
+            let glsl0 = g0.to_glsl_pbr().expect("glsl pbr");
+            assert!(
+                glsl0.uses_fx_knobs,
+                "{} must wire MacroInputs so u_fx_knobs drives live GPU uniforms",
+                pkg.id
+            );
+            assert!(
+                glsl0.source.contains("uniform vec4 u_fx_knobs[4];"),
+                "{} must declare u_fx_knobs[4]",
+                pkg.id
+            );
+            let u0 = fx.knob_uniform_array();
+
+            // Drag every featured knob (both scalar and color) and verify GLSL hash stays constant!
+            for knob in pkg.featured_knobs() {
+                match knob.kind {
+                    KnobKind::ColorRgb => {
+                        fx.set_color(&knob.id, [0.92, 0.18, 0.34]);
+                    }
+                    _ => {
+                        let mid = knob.soft_min + (knob.soft_max - knob.soft_min) * 0.73;
+                        fx.set_scalar(&knob.id, mid);
+                    }
+                }
+            }
+
+            let g1 = fx.apply_fx_to_material_graph().expect("material graph after drag");
+            let glsl1 = g1.to_glsl_pbr().expect("glsl pbr after drag");
+            assert_eq!(
+                glsl0.hash, glsl1.hash,
+                "{} recompiled GLSL shader when dragging featured knobs!",
+                pkg.id
+            );
+            let u1 = fx.knob_uniform_array();
+            assert_ne!(u0, u1, "{} must update u_fx_knobs uniforms on drag", pkg.id);
+        }
+    }
+
+    #[test]
+    fn mobile_profile_preserves_grain_chroma_and_fog_look_recipes() {
+        for (id, expect_grain, expect_chroma, expect_fog) in [
+            ("atlas.look.analog_35mm_grain", true, false, false),
+            ("atlas.look.retro_vhs_scan", true, true, false),
+            ("atlas.look.dramatic_fog_rim", false, false, true),
+        ] {
+            let fx = FxInstance::from_package(builtin_by_id(id).unwrap());
+            let mut look = Look::default();
+            fx.apply_fx_to_look(&mut look);
+            crate::perf::Profile::Light.settings().limit_look(&mut look);
+            assert_eq!(look.grain, expect_grain, "{id} grain on mobile profile");
+            assert_eq!(look.chroma, expect_chroma, "{id} chroma on mobile profile");
+            assert_eq!(look.fog, expect_fog, "{id} fog on mobile profile");
+        }
+    }
+
+    #[test]
+    fn effect_maker_builds_valid_packages_from_all_four_sources() {
+        // 1. From Material
+        let mat = Material {
+            base_color: [0.2, 0.6, 0.8, 1.0],
+            roughness: 0.35,
+            metallic: 0.75,
+            ..Default::default()
+        };
+        let mat_pkg = package_from_material("Ocean Metal", &mat, None);
+        mat_pkg.validate().expect("material fx valid");
+        assert_eq!(mat_pkg.category, FxCategory::Surface);
+        let mat_inst = FxInstance::from_package(mat_pkg.clone());
+        let glsl = mat_inst
+            .apply_fx_to_material_graph()
+            .expect("material graph")
+            .to_glsl_pbr()
+            .expect("glsl compiles");
+        assert!(glsl.uses_fx_knobs, "material maker graph wires MacroInputs");
+
+        // 2. From Modifiers
+        let mods = vec![
+            Modifier { kind: ModKind::Bevel { width: 0.12, segments: 3, profile: 0.5 }, enabled: true },
+            Modifier { kind: ModKind::Twist { angle_deg: 45.0 }, enabled: true },
+        ];
+        let mod_pkg = package_from_modifiers("Twisted Bevel", &mods);
+        mod_pkg.validate().expect("modifier fx valid");
+        assert_eq!(mod_pkg.category, FxCategory::Geometry);
+        assert!(!mod_pkg.knobs.is_empty());
+        let mut mod_inst = FxInstance::from_package(mod_pkg);
+        let first_id = mod_inst.package.knobs[0].id.clone();
+        mod_inst.set_scalar(&first_id, 0.25);
+        let eval_mods = mod_inst.apply_fx_to_modifiers(&[]);
+        assert_eq!(eval_mods.len(), 2);
+
+        // 3. From Look
+        let look = Look {
+            exposure: 0.6,
+            bloom: true,
+            bloom_intensity: 0.8,
+            ..Default::default()
+        };
+        let look_pkg = package_from_look("Bright Bloom", &look);
+        look_pkg.validate().expect("look fx valid");
+        assert_eq!(look_pkg.category, FxCategory::PostFx);
+        let look_inst = FxInstance::from_package(look_pkg);
+        let mut dst = Look::default();
+        look_inst.apply_fx_to_look(&mut dst);
+        assert!((dst.exposure - 0.6).abs() < 1e-4);
+        assert!(dst.bloom);
+
+        // 4. Blank Rhai Generator executes cleanly in Z-up
+        let gen_pkg = package_blank_rhai("Ring Pillars");
+        gen_pkg.validate().expect("rhai fx valid");
+        assert_eq!(gen_pkg.category, FxCategory::Generator);
+        let gen_inst = FxInstance::from_package(gen_pkg);
+        let src = gen_inst.rhai_source().expect("rhai source");
+        let vars = gen_inst.rhai_vars();
+        let opts = crate::script::Options { project_dir: None, files_anywhere: false };
+        let res = crate::script::run_with_vars(src, &vars, &crate::scene::Scene::default(), &[], 1.0, &opts);
+        assert!(res.error.is_none(), "starter rhai script error: {:?}", res.error);
+        assert_eq!(res.scene.objects.len(), 6, "default count=6 spawns 6 pillars");
+
+        // 5. Save as Custom FX bakes live tweaked values into defaults
+        let mut baked_inst = FxInstance::from_package(mat_pkg);
+        baked_inst.set_scalar("roughness", 0.88);
+        let custom = fx_package_from_instance(&baked_inst, "Matte Ocean");
+        assert!(!custom.builtin);
+        let rk = custom.knobs.iter().find(|k| k.id == "roughness").unwrap();
+        assert!((rk.default[0] - 0.88).abs() < 1e-4);
     }
 }

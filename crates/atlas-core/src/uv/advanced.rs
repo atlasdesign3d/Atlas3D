@@ -208,12 +208,95 @@ impl Mesh {
     }
 
     pub fn pack_uv(&mut self, faces: Option<&[usize]>, margin: f32) {
+        let _ = self.pack_uv_metrics(faces, margin);
+    }
+
+    /// Pack UV islands with Skyline + Rotating Calipers and return packing metrics
+    /// (including `bbox_utilization` and `island_count`).
+    pub fn pack_uv_metrics(&mut self, faces: Option<&[usize]>, margin: f32) -> pack::PackMetrics {
         let (groups, _) = self.uv_topology(faces, false);
-        self.pack_uv_groups(&groups, margin);
+        pack::pack_mesh_islands(self, &groups, margin)
     }
 
     fn pack_uv_groups(&mut self, groups: &[Vec<usize>], margin: f32) {
         pack::pack_mesh_islands(self, groups, margin);
+    }
+
+    /// Automatically mark UV seams on edges sharper than `angle_deg` (dihedral angle
+    /// between adjacent face normals). If no sharp edges exist on a closed mesh
+    /// (e.g. a smooth sphere), adds a clean split seam along the X=center meridian
+    /// so SLIM unwrap can open the surface into a distortion-free chart.
+    pub fn auto_mark_seams(&mut self, angle_deg: f32) -> usize {
+        let cos_limit = angle_deg.clamp(5.0, 179.0).to_radians().cos();
+        let mut edge_faces: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+        for (fi, f) in self.faces.iter().enumerate() {
+            let n = f.len();
+            for k in 0..n {
+                let a = f[k];
+                let b = f[(k + 1) % n];
+                let key = (a.min(b), a.max(b));
+                edge_faces.entry(key).or_default().push(fi);
+            }
+        }
+        let normals: Vec<Vec3> = self.faces.iter().map(|f| self.face_normal(f)).collect();
+        let mut added = 0usize;
+        let mut has_boundary = false;
+        for (&edge, fs) in &edge_faces {
+            if fs.len() == 1 {
+                has_boundary = true;
+            } else if fs.len() >= 2 {
+                let d = normals[fs[0]].dot(normals[fs[1]]);
+                if d < cos_limit && self.seams.insert(edge) {
+                    added += 1;
+                }
+            }
+        }
+        // If the mesh is closed and smooth (no seams and no boundary), cut along the
+        // plane passing through its centroid so SLIM has an open chart boundary.
+        if self.seams.is_empty() && !has_boundary && !self.verts.is_empty() {
+            let center = self
+                .bounds()
+                .map(|(lo, hi)| (lo + hi) * 0.5)
+                .unwrap_or(Vec3::ZERO);
+            for (&edge, fs) in &edge_faces {
+                if fs.len() >= 2 {
+                    let c0 = self.face_center(&self.faces[fs[0]]);
+                    let c1 = self.face_center(&self.faces[fs[1]]);
+                    if (c0.x < center.x) != (c1.x < center.x) && self.seams.insert(edge) {
+                        added += 1;
+                    }
+                }
+            }
+        }
+        added
+    }
+
+    /// Compute current UV space utilization (`0.0..=1.0` total triangle area inside
+    /// the unit `[0, 1]^2` tile) and number of negatively oriented (flipped) UV tris.
+    pub fn uv_efficiency(&self) -> (f32, usize) {
+        if !self.has_uvs() || self.faces.is_empty() {
+            return (0.0, 0);
+        }
+        let mut total_area = 0.0f64;
+        let mut flipped = 0usize;
+        for (fi, f) in self.faces.iter().enumerate() {
+            if f.len() < 3 {
+                continue;
+            }
+            self.for_each_face_tri(f, |[i0, i1, i2]| {
+                let u0 = self.uv_corner(fi, i0);
+                let u1 = self.uv_corner(fi, i1);
+                let u2 = self.uv_corner(fi, i2);
+                if u0.is_finite() && u1.is_finite() && u2.is_finite() {
+                    let signed = (u1 - u0).perp_dot(u2 - u0) as f64 * 0.5;
+                    if signed < -1e-9 {
+                        flipped += 1;
+                    }
+                    total_area += signed.abs();
+                }
+            });
+        }
+        ((total_area as f32).clamp(0.0, 1.0), flipped)
     }
 
     /// Relative UV/model area; Unity's inspection metric (one is average).

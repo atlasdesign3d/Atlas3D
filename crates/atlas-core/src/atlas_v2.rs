@@ -241,6 +241,7 @@ struct CachedPayload {
 
 struct MeshCacheEntry {
     weak: Weak<Mesh>,
+    rev: u64,
     verts_len: usize,
     faces_len: usize,
     payload: CachedPayload,
@@ -1304,6 +1305,7 @@ fn decode_mesh_raw(raw: &[u8]) -> Result<Mesh, String> {
         vertex_groups,
         vcolors,
         face_materials,
+        rev: crate::mesh::MeshRev::next(),
     })
 }
 
@@ -2044,10 +2046,12 @@ impl<'a> EncodeSession<'a> {
         }
 
         let mesh = mesh_ref.get();
+        let rev = mesh_ref.rev();
         let cached = self.cache.as_deref().and_then(|c| {
             let entry = c.meshes.get(&ptr)?;
             if entry.weak.strong_count() > 0
                 && Weak::as_ptr(&entry.weak) as usize == ptr
+                && entry.rev == rev
                 && entry.verts_len == mesh.verts.len()
                 && entry.faces_len == mesh.faces.len()
             {
@@ -2071,6 +2075,7 @@ impl<'a> EncodeSession<'a> {
                     ptr,
                     MeshCacheEntry {
                         weak: Arc::downgrade(&mesh_ref.0),
+                        rev,
                         verts_len: mesh.verts.len(),
                         faces_len: mesh.faces.len(),
                         payload: p.clone(),
@@ -2971,7 +2976,7 @@ mod tests {
         arm.bones[2].parent = Some(1);
         arm.bones.push(Bone::new("Arm_L", Vec3::new(0.2, 0.0, 1.1), Vec3::new(0.9, 0.0, 1.1)));
         arm.bones[3].parent = Some(1);
-        arm.ik.push(IkChain { tip: 3, target: Vec3::new(1.0, 0.2, 1.3), chain_len: 2, enabled: true });
+        arm.ik.push(IkChain { tip: 3, target: Vec3::new(1.0, 0.2, 1.3), chain_len: 2, enabled: true, ..Default::default() });
         let arm_id = s.add(Object::new(0, "HeroRig", ObjKind::Armature(arm.clone())));
 
         let weights = Skin::automatic(&hero_mesh, &arm, Mat4::IDENTITY);
@@ -3342,6 +3347,7 @@ mod tests {
             }],
             vcolors: vec![[0.0, -0.0, 0.5, 1.0]; 3],
             face_materials: vec![0, 0, 5, 5, 5, 2],
+            rev: crate::mesh::MeshRev::next(),
         };
         let raw = encode_mesh_raw(&m);
         let back = decode_mesh_raw(&raw).unwrap();

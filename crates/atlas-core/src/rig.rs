@@ -136,6 +136,30 @@ impl Bone {
 
 // ---------------------------------------------------------------- IK
 
+/// IK solver algorithm for an [`IkChain`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum IkSolver {
+    /// Exact O(1) Law-of-Cosines analytic solver for 2-bone limbs (falls back to FABRIK for 3+ bones).
+    #[default]
+    Analytic2Bone,
+    /// Constrained FABRIK iterative solver for arbitrary chain lengths.
+    Fabrik,
+    /// Cyclic Coordinate Descent iterative solver.
+    Ccd,
+}
+
+impl IkSolver {
+    pub const ALL: [IkSolver; 3] = [IkSolver::Analytic2Bone, IkSolver::Fabrik, IkSolver::Ccd];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            IkSolver::Analytic2Bone => "Analytic 2-Bone",
+            IkSolver::Fabrik => "FABRIK",
+            IkSolver::Ccd => "CCD",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct IkChain {
     /// Index of the tip (end effector) bone.
@@ -147,6 +171,25 @@ pub struct IkChain {
     pub chain_len: u32,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Solver algorithm (defaults to Analytic 2-Bone for old files).
+    #[serde(default)]
+    pub solver: IkSolver,
+    /// Optional pole target (elbow/knee bend direction) in armature local space.
+    #[serde(default)]
+    pub pole_target: Option<Vec3>,
+}
+
+impl Default for IkChain {
+    fn default() -> Self {
+        Self {
+            tip: 0,
+            target: Vec3::ZERO,
+            chain_len: 2,
+            enabled: true,
+            solver: IkSolver::Analytic2Bone,
+            pole_target: None,
+        }
+    }
 }
 
 /// Angular joint limit for Constrained FABRIK and swing-twist rotation clamping.
@@ -251,7 +294,7 @@ pub struct IkConstraint {
 impl IkConstraint {
     pub fn two_bone(tip: usize, target: Vec3, pole_target: Option<Vec3>) -> Self {
         Self {
-            chain: IkChain { tip, target, chain_len: 2, enabled: true },
+            chain: IkChain { tip, target, chain_len: 2, enabled: true, solver: IkSolver::Analytic2Bone, pole_target },
             pole_target,
             config: FabrikConfig { pole_target, ..Default::default() },
         }
@@ -259,7 +302,7 @@ impl IkConstraint {
 
     pub fn fabrik(tip: usize, target: Vec3, chain_len: u32, config: FabrikConfig) -> Self {
         Self {
-            chain: IkChain { tip, target, chain_len, enabled: true },
+            chain: IkChain { tip, target, chain_len, enabled: true, solver: IkSolver::Fabrik, pole_target: config.pole_target },
             pole_target: config.pole_target,
             config,
         }
@@ -566,6 +609,64 @@ pub fn solve_fabrik(positions: &mut [Vec3], target: Vec3, config: &FabrikConfig)
     }
 
     positions[n_bones].distance_squared(target) <= tol_sq
+}
+
+/// Cyclic Coordinate Descent (CCD) IK solver on joint positions.
+/// Preserves bone lengths and optionally nudges the bend plane toward `pole`.
+fn solve_ccd_positions(
+    initial: &[Vec3],
+    target: Vec3,
+    pole: Option<Vec3>,
+    max_iters: usize,
+) -> Vec<Vec3> {
+    let mut pos = initial.to_vec();
+    let m = pos.len();
+    if m < 2 || !target.is_finite() {
+        return pos;
+    }
+    let n_bones = m - 1;
+    let origin = pos[0];
+    let raw_t = target - origin;
+    let t_hat = raw_t.normalize_or(Vec3::Z);
+    let pole_perp = pole.filter(|p| p.is_finite()).and_then(|p| {
+        let v = (p - origin) - t_hat * (p - origin).dot(t_hat);
+        let l2 = v.length_squared();
+        if l2 > 1e-10 { Some(v * l2.sqrt().recip()) } else { None }
+    });
+
+    for _ in 0..max_iters.max(1) {
+        for j in (0..n_bones).rev() {
+            let pivot = pos[j];
+            let to_eff = pos[n_bones] - pivot;
+            let to_tgt = target - pivot;
+            if to_eff.length_squared() < 1e-12 || to_tgt.length_squared() < 1e-12 {
+                continue;
+            }
+            let rot = safe_rotation_arc(to_eff, to_tgt, pole_perp.unwrap_or(Vec3::Y));
+            for p in &mut pos[(j + 1)..=n_bones] {
+                *p = pivot + rot * (*p - pivot);
+            }
+        }
+        if let Some(p_hat) = pole_perp {
+            // Gently align interior joints toward the pole half-plane without breaking bone lengths.
+            if n_bones >= 2 {
+                let eff_dir = (pos[n_bones] - origin).normalize_or(t_hat);
+                let mid = pos[n_bones / 2] - origin;
+                let cur_perp = mid - eff_dir * mid.dot(eff_dir);
+                let want_perp = p_hat - eff_dir * p_hat.dot(eff_dir);
+                if cur_perp.length_squared() > 1e-8 && want_perp.length_squared() > 1e-8 {
+                    let twist = safe_rotation_arc(cur_perp, want_perp, eff_dir);
+                    for p in &mut pos[1..=n_bones] {
+                        *p = origin + twist * (*p - origin);
+                    }
+                }
+            }
+        }
+        if pos[n_bones].distance_squared(target) < 1e-8 {
+            break;
+        }
+    }
+    pos
 }
 
 // ---------------------------------------------------------------- armature
@@ -930,7 +1031,7 @@ impl Armature {
         for chain in self.ik.iter().filter(|c| c.enabled) {
             if self.solve_chain_ext(
                 chain,
-                None,
+                chain.pole_target,
                 None,
                 &rest_locals,
                 &mut rots,
@@ -987,7 +1088,7 @@ impl Armature {
         }
 
         // Compute target joint positions via O(1) single-bone aim, exact analytic 2-bone IK,
-        // or Constrained FABRIK for chains of 3+ bones (or limited 2-bone chains).
+        // Constrained FABRIK, or CCD depending on chain.solver.
         let solved_positions: Vec<Vec3> = if k == 1 && !has_limits {
             let root = positions[0];
             let len = root.distance(cur_eff);
@@ -1000,7 +1101,9 @@ impl Armature {
                 (cur_eff - root).normalize_or(Vec3::Z)
             };
             vec![root, root + dir * len]
-        } else if k == 2 && !has_limits {
+        } else if chain.solver == IkSolver::Ccd && !has_limits {
+            solve_ccd_positions(&positions, chain.target, pole, 16)
+        } else if chain.solver == IkSolver::Analytic2Bone && k == 2 && !has_limits {
             let (new_mid, new_tip) =
                 solve_two_bone_ik(positions[0], positions[1], positions[2], chain.target, pole);
             vec![positions[0], new_mid, new_tip]
@@ -2101,7 +2204,7 @@ mod tests {
         a.bones[0].rest_matrix = Some(Mat4::from_rotation_y(0.7));
         a.bones[1].rest_matrix = Some(Mat4::from_rotation_translation(Quat::from_rotation_x(0.6), Vec3::Z));
         let before = a.pose_globals();
-        a.ik.push(IkChain { tip: 1, target: a.bones[1].tail, chain_len: 2, enabled: true });
+        a.ik.push(IkChain { tip: 1, target: a.bones[1].tail, chain_len: 2, enabled: true, ..Default::default() });
         for (expected, actual) in before.iter().zip(a.solved_globals()) {
             assert!(expected.abs_diff_eq(actual, 1e-5));
         }
@@ -2114,7 +2217,7 @@ mod tests {
             b.rest_matrix = Some(Mat4::from_rotation_translation(Quat::from_rotation_y(0.7), b.head));
         }
         let target = Vec3::new(1.2, 0.0, 1.2);
-        a.ik.push(IkChain { tip: 1, target, chain_len: 2, enabled: true });
+        a.ik.push(IkChain { tip: 1, target, chain_len: 2, enabled: true, ..Default::default() });
         assert!(a.solved_endpoints()[1].1.distance(target) < 0.05);
         assert_eq!(a.bones[0].rot, Vec3::ZERO);
     }
@@ -2139,7 +2242,7 @@ mod tests {
     fn ik_reaches_target() {
         let mut a = two_bone_arm();
         let target = Vec3::new(1.2, 0.0, 1.2);
-        a.ik.push(IkChain { tip: 1, target, chain_len: 2, enabled: true });
+        a.ik.push(IkChain { tip: 1, target, chain_len: 2, enabled: true, ..Default::default() });
         let ends = a.solved_endpoints();
         let eff = ends[1].1;
         assert!(eff.distance(target) < 0.05, "{eff:?} vs {target:?}");
@@ -2154,7 +2257,7 @@ mod tests {
     #[test]
     fn ik_chain_len_limits_joints() {
         let mut a = two_bone_arm();
-        a.ik.push(IkChain { tip: 1, target: Vec3::new(0.5, 0.0, 1.9), chain_len: 1, enabled: true });
+        a.ik.push(IkChain { tip: 1, target: Vec3::new(0.5, 0.0, 1.9), chain_len: 1, enabled: true, ..Default::default() });
         // Only the tip rotates: the root head stays and its tail (the
         // joint) does not move.
         let ends = a.solved_endpoints();
@@ -2194,8 +2297,8 @@ mod tests {
         let mut a = two_bone_arm();
         a.bones.push(Bone::new("Tip", Vec3::new(0.0, 0.0, 2.0), Vec3::new(0.0, 0.0, 3.0)));
         a.bones[2].parent = Some(1);
-        a.ik.push(IkChain { tip: 1, target: Vec3::X, chain_len: 2, enabled: true });
-        a.ik.push(IkChain { tip: 2, target: Vec3::Y, chain_len: 2, enabled: true });
+        a.ik.push(IkChain { tip: 1, target: Vec3::X, chain_len: 2, enabled: true, ..Default::default() });
+        a.ik.push(IkChain { tip: 2, target: Vec3::Y, chain_len: 2, enabled: true, ..Default::default() });
         let mut o = Object::new(1, "Arm", ObjKind::Armature(a));
         o.set_prop("bone.2.rotation.0", 45.0);
         o.set_prop("ik.1.target.0", 3.0);
@@ -2312,7 +2415,7 @@ mod tests {
         // Armature::solve_ik for 2-bone chain hits target to < 1e-4 with exact bone lengths.
         let mut a = two_bone_arm();
         let target = Vec3::new(1.1, -0.4, 0.9);
-        a.ik.push(IkChain { tip: 1, target, chain_len: 2, enabled: true });
+        a.ik.push(IkChain { tip: 1, target, chain_len: 2, enabled: true, ..Default::default() });
         let ends = a.endpoints(&a.solve_ik());
         assert!(ends[1].1.distance(target) < 1e-4, "armature 2-bone IK err = {}", ends[1].1.distance(target));
         assert!((ends[0].0.distance(ends[0].1) - 1.0).abs() < 1e-5);
@@ -2392,7 +2495,7 @@ mod tests {
             b.parent = parent;
             arm4.bones.push(b);
         }
-        arm4.ik.push(IkChain { tip: 3, target: Vec3::new(1.8, -0.7, 2.0), chain_len: 4, enabled: true });
+        arm4.ik.push(IkChain { tip: 3, target: Vec3::new(1.8, -0.7, 2.0), chain_len: 4, enabled: true, ..Default::default() });
         let ends = arm4.endpoints(&arm4.solve_ik());
         assert!(ends[3].1.distance(Vec3::new(1.8, -0.7, 2.0)) < 1e-4, "4-bone FABRIK err = {}", ends[3].1.distance(Vec3::new(1.8, -0.7, 2.0)));
         for (h, t) in ends {

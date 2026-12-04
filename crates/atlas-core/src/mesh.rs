@@ -8,6 +8,7 @@ use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// Deterministic, fast non-cryptographic hasher (FxHash-style) for internal
@@ -77,6 +78,36 @@ pub(crate) fn fast_set_with_capacity<K>(cap: usize) -> FastHashSet<K> {
     HashSet::with_capacity_and_hasher(cap, FastBuildHasher::default())
 }
 
+static NEXT_MESH_REV: AtomicU64 = AtomicU64::new(1);
+
+/// Monotonic revision stamp for `Mesh` contents so caches detect in-place
+/// mutations when `Arc::make_mut` keeps the same heap pointer.
+#[derive(Clone, Copy, Debug)]
+pub struct MeshRev(pub u64);
+
+impl MeshRev {
+    #[inline]
+    pub fn next() -> Self {
+        Self(NEXT_MESH_REV.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl Default for MeshRev {
+    #[inline]
+    fn default() -> Self {
+        Self::next()
+    }
+}
+
+impl PartialEq for MeshRev {
+    #[inline]
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for MeshRev {}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Mesh {
     pub verts: Vec<Vec3>,
@@ -109,6 +140,9 @@ pub struct Mesh {
     /// all faces use slot 0.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub face_materials: Vec<u16>,
+    /// Non-serialized mutation counter incremented on every `MeshRef::make_mut`.
+    #[serde(skip)]
+    pub rev: MeshRev,
 }
 
 /// Shared, copy-on-write mesh. Cloning a scene (undo history) is cheap.
@@ -123,18 +157,31 @@ impl PartialEq for MeshRef {
 }
 
 impl MeshRef {
-    pub fn new(m: Mesh) -> Self {
+    pub fn new(mut m: Mesh) -> Self {
+        m.rev = MeshRev::next();
         Self(Arc::new(m))
     }
     pub fn get(&self) -> &Mesh {
         &self.0
     }
     pub fn make_mut(&mut self) -> &mut Mesh {
-        Arc::make_mut(&mut self.0)
+        let m = Arc::make_mut(&mut self.0);
+        m.rev = MeshRev::next();
+        m
     }
-    /// Stable identity while this exact data is alive (used for GPU caches).
+    /// Pointer identity for linked-duplicate sharing checks.
     pub fn ptr(&self) -> usize {
         Arc::as_ptr(&self.0) as usize
+    }
+    /// Monotonic revision stamp bumped on every mutable borrow.
+    #[inline]
+    pub fn rev(&self) -> u64 {
+        self.0.rev.0
+    }
+    /// Cache key combining heap identity and content revision (safe across in-place edits).
+    #[inline]
+    pub fn cache_key(&self) -> (usize, u64) {
+        (self.ptr(), self.0.rev.0)
     }
 }
 
@@ -1317,6 +1364,7 @@ impl Mesh {
             sharp_edges: split(&self.sharp_edges),
             vertex_groups,
             face_materials,
+            rev: MeshRev::next(),
         }
     }
 
@@ -2429,5 +2477,29 @@ mod tests {
             brute_elapsed,
             bvh_elapsed
         );
+    }
+
+    #[test]
+    fn make_mut_increments_rev_even_when_uniquely_owned() {
+        let mut mr = MeshRef::new(crate::primitives::cube(2.0));
+        assert_eq!(Arc::strong_count(&mr.0), 1);
+        assert_eq!(Arc::weak_count(&mr.0), 0);
+        let k0 = mr.cache_key();
+        let before = mr.get().clone();
+
+        mr.make_mut().verts[0].x += 0.25;
+        let k1 = mr.cache_key();
+        assert_eq!(k0.0, k1.0, "uniquely-owned Arc::make_mut mutates in place");
+        assert_ne!(k0.1, k1.1, "rev must advance on first in-place mutation");
+        assert_ne!(k0, k1);
+
+        mr.make_mut().verts[0].x -= 0.25;
+        let k2 = mr.cache_key();
+        assert_eq!(k1.0, k2.0);
+        assert_ne!(k1.1, k2.1, "rev must advance on second in-place mutation");
+        assert_ne!(k1, k2);
+
+        // Mesh equality ignores MeshRev.
+        assert_eq!(*mr.get(), before);
     }
 }
