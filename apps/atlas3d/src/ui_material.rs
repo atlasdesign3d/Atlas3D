@@ -84,10 +84,10 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
-    egui::Window::new(tr("Material Editor"))
+    let win = egui::Window::new(tr("Material Editor"))
         .open(&mut open)
-        .default_size([820., 560.])
-        .show(ctx, |ui| {
+        .default_size([820., 560.]);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
             let Some(id) = app
                 .active()
                 .filter(|id| app.scene.get(*id).is_some_and(|o| o.mesh().is_some()))

@@ -19,10 +19,18 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         None
     };
 
+    let has_mouth_targets = snapshot.armature().is_some() || !snapshot.shape_keys.keys.is_empty();
+    let show_lipsync = has_mouth_targets || !app.scene.sounds.is_empty() || lip_active;
+    let title = if show_lipsync {
+        tr("Attachments and Lip Sync")
+    } else {
+        tr("Attachments")
+    };
+
     disclosure(
         ui,
         ("attach_lip", id),
-        tr("Attachments and Lip Sync"),
+        title,
         has_data,
         count_str.as_deref(),
         |ui| {
@@ -134,56 +142,55 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 }
             });
 
-            hairline_sep(ui);
+            if show_lipsync {
+                hairline_sep(ui);
 
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(tr("Audio")).color(t.ink_secondary));
-                let audio_text = app
-                    .scene
-                    .sounds
-                    .get(object.lip_settings.audio_index)
-                    .map(|c| c.short_name())
-                    .unwrap_or_else(|| tr("None").to_string());
-                egui::ComboBox::from_id_salt(("lip_audio", id))
-                    .selected_text(audio_text)
-                    .show_ui(ui, |ui| {
-                        for (index, clip) in app.scene.sounds.iter().enumerate() {
-                            ui.selectable_value(&mut object.lip_settings.audio_index, index, clip.short_name());
-                        }
-                    });
-            });
-
-            let has_mouth_targets = object.armature().is_some() || !object.shape_keys.keys.is_empty();
-            if has_mouth_targets {
-                ui.label(RichText::new(tr("Mouth Target")).color(t.ink_secondary));
-                if let Some(arm) = object.armature() {
-                    let names: Vec<_> = arm.bones.iter().map(|b| b.name.clone()).collect();
-                    ui.horizontal_wrapped(|ui| {
-                        for name in names {
-                            let selected = matches!(&object.lip_settings.target, MouthTarget::Jaw(n) if *n == name);
-                            if ui.selectable_label(selected, &name).clicked() {
-                                object.lip_settings.target = MouthTarget::Jaw(name);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Audio")).color(t.ink_secondary));
+                    let audio_text = app
+                        .scene
+                        .sounds
+                        .get(object.lip_settings.audio_index)
+                        .map(|c| c.short_name())
+                        .unwrap_or_else(|| tr("None").to_string());
+                    egui::ComboBox::from_id_salt(("lip_audio", id))
+                        .selected_text(audio_text)
+                        .show_ui(ui, |ui| {
+                            for (index, clip) in app.scene.sounds.iter().enumerate() {
+                                ui.selectable_value(&mut object.lip_settings.audio_index, index, clip.short_name());
                             }
-                        }
-                    });
-                }
-                for shape in &object.shape_keys.keys {
-                    let mut selected = matches!(&object.lip_settings.target, MouthTarget::Shapes(names) if names.contains(&shape.name));
-                    if ui.checkbox(&mut selected, &shape.name).changed() {
-                        if !matches!(object.lip_settings.target, MouthTarget::Shapes(_)) {
-                            object.lip_settings.target = MouthTarget::Shapes(Vec::new());
-                        }
-                        if let MouthTarget::Shapes(names) = &mut object.lip_settings.target {
-                            names.retain(|n| n != &shape.name);
-                            if selected {
-                                names.push(shape.name.clone());
+                        });
+                });
+
+                if has_mouth_targets {
+                    ui.label(RichText::new(tr("Mouth Target")).color(t.ink_secondary));
+                    if let Some(arm) = object.armature() {
+                        let names: Vec<_> = arm.bones.iter().map(|b| b.name.clone()).collect();
+                        ui.horizontal_wrapped(|ui| {
+                            for name in names {
+                                let selected = matches!(&object.lip_settings.target, MouthTarget::Jaw(n) if *n == name);
+                                if ui.selectable_label(selected, &name).clicked() {
+                                    object.lip_settings.target = MouthTarget::Jaw(name);
+                                }
+                            }
+                        });
+                    }
+                    for shape in &object.shape_keys.keys {
+                        let mut selected = matches!(&object.lip_settings.target, MouthTarget::Shapes(names) if names.contains(&shape.name));
+                        if ui.checkbox(&mut selected, &shape.name).changed() {
+                            if !matches!(object.lip_settings.target, MouthTarget::Shapes(_)) {
+                                object.lip_settings.target = MouthTarget::Shapes(Vec::new());
+                            }
+                            if let MouthTarget::Shapes(names) = &mut object.lip_settings.target {
+                                names.retain(|n| n != &shape.name);
+                                if selected {
+                                    names.push(shape.name.clone());
+                                }
                             }
                         }
                     }
                 }
-            }
 
-            if !app.scene.sounds.is_empty() || has_mouth_targets {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(tr("Preset")).color(t.ink_secondary));
                     ui.text_edit_singleline(&mut object.lip_settings.name);

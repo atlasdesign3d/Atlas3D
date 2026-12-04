@@ -273,11 +273,11 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     }
     let mut st = std::mem::take(&mut app.node_editor);
     let mut open = true;
-    egui::Window::new(tr("Node Editor"))
+    let win = egui::Window::new(tr("Node Editor"))
         .open(&mut open)
         .default_size([940.0, 560.0])
-        .min_size([420.0, 300.0])
-        .show(ctx, |ui| body(app, &mut st, ui));
+        .min_size([420.0, 300.0]);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| body(app, &mut st, ui));
     st.open = open;
     if !open {
         st.hover = false;
@@ -322,16 +322,19 @@ fn body(app: &mut App, st: &mut NodeEditor, ui: &mut egui::Ui) {
             }
         }
         ui.separator();
+        let is_touch = crate::ui::shell::is_touch_ui(ui.ctx());
         let mut b = |ui: &mut egui::Ui, text: &str, tip: &str, c: &'static str| {
-            if ui.add(egui::Button::new(text).min_size(Vec2::new(0.0, 32.0))).on_hover_text(tip).clicked() {
+            let r = ui.add(egui::Button::new(text).min_size(Vec2::new(0.0, 32.0)));
+            let r = if is_touch { r } else { r.on_hover_text(tip) };
+            if r.clicked() {
                 cmd = Some(c);
             }
         };
         b(ui, &format!("+ {}", tr("Add")), tr("Add a node (Shift+A)"), "add");
         b(ui, tr("Node Frame"), tr("Put the selected nodes in a frame (Ctrl+J)"), "frame");
         b(ui, tr("Duplicate"), tr("Duplicate the selected nodes (Shift+D)"), "dup");
-        b(ui, &format!("🗑 {}", tr("Delete")), tr("Delete the selected nodes (X)"), "del");
-        b(ui, &format!("⛶ {}", tr("Fit")), tr("Show all nodes (Home)"), "fit");
+        b(ui, tr("Delete"), tr("Delete the selected nodes (X)"), "del");
+        b(ui, tr("Fit"), tr("Show all nodes (Home)"), "fit");
     });
 
     let o = app.scene.get(id).unwrap();
@@ -814,10 +817,15 @@ fn canvas(app: &mut App, st: &mut NodeEditor, ui: &mut egui::Ui, g: &mut NodeGra
     }
     // Hint + status.
     if g.nodes.len() <= 2 && g.links.len() <= 1 && readable {
+        let hint = if crate::ui::shell::is_touch_ui(ui.ctx()) {
+            tr("Tap + Add to add a node. Drag from a socket to connect.")
+        } else {
+            tr("Shift+A or + Add: add a node. Drag from a socket to connect.")
+        };
         painter.text(
             rect.center_bottom() - Vec2::new(0.0, 12.0),
             egui::Align2::CENTER_BOTTOM,
-            tr("Shift+A or + Add: add a node. Drag from a socket to connect."),
+            hint,
             egui::FontId::proportional(13.0),
             Color32::from_gray(140),
         );
@@ -1035,6 +1043,9 @@ fn ramp_editor(ui: &mut egui::Ui, n: &mut atlas_core::nodes::Node) {
 }
 
 fn help(ui: &mut egui::Ui) {
+    if crate::ui::shell::is_touch_ui(ui.ctx()) {
+        return;
+    }
     ui.add_space(10.0);
     ui.separator();
     ui.label(

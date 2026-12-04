@@ -75,6 +75,61 @@ pub fn draw_top_left_hud(
     painter.galley(pill.min + pad, galley, t.ink_primary);
 }
 
+/// Clickable quiet `Isolated | Exit` pill shown on both Desktop and Mobile whenever
+/// selection isolation is active so users never wonder where hidden objects went.
+pub fn draw_isolated_pill(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
+    if app.scene.isolated_hidden.is_empty() {
+        return;
+    }
+    let ctx = ui.ctx();
+    let t = tokens::ctx(ctx);
+    let mobile_top = ctx
+        .data(|d| d.get_temp::<f32>(egui::Id::unique("mobile_top_inset")))
+        .unwrap_or(0.0);
+    let label = format!("{}  |  {}", tr("Isolated"), tr("Exit"));
+    let font = tokens::font_semibold(type_scale::META);
+    let painter = ui.painter_at(rect);
+    let galley = painter.layout_no_wrap(label, font, t.ink_primary);
+    let icon_w = 14.0;
+    let pad = Vec2::new(space::SM + 2.0, 5.0);
+    let size = Vec2::new(galley.size().x + icon_w + space::XS + pad.x * 2.0, (galley.size().y + pad.y * 2.0).max(26.0));
+    let pos = Pos2::new(
+        rect.center().x - size.x * 0.5,
+        rect.min.y + space::SM + mobile_top,
+    );
+    let pill = Rect::from_min_size(pos, size);
+    let resp = ui.interact(pill, ui.make_persistent_id("atlas_isolated_exit_pill"), Sense::click());
+    let fill = if resp.hovered() { t.bg_hover } else { t.bg_elevated.gamma_multiply(0.96) };
+    let border = if resp.hovered() { t.accent } else { t.warn };
+    paint_machined_surface(
+        &painter,
+        pill,
+        CornerRadius::same(radius::CARD),
+        fill,
+        border,
+        true,
+        &t,
+    );
+    let ic_rect = Rect::from_center_size(
+        Pos2::new(pill.min.x + pad.x + icon_w * 0.5, pill.center().y),
+        Vec2::splat(icon_w),
+    );
+    icons::paint(&painter, ic_rect, Icon::Eye, t.warn);
+    let text_pos = Pos2::new(
+        ic_rect.max.x + space::XS,
+        pill.center().y - galley.size().y * 0.5,
+    );
+    painter.galley(text_pos, galley, t.ink_primary);
+    let tip = if crate::ui::shell::is_touch_ui(ctx) {
+        tr("Exit isolated view and show all objects").to_string()
+    } else {
+        format!("{} (/)", tr("Exit isolated view and show all objects"))
+    };
+    if resp.on_hover_text(tip).clicked() {
+        app.toggle_isolate();
+    }
+}
+
 /// Paint a crisp themed vector Light marker in the 3D viewport (replaces raw lightbulb emoji).
 pub fn draw_light_marker(painter: &egui::Painter, center: Pos2, selected: bool, dark: bool) {
     let t = tokens::tokens(dark);

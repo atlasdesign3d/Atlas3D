@@ -59,7 +59,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing.x = space::SM;
-                let hint = if app.xform.is_some() {
+                let hint = if crate::ui::shell::is_touch_ui(ui.ctx()) {
+                    ""
+                } else if app.xform.is_some() {
                     tr("Move pointer | X/Y/Z lock axis | Click confirm | Esc cancel")
                 } else if app.mode == Mode::Pose {
                     tr("Click bone | R rotate | G move | I keyframe | Alt+R reset | Ctrl+Tab Object Mode")

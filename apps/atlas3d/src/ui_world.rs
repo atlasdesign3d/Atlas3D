@@ -122,19 +122,19 @@ pub fn geometry_window(app: &mut App, ctx: &egui::Context) {
     }
     let Some(o) = app.scene.get(id).cloned() else { return };
     let title = match (&o.geo, &o.world) {
-        (Some(g), _) => format!("⚙ {} · {}", tr("Geometry"), tr(g.kind.name())),
-        (_, Some(WorldPiece::Water(_))) => format!("🌊 {}", tr("Water")),
-        _ => format!("▲ {}", tr("Terrain")),
+        (Some(g), _) => format!("{} - {}", tr("Geometry"), tr(g.kind.name())),
+        (_, Some(WorldPiece::Water(_))) => tr("Water").to_string(),
+        _ => tr("Terrain").to_string(),
     };
     let mut open = true;
-    let max_h = (ctx.content_rect().height() - 140.0).max(160.0);
-    egui::Window::new(title)
+    let max_h = (crate::ui::shell::safe_rect(ctx).height() - 140.0).max(160.0);
+    let win = egui::Window::new(title)
         .id(egui::Id::unique("geo_panel"))
         .open(&mut open)
         .default_pos(egui::pos2(190.0, 64.0))
         .default_width(310.0)
-        .resizable(false)
-        .show(ctx, |ui| {
+        .resizable(false);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
             if app.mode != Mode::Object {
                 ui.label(RichText::new(tr("Go back to Object Mode to change the geometry.")).weak());
                 return;

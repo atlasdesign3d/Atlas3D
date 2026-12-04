@@ -626,21 +626,21 @@ pub fn bug_window(app: &mut App, ctx: &egui::Context) {
     if !matches!(app.health.bug.stage, Stage::Open) {
         return;
     }
-    let avail = ctx.content_rect();
+    let avail = crate::ui::shell::safe_rect(ctx);
     let width = (avail.width() - 16.0).clamp(220.0, 520.0);
     let max_h = (avail.height() - 16.0).max(120.0);
     let touch_h = if app.prefs.touch || cfg!(target_os = "android") { app.prefs.touch_button_size } else { 30.0 };
     let mut open = true;
     let mut send = false;
     let mut save = false;
-    egui::Window::new(format!("🐞 {}", tr("Report a bug")))
+    let win = egui::Window::new(tr("Report a bug"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
         .default_pos(egui::pos2(avail.center().x - width / 2.0, avail.min.y + 8.0))
-        .default_width(width)
-        .show(ctx, |ui| {
-            ui.set_width(width - 20.0);
+        .default_width(width);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
+            ui.set_width((ui.available_width()).min(width - 20.0).max(160.0));
             egui::ScrollArea::vertical().max_height(max_h - 44.0).min_scrolled_height((max_h - 44.0).min(430.0)).show(ui, |ui| {
                 ui.label(RichText::new(tr("Tell it in your own words. The ATLAS version, your device's data and the latest errors are added by themselves. Your models and files are never attached.")).weak().size(12.0));
                 ui.add_space(4.0);

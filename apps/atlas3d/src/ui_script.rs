@@ -176,15 +176,15 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     if ctx.input_mut(|i| i.consume_key(egui::Modifiers::ALT, egui::Key::P)) {
         run_editor(app);
     }
-    let rect = ctx.content_rect();
+    let rect = crate::ui::shell::safe_rect(ctx);
     let size = egui::vec2((rect.width() - 16.0).clamp(160.0, 680.0), (rect.height() - 16.0).clamp(120.0, 560.0));
     let mut open = true;
-    egui::Window::new(format!("✎ {}", tr("Scripts")))
+    let win = egui::Window::new(tr("Scripts"))
         .open(&mut open)
         .default_size(size)
         .max_size(rect.size() - egui::vec2(8.0, 8.0))
-        .constrain_to(rect)
-        .show(ctx, |ui| contents(app, ui));
+        .constrain_to(rect);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| contents(app, ui));
     app.script.open = open;
 }
 
@@ -194,14 +194,19 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
     }
     ui.horizontal_wrapped(|ui| {
         let t = tokens::of(ui);
-        if ui.add(egui::Button::new(RichText::new(format!("▶ {}", tr("Run"))).strong().color(t.cta_ink)).fill(t.cta_bg)).on_hover_text(format!("{} (Alt+P)", tr("Run the script"))).clicked() {
+        let run_tip = if crate::ui::shell::is_touch_ui(ui.ctx()) {
+            tr("Run the script").to_string()
+        } else {
+            format!("{} (Alt+P)", tr("Run the script"))
+        };
+        if ui.add(egui::Button::new(RichText::new(tr("Run")).strong().color(t.cta_ink)).fill(t.cta_bg)).on_hover_text(run_tip).clicked() {
             run_editor(app);
         }
-        if ui.button(format!("🗋 {}", tr("New"))).clicked() {
+        if ui.button(tr("New")).clicked() {
             app.script.editor.clear();
             app.script.name.clear();
         }
-        ui.menu_button(format!("🗁 {}", tr("Open")), |ui| {
+        ui.menu_button(tr("Open"), |ui| {
             if ui.button(tr("Example: Row of Cubes")).clicked() {
                 app.script.editor = addon::EXAMPLE.to_string();
                 app.script.name = "row_of_cubes".into();
@@ -220,7 +225,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
             }
         });
         ui.add(egui::TextEdit::singleline(&mut app.script.name).hint_text(tr("Script name")).desired_width(110.0));
-        if ui.button(format!("💾 {}", tr("Save as add-on"))).on_hover_text(tr("Saves the script in the add-ons folder so it appears in the Scripting menu and in the search")).clicked() {
+        if ui.button(tr("Save as add-on")).on_hover_text(tr("Saves the script in the add-ons folder so it appears in the Scripting menu and in the search")).clicked() {
             save_as_addon(app);
         }
     });

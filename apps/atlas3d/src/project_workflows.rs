@@ -88,6 +88,7 @@ impl App {
                 self.last_version_at = self.time;
                 self.ui_state.home_open = false;
                 self.ui_state.welcome = false;
+                self.projects_cache.invalidate();
                 self.frame_all();
                 self.save_project_thumbnail();
             }
@@ -577,6 +578,7 @@ impl App {
             );
             self.thumbnail_request = Some((dir.join("thumb.png"), self.build_desc(&eye, false)));
             self.project_thumbnails.clear();
+            self.projects_cache.invalidate();
         }
     }
 

@@ -1221,6 +1221,95 @@ pub fn dropdown_button_r(
     resp
 }
 
+/// Same as [`dropdown_button_r`] with an explicit maximum width so long
+/// translated labels (e.g. Spanish mode names) truncate cleanly on narrow phones.
+#[allow(clippy::too_many_arguments)]
+pub fn dropdown_button_clamped(
+    ui: &mut egui::Ui,
+    icon: Option<Icon>,
+    label: &str,
+    active: bool,
+    bordered: bool,
+    min_size: Vec2,
+    max_width: f32,
+    corner_r: u8,
+) -> Response {
+    let t = tokens::of(ui);
+    let has_text = !label.is_empty();
+    let pad_x = space::SM;
+    let icon_w = if icon.is_some() { 15.0 } else { 0.0 };
+    let gap_l = if icon.is_some() && has_text { 6.0 } else { 0.0 };
+    let chev_w = 12.0;
+    let gap_r = if has_text || icon.is_some() { 4.0 } else { 0.0 };
+    let font = if active {
+        tokens::font_semibold(type_scale::BODY)
+    } else {
+        FontId::proportional(type_scale::BODY)
+    };
+    let galley = if has_text {
+        Some(ui.painter().layout_no_wrap(label.to_string(), font, t.ink_primary))
+    } else {
+        None
+    };
+    let text_w = galley.as_ref().map_or(0.0, |g| g.size().x);
+    let natural_w = (pad_x * 2.0 + icon_w + gap_l + text_w + gap_r + chev_w).max(min_size.x);
+    let w = natural_w.min(max_width.max(min_size.x.min(max_width)));
+    let h = min_size.y.max(space::ROW_DESKTOP);
+
+    let enabled = ui.is_enabled();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h), Sense::click());
+    let hovered = enabled && resp.hovered();
+    let cr = CornerRadius::same(corner_r);
+
+    if active && enabled {
+        let edge = if bordered { t.accent_edge } else { t.hairline };
+        paint_machined_surface(ui.painter(), rect, cr, t.bg_active, edge, false, &t);
+    } else if hovered {
+        if bordered {
+            paint_machined_surface(ui.painter(), rect, cr, t.bg_hover, t.accent_edge, false, &t);
+        } else {
+            ui.painter().rect_filled(rect, cr, t.bg_hover);
+        }
+    } else if bordered {
+        paint_machined_surface(ui.painter(), rect, cr, t.bg_elevated, t.hairline, false, &t);
+    }
+
+    let fg = if !enabled {
+        t.ink_muted.gamma_multiply(0.62)
+    } else if active || hovered {
+        t.ink_primary
+    } else {
+        t.ink_secondary
+    };
+    let chev_x = rect.right() - pad_x - chev_w * 0.5;
+    let max_text_right = (chev_x - chev_w * 0.5 - gap_r).max(rect.left() + pad_x);
+    let mut x = rect.left() + pad_x;
+    if natural_w <= w {
+        let content_w = icon_w + gap_l + text_w + gap_r + chev_w;
+        x = rect.center().x - content_w * 0.5;
+    }
+    if let Some(ic) = icon {
+        let ic_rect = Rect::from_center_size(Pos2::new(x + icon_w * 0.5, rect.center().y), Vec2::splat(15.0));
+        icons::paint(ui.painter(), ic_rect, ic, if active && enabled { t.accent } else { fg });
+        x += icon_w + gap_l;
+    }
+    if let Some(g) = galley {
+        let clip = ui.painter().with_clip_rect(Rect::from_min_max(
+            Pos2::new(x, rect.top()),
+            Pos2::new(max_text_right.max(x), rect.bottom()),
+        ));
+        clip.galley(Pos2::new(x, rect.center().y - g.size().y * 0.5), g, fg);
+    }
+    let chev_pos_x = if natural_w <= w {
+        x + text_w + gap_r + chev_w * 0.5
+    } else {
+        chev_x
+    };
+    let chev_rect = Rect::from_center_size(Pos2::new(chev_pos_x, rect.center().y), Vec2::splat(12.0));
+    icons::paint(ui.painter(), chev_rect, Icon::ChevronDown, t.ink_muted);
+    resp
+}
+
 /// Uniform quiet menu row (`28px` desktop / `44pt` touch): 16px vector icon column +
 /// 8px gap + translated label + optional right-aligned monospace shortcut keycap.
 pub fn menu_row(
@@ -1236,6 +1325,11 @@ pub fn menu_row(
     let font = FontId::proportional(type_scale::BODY);
     let sc_font = FontId::monospace(type_scale::META);
     let lbl_g = ui.painter().layout_no_wrap(label.to_string(), font, t.ink_primary);
+    let shortcut = if crate::ui::shell::is_touch_ui(ui.ctx()) {
+        ""
+    } else {
+        shortcut
+    };
     let sc_g = if shortcut.is_empty() {
         None
     } else {

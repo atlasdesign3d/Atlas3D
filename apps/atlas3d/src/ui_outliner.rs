@@ -539,7 +539,9 @@ fn collection_row(app: &mut App, ui: &mut egui::Ui, name: &str, depth: usize, ro
         }
         drop_zone(ui, app, &r, Target::Col(name.to_string()));
         r.context_menu(|ui| collection_menu(app, ui, name));
-        r.on_hover_text(tr("Click to make active - double-click to rename - drag objects here"));
+        if !crate::ui::shell::is_touch_ui(ui.ctx()) {
+            r.on_hover_text(tr("Click to make active - double-click to rename - drag objects here"));
+        }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -802,7 +804,9 @@ fn object_row(
         }
         drop_zone(ui, app, &r, Target::Obj(id));
         r.context_menu(|ui| object_menu(app, ui, id));
-        r.on_hover_text(tr("Click to select - Shift+click to add - double-click to rename - drag onto another object to parent, onto a collection to move"));
+        if !crate::ui::shell::is_touch_ui(ui.ctx()) {
+            r.on_hover_text(tr("Click to select - Shift+click to add - double-click to rename - drag onto another object to parent, onto a collection to move"));
+        }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -902,13 +906,13 @@ pub fn col_pick_window(app: &mut App, ctx: &egui::Context) {
     let mut done = false;
     let touch = app.prefs.touch;
     let size = if touch { Vec2::new(280.0, 0.0) } else { Vec2::new(220.0, 0.0) };
-    egui::Window::new(title)
+    let win = egui::Window::new(title)
         .open(&mut open)
         .resizable(false)
         .collapsible(false)
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .min_size(size)
-        .show(ctx, |ui| {
+        .min_size(size);
+    crate::ui::shell::mobile_constrain_compact_dialog(ctx, win).show(ctx, |ui| {
             let row_h = if touch { space::ROW_TOUCH } else { space::ROW_DESKTOP };
             let big = Vec2::new(ui.available_width().max(size.x - 16.0), row_h);
             egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {

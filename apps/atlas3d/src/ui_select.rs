@@ -97,7 +97,8 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     }
     let mut open = true;
     let touch = app.prefs.touch;
-    egui::Window::new(tr("Advanced Selection")).open(&mut open).default_pos([60.0, 90.0]).resizable(false).show(ctx, |ui| {
+    let win = egui::Window::new(tr("Advanced Selection")).open(&mut open).default_pos([60.0, 90.0]).resizable(false);
+    crate::ui::shell::mobile_constrain_compact_dialog(ctx, win).show(ctx, |ui| {
         if touch {
             ui.spacing_mut().button_padding = egui::vec2(10.0, 9.0);
         }

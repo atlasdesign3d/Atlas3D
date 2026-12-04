@@ -79,12 +79,19 @@ pub enum Act {
     UnhideAll,
     Join,
     ApplyTransform,
+    ApplyLocation,
+    ApplyRotation,
+    ApplyScale,
+    ApplyAllTransforms,
     OriginToGeometry,
+    OriginToBottom,
+    OriginToCursor,
     ShadeSmooth,
     ShadeFlat,
     ApplyModifiers,
     AddModifier(usize),
     AddFx,
+    NewFx,
     CrackOpenFx,
     Boolean(atlas_core::csg::BooleanOp),
     ReducePolygons,
@@ -92,6 +99,7 @@ pub enum Act {
     ClearParent,
     ClearConstraints,
     SetActiveCamera,
+    AlignCameraToView,
     ClearLocation,
     ClearRotation,
     ClearScale,
@@ -167,6 +175,8 @@ pub enum Act {
     UnwrapSpherical,
     UvClear,
     UnwrapSeams,
+    UnwrapSlim,
+    UvAutoSeam,
     UvRelax,
     UvPack,
     UvStretch,
@@ -186,6 +196,7 @@ pub enum Act {
     SculptScrape,
     SculptStamp,
     SculptRemesh,
+    RemeshDualContour,
     SculptDynamic,
     MultiresAdd,
     MultiresLower,
@@ -225,7 +236,10 @@ pub enum Act {
     AddIk,
     AddShapeKey,
     AddHumanRig, GenerateWalk, ClearWalk, SavePoseSlider,
-    PaintWeights, WeightAdd, WeightSubtract, WeightSmooth, WeightSet, SaveExpression, ApplyExpression, BakeImportedClip,
+    PaintWeights, WeightAdd, WeightSubtract, WeightSmooth, WeightSet,
+    WeightNormalizeAll, WeightLimit4, WeightSmoothAll, WeightMirrorX,
+    CopyPose, PastePose, PastePoseMirrored, ResetPose,
+    SaveExpression, ApplyExpression, BakeImportedClip,
     AssignWeight,
     RemoveWeight,
     AutoRigStart, AutoRigGenerate, RetargetAnimation,
@@ -323,6 +337,8 @@ pub enum Act {
     Sounds,
     AddVideoPlane,
     RenderImage,
+    RenderTransparentPng,
+    RenderTurntable,
     BakeTextures,
     RenderAnimation,
     RenderGif,
@@ -382,6 +398,7 @@ const SHIFT: Modifiers = Modifiers::SHIFT;
 const ALT: Modifiers = Modifiers::ALT;
 const CTRL_ALT: Modifiers = Modifiers { alt: true, ctrl: false, shift: false, mac_cmd: false, command: true };
 const CTRL_SHIFT: Modifiers = Modifiers { alt: false, ctrl: false, shift: true, mac_cmd: false, command: true };
+const ALT_SHIFT: Modifiers = Modifiers { alt: true, ctrl: false, shift: true, mac_cmd: false, command: false };
 
 impl Act {
     pub fn all() -> Vec<Act> {
@@ -389,8 +406,8 @@ impl Act {
         let mut v = vec![
             ImportUnity, Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, ExportBackup, BatchBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
             SelectAll, SelectNone, SelectInvert, SelectionTools, SelectSameKind, SelectSameColor, SelectByName, IsolateToggle, SaveSelectionSet, DropToSurface, MaskSmooth, SelectLinked, SelectParent, SelectChildren, SelectDescendants, Duplicate, DuplicateLinked, MakeSingleUser, AddInstance, Delete, DeleteMenu, Rename, MoveToCollection, NewCollection, Hide, UnhideAll, Join,
-            ApplyTransform, OriginToGeometry, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent, ClearConstraints,
-            SetActiveCamera, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
+            ApplyTransform, ApplyLocation, ApplyRotation, ApplyScale, ApplyAllTransforms, OriginToGeometry, OriginToBottom, OriginToCursor, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent, ClearConstraints,
+            SetActiveCamera, AlignCameraToView, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
             CursorToOrigin, Grab, Rotate, Scale, ToolSelect, ToolMove, ToolRotate, ToolScale, ToggleEdit,
             VertexMode, EdgeMode, FaceMode, SelectEdgeLoop, SelectEdgeRing, Extrude, Inset, Bevel, LoopCut,
             Knife, Connect, Dissolve, FillHoles, BridgeEdgeLoops, Subdivide, SubdivideSmooth, SubdivLevelUp, SubdivLevelDown, Group, Ungroup, ToggleSnap, ToggleMultiSelect,
@@ -398,18 +415,23 @@ impl Act {
             MarkSeam, ClearSeam, MarkSharp, ClearSharp, ToggleProportional, GroupNew, GroupAssign, GroupRemove, GroupSelect, GroupDeselect,
             MergeCenter, MergeByDistance, Fill, FlipNormals,
             RecalcNormals, MaterialEditor, NodeEditor, CartoonPreset, AnimePreset, PosterPreset, UvEditor, UnwrapSmart, UnwrapBox, UnwrapPlanar, UnwrapCylindrical, UnwrapSpherical,
-            UnwrapSeams, UvRelax, UvPack, UvStretch, UvTemplate, UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
+            UnwrapSeams, UnwrapSlim, UvAutoSeam, UvRelax, UvPack, UvStretch, UvTemplate, UvClear, ToggleSculpt, SculptDraw, SculptSmooth, SculptGrab, SculptInflate, SculptFlatten, SculptMask,
             MaskClear, MaskInvert, TogglePaintTexture, TogglePaintVertex, PaintDraw, PaintErase, PaintBlur,
             PaintClone, PaintFill, PaintNewTexture, PaintExportPng, PaintFillAll, PaintClearColors,
-            SculptClayStrips, SculptPinch, SculptCrease, SculptSnakeHook, SculptLayer, SculptScrape, SculptStamp, SculptRemesh, SculptDynamic, MultiresAdd, MultiresLower, MultiresHigher, SculptRadius, SculptStrength, AddMenu,
+            SculptClayStrips, SculptPinch, SculptCrease, SculptSnakeHook, SculptLayer, SculptScrape, SculptStamp, SculptRemesh, RemeshDualContour, SculptDynamic, MultiresAdd, MultiresLower, MultiresHigher, SculptRadius, SculptStrength, AddMenu,
         ];
         v.extend((0..atlas_core::modifiers::ModKind::TEMPLATES.len()).map(AddModifier));
-        v.extend([AddFx, CrackOpenFx]);
+        v.extend([AddFx, NewFx, CrackOpenFx]);
         v.extend(atlas_core::csg::BooleanOp::ALL.map(Boolean));
         v.push(ReducePolygons);
         v.extend(Primitive::ALL.iter().map(|p| AddPrim(*p)));
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddArmature]);
-        v.extend([PaintWeights, WeightAdd, WeightSubtract, WeightSmooth, WeightSet, SaveExpression, ApplyExpression, BakeImportedClip]);
+        v.extend([
+            PaintWeights, WeightAdd, WeightSubtract, WeightSmooth, WeightSet,
+            WeightNormalizeAll, WeightLimit4, WeightSmoothAll, WeightMirrorX,
+            CopyPose, PastePose, PastePoseMirrored, ResetPose,
+            SaveExpression, ApplyExpression, BakeImportedClip,
+        ]);
         v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight, AddHumanRig, GenerateWalk, ClearWalk, SavePoseSlider, AutoRigStart, AutoRigGenerate, RetargetAnimation]);
         v.extend(CurvePreset::ALL.iter().map(|p| AddCurve(*p)));
         v.extend([AddText, ConvertToMesh, CurveAddPoint, CurveRemovePoint]);
@@ -430,6 +452,7 @@ impl Act {
             ToggleOrtho, ToggleFrameThirds, ToggleSafeZone, ToggleXray, ShadingWire, ShadingSolid, ShadingMaterial, CycleShading, ToggleToolbar,
             ToggleSidebar, ToggleTimeline, ToggleStatusBar, CleanView, ShowAllPanels, SaveAction, AddAction, BakeActions, AttachHere, ReleaseHere, BakeAttachments, GenerateLipSync, InsertKey, DeleteKey, ClearAnimation, BakePhysics, PlayPause, JumpStart, JumpEnd,
             PrevFrame, NextFrame, PrevKey, NextKey, ToggleAutoKey, AddSound, RecordVoice, StopRecording, Sounds, AddVideoPlane, RenderImage,
+            RenderTransparentPng, RenderTurntable,
             BakeTextures,
             RenderAnimation, RenderGif, RenderMp4, RenderWebm, RenderQueue, Shortcuts, Help, ToggleSimpleUi, About, Welcome, PlayIntro, ToggleLanguage, ObjectMode,
             ToggleOnion, GraphEditor, GraphFrameAll, GraphFrameSelected, GraphSelectAll, GraphDeleteKeys, GraphAutoHandles,
@@ -525,12 +548,19 @@ impl Act {
             UnhideAll => "Show Hidden",
             Join => "Join Objects",
             ApplyTransform => "Apply Transform",
+            ApplyLocation => "Apply Location",
+            ApplyRotation => "Apply Rotation",
+            ApplyScale => "Apply Scale",
+            ApplyAllTransforms => "Apply All",
             OriginToGeometry => "Origin to Geometry",
+            OriginToBottom => "Origin to Bottom",
+            OriginToCursor => "Origin to 3D Cursor",
             ShadeSmooth => "Shade Smooth",
             ShadeFlat => "Shade Flat",
             ApplyModifiers => "Apply Modifiers",
             AddModifier(i) => atlas_core::modifiers::ModKind::TEMPLATES[i].0,
             AddFx => "Add FX",
+            NewFx => "Create Effect",
             CrackOpenFx => "Crack Open FX",
             Boolean(atlas_core::csg::BooleanOp::Union) => "Boolean Union",
             Boolean(atlas_core::csg::BooleanOp::Difference) => "Boolean Difference",
@@ -540,6 +570,7 @@ impl Act {
             ClearParent => "Clear Parent",
             ClearConstraints => "Clear Constraints",
             SetActiveCamera => "Set Active Camera",
+            AlignCameraToView => "Align Camera to View",
             ClearLocation => "Clear Location",
             ClearRotation => "Clear Rotation",
             ClearScale => "Clear Scale",
@@ -615,6 +646,8 @@ impl Act {
             UnwrapSpherical => "Spherical UV Unwrap",
             UvClear => "Clear UVs",
             UnwrapSeams => "Seam LSCM Unwrap",
+            UnwrapSlim => "SLIM Unwrap",
+            UvAutoSeam => "Auto-Seam",
             UvRelax => "Relax UVs",
             UvPack => "Pack UV Islands",
             UvStretch => "Inspect UV Stretch",
@@ -634,6 +667,7 @@ impl Act {
             SculptScrape => "Sculpt Brush: Scrape",
             SculptStamp => "Sculpt Brush: Alpha Stamp",
             SculptRemesh => "Voxel Remesh",
+            RemeshDualContour => "Dual Contour Remesh",
             SculptDynamic => "Toggle Dynamic Topology",
             MultiresAdd => "Add Multires Level",
             MultiresLower => "Lower Multires Level",
@@ -683,6 +717,14 @@ impl Act {
             WeightSubtract => "Weight Brush: Subtract",
             WeightSmooth => "Weight Brush: Smooth",
             WeightSet => "Weight Brush: Set",
+            WeightNormalizeAll => "Normalize All",
+            WeightLimit4 => "Limit 4 Bones",
+            WeightSmoothAll => "Smooth Weights",
+            WeightMirrorX => "Mirror X (L <-> R)",
+            CopyPose => "Copy Pose",
+            PastePose => "Paste Pose",
+            PastePoseMirrored => "Paste Pose Mirrored",
+            ResetPose => "Reset Pose",
             SaveExpression => "Save Facial Expression",
             ApplyExpression => "Apply Facial Expression",
             BakeImportedClip => "Bake Imported Clip to New Copy",
@@ -805,6 +847,8 @@ impl Act {
             Sounds => "Sounds…",
             AddVideoPlane => "Video Plane…",
             RenderImage => "Render Image",
+            RenderTransparentPng => "Transparent PNG",
+            RenderTurntable => "Turntable 360",
             BakeTextures => "Bake Textures…",
             RenderAnimation => "Render Animation…",
             RenderGif => "Render Animation as GIF…",
@@ -1088,6 +1132,7 @@ impl Act {
             DuplicateLinked => sc(ALT, Key::D),
             Rename => sc(NONE, Key::F2),
             MoveToCollection => sc(NONE, Key::M),
+            IsolateToggle => sc(NONE, Key::Slash),
             Hide => sc(NONE, Key::H),
             UnhideAll => sc(ALT, Key::H),
             Join => sc(CTRL, Key::J),
@@ -1104,6 +1149,10 @@ impl Act {
             ToolSelect => sc(NONE, Key::W),
             ToggleEdit => sc(NONE, Key::Tab),
             TogglePose => sc(CTRL, Key::Tab),
+            CopyPose => sc(CTRL, Key::C),
+            PastePose => sc(CTRL, Key::V),
+            PastePoseMirrored => sc(CTRL_SHIFT, Key::V),
+            ResetPose => sc(ALT_SHIFT, Key::R),
             ExtrudeBone => sc(NONE, Key::E),
             VertexMode => sc(NONE, Key::Num1),
             EdgeMode => sc(NONE, Key::Num2),
@@ -1150,6 +1199,7 @@ impl Act {
             ViewTop => sc(NONE, Key::Num7),
             ViewBottom => sc(CTRL, Key::Num7),
             ViewCamera => sc(NONE, Key::Num0),
+            AlignCameraToView => sc(CTRL_ALT, Key::Num0),
             ToggleOrtho => sc(NONE, Key::Num5),
             ToggleXray => sc(ALT, Key::Z),
             CycleShading => sc(SHIFT, Key::Z),
@@ -1203,6 +1253,7 @@ impl Act {
             Key::Num7 => "7",
             Key::Period => ".",
             Key::Comma => ",",
+            Key::Slash => "/",
             Key::ArrowLeft => "←",
             Key::ArrowRight => "→",
             Key::ArrowUp => "↑",
@@ -1245,14 +1296,15 @@ impl Act {
         // transforms are disabled while a stroke could be in flight.
         if sculpt {
             return match self {
-                UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
+                UnwrapSeams | UnwrapSlim | UvAutoSeam | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear => {
                     app.active_object().is_some_and(|o| o.mesh().is_some())
                 }
+                RemeshDualContour => app.active_object().is_some_and(|o| o.mesh().is_some() && o.multires.levels.is_empty()),
                 ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert | MaskSmooth => true,
                 TogglePaintTexture | TogglePaintVertex | PaintDraw | PaintErase | PaintBlur | PaintClone | PaintFill | PaintNewTexture => true,
                 PaintExportPng => crate::paint_tool::has_texture(app),
                 PaintFillAll | PaintClearColors => app.active_object().is_some_and(|o| o.mesh().is_some()),
-                Duplicate | Delete | DeleteMenu | Hide | Join | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat
+                Duplicate | Delete | DeleteMenu | Hide | Join | ApplyTransform | ApplyLocation | ApplyRotation | ApplyScale | ApplyAllTransforms | OriginToGeometry | OriginToBottom | OriginToCursor | ShadeSmooth | ShadeFlat
                 | ApplyModifiers | AddModifier(_) | Boolean(_) | ReducePolygons | Parent | ClearParent | ClearConstraints | SetActiveCamera | ClearLocation | ClearRotation | ClearScale
                 | CursorToSelected | SelectionToCursor | Grab | Rotate | Scale | ToolSelect | ToolMove | ToolRotate
                 | ToolScale | VertexMode | EdgeMode | FaceMode | Extrude | Inset | Subdivide | SubdivideSmooth | MergeCenter | MergeByDistance
@@ -1262,6 +1314,9 @@ impl Act {
                 | MarkSeam | ClearSeam | MarkSharp | ClearSharp | ToggleProportional | GroupNew | GroupAssign | GroupRemove | GroupSelect | GroupDeselect
                 | SelectParent | SelectChildren | SelectDescendants | MakeSingleUser | AddInstance | Rename | MoveToCollection | NewCollection
                 | TogglePose | AddBone | ExtrudeBone | ParentBone
+                | CopyPose | PastePose | PastePoseMirrored | ResetPose
+                | PaintWeights | WeightAdd | WeightSubtract | WeightSmooth | WeightSet
+                | WeightNormalizeAll | WeightLimit4 | WeightSmoothAll | WeightMirrorX
                 | SelectSameKind | SelectSameColor | SelectByName | IsolateToggle | SaveSelectionSet | DropToSurface
                 | ParentArmature | AddIk | AddShapeKey | AssignWeight | RemoveWeight => false,
                 _ => true,
@@ -1271,9 +1326,10 @@ impl Act {
             SubdivLevelUp | SubdivLevelDown => !sculpt && active_mesh,
             AddModifier(_) | ReducePolygons => !edit && !sculpt && app.active_object().is_some_and(|o| o.mesh().is_some()),
             Boolean(_) => !edit && !sculpt && app.selection.iter().filter(|&&id| app.scene.get(id).is_some_and(|o| o.mesh().is_some())).count() == 2 && app.active_object().is_some_and(|o| o.mesh().is_some()),
-            UnwrapSeams | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert | MaskSmooth => {
+            UnwrapSeams | UnwrapSlim | UvAutoSeam | UvRelax | UvPack | UvStretch | UvTemplate | MaterialEditor | NodeEditor | UvEditor | UnwrapSmart | UnwrapBox | UnwrapPlanar | UnwrapCylindrical | UnwrapSpherical | UvClear | ToggleSculpt | SculptDraw | SculptSmooth | SculptGrab | SculptInflate | SculptFlatten | SculptMask | MaskClear | MaskInvert | MaskSmooth => {
                 app.active_object().is_some_and(|o| o.mesh().is_some())
             }
+            RemeshDualContour => app.active_object().is_some_and(|o| o.mesh().is_some() && o.multires.levels.is_empty()),
             TogglePaintTexture | TogglePaintVertex => {
                 !edit && app.active_object().is_some_and(|o| o.mesh().is_some())
             }
@@ -1287,7 +1343,7 @@ impl Act {
             IsolateToggle => !edit && !pose && (has_sel || !app.scene.isolated_hidden.is_empty()),
             Undo => app.history.can_undo(),
             Redo => app.history.can_redo(),
-            Duplicate | Hide | ApplyTransform | OriginToGeometry | ShadeSmooth | ShadeFlat | ApplyModifiers | ClearParent | ClearConstraints | ClearAnimation => {
+            Duplicate | Hide | ApplyTransform | ApplyLocation | ApplyRotation | ApplyScale | ApplyAllTransforms | OriginToGeometry | OriginToBottom | OriginToCursor | ShadeSmooth | ShadeFlat | ApplyModifiers | ClearParent | ClearConstraints | ClearAnimation => {
                 !edit && !pose && has_sel
             }
             ClearLocation | ClearRotation | ClearScale | InsertKey | DeleteKey => {
@@ -1352,7 +1408,15 @@ impl Act {
             AutoRigStart => app.active_object().is_some_and(|o| o.mesh().is_some()),
             AutoRigGenerate => app.rig_ui.auto.markers.is_some(),
             RetargetAnimation => app.active_armature_id().is_some() && app.rig_ui.auto.source.is_some(),
-            PaintWeights | WeightAdd | WeightSubtract | WeightSmooth | WeightSet => active_mesh && app.active_object().is_some_and(|o| o.skin.is_some()),
+            PaintWeights => app.rig_ui.painting || app.skinned_mesh_for_rig().is_some(),
+            WeightAdd | WeightSubtract | WeightSmooth | WeightSet
+            | WeightNormalizeAll | WeightLimit4 | WeightSmoothAll | WeightMirrorX => {
+                app.skinned_mesh_for_rig().is_some()
+            }
+            CopyPose | ResetPose => pose && app.active_armature_id().is_some(),
+            PastePose | PastePoseMirrored => {
+                pose && app.active_armature_id().is_some() && !app.rig_ui.pose_clipboard.bones.is_empty()
+            }
             SaveExpression | ApplyExpression => app.active_object().is_some(),
             BakeImportedClip => app.active().is_some_and(|id| app.scene.actions.get(app.rig_ui.clip_index).is_some_and(|a| a.target == Some(id) && a.clip.is_some())),
             AssignWeight | RemoveWeight => {
@@ -1412,6 +1476,7 @@ impl Act {
             ToggleSculpt | ClearScale | BindCameraToMarker => !edit,
             Bevel => edit,
             SculptRadius | SculptStrength => app.mode == Mode::Sculpt,
+            CopyPose | PastePose | PastePoseMirrored | ResetPose => app.mode == Mode::Pose,
             // Alt+P runs the script while the script window is open, otherwise it clears the parent.
             RunScript => app.script.open,
             ClearParent => !app.script.open,
@@ -1491,13 +1556,29 @@ impl Act {
             UnhideAll => app.unhide_all(),
             Join => app.join(),
             ApplyTransform => app.apply_transform(),
+            ApplyLocation => app.apply_location(),
+            ApplyRotation => app.apply_rotation(),
+            ApplyScale => app.apply_scale(),
+            ApplyAllTransforms => app.apply_all_transforms(),
             OriginToGeometry => app.origin_to_geometry(),
+            OriginToBottom => app.origin_to_bottom(),
+            OriginToCursor => app.origin_to_cursor(),
             ShadeSmooth => app.set_smooth(true),
             ShadeFlat => app.set_smooth(false),
             ApplyModifiers => app.apply_modifiers(),
             AddModifier(i) => app.add_modifier(i),
             AddFx => {
                 app.fx_ui.browser_open = true;
+            }
+            NewFx => {
+                let src = match app.ui_state.props_tab {
+                    crate::app::PropsTab::Material => crate::ui::fx_rack::FxMakerSource::Material,
+                    crate::app::PropsTab::Render | crate::app::PropsTab::Scene => {
+                        crate::ui::fx_rack::FxMakerSource::Look
+                    }
+                    _ => crate::ui::fx_rack::FxMakerSource::Modifiers,
+                };
+                crate::ui::fx_rack::open_maker(app, src);
             }
             CrackOpenFx => app.crack_open_active_fx(),
             Boolean(op) => app.boolean_operation(op),
@@ -1506,6 +1587,7 @@ impl Act {
             ClearParent => app.clear_parent(),
             ClearConstraints => app.clear_constraints(),
             SetActiveCamera => app.set_active_camera(),
+            AlignCameraToView => app.align_camera_to_view(),
             ClearLocation => app.clear_transform(0),
             ClearRotation => app.clear_transform(1),
             ClearScale => app.clear_transform(2),
@@ -1607,7 +1689,7 @@ impl Act {
             UnwrapPlanar => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Planar),
             UnwrapCylindrical => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Cylindrical),
             UnwrapSpherical => crate::ui_uv::unwrap(app, crate::ui_uv::UnwrapKind::Spherical),
-            UnwrapSeams | UvRelax | UvPack => crate::ui_uv::advanced(app, self),
+            UnwrapSeams | UnwrapSlim | UvAutoSeam | UvRelax | UvPack => crate::ui_uv::advanced(app, self),
             UvStretch => { app.uv_stretch = !app.uv_stretch; app.uv_open = true; },
             UvTemplate => crate::file_dialog::request_uv_template(app),
             UvClear => {
@@ -1634,6 +1716,7 @@ impl Act {
             SculptScrape => app.set_brush(atlas_core::sculpt::Brush::Scrape),
             SculptStamp => app.set_brush(atlas_core::sculpt::Brush::Stamp),
             SculptRemesh | MultiresAdd | MultiresLower | MultiresHigher => crate::sculpt_tool::topology_action(app, self),
+            RemeshDualContour => app.remesh_dual_contour_active(),
             SculptDynamic => app.sculpt.dynamic = !app.sculpt.dynamic,
             SculptRadius | SculptStrength => {
                 let strength = self == SculptStrength;
@@ -1699,11 +1782,19 @@ impl Act {
             GenerateWalk => app.generate_walk(),
             ClearWalk => app.clear_walk(),
             SavePoseSlider => app.save_pose_slider(),
-            PaintWeights => { if app.rig_ui.stroke.take().is_some() { app.label("Paint Bone Weights"); app.commit(); } app.rig_ui.painting = !app.rig_ui.painting; if app.rig_ui.painting && app.mode != Mode::Edit { app.toggle_edit(); } },
+            PaintWeights => app.toggle_weight_paint(),
             WeightAdd => app.rig_ui.brush = atlas_core::weights::Brush::Add,
             WeightSubtract => app.rig_ui.brush = atlas_core::weights::Brush::Subtract,
             WeightSmooth => app.rig_ui.brush = atlas_core::weights::Brush::Smooth,
             WeightSet => app.rig_ui.brush = atlas_core::weights::Brush::Set,
+            WeightNormalizeAll => app.weight_normalize_all(),
+            WeightLimit4 => app.weight_limit_4(),
+            WeightSmoothAll => app.weight_smooth_all(),
+            WeightMirrorX => app.weight_mirror_x(),
+            CopyPose => app.copy_pose(),
+            PastePose => app.paste_pose(false),
+            PastePoseMirrored => app.paste_pose(true),
+            ResetPose => app.reset_pose(),
             SaveExpression => { if let Some(id) = app.active() { let name = app.rig_ui.expression_name.clone(); if app.scene.capture_expression(id, &name) { app.label("Save Facial Expression"); app.commit(); } } },
             ApplyExpression => { if let Some(id) = app.active() { if let Some(e) = app.scene.get(id).and_then(|o| o.expressions.get(app.rig_ui.expression_index)).cloned() { let missing = app.scene.apply_expression(id, &e); if !missing.is_empty() { app.toast(format!("{}: {}", tr("Unmatched channels"), missing.join(", "))); } app.label("Apply Facial Expression"); app.commit(); } } },
             BakeImportedClip => { if let Some(id) = app.active() { if let Some(new) = app.scene.bake_imported_clip(id, app.rig_ui.clip_index) { app.select_only(new); app.label("Bake Imported Clip to New Copy"); app.commit(); } } },
@@ -1823,6 +1914,8 @@ impl Act {
             Sounds => app.ui_state.sounds_open = true,
             AddVideoPlane => app.add_video_plane_dialog(),
             RenderImage => app.start_render(false),
+            RenderTransparentPng => app.start_render_transparent_png(),
+            RenderTurntable => app.start_render_turntable(),
             BakeTextures => crate::ui_bake::open(app),
             RenderAnimation => app.start_render(true),
             RenderGif => app.start_render_gif(),

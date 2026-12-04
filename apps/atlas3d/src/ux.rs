@@ -507,25 +507,26 @@ pub fn history_window(app: &mut App, ctx: &egui::Context) {
     let redo: Vec<String> = app.history.redo_labels().map(String::from).collect();
     let mut jump = None;
     let touch = app.prefs.touch || cfg!(target_os = "android");
-    let max_h = (ctx.content_rect().height() - 90.0).clamp(120.0, 420.0);
-    egui::Window::new(format!("🕘 {}", tr("Undo History"))).open(&mut open).default_width(300.0).min_width(280.0).resizable(true).show(ctx, |ui| {
+    let max_h = (crate::ui::shell::safe_rect(ctx).height() - 100.0).clamp(120.0, 420.0);
+    let win = egui::Window::new(tr("Undo History")).open(&mut open).default_width(300.0).min_width(280.0).resizable(true);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
         ui.label(RichText::new(tr("Click a step to go back or forward to that point.")).weak());
         ui.separator();
         let row_h = if touch { app.prefs.touch_button_size } else { 22.0 };
         egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| {
             let size = Vec2::new(ui.available_width(), row_h);
-            if ui.add_sized(size, egui::Button::selectable(undo.is_empty() && redo.is_empty(), format!("◇  {}", tr("Original")))).clicked() {
+            if ui.add_sized(size, egui::Button::selectable(undo.is_empty() && redo.is_empty(), format!("-  {}", tr("Original")))).clicked() {
                 jump = Some(undo.len() as i32);
             }
             for (i, l) in undo.iter().enumerate() {
                 let current = i + 1 == undo.len();
-                let text = format!("{}  {}", if current { "▶" } else { "◆" }, tr(l));
+                let text = format!("{}  {}", if current { ">" } else { "*" }, tr(l));
                 if ui.add_sized(size, egui::Button::selectable(current, text)).clicked() {
                     jump = Some((undo.len() - 1 - i) as i32);
                 }
             }
             for (j, l) in redo.iter().enumerate() {
-                let text = RichText::new(format!("◇  {}", tr(l))).weak();
+                let text = RichText::new(format!("-  {}", tr(l))).weak();
                 if ui.add_sized(size, egui::Button::new(text)).on_hover_text(tr("Undone: click to redo")).clicked() {
                     jump = Some(-(j as i32 + 1));
                 }
@@ -579,11 +580,20 @@ fn capture_step(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-/// Tabs of the Preferences window: General, Favorites, Shortcuts.
+/// Tabs of the Preferences window: General, Favorites, and (on Desktop) Shortcuts.
 pub fn prefs_tabs(app: &mut App, ui: &mut egui::Ui) -> u8 {
-    ui.horizontal(|ui| {
-        for (i, label) in [(0u8, format!("⚙ {}", tr("General"))), (1, format!("★ {}", tr("Favorites"))), (2, format!("⌨ {}", tr("Keyboard shortcuts")))] {
-            if ui.add(egui::Button::selectable(app.ui_state.ux.prefs_tab == i, label)).clicked() {
+    let is_touch = crate::ui::shell::is_touch_ui(ui.ctx());
+    if is_touch && app.ui_state.ux.prefs_tab == 2 {
+        app.ui_state.ux.prefs_tab = 0;
+    }
+    ui.horizontal_wrapped(|ui| {
+        let tabs: &[(u8, &str)] = if is_touch {
+            &[(0, "General"), (1, "Favorites")]
+        } else {
+            &[(0, "General"), (1, "Favorites"), (2, "Keyboard shortcuts")]
+        };
+        for &(i, label) in tabs {
+            if ui.add(egui::Button::selectable(app.ui_state.ux.prefs_tab == i, tr(label))).clicked() {
                 app.ui_state.ux.prefs_tab = i;
             }
         }
@@ -605,7 +615,9 @@ fn add_suggested(app: &mut App) {
 
 /// Favorites tab: reorder and remove.
 pub fn favorites_editor(app: &mut App, ui: &mut egui::Ui, max_h: f32) {
-    ui.label(RichText::new(tr("Quick commands on the Q key. Right-click any command to add it.")).weak());
+    if !crate::ui::shell::is_touch_ui(ui.ctx()) {
+        ui.label(RichText::new(tr("Quick commands on the Q key. Right-click any command to add it.")).weak());
+    }
     let mut remove = None;
     let mut mv = None;
     let favs = app.prefs.favorites.clone();

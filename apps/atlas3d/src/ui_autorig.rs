@@ -130,7 +130,7 @@ impl App {
         self.scene.actions.push(NamedAction {
             target: None,
             clip: None,
-            name: format!("{label} → {target_name}"),
+            name: format!("{label} -> {target_name}"),
             animation: shifted,
             length,
             bone_names: names,
@@ -146,14 +146,23 @@ impl App {
 /// Mesh Data tab: the Auto-Rig section.
 pub fn auto_rig_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     ui.separator();
-    ui.label(RichText::new(format!("👤 {}", tr("Auto-Rig"))).strong());
+    ui.label(RichText::new(tr("Auto-Rig")).strong());
     let active = app.rig_ui.auto.markers.is_some_and(|(m, _)| m == id);
     if !active {
         act_button(ui, app, Act::AutoRigStart, false);
         ui.label(RichText::new(tr("Fits a standard human skeleton to this mesh and skins it.")).weak());
         return;
     }
-    ui.label(RichText::new(tr("Move the markers (orange) onto the joints of your character. The right side mirrors the left.")).weak());
+    ui.label(RichText::new(tr("Drag the orange markers in the viewport or adjust below. The right side mirrors the left.")).weak());
+    ui.horizontal(|ui| {
+        ui.label(tr("Binding Method"));
+        egui::ComboBox::from_id_salt(("autorig_skin_method", id))
+            .selected_text(tr(app.rig_ui.skin_method.name()))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut app.rig_ui.skin_method, crate::ui_rig::SkinMethod::GeodesicVoxel, tr("Geodesic Voxel"));
+                ui.selectable_value(&mut app.rig_ui.skin_method, crate::ui_rig::SkinMethod::FastDistance, tr("Fast Distance"));
+            });
+    });
     let mut changed = false;
     if let Some((_, m)) = app.rig_ui.auto.markers.as_mut() {
         for (name, p) in m.points_mut() {
@@ -190,7 +199,7 @@ pub fn auto_rig_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
 /// Armature Data tab: copy an animation from another character.
 pub fn retarget_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     ui.separator();
-    ui.label(RichText::new(format!("🔁 {}", tr("Retarget Animation"))).strong());
+    ui.label(RichText::new(tr("Retarget Animation")).strong());
     let others: Vec<(ObjId, String)> =
         app.scene.objects.iter().filter(|o| o.id != id && o.armature().is_some()).map(|o| (o.id, o.name.clone())).collect();
     if others.is_empty() {
@@ -199,7 +208,7 @@ pub fn retarget_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     }
     let src = app.rig_ui.auto.source.filter(|s| others.iter().any(|o| o.0 == *s));
     app.rig_ui.auto.source = src;
-    let shown = src.and_then(|s| others.iter().find(|o| o.0 == s)).map(|o| o.1.clone()).unwrap_or_else(|| tr("Choose…").to_string());
+    let shown = src.and_then(|s| others.iter().find(|o| o.0 == s)).map(|o| o.1.clone()).unwrap_or_else(|| tr("Choose...").to_string());
     ui.horizontal(|ui| {
         ui.label(tr("From"));
         egui::ComboBox::from_id_salt("retarget_src").selected_text(shown).show_ui(ui, |ui| {
@@ -239,5 +248,5 @@ pub fn retarget_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         });
     });
     act_button(ui, app, Act::RetargetAnimation, false);
-    ui.label(RichText::new(tr("Bones are matched by role (Hips, UpperArm.L…), so Mixamo-style names work.")).weak());
+    ui.label(RichText::new(tr("Bones are matched by role (Hips, UpperArm.L...), so Mixamo-style names work.")).weak());
 }

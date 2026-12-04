@@ -273,7 +273,8 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
     }
     let mut open = true;
     let mut apply = false;
-    egui::Window::new(format!("↻ {}", tr("Spin / Screw"))).default_pos([210.0, 120.0]).open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+    let win = egui::Window::new(tr("Spin / Screw")).default_pos([210.0, 120.0]).open(&mut open).resizable(false).collapsible(false);
+    crate::ui::shell::mobile_constrain_compact_dialog(ctx, win).show(ctx, |ui| {
         ui.label(RichText::new(tr("Turns the selected profile around the 3D cursor.")).weak());
         let s = &mut app.mt.spin;
         egui::Grid::new("spin_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {

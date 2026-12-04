@@ -78,6 +78,7 @@ pub const EDIT_MORE_ACTS: &[Act] = &[
     Act::SeparateSelection,
     Act::SlideVertex,
     Act::ToggleProportional,
+    Act::RemeshDualContour,
     Act::Delete,
 ];
 
@@ -149,6 +150,10 @@ pub fn show_desktop(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn edit_strip(app: &mut App, ui: &mut egui::Ui) {
+    if app.rig_ui.painting {
+        crate::ui_rig::weight_mode_strip(app, ui);
+        return;
+    }
     let h = space::ROW_DESKTOP;
     if app.active_armature_id().is_some() {
         for (a, ic, lbl) in [
@@ -361,22 +366,36 @@ fn paint_strip(app: &mut App, ui: &mut egui::Ui) {
 fn pose_strip(app: &mut App, ui: &mut egui::Ui) {
     let h = space::ROW_DESKTOP;
     for (a, ic, lbl) in [
-        (Act::InsertKey, Icon::Diamond, "Insert Keyframe"),
-        (Act::DeleteKey, Icon::DiamondOutline, "Delete"),
-        (Act::AddIk, Icon::Rig, "Add IK"),
-        (Act::ClearRotation, Icon::Reset, "Clear Rotation"),
+        (Act::InsertKey, Icon::Diamond, "Key"),
+        (Act::CopyPose, Icon::Duplicate, "Copy Pose"),
+        (Act::PastePose, Icon::Sheet, "Paste Pose"),
+        (Act::PastePoseMirrored, Icon::ArrowRight, "Paste Mirrored"),
+        (Act::ResetPose, Icon::Reset, "Reset Pose"),
     ] {
         let en = a.enabled(app);
         let r = ui.add_enabled_ui(en, |ui| {
             icon_button(ui, Some(ic), tr(lbl), false, Vec2::new(0.0, h))
         });
-        if en && r.inner.clicked() {
+        if en && r.inner.on_hover_text(tr(a.label())).clicked() {
+            a.run(app, ui.ctx());
+        }
+    }
+    hairline_vsep(ui, 20.0);
+    for (a, ic, lbl) in [
+        (Act::AddIk, Icon::Rig, "Add IK"),
+        (Act::PaintWeights, Icon::Brush, "Weight Paint"),
+    ] {
+        let en = a.enabled(app);
+        let r = ui.add_enabled_ui(en, |ui| {
+            icon_button(ui, Some(ic), tr(lbl), a == Act::PaintWeights && app.rig_ui.painting, Vec2::new(0.0, h))
+        });
+        if en && r.inner.on_hover_text(tr(a.label())).clicked() {
             a.run(app, ui.ctx());
         }
     }
     let more = dropdown_button(ui, Some(Icon::More), tr("More"), false, false, Vec2::new(0.0, h));
     egui::Popup::menu(&more).show(|ui| {
         ui.set_min_width(200.0);
-        menu_act_rows(ui, app, &[Act::ClearLocation, Act::ClearScale]);
+        menu_act_rows(ui, app, &[Act::DeleteKey, Act::ClearLocation, Act::ClearRotation, Act::ClearScale]);
     });
 }

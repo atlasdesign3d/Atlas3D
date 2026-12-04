@@ -37,7 +37,7 @@ pub fn act_button(ui: &mut egui::Ui, app: &mut App, a: Act, menu: bool) -> bool 
     } else {
         egui::Button::new(label)
     };
-    if menu {
+    if menu && !crate::ui::shell::is_touch_ui(ui.ctx()) {
         b = b.shortcut_text(a.shortcut_text());
     }
     let r = ui.add_enabled(en, b);
@@ -336,11 +336,11 @@ fn object_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     }
 
     ui.add_space(space::SM);
+    let is_touch = crate::ui::shell::is_touch_ui(ui.ctx());
     ui.horizontal_wrapped(|ui| {
-        if secondary_button(ui, Some(Icon::Diamond), tr("Insert Keyframe"), egui::Vec2::ZERO)
-            .on_hover_text("I")
-            .clicked()
-        {
+        let kf_btn = secondary_button(ui, Some(Icon::Diamond), tr("Insert Keyframe"), egui::Vec2::ZERO);
+        let kf_btn = if is_touch { kf_btn } else { kf_btn.on_hover_text("I") };
+        if kf_btn.clicked() {
             app.insert_key();
         }
         if secondary_button(ui, Some(Icon::Reset), tr("Reset"), egui::Vec2::ZERO)
@@ -354,7 +354,36 @@ fn object_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             }
             app.label("Reset Transform");
         }
+        let isolated = !app.scene.isolated_hidden.is_empty();
+        let iso_btn = pill_toggle_button(ui, Some(Icon::Eye), tr("Isolate"), isolated, egui::Vec2::new(0.0, row_h));
+        let iso_btn = if is_touch { iso_btn } else { iso_btn.on_hover_text("/") };
+        if iso_btn.clicked() {
+            Act::IsolateToggle.run(app, ui.ctx());
+        }
     });
+
+    if matches!(o.kind, ObjKind::Mesh(_) | ObjKind::Curve(_)) {
+        ui.add_space(space::XS);
+        disclosure(ui, ("xf_apply_origin", id), tr("Apply & Origin"), false, None, |ui| {
+            ui.label(RichText::new(tr("Apply Transforms")).size(type_scale::META).color(t.ink_muted));
+            ui.horizontal_wrapped(|ui| {
+                for a in [Act::ApplyLocation, Act::ApplyRotation, Act::ApplyScale, Act::ApplyAllTransforms] {
+                    if secondary_button(ui, None, tr(a.label()), egui::Vec2::ZERO).clicked() {
+                        a.run(app, ui.ctx());
+                    }
+                }
+            });
+            ui.add_space(space::XS);
+            ui.label(RichText::new(tr("Set Origin")).size(type_scale::META).color(t.ink_muted));
+            ui.horizontal_wrapped(|ui| {
+                for a in [Act::OriginToGeometry, Act::OriginToBottom, Act::OriginToCursor] {
+                    if secondary_button(ui, None, tr(a.label()), egui::Vec2::ZERO).clicked() {
+                        a.run(app, ui.ctx());
+                    }
+                }
+            });
+        });
+    }
 
     hairline_sep(ui);
 
@@ -554,40 +583,50 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let mut reduction = o.reduction * 100.0;
     let eval_tris = app.eval(id).map_or(original_tris, |(mesh, _)| mesh.tri_count());
 
-    // Header: + Add Modifier menu + tabular triangle count readout.
-    ui.horizontal(|ui| {
-        ui.menu_button(RichText::new(format!("+ {}", tr("Add Modifier"))).color(t.ink_primary), |ui| {
-            const GROUPS: [(&str, &[&str]); 2] = [
-                ("Generate", &["Subdivision Surface", "Mirror", "Array", "Solidify", "Screw", "Wireframe", "Skin", "Bevel", "Triangulate", "Boolean", "Decimate", "Weld"]),
-                ("Deform", &["Smooth", "Displace", "Wave", "Twist", "Bend", "Taper", "Lattice", "Shrinkwrap", "Hook", "Cast", "Curve"]),
-            ];
-            for (group, names) in GROUPS {
-                ui.menu_button(tr(group), |ui| {
-                    for name in names {
-                        let Some(index) = ModKind::TEMPLATES.iter().position(|tpl| tpl.0 == *name) else { continue };
-                        if ui.button(tr(name)).clicked() {
-                            Act::AddModifier(index).run(app, ui.ctx());
-                            mods = app.scene.get(id).unwrap().modifiers.clone();
-                            ui.close();
-                        }
-                    }
-                });
+    // Header: + Add Modifier menu + Add FX + tabular triangle count readout.
+    let is_touch = crate::ui::shell::is_touch_ui(ui.ctx());
+    ui.horizontal_wrapped(|ui| {
+        if is_touch {
+            if secondary_button(ui, Some(Icon::Plus), tr("Add Modifier"), egui::Vec2::new(0.0, row_h))
+                .clicked()
+            {
+                crate::ui::mobile_menu::toggle(
+                    ui.ctx(),
+                    crate::ui::mobile_menu::MenuKind::AddModifier(id),
+                );
             }
-        });
+        } else {
+            ui.menu_button(RichText::new(format!("+ {}", tr("Add Modifier"))).color(t.ink_primary), |ui| {
+                const GROUPS: [(&str, &[&str]); 2] = [
+                    ("Generate", &["Subdivision Surface", "Mirror", "Array", "Solidify", "Screw", "Wireframe", "Skin", "Bevel", "Triangulate", "Boolean", "Decimate", "Weld"]),
+                    ("Deform", &["Smooth", "Displace", "Wave", "Twist", "Bend", "Taper", "Lattice", "Shrinkwrap", "Hook", "Cast", "Curve"]),
+                ];
+                for (group, names) in GROUPS {
+                    ui.menu_button(tr(group), |ui| {
+                        for name in names {
+                            let Some(index) = ModKind::TEMPLATES.iter().position(|tpl| tpl.0 == *name) else { continue };
+                            if ui.button(tr(name)).clicked() {
+                                Act::AddModifier(index).run(app, ui.ctx());
+                                mods = app.scene.get(id).unwrap().modifiers.clone();
+                                ui.close();
+                            }
+                        }
+                    });
+                }
+            });
+        }
         crate::ui::fx_rack::add_fx_popover_button(
             app,
             ui,
             "mod_tab_add_fx",
             atlas_core::fx_macro::FxCategory::Geometry,
         );
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let tri_txt = if eval_tris != original_tris {
-                format!("{original_tris} -> {eval_tris} {}", tr("tris"))
-            } else {
-                format!("{original_tris} {}", tr("tris"))
-            };
-            ui.label(RichText::new(tri_txt).font(egui::FontId::monospace(type_scale::META)).color(t.ink_muted));
-        });
+        let tri_txt = if eval_tris != original_tris {
+            format!("{original_tris} -> {eval_tris} {}", tr("tris"))
+        } else {
+            format!("{original_tris} {}", tr("tris"))
+        };
+        ui.label(RichText::new(tri_txt).font(egui::FontId::monospace(type_scale::META)).color(t.ink_muted));
     });
 
     ui.add_space(space::XS);
@@ -957,6 +996,17 @@ fn bevel_profile_preview(ui: &mut egui::Ui, segments: u32, profile: f32) {
     }
 }
 
+pub(crate) const MATERIAL_PRESETS: [(&str, [f32; 4], f32, f32, f32); 8] = [
+    ("Plastic", [0.8, 0.1, 0.1, 1.0], 0.0, 0.35, 0.0),
+    ("Clay", [0.65, 0.55, 0.48, 1.0], 0.0, 0.9, 0.0),
+    ("Metal", [0.75, 0.75, 0.78, 1.0], 1.0, 0.25, 0.0),
+    ("Gold", [1.0, 0.71, 0.29, 1.0], 1.0, 0.2, 0.0),
+    ("Rubber", [0.05, 0.05, 0.05, 1.0], 0.0, 0.95, 0.0),
+    ("Glass", [0.75, 0.9, 1.0, 0.25], 0.0, 0.05, 0.0),
+    ("Glow", [0.2, 0.8, 1.0, 1.0], 0.0, 0.5, 3.0),
+    ("Mirror", [0.95, 0.95, 0.95, 1.0], 1.0, 0.03, 0.0),
+];
+
 fn material_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     use crate::ui::primitives::{
         dropdown_button, icon_button, menu_row, prop_row, secondary_button, swatch_chip, toggle_row,
@@ -973,18 +1023,109 @@ fn material_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         return;
     }
 
-    let mut m = o.material.clone();
+    // Multi-material face slots bar (Desktop & Mobile).
+    let slot_count = o.material_slot_count();
+    if app.ui_state.active_mat_slot >= slot_count {
+        app.ui_state.active_mat_slot = 0;
+    }
+    let active_slot = app.ui_state.active_mat_slot as u16;
+    let is_mesh = o.mesh().is_some();
+    if is_mesh {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(tr("Material Slots")).color(t.ink_secondary));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_enabled_ui(active_slot > 0, |ui| {
+                    if icon_button(ui, Some(Icon::Trash), "", false, egui::Vec2::splat(row_h))
+                        .on_hover_text(tr("Remove Slot"))
+                        .clicked()
+                    {
+                        if let Some(target_obj) = app.scene.get_mut(id) {
+                            target_obj.remove_material_slot(active_slot);
+                        }
+                        app.ui_state.active_mat_slot = (active_slot as usize).saturating_sub(1);
+                        app.label("Remove Material Slot");
+                    }
+                });
+                if icon_button(ui, Some(Icon::Plus), "", false, egui::Vec2::splat(row_h))
+                    .on_hover_text(tr("Add Slot"))
+                    .clicked()
+                {
+                    let new_slot = app
+                        .scene
+                        .get_mut(id)
+                        .map(|target_obj| target_obj.add_material_slot(atlas_core::scene::Material::default()))
+                        .unwrap_or(0);
+                    app.ui_state.active_mat_slot = new_slot as usize;
+                    app.label("Add Material Slot");
+                }
+            });
+        });
+        if slot_count > 1 {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = space::XS;
+                for si in 0..slot_count {
+                    let sm = o.material_at(si as u16);
+                    let col = Color32::from_rgb(
+                        (sm.base_color[0].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                        (sm.base_color[1].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                        (sm.base_color[2].clamp(0.0, 1.0).powf(1.0 / 2.2) * 255.0) as u8,
+                    );
+                    let lbl = if si == 0 {
+                        format!("{} 0 ({})", tr("Slot"), tr("Base"))
+                    } else {
+                        format!("{} {si}", tr("Slot"))
+                    };
+                    if swatch_chip(ui, &lbl, col, app.ui_state.active_mat_slot == si, None).clicked() {
+                        app.ui_state.active_mat_slot = si;
+                    }
+                }
+            });
+        }
+        if app.mode == Mode::Edit && app.active() == Some(id) {
+            ui.add_space(space::XS);
+            ui.horizontal_wrapped(|ui| {
+                if secondary_button(ui, Some(Icon::Check), tr("Assign to Selected Faces"), egui::Vec2::new(0.0, row_h)).clicked() {
+                    let sel_faces = app
+                        .scene
+                        .get(id)
+                        .and_then(|obj| obj.mesh())
+                        .map(|mesh| mesh.selected_faces(&app.edit_sel))
+                        .unwrap_or_default();
+                    if sel_faces.is_empty() {
+                        app.toast(tr("Select faces in Edit Mode first"));
+                    } else {
+                        if let Some(mesh) = app.scene.get_mut(id).and_then(|obj| obj.mesh_mut()) {
+                            mesh.assign_material_to_faces(&sel_faces, app.ui_state.active_mat_slot as u16);
+                        }
+                        app.label("Assign Material Slot");
+                    }
+                }
+                if secondary_button(ui, Some(Icon::Select), tr("Select Faces"), egui::Vec2::new(0.0, row_h)).clicked() {
+                    let slot_u16 = app.ui_state.active_mat_slot as u16;
+                    if let Some(mesh) = app.scene.get(id).and_then(|obj| obj.mesh()) {
+                        let mut verts = std::collections::HashSet::new();
+                        for (fi, f) in mesh.faces.iter().enumerate() {
+                            if mesh.face_material(fi) == slot_u16 {
+                                verts.extend(f.iter().copied());
+                            }
+                        }
+                        app.edit_sel = verts;
+                    }
+                }
+            });
+        }
+        ui.add_space(space::XS);
+    }
+
+    let Some(o) = app.scene.get(id).cloned() else { return };
+    let slot_count = o.material_slot_count();
+    if app.ui_state.active_mat_slot >= slot_count {
+        app.ui_state.active_mat_slot = 0;
+    }
+    let active_slot = app.ui_state.active_mat_slot as u16;
+    let mut m = o.material_at(active_slot).clone();
     let frame = app.frame.round();
-    let presets: [(&str, [f32; 4], f32, f32, f32); 8] = [
-        ("Plastic", [0.8, 0.1, 0.1, 1.0], 0.0, 0.35, 0.0),
-        ("Clay", [0.65, 0.55, 0.48, 1.0], 0.0, 0.9, 0.0),
-        ("Metal", [0.75, 0.75, 0.78, 1.0], 1.0, 0.25, 0.0),
-        ("Gold", [1.0, 0.71, 0.29, 1.0], 1.0, 0.2, 0.0),
-        ("Rubber", [0.05, 0.05, 0.05, 1.0], 0.0, 0.95, 0.0),
-        ("Glass", [0.75, 0.9, 1.0, 0.25], 0.0, 0.05, 0.0),
-        ("Glow", [0.2, 0.8, 1.0, 1.0], 0.0, 0.5, 3.0),
-        ("Mirror", [0.95, 0.95, 0.95, 1.0], 1.0, 0.03, 0.0),
-    ];
+    let presets = MATERIAL_PRESETS;
     let swatch_border = Color32::from_rgba_unmultiplied(
         t.ink_primary.r(),
         t.ink_primary.g(),
@@ -1011,64 +1152,95 @@ fn material_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 ui,
                 Some(Icon::Material),
                 preset_lbl,
-                active_preset.is_some(),
+                active_preset.is_some()
+                    || crate::ui::mobile_menu::is_open(
+                        ui.ctx(),
+                        crate::ui::mobile_menu::MenuKind::MaterialPresets(id),
+                    ),
                 true,
                 egui::Vec2::new(104.0, row_h),
             );
-            egui::Popup::menu(&preset_btn).show(|ui| {
-                ui.set_min_width(176.0);
-                ui.spacing_mut().interact_size.y = row_h;
-                for &(name, c, metal, rough, emit) in &presets {
-                    let col = Color32::from_rgb(
-                        (c[0].powf(1.0 / 2.2) * 255.0) as u8,
-                        (c[1].powf(1.0 / 2.2) * 255.0) as u8,
-                        (c[2].powf(1.0 / 2.2) * 255.0) as u8,
+            if crate::ui::shell::is_touch_ui(ui.ctx()) {
+                if preset_btn.clicked() {
+                    crate::ui::mobile_menu::toggle(
+                        ui.ctx(),
+                        crate::ui::mobile_menu::MenuKind::MaterialPresets(id),
                     );
-                    if swatch_chip(ui, tr(name), col, active_preset == Some(name), Some(164.0)).clicked() {
-                        m.base_color = c;
-                        m.metallic = metal;
-                        m.roughness = rough;
-                        m.emission = emit;
-                        ui.close();
-                    }
                 }
-            });
+            } else {
+                egui::Popup::menu(&preset_btn).show(|ui| {
+                    ui.set_min_width(176.0);
+                    ui.spacing_mut().interact_size.y = row_h;
+                    for &(name, c, metal, rough, emit) in &presets {
+                        let col = Color32::from_rgb(
+                            (c[0].powf(1.0 / 2.2) * 255.0) as u8,
+                            (c[1].powf(1.0 / 2.2) * 255.0) as u8,
+                            (c[2].powf(1.0 / 2.2) * 255.0) as u8,
+                        );
+                        if swatch_chip(ui, tr(name), col, active_preset == Some(name), Some(164.0)).clicked() {
+                            m.base_color = c;
+                            m.metallic = metal;
+                            m.roughness = rough;
+                            m.emission = emit;
+                            ui.close();
+                        }
+                    }
+                });
+            }
 
             if secondary_button(ui, Some(Icon::Render), tr("Render"), egui::Vec2::new(0.0, row_h)).clicked() {
                 app.ui_state.props_tab = PropsTab::Render;
             }
 
-            let more_btn = icon_button(ui, Some(Icon::More), "", false, egui::Vec2::splat(row_h))
-                .on_hover_text(tr("More"));
-            egui::Popup::menu(&more_btn).show(|ui| {
-                ui.set_min_width(196.0);
-                ui.spacing_mut().interact_size.y = row_h;
-                if menu_row(ui, Some(Icon::Material), tr("Material Editor"), "", false, true).clicked() {
-                    crate::actions::Act::MaterialEditor.run(app, ui.ctx());
-                    ui.close();
+            let more_btn = icon_button(
+                ui,
+                Some(Icon::More),
+                "",
+                crate::ui::mobile_menu::is_open(
+                    ui.ctx(),
+                    crate::ui::mobile_menu::MenuKind::MaterialMore(id),
+                ),
+                egui::Vec2::splat(row_h),
+            )
+            .on_hover_text(tr("More"));
+            if crate::ui::shell::is_touch_ui(ui.ctx()) {
+                if more_btn.clicked() {
+                    crate::ui::mobile_menu::toggle(
+                        ui.ctx(),
+                        crate::ui::mobile_menu::MenuKind::MaterialMore(id),
+                    );
                 }
-                if menu_row(ui, Some(Icon::Nodes), tr("Node Editor"), "", false, true).clicked() {
-                    crate::actions::Act::NodeEditor.run(app, ui.ctx());
-                    ui.close();
-                }
-                if app.shading != Shading::Material
-                    && menu_row(ui, Some(Icon::Material), tr("Material Preview"), "", false, true).clicked()
-                {
-                    app.shading = Shading::Material;
-                    ui.close();
-                }
-                if app.selection.len() > 1
-                    && menu_row(ui, Some(Icon::Duplicate), tr("Copy material to selected"), "", false, true).clicked()
-                {
-                    for s in app.selection.clone() {
-                        if let Some(target_obj) = app.scene.get_mut(s) {
-                            target_obj.material = m.clone();
-                        }
+            } else {
+                egui::Popup::menu(&more_btn).show(|ui| {
+                    ui.set_min_width(196.0);
+                    ui.spacing_mut().interact_size.y = row_h;
+                    if menu_row(ui, Some(Icon::Material), tr("Material Editor"), "", false, true).clicked() {
+                        crate::actions::Act::MaterialEditor.run(app, ui.ctx());
+                        ui.close();
                     }
-                    app.label("Copy Material");
-                    ui.close();
-                }
-            });
+                    if menu_row(ui, Some(Icon::Nodes), tr("Node Editor"), "", false, true).clicked() {
+                        crate::actions::Act::NodeEditor.run(app, ui.ctx());
+                        ui.close();
+                    }
+                    if app.shading != Shading::Material
+                        && menu_row(ui, Some(Icon::Material), tr("Material Preview"), "", false, true).clicked()
+                    {
+                        app.shading = Shading::Material;
+                        ui.close();
+                    }
+                    if app.selection.len() > 1
+                        && menu_row(ui, Some(Icon::Duplicate), tr("Copy material to selected"), "", false, true).clicked()
+                    {
+                        for s in app.selection.clone() {
+                            if let Some(target_obj) = app.scene.get_mut(s) {
+                                target_obj.material = m.clone();
+                            }
+                        }
+                        app.label("Copy Material");
+                        ui.close();
+                    }
+                });
+            }
         });
     } else {
         ui.horizontal_wrapped(|ui| {
@@ -1119,6 +1291,11 @@ fn material_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             });
         }
         ui.add_space(space::SM);
+    }
+
+    if active_slot == 0 {
+        crate::ui::fx_rack::object_surface_fx_rack(app, ui, id);
+        ui.add_space(space::XS);
     }
 
     let key_tip = tr("Insert a keyframe for this property on the current frame");
@@ -1179,9 +1356,14 @@ fn material_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     }
     crate::ui_uv::material_textures_ui(app, ui, &mut m);
 
-    if m != o.material {
+    if &m != o.material_at(active_slot) {
         if let Some(target_obj) = app.scene.get_mut(id) {
-            target_obj.material = m.clone();
+            if let Some(dst) = target_obj.material_at_mut(active_slot) {
+                *dst = m.clone();
+            }
+        }
+        if active_slot == 0 {
+            app.sync_object_surface_fx(id);
         }
         app.label("Material");
     }
@@ -1243,12 +1425,44 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                         app.ui_state.geo_open = !on;
                     }
                 }
-                if secondary_button(ui, Some(Icon::Edit), tr("Edit this mesh"), egui::Vec2::ZERO)
-                    .on_hover_text("Tab")
-                    .clicked()
-                    && app.mode == Mode::Object
-                {
+                let edit_btn = secondary_button(ui, Some(Icon::Edit), tr("Edit this mesh"), egui::Vec2::ZERO);
+                let edit_btn = if crate::ui::shell::is_touch_ui(ui.ctx()) {
+                    edit_btn
+                } else {
+                    edit_btn.on_hover_text("Tab")
+                };
+                if edit_btn.clicked() && app.mode == Mode::Object {
                     app.toggle_edit();
+                }
+            });
+            ui.add_space(space::XS);
+            crate::ui::primitives::disclosure(ui, ("mesh_remesh", id), tr("Remesh"), false, None, |ui| {
+                elastic_scrub(
+                    ui,
+                    ("data_remesh_voxel", id),
+                    tr("Voxel size"),
+                    &mut app.ui_state.remesh_voxel,
+                    0.005,
+                    1.0,
+                    0.005,
+                    " m",
+                    false,
+                );
+                toggle_row(ui, tr("Preserve sharp features"), &mut app.ui_state.remesh_preserve_sharp);
+                if let Some((lo, hi)) = m.bounds() {
+                    let ext = hi - lo;
+                    let v = app.ui_state.remesh_voxel.max(0.005);
+                    let gx = ((ext.x / v).ceil() as u32).max(1);
+                    let gy = ((ext.y / v).ceil() as u32).max(1);
+                    let gz = ((ext.z / v).ceil() as u32).max(1);
+                    ui.label(
+                        RichText::new(format!("{}: ~{}x{}x{}", tr("Grid"), gx, gy, gz))
+                            .font(egui::FontId::monospace(type_scale::META))
+                            .color(t.ink_muted),
+                    );
+                }
+                if secondary_button(ui, Some(Icon::Grid), tr("Dual Contour Remesh"), egui::Vec2::ZERO).clicked() {
+                    Act::RemeshDualContour.run(app, ui.ctx());
                 }
             });
             crate::ui_rig::mesh_rig_panel(app, ui, id);
@@ -1334,14 +1548,15 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     app.camera_view = true;
                 }
             });
-            if secondary_button(ui, Some(Icon::Focus), tr("Camera to current view"), egui::Vec2::ZERO)
-                .on_hover_text(tr("Move this camera to where you are looking from"))
-                .clicked()
-            {
-                let eye = app.view.eye_pos();
-                let world = crate::camera::look_at(eye, app.view.target, app.view.up()).inverse();
-                app.scene.set_world_matrix(id, world);
-                app.label("Camera to View");
+            let align_btn = secondary_button(ui, Some(Icon::Focus), tr("Align Camera to View"), egui::Vec2::ZERO);
+            let align_btn = if crate::ui::shell::is_touch_ui(ui.ctx()) {
+                align_btn.on_hover_text(tr("Move this camera to where you are looking from"))
+            } else {
+                align_btn.on_hover_text(format!("{} (Ctrl+Alt+0)", tr("Move this camera to where you are looking from")))
+            };
+            if align_btn.clicked() {
+                app.scene.active_camera = Some(id);
+                app.align_camera_to_view();
             }
         }
         ObjKind::Empty => {
@@ -1499,72 +1714,264 @@ fn scene_props(app: &mut App, ui: &mut egui::Ui) {
     toggle_row(ui, tr("Default sun"), &mut s.world.default_light)
         .on_hover_text(tr("Light the scene when it has no lights"));
     hairline_sep(ui);
-    ui.label(RichText::new(tr("3D Cursor (new objects appear here)")).color(t.ink_secondary));
-    vec3_row(ui, "Location", &mut s.cursor, 0.05, " m");
+    crate::ui::primitives::disclosure(
+        ui,
+        "scene_3d_cursor",
+        tr("3D Cursor"),
+        false,
+        None,
+        |ui| {
+            ui.label(RichText::new(tr("3D Cursor (new objects appear here)")).color(t.ink_muted).small());
+            vec3_row(ui, "Location", &mut s.cursor, 0.05, " m");
+        },
+    );
     if s != app.scene {
         app.scene = s;
         app.label("Scene Settings");
     }
-    crate::ui_fx::gravity_props(app, ui);
+    crate::ui::primitives::disclosure(
+        ui,
+        "scene_gravity",
+        tr("Gravity & Physics"),
+        false,
+        None,
+        |ui| {
+            crate::ui_fx::gravity_props(app, ui);
+        },
+    );
 }
 
 fn render_props(app: &mut App, ui: &mut egui::Ui) {
-    use crate::ui::primitives::{primary_cta, secondary_button, toggle_row};
+    use crate::ui::primitives::{
+        disclosure, hairline_sep, pill_toggle_button, primary_cta, secondary_button,
+        segmented_bar_full, toggle_row,
+    };
     use crate::ui::scrub::elastic_scrub_u32;
-    use crate::ui::tokens::{self, space};
+    use crate::ui::tokens::{self, space, type_scale};
 
     let t = tokens::of(ui);
-    let mut r = app.scene.render.clone();
-    elastic_scrub_u32(ui, "render_samples", tr("Smooth edges"), &mut r.samples, 1, 4, "");
-    toggle_row(ui, tr("Transparent background"), &mut r.transparent)
-        .on_hover_text(tr("The sky is left out: PNG, GIF and WebM keep it see-through. MP4 cannot."));
-    if r != app.scene.render {
-        app.scene.render = r;
-        app.label("Render Settings");
+    let row_h = tokens::row_height(ui);
+    let is_touch = crate::ui::shell::is_touch_ui(ui.ctx());
+
+    // 3 crisp sub-tabs: Output | Look & Sky | Advanced
+    let mut sub = (app.ui_state.render_subtab as usize).min(2);
+    let tabs = [tr("Output"), tr("Look & Sky"), tr("Advanced")];
+    if segmented_bar_full(ui, "render_subtabs", &tabs, &mut sub, row_h) {
+        app.ui_state.render_subtab = sub as u8;
     }
-    crate::ui_format::render_format_props(app, ui);
-    crate::ui_cinema::progressive_props(app, ui);
     ui.add_space(space::SM);
-    let busy = app.render_job.is_some();
-    ui.add_enabled_ui(!busy, |ui| {
-        if primary_cta(ui, Some(Icon::Render), tr("Render Image"), egui::Vec2::new(ui.available_width(), 0.0))
-            .on_hover_text("F12")
-            .clicked()
-        {
-            app.start_render(false);
+
+    match sub {
+        0 => {
+            // Quick Camera Framing Row
+            ui.label(
+                RichText::new(tr("Camera Framing"))
+                    .font(tokens::font_semibold(type_scale::META))
+                    .color(t.ink_secondary),
+            );
+            ui.add_space(space::XS);
+            ui.horizontal_wrapped(|ui| {
+                let align_btn = secondary_button(
+                    ui,
+                    Some(Icon::Focus),
+                    tr("Align Camera to View"),
+                    egui::Vec2::new(0.0, row_h),
+                );
+                let align_btn = if is_touch {
+                    align_btn
+                } else {
+                    align_btn.on_hover_text("Ctrl+Alt+0")
+                };
+                if align_btn.clicked() {
+                    Act::AlignCameraToView.run(app, ui.ctx());
+                }
+                let cam_btn = pill_toggle_button(
+                    ui,
+                    Some(Icon::Camera),
+                    tr("Camera View"),
+                    app.camera_view,
+                    egui::Vec2::new(0.0, row_h),
+                );
+                let cam_btn = if is_touch {
+                    cam_btn
+                } else {
+                    cam_btn.on_hover_text("0")
+                };
+                if cam_btn.clicked() {
+                    Act::ViewCamera.run(app, ui.ctx());
+                }
+            });
+            crate::ui_format::render_camera_picker(app, ui);
+
+            hairline_sep(ui);
+
+            // 1-Click Studio Render Actions
+            let busy = app.render_job.is_some();
+            ui.add_enabled_ui(!busy, |ui| {
+                let still_btn = primary_cta(
+                    ui,
+                    Some(Icon::Render),
+                    tr("Render Still (PNG)"),
+                    egui::Vec2::new(ui.available_width(), row_h),
+                );
+                let still_btn = if is_touch { still_btn } else { still_btn.on_hover_text("F12") };
+                if still_btn.clicked() {
+                    app.start_render(false);
+                }
+                ui.add_space(space::XS);
+                ui.horizontal_wrapped(|ui| {
+                    if secondary_button(
+                        ui,
+                        Some(Icon::Render),
+                        tr("Transparent PNG"),
+                        egui::Vec2::new(0.0, row_h),
+                    )
+                    .on_hover_text(tr("Render a PNG image with transparent alpha background"))
+                    .clicked()
+                    {
+                        Act::RenderTransparentPng.run(app, ui.ctx());
+                    }
+                    if secondary_button(
+                        ui,
+                        Some(Icon::Rotate),
+                        tr("Turntable 360"),
+                        egui::Vec2::new(0.0, row_h),
+                    )
+                    .on_hover_text(tr("Render a 360-degree turntable GIF around the model"))
+                    .clicked()
+                    {
+                        Act::RenderTurntable.run(app, ui.ctx());
+                    }
+                    if secondary_button(
+                        ui,
+                        Some(Icon::Camera),
+                        tr("Export Video (WebM)"),
+                        egui::Vec2::new(0.0, row_h),
+                    )
+                    .on_hover_text(tr("Render Animation as WebM (transparent)"))
+                    .clicked()
+                    {
+                        Act::RenderWebm.run(app, ui.ctx());
+                    }
+                });
+                ui.add_space(space::XS);
+                ui.horizontal_wrapped(|ui| {
+                    let anim_btn = secondary_button(ui, Some(Icon::Play), tr("PNG Seq"), egui::Vec2::ZERO);
+                    let anim_btn = if is_touch { anim_btn } else { anim_btn.on_hover_text("Ctrl+F12") };
+                    if anim_btn.clicked() {
+                        app.start_render(true);
+                    }
+                    if secondary_button(ui, None, "GIF", egui::Vec2::ZERO)
+                        .on_hover_text(tr("Render Animation as GIF"))
+                        .clicked()
+                    {
+                        app.start_render_gif();
+                    }
+                    if secondary_button(ui, Some(Icon::Camera), "MP4", egui::Vec2::ZERO)
+                        .on_hover_text(tr("Render Animation as MP4"))
+                        .clicked()
+                    {
+                        app.start_render_mp4();
+                    }
+                    if secondary_button(ui, Some(Icon::Sheet), tr("Render Queue"), egui::Vec2::ZERO)
+                        .on_hover_text(tr("Line up several renders and let them run one after another. The list is saved with the project."))
+                        .clicked()
+                    {
+                        app.rq.open = true;
+                    }
+                });
+            });
+
+            hairline_sep(ui);
+
+            // Clean Resolution & Aspect Presets
+            ui.label(
+                RichText::new(tr("Resolution & Aspect"))
+                    .font(tokens::font_semibold(type_scale::META))
+                    .color(t.ink_secondary),
+            );
+            ui.add_space(space::XS);
+            let (cur_w, cur_h) = app.scene.render_size();
+            let presets = [
+                ("1080p 16:9", 1920u32, 1080u32),
+                ("Square 1:1", 1080u32, 1080u32),
+                ("Vertical 9:16", 1080u32, 1920u32),
+                ("4K", 3840u32, 2160u32),
+            ];
+            let mut set_wh: Option<(u32, u32)> = None;
+            ui.horizontal_wrapped(|ui| {
+                for (lbl, pw, ph) in presets {
+                    let on = cur_w == pw && cur_h == ph;
+                    if pill_toggle_button(ui, None, tr(lbl), on, egui::Vec2::new(0.0, row_h)).clicked() {
+                        set_wh = Some((pw, ph));
+                    }
+                }
+            });
+            ui.add_space(space::XS);
+            let mut w = cur_w;
+            let mut h = cur_h;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("Width")).color(t.ink_secondary));
+                ui.add(egui::DragValue::new(&mut w).range(atlas_core::cam_format::MIN_SIDE..=atlas_core::cam_format::MAX_SIDE).suffix(" px"));
+                ui.label("x");
+                ui.label(RichText::new(tr("Height")).color(t.ink_secondary));
+                ui.add(egui::DragValue::new(&mut h).range(atlas_core::cam_format::MIN_SIDE..=atlas_core::cam_format::MAX_SIDE).suffix(" px"));
+            });
+            if (w, h) != (cur_w, cur_h) {
+                set_wh = Some((w, h));
+            }
+            if let Some((nw, nh)) = set_wh {
+                let own = app.scene.active_camera.filter(|&id| {
+                    matches!(app.scene.get(id).map(|o| &o.kind), Some(ObjKind::Camera(c)) if c.format.is_some())
+                });
+                if let Some(cid) = own {
+                    let mut f = app.scene.camera_format(cid);
+                    f.set_size(nw, nh);
+                    if let Some(ObjKind::Camera(c)) = app.scene.get_mut(cid).map(|o| &mut o.kind) {
+                        c.format = Some(f);
+                    }
+                } else {
+                    app.scene.render.width = nw;
+                    app.scene.render.height = nh;
+                }
+                app.label("Render Settings");
+            }
+
+            ui.add_space(space::XS);
+            let mut r = app.scene.render.clone();
+            elastic_scrub_u32(ui, "render_samples", tr("Smooth edges"), &mut r.samples, 1, 4, "x");
+            toggle_row(ui, tr("Transparent background"), &mut r.transparent)
+                .on_hover_text(tr("The sky is left out: PNG, GIF and WebM keep it see-through. MP4 cannot."));
+            if r != app.scene.render {
+                app.scene.render = r;
+                app.label("Render Settings");
+            }
         }
-        ui.add_space(space::XS);
-        ui.horizontal_wrapped(|ui| {
-            if secondary_button(ui, Some(Icon::Play), tr("Render Animation..."), egui::Vec2::ZERO)
-                .on_hover_text("Ctrl+F12")
-                .clicked()
-            {
-                app.start_render(true);
-            }
-            if secondary_button(ui, None, "GIF", egui::Vec2::ZERO)
-                .on_hover_text(tr("Render Animation as GIF..."))
-                .clicked()
-            {
-                app.start_render_gif();
-            }
-            if secondary_button(ui, Some(Icon::Camera), "MP4", egui::Vec2::ZERO)
-                .on_hover_text(tr("Render Animation as MP4..."))
-                .clicked()
-            {
-                app.start_render_mp4();
-            }
-        });
-    });
-    if secondary_button(ui, Some(Icon::Sheet), tr("Render Queue..."), egui::Vec2::ZERO)
-        .on_hover_text(tr("Line up several renders and let them run one after another. The list is saved with the project."))
-        .clicked()
-    {
-        app.rq.open = true;
+        1 => {
+            crate::ui_look::look_sky_tab(app, ui);
+        }
+        _ => {
+            let prog_badge = if app.scene.progressive.is_on() {
+                Some(format!("{}x", app.scene.progressive.passes))
+            } else {
+                None
+            };
+            disclosure(
+                ui,
+                "adv_progressive",
+                tr("Progressive render"),
+                app.scene.progressive.is_on(),
+                prog_badge.as_deref(),
+                |ui| {
+                    crate::ui_cinema::progressive_props(app, ui);
+                },
+            );
+            disclosure(ui, "adv_guides_mem", tr("Platforms, Guides & Memory"), false, None, |ui| {
+                crate::ui_format::render_guides_and_memory(app, ui);
+            });
+            crate::ui_look::look_advanced_tab(app, ui);
+        }
     }
-    ui.add_space(space::XS);
-    ui.label(RichText::new(tr("Animations are saved as numbered PNG images (frame_0001.png...).")).color(t.ink_muted).small());
-    ui.label(RichText::new(tr("GIF loops without sound; MP4 needs ffmpeg installed.")).color(t.ink_muted).small());
-    crate::ui_look::look_props(app, ui);
 }
 
 // ------------------------------------------------------------------ windows
@@ -1575,7 +1982,8 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     crate::mesh_tools::windows(app, ctx);
     if app.delete_menu {
         let mut open = true;
-        egui::Window::new(tr("Delete or dissolve")).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        let win = egui::Window::new(tr("Delete or dissolve")).open(&mut open).collapsible(false).resizable(false);
+        crate::ui::shell::mobile_constrain_compact_dialog(ctx, win).show(ctx, |ui| {
             for action in [Act::Delete, Act::Dissolve] {
                 if act_button(ui, app, action, false) {
                     app.delete_menu = false;
@@ -1629,11 +2037,12 @@ fn windows(app: &mut App, ctx: &egui::Context) {
 
     if app.ui_state.prefs_open {
         let mut open = true;
-        let max_h = (ctx.content_rect().height() - 60.0).max(120.0);
-        egui::Window::new(tr("Preferences"))
+        let max_h = (crate::ui::shell::safe_rect(ctx).height() - 80.0).max(120.0);
+        let win = egui::Window::new(tr("Preferences"))
             .open(&mut open)
             .resizable(false)
-            .collapsible(false)
+            .collapsible(false);
+        crate::ui::shell::mobile_constrain_window(ctx, win)
             .show(ctx, |ui| egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| prefs_ui(app, ui)));
         app.ui_state.prefs_open = open;
     }
@@ -1641,7 +2050,10 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     if app.ui_state.help_open {
         let mut open = true;
         let size = ctx.content_rect().size();
-        egui::Window::new(tr("Help and Manual")).open(&mut open).default_size([(size.x - 40.0).clamp(280.0, 640.0), (size.y - 80.0).clamp(220.0, 520.0)]).show(ctx, |ui| help_ui(app, ui));
+        let win = egui::Window::new(tr("Help and Manual"))
+            .open(&mut open)
+            .default_size([(size.x - 40.0).clamp(280.0, 640.0), (size.y - 80.0).clamp(220.0, 520.0)]);
+        crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| help_ui(app, ui));
         app.ui_state.help_open = open;
     }
 
@@ -1649,7 +2061,8 @@ fn windows(app: &mut App, ctx: &egui::Context) {
 
     if app.ui_state.about_open {
         let mut open = true;
-        egui::Window::new(tr("About ATLAS 3D")).open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+        let win = egui::Window::new(tr("About ATLAS 3D")).open(&mut open).resizable(false).collapsible(false);
+        crate::ui::shell::mobile_constrain_compact_dialog(ctx, win).show(ctx, |ui| {
             ui.heading(RichText::new("ATLAS 3D").color(tokens::of(ui).accent));
             ui.label(format!("{} {}", tr("Version"), crate::app::VERSION));
             ui.label(tr("Lightweight 3D modeling and animation, written in Rust."));
@@ -1660,8 +2073,15 @@ fn windows(app: &mut App, ctx: &egui::Context) {
 
     if app.ui_state.render_view {
         let mut open = true;
-        egui::Window::new(tr("Render Result")).open(&mut open).default_size([720.0, 460.0]).show(ctx, |ui| {
-            ui.horizontal(|ui| {
+        let win = egui::Window::new(tr("Render Result")).open(&mut open).default_size([720.0, 460.0]);
+        crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if crate::ui::primitives::primary_cta(ui, Some(Icon::Save), tr("Quick Save"), egui::Vec2::ZERO)
+                    .on_hover_text(tr("Save immediately into the renders folder"))
+                    .clicked()
+                {
+                    app.quick_save_render();
+                }
                 if crate::ui::primitives::secondary_button(ui, Some(Icon::Save), tr("Save Image..."), egui::Vec2::ZERO).clicked() {
                     app.save_render();
                 }
@@ -1676,7 +2096,34 @@ fn windows(app: &mut App, ctx: &egui::Context) {
                 let avail = ui.available_size();
                 let s = tex.size_vec2();
                 let k = (avail.x / s.x).min(avail.y / s.y).min(1.0);
-                ui.image((tex.id(), s * k));
+                let sz = s * k;
+                let (rect, _) = ui.allocate_exact_size(sz, egui::Sense::hover());
+                if app.scene.render.transparent {
+                    let cell = 12.0;
+                    let cols = (rect.width() / cell).ceil() as i32;
+                    let rows = (rect.height() / cell).ceil() as i32;
+                    let p = ui.painter_at(rect);
+                    for r in 0..rows {
+                        for c in 0..cols {
+                            let col = if (r + c) % 2 == 0 {
+                                egui::Color32::from_gray(88)
+                            } else {
+                                egui::Color32::from_gray(58)
+                            };
+                            let cr = egui::Rect::from_min_size(
+                                egui::Pos2::new(rect.min.x + c as f32 * cell, rect.min.y + r as f32 * cell),
+                                egui::Vec2::splat(cell),
+                            );
+                            p.rect_filled(cr, 0.0, col);
+                        }
+                    }
+                }
+                ui.painter().image(
+                    tex.id(),
+                    rect,
+                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                    egui::Color32::WHITE,
+                );
             }
         });
         app.ui_state.render_view = open;
@@ -1780,7 +2227,8 @@ fn sounds_window(app: &mut App, ctx: &egui::Context) {
     let mut open = true;
     let mut remove = None;
     let mut changed = false;
-    egui::Window::new(tr("Sounds")).open(&mut open).default_size([460.0, 300.0]).show(ctx, |ui| {
+    let win = egui::Window::new(tr("Sounds")).open(&mut open).default_size([460.0, 300.0]);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
         ui.horizontal(|ui| {
             act_button(ui, app, Act::AddSound, false);
             if app.recorder.busy() {
@@ -1838,9 +2286,14 @@ fn sounds_window(app: &mut App, ctx: &egui::Context) {
 }
 
 fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
-    let rect = ui.ctx().content_rect();
-    let max_h = (rect.height() - 110.0).max(120.0);
-    ui.set_min_width(440.0f32.min(rect.width() - 60.0));
+    let rect = crate::ui::shell::safe_rect(ui.ctx());
+    let max_h = (rect.height() - 120.0).max(120.0);
+    let min_w = if crate::ui::shell::is_touch_ui(ui.ctx()) {
+        (rect.width() - 36.0).max(180.0)
+    } else {
+        440.0f32.min(rect.width() - 60.0)
+    };
+    ui.set_min_width(min_w);
     match crate::ux::prefs_tabs(app, ui) {
         0 => {
             egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| prefs_grid(app, ui));
@@ -1929,16 +2382,19 @@ fn palette(app: &mut App, ctx: &egui::Context) {
     if std::mem::take(&mut app.ui_state.palette_focus_pending) {
         ctx.memory_mut(|memory| memory.request_focus(search_id));
     }
-    let available = ctx.content_rect();
+    let is_touch = crate::ui::shell::is_touch_ui(ctx);
+    let available = crate::ui::shell::safe_rect(ctx);
+    let content = ctx.content_rect();
     let margin = 8.0;
     let width = (available.width() - 2.0 * margin).clamp(80.0, 440.0);
     let height = (available.height() - 2.0 * margin).clamp(60.0, 380.0);
+    let top_y = (available.top() - content.top()) + margin;
     let t = tokens::ctx(ctx);
     egui::Window::new("palette")
         .title_bar(false)
         .resizable(false)
         .frame(crate::ui::primitives::popup_frame(&t, 12, egui::Margin::same(10)))
-        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, margin))
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, top_y))
         .fixed_size([width, height])
         .show(ctx, |ui| {
             ui.horizontal(|ui| {
@@ -1985,7 +2441,11 @@ fn palette(app: &mut App, ctx: &egui::Context) {
                     let en = a.enabled(app);
                     let sel = i == app.ui_state.palette_sel;
                     let star = if app.prefs.favorites.contains(&a.id()) { "*" } else { " " };
-                    let r = ui.add_enabled(en, egui::Button::selectable(sel, format!("{star} {}", tr(a.label()))).shortcut_text(a.shortcut_text()));
+                    let mut btn = egui::Button::selectable(sel, format!("{star} {}", tr(a.label())));
+                    if !is_touch {
+                        btn = btn.shortcut_text(a.shortcut_text());
+                    }
+                    let r = ui.add_enabled(en, btn);
                     r.context_menu(|ui| crate::ux::favorite_menu(ui, app, *a));
                     if sel {
                         r.scroll_to_me(None);
@@ -2035,7 +2495,8 @@ fn export_options_window(app: &mut App, ctx: &egui::Context) {
     let mut go = false;
     let mut cancel = false;
     let h = if app.prefs.touch { app.prefs.touch_button_size } else { 30.0 };
-    egui::Window::new(tr("Export options")).open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+    let win = egui::Window::new(tr("Export options")).open(&mut open).resizable(false).collapsible(false);
+    crate::ui::shell::mobile_constrain_compact_dialog(ctx, win).show(ctx, |ui| {
         ui.spacing_mut().interact_size.y = h.min(44.0);
         let o = &mut app.ui_state.export;
         ui.checkbox(&mut o.selection_only, tr("Selection only"));
@@ -2076,7 +2537,8 @@ fn glb_export_window(app: &mut App, ctx: &egui::Context) {
     let mut open = true;
     let mut go = false;
     let mut cancel = false;
-    egui::Window::new(tr("Export glTF (.glb)")).open(&mut open).default_width(380.0).resizable(false).collapsible(false).show(ctx, |ui| {
+    let win = egui::Window::new(tr("Export glTF (.glb)")).open(&mut open).default_width(380.0).resizable(false).collapsible(false);
+    crate::ui::shell::mobile_constrain_compact_dialog(ctx, win).show(ctx, |ui| {
         ui.checkbox(&mut o.selection_only, tr("Selection only"));
         ui.checkbox(&mut o.apply_modifiers, tr("Apply modifiers"));
         ui.checkbox(&mut o.animation, tr("Include animation"));
@@ -2107,26 +2569,51 @@ fn glb_export_window(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-/// The manual (searchable topics) and the shortcut list.
+/// The manual (searchable topics) and the shortcut list (hidden on touch devices).
 fn help_ui(app: &mut App, ui: &mut egui::Ui) {
-    ui.horizontal(|ui| {
-        ui.selectable_value(&mut app.ui_state.help_tab, 0, format!("📖 {}", tr("Manual")));
-        ui.selectable_value(&mut app.ui_state.help_tab, 1, format!("⌨ {}", tr("Shortcuts")));
-        ui.label("🔍");
-        ui.add(egui::TextEdit::singleline(&mut app.ui_state.help_filter).hint_text(tr("Search the help")).desired_width(200.0));
-        if !app.ui_state.help_filter.is_empty() && ui.button("✖").on_hover_text(tr("Clear filter")).clicked() {
+    let is_touch = crate::ui::shell::is_touch_ui(ui.ctx());
+    if is_touch && app.ui_state.help_tab == 1 {
+        app.ui_state.help_tab = 0;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut app.ui_state.help_tab, 0, tr("Manual"));
+        if !is_touch {
+            ui.selectable_value(&mut app.ui_state.help_tab, 1, tr("Shortcuts"));
+        }
+        let search_w = if is_touch {
+            (ui.available_width() - 48.0).clamp(100.0, 220.0)
+        } else {
+            200.0
+        };
+        ui.add(egui::TextEdit::singleline(&mut app.ui_state.help_filter).hint_text(tr("Search the help")).desired_width(search_w));
+        if !app.ui_state.help_filter.is_empty()
+            && crate::ui::primitives::icon_button(ui, Some(Icon::Close), "", false, egui::Vec2::splat(28.0))
+                .on_hover_text(tr("Clear filter"))
+                .clicked()
+        {
             app.ui_state.help_filter.clear();
         }
     });
     ui.separator();
-    if app.ui_state.help_tab == 1 {
+    if app.ui_state.help_tab == 1 && !is_touch {
         shortcut_list(app, ui);
         return;
+    }
+    if is_touch && app.ui_state.help_filter.is_empty() {
+        ui.label(
+            RichText::new(tr("Touch gestures: 1-finger drag orbits, 2-finger drag pans, pinch zooms, press and hold opens the menu."))
+                .color(tokens::of(ui).ink_secondary),
+        );
+        ui.separator();
     }
     let lang = app.prefs.lang;
     let hits = atlas_core::help::search(&app.ui_state.help_filter, lang);
     if hits.is_empty() {
-        ui.label(tr("No help topic matches. Try another word, or search commands with F3."));
+        if is_touch {
+            ui.label(tr("No help topic matches. Try another word, or use Search in the menu."));
+        } else {
+            ui.label(tr("No help topic matches. Try another word, or search commands with F3."));
+        }
         return;
     }
     if !hits.iter().any(|(t, _)| t.id == app.ui_state.help_topic) {

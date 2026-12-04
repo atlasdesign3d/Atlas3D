@@ -3,6 +3,7 @@
 pub mod fx_rack;
 pub mod icons;
 pub mod mobile_deck;
+pub mod mobile_menu;
 pub mod mode_strip;
 pub mod primitives;
 pub mod scrub;

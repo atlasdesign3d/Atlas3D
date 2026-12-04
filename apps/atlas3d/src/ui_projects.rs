@@ -1,15 +1,66 @@
-//! UI for Projects (Home screen), Previous Versions, Object Library ("Mis modelos"),
-//! ZIP Backup Export/Import, and Direct Link Downloads.
+//! UI for Projects (Sesh.fm-style Home launcher), Previous Versions,
+//! Object Library ("My Models"), ZIP Backup Export/Import, and Direct Downloads.
 
 use crate::actions::Act;
 use crate::app::App;
-use crate::ui::tokens;
 use crate::tr;
+use crate::ui::icons::{self, Icon};
+use crate::ui::primitives::{
+    hairline_sep, icon_button, icon_button_r, menu_row, paint_top_edge_line, popup_frame,
+    primary_cta, secondary_button, segmented_bar_full, show_card,
+};
+use crate::ui::shell;
+use crate::ui::tokens::{self, radius, space, type_scale};
 use atlas_core::projects::{self, clean_project_name, ProjectInfo};
-use eframe::egui::{self, Color32, RichText};
+use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use std::path::{Path, PathBuf};
 
-static CARD_HUES: [f32; 8] = [0.78, 0.6, 0.52, 0.08, 0.92, 0.36, 0.68, 0.0];
+#[derive(Clone, PartialEq, Eq, Debug)]
+enum HomeTouchMenu {
+    More,
+    Language,
+    Card(String),
+}
+
+/// Cached project list for the Home launcher so `std::fs::read_dir` is never
+/// called per frame. Invalidated on opening Home, creating/saving/renaming/
+/// duplicating/deleting/importing a project, or tapping Refresh.
+#[derive(Default)]
+pub struct ProjectsCache {
+    entries: Vec<ProjectInfo>,
+    loaded: bool,
+    was_home_open: bool,
+    scan_count: usize,
+    touch_menu: Option<HomeTouchMenu>,
+}
+
+impl ProjectsCache {
+    pub fn invalidate(&mut self) {
+        self.loaded = false;
+    }
+
+    pub fn sync_home_open(&mut self, open: bool) {
+        if open && !self.was_home_open {
+            self.invalidate();
+            self.touch_menu = None;
+        }
+        self.was_home_open = open;
+    }
+
+    pub fn list(&mut self, root: &Path) -> &[ProjectInfo] {
+        if !self.loaded {
+            self.entries = projects::list_projects(root);
+            self.loaded = true;
+            self.scan_count = self.scan_count.saturating_add(1);
+        }
+        &self.entries
+    }
+
+    #[cfg(test)]
+    pub fn scan_count(&self) -> usize {
+        self.scan_count
+    }
+}
 
 /// Draws all project, versions, library, and download dialogs.
 pub fn show(app: &mut App, ctx: &egui::Context) {
@@ -21,6 +72,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         && !app.ui_state.downloads_open
         && !app.ui_state.prefs_open
         && !app.ui_state.about_open;
+    app.projects_cache.sync_home_open(home_showing);
     if home_showing {
         home_screen(app, ctx);
     } else if app.pending_recovery.is_some() {
@@ -96,248 +148,390 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
 }
 
 // ---------------------------------------------------------------------------
-// Home Screen ("Inicio")
+// Home Launcher (Clean Sesh.fm-style Hub, Desktop + Mobile Native)
 // ---------------------------------------------------------------------------
+
+fn create_and_open_new_project(app: &mut App, root: &Path) {
+    let name = projects::unique_project_name(root, tr("Project"));
+    app.open_project(&name);
+    app.projects_cache.invalidate();
+    app.ui_state.welcome = false;
+    app.ui_state.home_open = false;
+    app.prefs.first_run_done = true;
+}
 
 fn home_screen(app: &mut App, ctx: &egui::Context) {
     let mut close = false;
     let root = crate::platform::projects_dir();
-    let mut projects = projects::list_projects(&root);
+    let mut projects = app.projects_cache.list(&root).to_vec();
 
-    // Filter projects
     let filter = app.ui_state.home_filter.trim().to_lowercase();
     if !filter.is_empty() {
         projects.retain(|p| p.name.to_lowercase().contains(&filter));
     }
 
-    // Sort projects: 0: Recientes (default), 1: Nombre, 2: Antiguos
     match app.ui_state.home_order {
         1 => projects.sort_by_cached_key(|a| a.name.to_lowercase()),
-        2 => projects.sort_by_key(|p| p.modified),
         _ => projects.sort_by_key(|a| std::cmp::Reverse(a.modified)),
     }
 
-    let screen_rect = ctx.content_rect();
-    let short_screen = screen_rect.height() < 600.0;
-    let is_compact = screen_rect.width() < 800.0;
-    let modal_width = (screen_rect.width() - 48.0).clamp(320.0, 920.0);
-    let modal_height = (screen_rect.height() - 48.0).clamp(200.0, 680.0);
+    let t = tokens::ctx(ctx);
+    let safe = shell::safe_rect(ctx);
+    let touch = shell::is_touch_ui(ctx);
+    let narrow = safe.width() < 560.0;
+    let margin = if narrow { 8.0 } else { 24.0 };
+    let pad = if narrow { 10i8 } else { 16i8 };
+    let modal_w = (safe.width() - margin * 2.0).clamp(260.0, 960.0);
+    let modal_h = (safe.height() - margin * 2.0).clamp(240.0, 720.0);
+    let inner_w = (modal_w - f32::from(pad) * 2.0).max(220.0);
+    let inner_h = (modal_h - f32::from(pad) * 2.0).max(200.0);
+    let row_h = if touch { space::ROW_TOUCH } else { 32.0 };
+    let x = safe.center().x - modal_w * 0.5;
+    let y = safe.center().y - modal_h * 0.5;
 
-    egui::Modal::new(egui::Id::unique("home_screen")).show(ctx, |ui| {
-        ui.set_width(modal_width);
-        ui.set_height(modal_height);
+    let modal = egui::Modal::new(egui::Id::unique("home_screen"))
+        .area(
+            egui::Area::new(egui::Id::unique("home_screen_area"))
+                .fixed_pos(Pos2::new(x, y))
+                .constrain_to(safe.shrink(4.0))
+                .order(egui::Order::Middle),
+        )
+        .frame(popup_frame(&t, radius::CAPSULE, Margin::same(pad)))
+        .backdrop_color(Color32::from_black_alpha(if t.dark { 148 } else { 96 }))
+        .show(ctx, |ui| {
+            ui.set_min_size(Vec2::new(inner_w, inner_h));
+            ui.set_max_size(Vec2::new(inner_w, inner_h));
+            ui.spacing_mut().item_spacing.y = space::SM;
 
-        // Header: Logo, title, actions
-        ui.horizontal(|ui| {
-            ui.heading(RichText::new("ATLAS 3D").size(28.0).color(tokens::of(ui).accent).strong());
-            ui.label(RichText::new(format!("v{}", crate::app::VERSION)).weak());
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(format!("✕  {}", tr("Close"))).clicked() {
-                    close = true;
-                }
-                ui.menu_button(format!("🌐  {}", tr("Language")), |ui| {
-                    for l in atlas_core::i18n::Lang::ALL {
-                        if ui.selectable_label(app.prefs.lang == l, l.native_name()).clicked() {
-                            app.prefs.lang = l;
-                            atlas_core::i18n::set_lang(l);
-                            ui.close();
-                        }
-                    }
-                });
-            });
-        });
-
-        ui.label(RichText::new(tr("3D creation studio · model, animate and render")).weak());
-        if app.pending_recovery.is_some() {
-            ui.add_space(6.0);
-            recovery_banner_card(app, ui, &mut close);
-        }
-        ui.add_space(8.0);
-
-        // Action buttons
-        ui.horizontal_wrapped(|ui| {
-            let btn_size = egui::vec2(if is_compact { 130.0 } else { 160.0 }, 40.0);
-
-            if ui
-                .add_sized(
-                    btn_size,
-                    egui::Button::new(
-                        RichText::new(format!("➕ {}", tr("New Project")))
-                            .strong()
-                            .color(tokens::of(ui).accent),
-                    ),
-                )
-                .clicked()
-            {
-                Act::New.run(app, ctx);
-            }
-
-            if ui
-                .add_sized(
-                    btn_size,
-                    egui::Button::new(format!("📥 {}", tr("Import Model…"))),
-                )
-                .clicked()
-            {
-                Act::Import.run(app, ctx);
-                close = true;
-            }
-
-            if ui
-                .add_sized(
-                    btn_size,
-                    egui::Button::new(format!("🗀 {}", tr("Model Library"))),
-                )
-                .clicked()
-            {
-                Act::Library.run(app, ctx);
-            }
-
-            if ui
-                .add_sized(
-                    btn_size,
-                    egui::Button::new(format!("🌐 {}", tr("Downloads"))),
-                )
-                .clicked()
-            {
-                Act::Downloads.run(app, ctx);
-            }
-
-            if short_screen {
-                ui.menu_button(tr("More"), |ui| {
-                    home_secondary_actions(ui, app, ctx, &mut close);
-                });
-            }
-        });
-
-        if !short_screen {
-            ui.horizontal_wrapped(|ui| {
-                home_secondary_actions(ui, app, ctx, &mut close);
-            });
-        }
-        ui.add_space(12.0);
-        ui.separator();
-        ui.add_space(6.0);
-
-        // Search & Order row
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(tr("Recent Projects")).strong().size(15.0));
-            ui.add_space(12.0);
-            ui.label("🔍");
-            ui.add(
-                egui::TextEdit::singleline(&mut app.ui_state.home_filter)
-                    .hint_text(tr("Search projects…"))
-                    .desired_width(180.0),
-            );
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let orders = [(2, tr("Oldest")), (1, tr("Name")), (0, tr("Recent"))];
-                for (ord, label) in orders {
-                    let sel = app.ui_state.home_order == ord;
-                    if ui.selectable_label(sel, label).clicked() {
-                        app.ui_state.home_order = ord;
-                    }
-                }
-                ui.label(RichText::new(tr("Order:")).weak());
-            });
-        });
-
-        ui.add_space(8.0);
-
-        // Projects Grid
-        egui::ScrollArea::vertical()
-            .max_height((modal_height - 210.0).max(90.0))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                for recent in app
-                    .prefs
-                    .recent
-                    .clone()
-                    .iter()
-                    .filter(|p| !std::path::Path::new(p).starts_with(&root))
-                {
-                    let name = std::path::Path::new(recent)
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy();
-                    if ui.button(format!("{}: {name}", tr("Recent"))).clicked() {
-                        if app.is_dirty() {
-                            app.ui_state.confirm =
-                                Some(crate::app::Confirm::OpenPath(recent.into()));
-                        } else {
-                            app.load_path(recent.into());
-                        }
+            // Top bar: Wordmark + 3 top-level actions (New Project, Import, More) + Close.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::XS;
+                ui.label(
+                    RichText::new("ATLAS 3D")
+                        .font(tokens::font_semibold(if narrow { 18.0 } else { 22.0 }))
+                        .color(t.accent),
+                );
+                ui.label(
+                    RichText::new(format!("v{}", crate::app::VERSION))
+                        .font(egui::FontId::monospace(type_scale::META))
+                        .color(t.ink_muted),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = space::XS;
+                    if icon_button(ui, Some(Icon::Close), "", false, Vec2::splat(row_h))
+                        .on_hover_text(tr("Close"))
+                        .clicked()
+                    {
                         close = true;
                     }
-                }
-                if projects.is_empty() {
-                    ui.add_space(24.0);
-                    ui.vertical_centered(|ui| {
-                        if app.ui_state.home_filter.is_empty() {
-                            ui.label(
-                                RichText::new(tr("No projects yet. Create a new one to start."))
-                                    .weak()
-                                    .size(16.0),
-                            );
-                            ui.add_space(8.0);
-                            if ui.button(format!("➕ {}", tr("New Project"))).clicked() {
-                                let suggested = projects::unique_project_name(&root, "Proyecto");
-                                app.ui_state.new_project_dialog = Some(suggested);
-                            }
-                        } else {
-                            ui.label(
-                                RichText::new(tr("No projects match the search."))
-                                    .weak()
-                                    .size(15.0),
-                            );
+                    let more_btn = icon_button(
+                        ui,
+                        Some(Icon::More),
+                        "",
+                        matches!(
+                            app.projects_cache.touch_menu,
+                            Some(HomeTouchMenu::More | HomeTouchMenu::Language)
+                        ),
+                        Vec2::splat(row_h),
+                    )
+                    .on_hover_text(tr("More"));
+                    if touch {
+                        if more_btn.clicked() {
+                            app.projects_cache.touch_menu = Some(HomeTouchMenu::More);
                         }
-                    });
-                    return;
-                }
-
-                let card_width = if is_compact { 180.0 } else { 220.0 };
-                let card_height = if app.prefs.touch { 160.0 } else { 180.0 };
-                let available_width = ui.available_width();
-                let columns = ((available_width / (card_width + 24.0)).floor() as usize).max(1);
-
-                egui::Grid::new("projects_cards_grid")
-                    .spacing([12.0, 14.0])
-                    .show(ui, |ui| {
-                        for (i, proj) in projects.iter().enumerate() {
-                            render_project_card(ui, app, proj, card_width, card_height, &mut close);
-                            if (i + 1) % columns == 0 {
-                                ui.end_row();
-                            }
+                    } else {
+                        egui::Popup::menu(&more_btn).show(|ui| {
+                            ui.set_min_width(210.0);
+                            home_more_menu_desktop(ui, app, ctx, &mut close);
+                        });
+                    }
+                    if !narrow {
+                        if secondary_button(
+                            ui,
+                            Some(Icon::FolderPlus),
+                            tr("Import"),
+                            Vec2::new(0.0, row_h),
+                        )
+                        .clicked()
+                        {
+                            Act::Import.run(app, ctx);
+                            close = true;
                         }
-                    });
+                        if primary_cta(
+                            ui,
+                            Some(Icon::Plus),
+                            tr("New Project"),
+                            Vec2::new(0.0, row_h),
+                        )
+                        .clicked()
+                        {
+                            create_and_open_new_project(app, &root);
+                            close = true;
+                        }
+                    }
+                });
             });
-    });
 
-    if close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if narrow {
+                // Mobile / narrow phones: full-width 2-button primary CTA strip (no clipped borders).
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = space::XS;
+                    let half = ((ui.available_width() - space::XS) * 0.5).max(100.0);
+                    if primary_cta(
+                        ui,
+                        Some(Icon::Plus),
+                        tr("New Project"),
+                        Vec2::new(half, row_h),
+                    )
+                    .clicked()
+                    {
+                        create_and_open_new_project(app, &root);
+                        close = true;
+                    }
+                    if secondary_button(
+                        ui,
+                        Some(Icon::FolderPlus),
+                        tr("Import"),
+                        Vec2::new(half, row_h),
+                    )
+                    .clicked()
+                    {
+                        Act::Import.run(app, ctx);
+                        close = true;
+                    }
+                });
+            }
+
+            if app.pending_recovery.is_some() {
+                recovery_banner_card(app, ui, &mut close);
+            }
+
+            hairline_sep(ui);
+
+            // Search + sort segmented control + refresh row.
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = space::XS;
+                let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+                icons::paint(ui.painter(), ic_r, Icon::Search, t.ink_muted);
+
+                let sort_w = if narrow { 116.0 } else { 148.0 };
+                let search_w = (ui.available_width() - sort_w - row_h - space::XS * 3.0).max(80.0);
+                ui.add_sized(
+                    Vec2::new(search_w, row_h),
+                    egui::TextEdit::singleline(&mut app.ui_state.home_filter)
+                        .hint_text(tr("Search projects...")),
+                );
+
+                let mut ord_idx = usize::from(app.ui_state.home_order == 1);
+                let labels = [tr("Recent"), tr("Name")];
+                ui.allocate_ui_with_layout(
+                    Vec2::new(sort_w, row_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        if segmented_bar_full(ui, "home_sort_seg", &labels, &mut ord_idx, row_h) {
+                            app.ui_state.home_order = ord_idx;
+                        }
+                    },
+                );
+
+                if icon_button(ui, Some(Icon::Reset), "", false, Vec2::splat(row_h))
+                    .on_hover_text(tr("Refresh"))
+                    .clicked()
+                {
+                    app.projects_cache.invalidate();
+                    app.project_thumbnails.clear();
+                }
+            });
+
+            // Responsive Projects Grid.
+            let scroll_h = ui.available_height().max(96.0);
+            egui::ScrollArea::vertical()
+                .id_salt("home_projects_scroll")
+                .max_height(scroll_h)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    if projects.is_empty() {
+                        ui.add_space(28.0);
+                        ui.vertical_centered(|ui| {
+                            if app.ui_state.home_filter.trim().is_empty() {
+                                ui.label(
+                                    RichText::new(tr("No projects yet. Create a new one to start."))
+                                        .color(t.ink_muted)
+                                        .size(type_scale::TITLE),
+                                );
+                                ui.add_space(space::SM);
+                                if primary_cta(
+                                    ui,
+                                    Some(Icon::Plus),
+                                    tr("New Project"),
+                                    Vec2::new(180.0, row_h),
+                                )
+                                .clicked()
+                                {
+                                    create_and_open_new_project(app, &root);
+                                    close = true;
+                                }
+                            } else {
+                                ui.label(
+                                    RichText::new(tr("No projects match the search."))
+                                        .color(t.ink_muted)
+                                        .size(type_scale::BODY),
+                                );
+                            }
+                        });
+                    } else {
+                        let avail = ui.available_width().max(200.0);
+                        let cols = if touch || narrow {
+                            if avail < 310.0 { 1 } else { 2 }
+                        } else if avail >= 860.0 {
+                            4
+                        } else if avail >= 580.0 {
+                            3
+                        } else {
+                            2
+                        };
+                        let gap = space::SM;
+                        let card_w =
+                            ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(120.0);
+
+                        for chunk in projects.chunks(cols) {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                for proj in chunk {
+                                    render_project_card(
+                                        ui, app, proj, card_w, touch, &mut close,
+                                    );
+                                }
+                            });
+                            ui.add_space(gap);
+                        }
+                    }
+
+                    // External recent `.atlas` files (outside managed projects dir).
+                    let external_recent: Vec<String> = app
+                        .prefs
+                        .recent
+                        .iter()
+                        .filter(|p| !Path::new(p).starts_with(&root))
+                        .cloned()
+                        .collect();
+                    if !external_recent.is_empty() {
+                        ui.add_space(space::SM);
+                        hairline_sep(ui);
+                        ui.add_space(space::XS);
+                        ui.label(
+                            RichText::new(tr("Recent"))
+                                .font(tokens::font_semibold(type_scale::META))
+                                .color(t.ink_muted),
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::splat(space::XS);
+                            for recent in external_recent {
+                                let label = Path::new(&recent)
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned();
+                                if secondary_button(
+                                    ui,
+                                    Some(Icon::Folder),
+                                    &label,
+                                    Vec2::new(0.0, row_h),
+                                )
+                                .clicked()
+                                {
+                                    if app.is_dirty() {
+                                        app.ui_state.confirm =
+                                            Some(crate::app::Confirm::OpenPath(recent.into()));
+                                    } else {
+                                        app.load_path(recent.into());
+                                    }
+                                    close = true;
+                                }
+                            }
+                        });
+                    }
+                });
+        });
+
+    let r = modal.response.rect;
+    paint_top_edge_line(
+        &ctx.layer_painter(modal.response.layer_id),
+        r,
+        radius::CAPSULE,
+        radius::CAPSULE,
+        1.5,
+        t.shine_top,
+    );
+
+    if app.projects_cache.touch_menu.is_some() {
+        home_touch_sheet(app, ctx, &mut close);
+    }
+
+    if close || (!touch && ctx.input(|i| i.key_pressed(egui::Key::Escape))) {
         app.ui_state.welcome = false;
         app.ui_state.home_open = false;
         app.prefs.first_run_done = true;
+        app.projects_cache.touch_menu = None;
     }
 }
 
-fn home_secondary_actions(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context, close: &mut bool) {
-    for act in [
-        Act::Open,
-        Act::ExportBackup,
-        Act::BatchBackup,
-        Act::ImportBackup,
-        Act::ImportUnity,
-        Act::Preferences,
-        Act::About,
-    ] {
-        if ui.button(tr(act.label())).clicked() {
-            act.run(app, ctx);
-            *close = matches!(act, Act::Open | Act::ExportBackup | Act::ImportBackup);
-            ui.close();
+fn home_more_menu_desktop(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    ctx: &egui::Context,
+    close: &mut bool,
+) {
+    if menu_row(ui, Some(Icon::Folder), tr("Open"), "", false, true).clicked() {
+        Act::Open.run(app, ctx);
+        *close = true;
+        ui.close();
+    }
+    if menu_row(ui, Some(Icon::FolderPlus), tr("Model Library"), "", false, true).clicked() {
+        Act::Library.run(app, ctx);
+        ui.close();
+    }
+    if menu_row(ui, Some(Icon::ArrowRight), tr("Direct Downloads"), "", false, true).clicked() {
+        Act::Downloads.run(app, ctx);
+        ui.close();
+    }
+    hairline_sep(ui);
+    if menu_row(ui, Some(Icon::Save), tr("Batch Backup"), "", false, true).clicked() {
+        Act::BatchBackup.run(app, ctx);
+        ui.close();
+    }
+    if menu_row(ui, Some(Icon::FolderPlus), tr("Import Project Backup..."), "", false, true)
+        .clicked()
+    {
+        Act::ImportBackup.run(app, ctx);
+        *close = true;
+        ui.close();
+    }
+    if menu_row(ui, Some(Icon::Mesh), tr("Import Unity Project..."), "", false, true).clicked() {
+        Act::ImportUnity.run(app, ctx);
+        ui.close();
+    }
+    hairline_sep(ui);
+    ui.menu_button(tr("Language"), |ui| {
+        for l in atlas_core::i18n::Lang::ALL {
+            if menu_row(ui, None, l.native_name(), "", app.prefs.lang == l, true).clicked() {
+                app.prefs.lang = l;
+                atlas_core::i18n::set_lang(l);
+                ui.close();
+            }
         }
+    });
+    if menu_row(ui, Some(Icon::Settings), tr("Preferences"), "", false, true).clicked() {
+        Act::Preferences.run(app, ctx);
+        ui.close();
+    }
+    if menu_row(ui, Some(Icon::Sliders), tr("About"), "", false, true).clicked() {
+        Act::About.run(app, ctx);
+        ui.close();
     }
     if let Some(path) = App::autosave_path() {
-        if ui.button(tr("Recover Last Session")).clicked() {
+        hairline_sep(ui);
+        if menu_row(ui, Some(Icon::Undo), tr("Recover Last Session"), "", false, true).clicked() {
             if app.is_dirty() {
                 app.ui_state.confirm = Some(crate::app::Confirm::OpenPath(path));
             } else {
@@ -350,147 +544,497 @@ fn home_secondary_actions(ui: &mut egui::Ui, app: &mut App, ctx: &egui::Context,
     }
 }
 
+fn home_touch_sheet(app: &mut App, ctx: &egui::Context, close_home: &mut bool) {
+    let Some(menu) = app.projects_cache.touch_menu.clone() else {
+        return;
+    };
+    let t = tokens::ctx(ctx);
+    let sr = shell::safe_rect(ctx);
+    let sheet_w = (sr.width() - 24.0).clamp(220.0, 380.0);
+    let max_h = (sr.height() * 0.72).clamp(200.0, 520.0);
+    let x = sr.center().x - sheet_w * 0.5;
+    let y = (sr.top() + (sr.height() - max_h) * 0.35).max(sr.top() + 8.0);
+    let mut dismiss = false;
+    let mut next_menu: Option<HomeTouchMenu> = None;
+
+    let title = match &menu {
+        HomeTouchMenu::More => tr("More").to_string(),
+        HomeTouchMenu::Language => tr("Language").to_string(),
+        HomeTouchMenu::Card(name) => name.clone(),
+    };
+
+    let modal = egui::Modal::new(egui::Id::unique("home_touch_sheet_modal"))
+        .area(
+            egui::Area::new(egui::Id::unique("home_touch_sheet_area"))
+                .fixed_pos(Pos2::new(x, y))
+                .constrain_to(sr.shrink(4.0))
+                .order(egui::Order::Foreground),
+        )
+        .frame(popup_frame(&t, radius::CAPSULE, Margin::same(10)))
+        .backdrop_color(Color32::from_black_alpha(if t.dark { 118 } else { 76 }))
+        .show(ctx, |ui| {
+            ui.set_width((sheet_w - 20.0).max(180.0));
+            ui.set_max_height(max_h);
+            ui.spacing_mut().interact_size.y = space::ROW_TOUCH;
+            ui.spacing_mut().item_spacing.y = space::XS;
+
+            ui.horizontal(|ui| {
+                if matches!(menu, HomeTouchMenu::Language)
+                    && icon_button_r(
+                        ui,
+                        Some(Icon::ChevronLeft),
+                        tr("Back"),
+                        false,
+                        Vec2::new(72.0, space::ROW_TOUCH),
+                        radius::CAPSULE_IN,
+                    )
+                    .clicked()
+                {
+                    next_menu = Some(HomeTouchMenu::More);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if icon_button_r(
+                        ui,
+                        Some(Icon::Close),
+                        "",
+                        false,
+                        Vec2::splat(space::ROW_TOUCH),
+                        radius::CAPSULE_IN,
+                    )
+                    .clicked()
+                    {
+                        dismiss = true;
+                    }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(&title)
+                                    .font(tokens::font_semibold(type_scale::TITLE))
+                                    .color(t.ink_primary),
+                            )
+                            .truncate(),
+                        );
+                    });
+                });
+            });
+
+            hairline_sep(ui);
+
+            egui::ScrollArea::vertical()
+                .max_height((max_h - space::ROW_TOUCH - 36.0).max(120.0))
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    ui.spacing_mut().interact_size.y = space::ROW_TOUCH;
+                    ui.spacing_mut().item_spacing.y = space::XS;
+                    match &menu {
+                        HomeTouchMenu::More => {
+                            if menu_row(ui, Some(Icon::Folder), tr("Open"), "", false, true)
+                                .clicked()
+                            {
+                                Act::Open.run(app, ctx);
+                                *close_home = true;
+                                dismiss = true;
+                            }
+                            if menu_row(
+                                ui,
+                                Some(Icon::FolderPlus),
+                                tr("Model Library"),
+                                "",
+                                false,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                Act::Library.run(app, ctx);
+                                dismiss = true;
+                            }
+                            if menu_row(
+                                ui,
+                                Some(Icon::ArrowRight),
+                                tr("Direct Downloads"),
+                                "",
+                                false,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                Act::Downloads.run(app, ctx);
+                                dismiss = true;
+                            }
+                            hairline_sep(ui);
+                            if menu_row(ui, Some(Icon::Save), tr("Batch Backup"), "", false, true)
+                                .clicked()
+                            {
+                                Act::BatchBackup.run(app, ctx);
+                                dismiss = true;
+                            }
+                            if menu_row(
+                                ui,
+                                Some(Icon::FolderPlus),
+                                tr("Import Project Backup..."),
+                                "",
+                                false,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                Act::ImportBackup.run(app, ctx);
+                                *close_home = true;
+                                dismiss = true;
+                            }
+                            if menu_row(
+                                ui,
+                                Some(Icon::Mesh),
+                                tr("Import Unity Project..."),
+                                "",
+                                false,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                Act::ImportUnity.run(app, ctx);
+                                dismiss = true;
+                            }
+                            hairline_sep(ui);
+                            if menu_row(ui, Some(Icon::World), tr("Language"), "", false, true)
+                                .clicked()
+                            {
+                                next_menu = Some(HomeTouchMenu::Language);
+                            }
+                            if menu_row(
+                                ui,
+                                Some(Icon::Settings),
+                                tr("Preferences"),
+                                "",
+                                false,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                Act::Preferences.run(app, ctx);
+                                dismiss = true;
+                            }
+                            if menu_row(ui, Some(Icon::Sliders), tr("About"), "", false, true)
+                                .clicked()
+                            {
+                                Act::About.run(app, ctx);
+                                dismiss = true;
+                            }
+                            if let Some(path) = App::autosave_path() {
+                                hairline_sep(ui);
+                                if menu_row(
+                                    ui,
+                                    Some(Icon::Undo),
+                                    tr("Recover Last Session"),
+                                    "",
+                                    false,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    if app.is_dirty() {
+                                        app.ui_state.confirm =
+                                            Some(crate::app::Confirm::OpenPath(path));
+                                    } else {
+                                        app.load_path(path);
+                                        app.file = None;
+                                    }
+                                    *close_home = true;
+                                    dismiss = true;
+                                }
+                            }
+                        }
+                        HomeTouchMenu::Language => {
+                            for l in atlas_core::i18n::Lang::ALL {
+                                if menu_row(
+                                    ui,
+                                    None,
+                                    l.native_name(),
+                                    "",
+                                    app.prefs.lang == l,
+                                    true,
+                                )
+                                .clicked()
+                                {
+                                    app.prefs.lang = l;
+                                    atlas_core::i18n::set_lang(l);
+                                    dismiss = true;
+                                }
+                            }
+                        }
+                        HomeTouchMenu::Card(name) => {
+                            if menu_row(ui, Some(Icon::Folder), tr("Open"), "", false, true)
+                                .clicked()
+                            {
+                                app.open_project(name);
+                                *close_home = true;
+                                dismiss = true;
+                            }
+                            if menu_row(ui, Some(Icon::Edit), tr("Rename"), "", false, true)
+                                .clicked()
+                            {
+                                app.ui_state.rename_project_dialog =
+                                    Some((name.clone(), name.clone()));
+                                dismiss = true;
+                            }
+                            if menu_row(
+                                ui,
+                                Some(Icon::Duplicate),
+                                tr("Duplicate"),
+                                "",
+                                false,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                duplicate_project_action(app, name);
+                                dismiss = true;
+                            }
+                            if menu_row(
+                                ui,
+                                Some(Icon::Save),
+                                tr("Export Project Backup..."),
+                                "",
+                                false,
+                                true,
+                            )
+                            .clicked()
+                            {
+                                app.open_project(name);
+                                Act::ExportBackup.run(app, ctx);
+                                *close_home = true;
+                                dismiss = true;
+                            }
+                            hairline_sep(ui);
+                            if menu_row(ui, Some(Icon::Trash), tr("Delete"), "", false, true)
+                                .clicked()
+                            {
+                                app.ui_state.delete_project_dialog = Some(name.clone());
+                                dismiss = true;
+                            }
+                        }
+                    }
+                });
+        });
+
+    if let Some(m) = next_menu {
+        app.projects_cache.touch_menu = Some(m);
+    } else if dismiss || modal.should_close() {
+        app.projects_cache.touch_menu = None;
+    }
+}
+
+fn duplicate_project_action(app: &mut App, name: &str) {
+    let root = crate::platform::projects_dir();
+    match projects::duplicate_project(&root, name) {
+        Ok(copy) => {
+            app.projects_cache.invalidate();
+            app.toast(format!("{}: {copy}", tr("Project duplicated")));
+        }
+        Err(e) => app.toast(format!("{}: {e}", tr("Could not duplicate"))),
+    }
+}
+
+fn paint_neutral_project_placeholder(
+    painter: &egui::Painter,
+    rect: Rect,
+    proj_name: &str,
+    t: &tokens::Tokens,
+) {
+    let cr = CornerRadius::same(radius::CTRL);
+    painter.rect_filled(rect, cr, t.bg_well);
+    painter.rect_stroke(rect, cr, Stroke::new(1.0, t.hairline), egui::StrokeKind::Inside);
+
+    // Subtle machined wireframe cube emblem in neutral ink.
+    let cx = rect.center().x;
+    let cy = rect.center().y - 6.0;
+    let s = (rect.height() * 0.22).clamp(12.0, 22.0);
+    let dx = s * 0.86;
+    let dy = s * 0.48;
+    let stroke = Stroke::new(1.2, t.ink_muted.gamma_multiply(0.32));
+    let top = Pos2::new(cx, cy - s);
+    let tr_p = Pos2::new(cx + dx, cy - dy);
+    let br_p = Pos2::new(cx + dx, cy + dy);
+    let bot = Pos2::new(cx, cy + s);
+    let bl_p = Pos2::new(cx - dx, cy + dy);
+    let tl_p = Pos2::new(cx - dx, cy - dy);
+    let mid = Pos2::new(cx, cy);
+    for [a, b] in [
+        [top, tr_p],
+        [tr_p, br_p],
+        [br_p, bot],
+        [bot, bl_p],
+        [bl_p, tl_p],
+        [tl_p, top],
+        [tl_p, mid],
+        [tr_p, mid],
+        [mid, bot],
+    ] {
+        painter.line_segment([a, b], stroke);
+    }
+
+    let initials: String = proj_name
+        .split_whitespace()
+        .filter_map(|w| w.chars().find(|c| c.is_ascii_alphanumeric()))
+        .take(2)
+        .collect::<String>()
+        .to_uppercase();
+    let monogram = if initials.is_empty() { "3D".to_string() } else { initials };
+    painter.text(
+        Pos2::new(rect.left() + 8.0, rect.bottom() - 10.0),
+        egui::Align2::LEFT_CENTER,
+        monogram,
+        egui::FontId::monospace(type_scale::META),
+        t.ink_muted,
+    );
+}
+
 fn render_project_card(
     ui: &mut egui::Ui,
     app: &mut App,
     proj: &ProjectInfo,
-    width: f32,
-    height: f32,
+    card_w: f32,
+    touch: bool,
     close: &mut bool,
 ) {
+    let t = tokens::of(ui);
     let name = proj.name.clone();
-    let frame = egui::Frame::window(ui.style())
-        .corner_radius(8.0)
-        .inner_margin(6.0);
+    let inner_w = (card_w - space::SM * 2.0).max(96.0);
+    let thumb_h = (inner_w * 0.58).clamp(68.0, 126.0);
+    let menu_btn_sz = if touch { Vec2::splat(36.0) } else { Vec2::splat(24.0) };
 
-    frame.show(ui, |ui| {
-        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.set_width(width);
-            ui.set_height(height);
+    ui.allocate_ui(Vec2::new(card_w, thumb_h + 62.0), |ui| {
+        show_card(ui, &t, |ui| {
+            ui.set_width(inner_w);
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(inner_w, thumb_h), Sense::click());
 
-            // Thumbnail or styled colored initials placeholder
-            let thumb_height = height - 70.0;
-            let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(width, thumb_height), egui::Sense::click());
-
-            // Check if thumbnail file exists
             let mut drew_thumb = false;
             if let Some(thumb_path) = &proj.thumbnail {
                 let key = format!("thumb_{}", proj.name);
-                let handle = app.project_thumbnails.entry(key).or_insert_with(|| {
-                    if let Ok(bytes) = std::fs::read(thumb_path) {
-                        if let Ok(img) = image::load_from_memory(&bytes) {
-                            let rgba = img.to_rgba8();
-                            let size = [rgba.width() as usize, rgba.height() as usize];
-                            let color_image =
-                                egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
-                            return ui.ctx().load_texture(
-                                format!("thumb_{}", proj.name),
-                                color_image,
-                                egui::TextureOptions::LINEAR,
-                            );
-                        }
-                    }
-                    ui.ctx().load_texture(
-                        "empty",
-                        egui::ColorImage::example(),
-                        egui::TextureOptions::NEAREST,
-                    )
+                let handle_opt = app.project_thumbnails.entry(key).or_insert_with(|| {
+                    let bytes = std::fs::read(thumb_path).ok()?;
+                    let img = image::load_from_memory(&bytes).ok()?;
+                    let rgba = img.to_rgba8();
+                    let size = [rgba.width() as usize, rgba.height() as usize];
+                    let color_image =
+                        egui::ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                    Some(ui.ctx().load_texture(
+                        format!("thumb_{}", proj.name),
+                        color_image,
+                        egui::TextureOptions::LINEAR,
+                    ))
                 });
-                ui.painter().image(
-                    handle.id(),
-                    rect,
-                    egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-                drew_thumb = true;
+                if let Some(handle) = handle_opt.as_ref() {
+                    ui.painter().image(
+                        handle.id(),
+                        rect,
+                        Rect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                    ui.painter().rect_stroke(
+                        rect,
+                        CornerRadius::same(radius::CTRL),
+                        Stroke::new(1.0, t.hairline),
+                        egui::StrokeKind::Inside,
+                    );
+                    drew_thumb = true;
+                }
             }
-
             if !drew_thumb {
-                // Compute deterministic hue from project name
-                let hash = proj
-                    .name
-                    .bytes()
-                    .fold(0usize, |acc, b| acc.wrapping_add(b as usize));
-                let hue = CARD_HUES[hash % CARD_HUES.len()];
-                let base_color = egui::epaint::Hsva::new(hue, 0.65, 0.45, 1.0);
-                ui.painter().rect_filled(rect, 6.0, base_color);
-
-                // Draw initials
-                let initials: String = proj
-                    .name
-                    .split_whitespace()
-                    .filter_map(|w| w.chars().next())
-                    .take(2)
-                    .collect();
-                let text = if initials.is_empty() {
-                    "P".to_string()
-                } else {
-                    initials.to_uppercase()
-                };
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    text,
-                    egui::FontId::proportional(32.0),
-                    Color32::WHITE,
+                paint_neutral_project_placeholder(ui.painter(), rect, &proj.name, &t);
+            }
+            if resp.hovered() {
+                ui.painter().rect_stroke(
+                    rect,
+                    CornerRadius::same(radius::CTRL),
+                    Stroke::new(1.5, t.accent),
+                    egui::StrokeKind::Inside,
                 );
             }
-
             if resp.clicked() {
                 app.open_project(&name);
                 *close = true;
             }
 
-            ui.add_space(4.0);
+            ui.add_space(space::XS);
 
-            // Project name label
+            // Footer: Name + relative time on left, compact `...` menu on right.
             ui.horizontal(|ui| {
-                let label = ui.add(
-                    egui::Label::new(RichText::new(&proj.name).strong().size(14.0)).truncate(),
-                );
-                if label.clicked() {
-                    app.open_project(&name);
-                    *close = true;
-                }
-            });
-
-            // Time / actions row
-            ui.horizontal(|ui| {
-                let time_text = format_relative_time(proj.modified);
-                ui.label(RichText::new(time_text).weak().size(11.0));
-
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.menu_button("…", |ui| {
-                        if ui.button(format!("🗁  {}", tr("Open"))).clicked() {
-                            app.open_project(&name);
-                            *close = true;
-                            ui.close();
+                    let more_btn = icon_button(ui, Some(Icon::More), "", false, menu_btn_sz)
+                        .on_hover_text(tr("More"));
+                    if touch {
+                        if more_btn.clicked() {
+                            app.projects_cache.touch_menu = Some(HomeTouchMenu::Card(name.clone()));
                         }
-                        if ui.button(format!("✏  {}", tr("Rename"))).clicked() {
-                            app.ui_state.rename_project_dialog = Some((name.clone(), name.clone()));
-                            ui.close();
-                        }
-                        if ui.button(format!("❐  {}", tr("Duplicate"))).clicked() {
-                            let root = crate::platform::projects_dir();
-                            match projects::duplicate_project(&root, &name) {
-                                Ok(copy) => {
-                                    app.toast(format!("{}: {copy}", tr("Project duplicated")))
-                                }
-                                Err(e) => app.toast(format!("{}: {e}", tr("Could not duplicate"))),
+                    } else {
+                        egui::Popup::menu(&more_btn).show(|ui| {
+                            ui.set_min_width(172.0);
+                            if menu_row(ui, Some(Icon::Folder), tr("Open"), "", false, true)
+                                .clicked()
+                            {
+                                app.open_project(&name);
+                                *close = true;
+                                ui.close();
                             }
-                            ui.close();
-                        }
-                        ui.separator();
-                        if ui
-                            .button(
-                                RichText::new(format!("🗑  {}", tr("Delete"))).color(Color32::RED),
+                            if menu_row(ui, Some(Icon::Edit), tr("Rename"), "", false, true)
+                                .clicked()
+                            {
+                                app.ui_state.rename_project_dialog =
+                                    Some((name.clone(), name.clone()));
+                                ui.close();
+                            }
+                            if menu_row(ui, Some(Icon::Duplicate), tr("Duplicate"), "", false, true)
+                                .clicked()
+                            {
+                                duplicate_project_action(app, &name);
+                                ui.close();
+                            }
+                            if menu_row(
+                                ui,
+                                Some(Icon::Save),
+                                tr("Export Project Backup..."),
+                                "",
+                                false,
+                                true,
                             )
                             .clicked()
-                        {
-                            app.ui_state.delete_project_dialog = Some(name.clone());
-                            ui.close();
+                            {
+                                app.open_project(&name);
+                                Act::ExportBackup.run(app, ui.ctx());
+                                *close = true;
+                                ui.close();
+                            }
+                            hairline_sep(ui);
+                            if menu_row(ui, Some(Icon::Trash), tr("Delete"), "", false, true)
+                                .clicked()
+                            {
+                                app.ui_state.delete_project_dialog = Some(name.clone());
+                                ui.close();
+                            }
+                        });
+                    }
+
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        let title = ui.add(
+                            egui::Label::new(
+                                RichText::new(&proj.name)
+                                    .font(tokens::font_semibold(type_scale::BODY))
+                                    .color(t.ink_primary),
+                            )
+                            .truncate()
+                            .sense(Sense::click()),
+                        );
+                        if title.clicked() {
+                            app.open_project(&name);
+                            *close = true;
                         }
+                        ui.label(
+                            RichText::new(format_relative_time(proj.modified))
+                                .size(type_scale::META)
+                                .color(t.ink_muted),
+                        );
                     });
                 });
             });
@@ -688,7 +1232,7 @@ fn rename_project_modal(
 
     egui::Modal::new(egui::Id::unique("rename_project_modal")).show(ctx, |ui| {
         ui.heading(tr("Rename Project"));
-        ui.label(format!("{}: «{old_name}»", tr("Current name")));
+        ui.label(format!("{}: \"{old_name}\"", tr("Current name")));
         ui.add_space(8.0);
 
         let resp = ui.text_edit_singleline(&mut new_input);
@@ -702,6 +1246,8 @@ fn rename_project_modal(
                 let root = crate::platform::projects_dir();
                 match projects::rename_project(&root, &old_name, &new_input) {
                     Ok(renamed) => {
+                        app.projects_cache.invalidate();
+                        app.project_thumbnails.clear();
                         app.toast(format!("{}: {renamed}", tr("Project renamed")));
                         // If this was the open project, update app.file
                         if app.project_name().as_deref() == Some(&old_name) {
@@ -731,7 +1277,7 @@ fn delete_project_modal(app: &mut App, ctx: &egui::Context, name: String) {
     egui::Modal::new(egui::Id::unique("delete_project_modal")).show(ctx, |ui| {
         ui.heading(RichText::new(tr("Delete Project")).color(Color32::RED));
         ui.label(format!(
-            "{} «{name}»? {}",
+            "{} \"{name}\"? {}",
             tr("Delete"),
             tr("This cannot be undone.")
         ));
@@ -747,7 +1293,9 @@ fn delete_project_modal(app: &mut App, ctx: &egui::Context, name: String) {
                     app.toast(e);
                     return;
                 }
-                app.toast(format!("{}: «{name}»", tr("Project deleted")));
+                app.projects_cache.invalidate();
+                app.project_thumbnails.clear();
+                app.toast(format!("{}: \"{name}\"", tr("Project deleted")));
                 if app.project_name().as_deref() == Some(&name) {
                     app.reset_startup();
                 }
@@ -772,11 +1320,11 @@ fn versions_dialog(app: &mut App, ctx: &egui::Context) {
     let mut open = true;
     let pdir = app.project_dir();
 
-    egui::Window::new(format!("⟲ {}", tr("Previous Versions")))
+    let win = egui::Window::new(tr("Previous Versions"))
         .open(&mut open)
         .default_size([460.0, 480.0])
-        .collapsible(false)
-        .show(ctx, |ui| {
+        .collapsible(false);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
             let Some(pdir) = pdir else {
                 ui.label(RichText::new(tr("Open a project to see its previous versions.")).weak());
                 return;
@@ -804,8 +1352,8 @@ fn versions_dialog(app: &mut App, ctx: &egui::Context) {
                     } else {
                         for v in &versions {
                             let kb = (v.size_bytes / 1024).max(1);
-                            let label = format!("{} · {} KB", v.timestamp_label, kb);
-                            if ui.button(format!("⟲  {label}")).clicked() {
+                            let label = format!("{} - {} KB", v.timestamp_label, kb);
+                            if secondary_button(ui, Some(Icon::Undo), &label, Vec2::ZERO).clicked() {
                                 app.ui_state.restore_version_confirm =
                                     Some((v.path.clone(), label));
                             }
@@ -856,8 +1404,7 @@ fn versions_dialog(app: &mut App, ctx: &egui::Context) {
             ui.add_space(6.0);
 
             // Manual version trigger
-            if ui
-                .button(format!("💾  {}", tr("Save a version now")))
+            if secondary_button(ui, Some(Icon::Save), tr("Save a version now"), Vec2::ZERO)
                 .clicked()
             {
                 Act::SaveVersion.run(app, ctx);
@@ -874,7 +1421,7 @@ fn restore_version_modal(app: &mut App, ctx: &egui::Context, path: PathBuf, labe
 
     egui::Modal::new(egui::Id::unique("restore_version_modal")).show(ctx, |ui| {
         ui.heading(tr("Restore this version"));
-        ui.label(format!("{}: «{label}».", tr("The project will revert to")));
+        ui.label(format!("{}: \"{label}\".", tr("The project will revert to")));
         ui.label(
             RichText::new(tr(
                 "The current state is saved as a new version and can be undone.",
@@ -908,22 +1455,21 @@ fn library_dialog(app: &mut App, ctx: &egui::Context) {
     let lib_root = crate::platform::library_dir();
     let downloads_root = crate::platform::downloads_dir();
 
-    egui::Window::new(format!("🗀 {}", tr("Model Library")))
+    let win = egui::Window::new(tr("Model Library"))
         .open(&mut open)
         .default_size([620.0, 520.0])
-        .collapsible(false)
-        .show(ctx, |ui| {
+        .collapsible(false);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
             ui.label(RichText::new(tr("All models saved in your library, ready to use across any project.")).weak());
             ui.add_space(8.0);
 
             // Top action buttons
-            ui.horizontal(|ui| {
-                if ui.button(format!("🌐  {}", tr("Download from Link…"))).clicked() {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button(tr("Download from Link...")).clicked() {
                     Act::Downloads.run(app, ctx);
                 }
                 ui.separator();
-                ui.label("🔍");
-                ui.add(egui::TextEdit::singleline(&mut app.ui_state.library_filter).hint_text(tr("Search library…")));
+                ui.add(egui::TextEdit::singleline(&mut app.ui_state.library_filter).hint_text(tr("Search library...")));
             });
 
             ui.add_space(8.0);
@@ -1019,25 +1565,27 @@ fn render_library_row(
         format!("{kb} KB")
     };
 
+    let t = tokens::of(ui);
     ui.horizontal(|ui| {
-        let icon = if is_my_model { "👤" } else { "📦" };
-        ui.label(RichText::new(icon).size(16.0));
+        let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
+        icons::paint(
+            ui.painter(),
+            ic_r,
+            if is_my_model { Icon::Mesh } else { Icon::Folder },
+            t.ink_muted,
+        );
         ui.label(RichText::new(name).strong());
-        ui.label(RichText::new(format!("· {size_label}")).weak());
+        ui.label(RichText::new(format!("- {size_label}")).weak());
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button(RichText::new("🗑").color(Color32::RED)).clicked() {
+            if icon_button(ui, Some(Icon::Trash), "", false, Vec2::splat(26.0))
+                .on_hover_text(tr("Delete"))
+                .clicked()
+            {
                 app.ui_state.delete_library_dialog = Some((path.to_path_buf(), name.to_string()));
             }
 
-            if ui
-                .button(
-                    RichText::new(format!("➕ {}", tr("Use")))
-                        .strong()
-                        .color(tokens::of(ui).accent),
-                )
-                .clicked()
-            {
+            if secondary_button(ui, Some(Icon::Plus), tr("Use"), Vec2::ZERO).clicked() {
                 if is_my_model {
                     app.add_from_library(path);
                 } else {
@@ -1093,7 +1641,7 @@ fn delete_library_modal(app: &mut App, ctx: &egui::Context, path: PathBuf, name:
     egui::Modal::new(egui::Id::unique("delete_library_modal")).show(ctx, |ui| {
         ui.heading(RichText::new(tr("Delete from Library")).color(Color32::RED));
         ui.label(format!(
-            "{} «{name}»? {}",
+            "{} \"{name}\"? {}",
             tr("Delete"),
             tr("This cannot be undone.")
         ));
@@ -1113,7 +1661,7 @@ fn delete_library_modal(app: &mut App, ctx: &egui::Context, path: PathBuf, name:
                     app.toast(e.to_string());
                     return;
                 }
-                app.toast(format!("{}: «{name}»", tr("Deleted from library")));
+                app.toast(format!("{}: \"{name}\"", tr("Deleted from library")));
                 close = true;
             }
             if ui.button(tr("Cancel")).clicked() {
@@ -1135,11 +1683,11 @@ fn downloads_dialog(app: &mut App, ctx: &egui::Context) {
     let mut open = true;
     let downloads_root = crate::platform::downloads_dir();
 
-    egui::Window::new(format!("🌐 {}", tr("Direct Downloads")))
+    let win = egui::Window::new(tr("Direct Downloads"))
         .open(&mut open)
         .default_size([560.0, 440.0])
-        .collapsible(false)
-        .show(ctx, |ui| {
+        .collapsible(false);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
             ui.label(RichText::new(tr("Paste a direct HTTP or HTTPS link to a 3D model.")).weak());
             ui.add_space(8.0);
 
@@ -1147,8 +1695,8 @@ fn downloads_dialog(app: &mut App, ctx: &egui::Context) {
             ui.horizontal(|ui| {
                 ui.add(
                     egui::TextEdit::singleline(&mut app.ui_state.download_url_input)
-                        .hint_text("https://…")
-                        .desired_width(ui.available_width() - 110.0),
+                        .hint_text("https://...")
+                        .desired_width((ui.available_width() - 110.0).max(100.0)),
                 );
                 let can_download =
                     !app.ui_state.downloading && !app.ui_state.download_url_input.trim().is_empty();
@@ -1203,5 +1751,47 @@ fn downloads_dialog(app: &mut App, ctx: &egui::Context) {
 
     if !open {
         app.ui_state.downloads_open = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projects_cache_avoids_per_frame_disk_scans() {
+        let dir = std::env::temp_dir().join(format!(
+            "atlas_home_cache_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p1 = projects::create_project(&dir, "StudioOne").unwrap();
+        let _ = std::fs::write(p1.join("scene.atlas"), b"{}");
+
+        let mut cache = ProjectsCache::default();
+        cache.sync_home_open(true);
+        for _ in 0..10 {
+            let list = cache.list(&dir);
+            assert_eq!(list.len(), 1);
+            assert_eq!(list[0].name, "StudioOne");
+        }
+        assert_eq!(cache.scan_count(), 1, "Home must not rescan disk every frame");
+
+        // Closing and re-opening Home triggers one fresh scan, then stays cached.
+        let p2 = projects::create_project(&dir, "StudioTwo").unwrap();
+        let _ = std::fs::write(p2.join("scene.atlas"), b"{}");
+        cache.sync_home_open(false);
+        cache.sync_home_open(true);
+        assert_eq!(cache.list(&dir).len(), 2);
+        assert_eq!(cache.list(&dir).len(), 2);
+        assert_eq!(cache.scan_count(), 2);
+
+        // Explicit invalidation (Refresh / mutation) triggers one fresh scan.
+        cache.invalidate();
+        assert_eq!(cache.list(&dir).len(), 2);
+        assert_eq!(cache.scan_count(), 3);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

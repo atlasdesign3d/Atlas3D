@@ -53,7 +53,14 @@ pub fn icon_for_act(a: Act) -> Option<Icon> {
         PaintBlur => Icon::Smooth,
         PaintClone => Icon::Duplicate,
         PaintFill => Icon::Material,
-        TogglePose | AddBone | ExtrudeBone | ParentBone | AddHumanRig => Icon::Rig,
+        TogglePose | AddBone | ExtrudeBone | ParentBone | AddHumanRig | AddIk => Icon::Rig,
+        CopyPose => Icon::Duplicate,
+        PastePose | PastePoseMirrored => Icon::Sheet,
+        ResetPose => Icon::Reset,
+        PaintWeights | WeightAdd | WeightSubtract | WeightSmooth | WeightSet
+        | WeightNormalizeAll | WeightLimit4 | WeightSmoothAll | WeightMirrorX => Icon::Brush,
+        RemeshDualContour => Icon::Grid,
+        UnwrapSlim | UvAutoSeam => Icon::Uv,
         Extrude => Icon::Extrude,
         Inset => Icon::Inset,
         Bevel => Icon::Bevel,
@@ -63,10 +70,10 @@ pub fn icon_for_act(a: Act) -> Option<Icon> {
         ToggleSnap => Icon::Snap,
         ToggleMultiSelect => Icon::MultiSelect,
         ToggleProportional => Icon::Sliders,
-        AddFx | CrackOpenFx => Icon::Fx,
+        AddFx | NewFx | CrackOpenFx => Icon::Fx,
         FrameSelected => Icon::Focus,
         FrameAll => Icon::FrameAll,
-        ViewCamera | SetActiveCamera => Icon::Camera,
+        ViewCamera | SetActiveCamera | AlignCameraToView => Icon::Camera,
         ToggleOrtho => Icon::Ortho,
         ToggleXray => Icon::Eye,
         ShadingWire | ToggleWireOnTop => Icon::Wireframe,
@@ -88,7 +95,7 @@ pub fn icon_for_act(a: Act) -> Option<Icon> {
         ToggleOnion => Icon::Onion,
         ToggleMotionPaths => Icon::MotionPath,
         Sounds | AddSound => Icon::Audio,
-        RenderImage | RenderAnimation | RenderGif | RenderMp4 | RenderWebm | RenderQueue => {
+        RenderImage | RenderTransparentPng | RenderTurntable | RenderAnimation | RenderGif | RenderMp4 | RenderWebm | RenderQueue => {
             Icon::Render
         }
         PieMain | PieMode | PieShading | PieView => Icon::Pie,
@@ -116,7 +123,11 @@ pub fn icon_for_act(a: Act) -> Option<Icon> {
 pub fn act_menu_row(ui: &mut egui::Ui, app: &mut App, a: Act) -> bool {
     let en = a.enabled(app);
     let active = crate::ux::act_active(app, a);
-    let sc = a.shortcut_text();
+    let sc = if crate::ui::shell::is_touch_ui(ui.ctx()) {
+        String::new()
+    } else {
+        a.shortcut_text()
+    };
     let resp = menu_row(ui, icon_for_act(a), tr(a.label()), &sc, active, en);
     resp.context_menu(|ui| crate::ux::favorite_menu(ui, app, a));
     if en && resp.clicked() {
@@ -259,6 +270,8 @@ pub fn main_menu(
                     app,
                     &[
                         Act::RenderImage,
+                        Act::RenderTransparentPng,
+                        Act::RenderTurntable,
                         Act::RenderAnimation,
                         Act::RenderGif,
                         Act::RenderMp4,
@@ -274,6 +287,8 @@ pub fn main_menu(
                     ui,
                     app,
                     &[
+                        Act::AlignCameraToView,
+                        Act::IsolateToggle,
                         Act::CleanView,
                         Act::ShowAllPanels,
                         Act::ToggleTimeline,

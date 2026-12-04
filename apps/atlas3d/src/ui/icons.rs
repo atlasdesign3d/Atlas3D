@@ -15,6 +15,7 @@ pub enum Icon {
     Check,
     ChevronDown,
     ChevronUp,
+    ChevronLeft,
     ChevronRight,
     Play,
     Pause,
@@ -139,9 +140,9 @@ impl Icon {
 
 #[cfg(test)]
 impl Icon {
-    pub const ALL: [Icon; 97] = [
+    pub const ALL: [Icon; 98] = [
         Icon::Menu, Icon::Plus, Icon::Close, Icon::Check, Icon::ChevronDown,
-        Icon::ChevronUp, Icon::ChevronRight, Icon::Play, Icon::Pause, Icon::Eye,
+        Icon::ChevronUp, Icon::ChevronLeft, Icon::ChevronRight, Icon::Play, Icon::Pause, Icon::Eye,
         Icon::EyeOff, Icon::Search, Icon::Sheet, Icon::Undo, Icon::Redo, Icon::Home,
         Icon::Duplicate, Icon::Trash, Icon::Focus, Icon::Save, Icon::Render,
         Icon::SidebarRight, Icon::Timeline,
@@ -200,6 +201,7 @@ pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Check => poly(&[(3.0, 8.4), (6.3, 11.7), (13.0, 4.6)], false),
         Icon::ChevronDown => poly(&[(4.2, 6.0), (8.0, 10.0), (11.8, 6.0)], false),
         Icon::ChevronUp => poly(&[(4.2, 10.0), (8.0, 6.0), (11.8, 10.0)], false),
+        Icon::ChevronLeft => poly(&[(10.0, 4.2), (6.0, 8.0), (10.0, 11.8)], false),
         Icon::ChevronRight => poly(&[(6.0, 4.2), (10.0, 8.0), (6.0, 11.8)], false),
         Icon::Play => {
             painter.add(Shape::convex_polygon(

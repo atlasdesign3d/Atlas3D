@@ -285,7 +285,7 @@ unsafe fn proof(es: bool) {
     assert_eq!(transparent_hull,renderer.render_image(&gl,&frame,640,360,1).unwrap());
     frame.items[1].color[3] = 1.0;
     frame.items[1].base_tex = Some(Arc::new(crate::textures::TexImage {
-        width: 2, height: 2, rgba: [255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,0,255].to_vec(), live:false,
+        width: 2, height: 2, rgba: [255,0,0,255, 0,255,0,255, 0,0,255,255, 255,255,0,255].to_vec(), hdr_f16: None, live:false, patch: None,
     }));
     for style in 0..=3 {
         frame.items[1].toon = true;

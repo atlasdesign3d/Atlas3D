@@ -8,20 +8,18 @@
 
 use crate::actions::Act;
 use crate::app::{App, EditSelMode, Mode, PropsTab, Tool};
-use crate::paint_tool::PaintTarget;
 use crate::panels;
 use crate::tr;
 use crate::ui::icons::Icon;
-use crate::ui::mode_strip::{
-    paint_brush_icon, paint_color_button, sculpt_brush_icon, EDIT_MORE_ACTS,
-};
+use crate::ui::mobile_menu::{self, MenuKind};
+use crate::ui::mode_strip::{paint_brush_icon, paint_color_button, sculpt_brush_icon};
 use crate::ui::primitives::{
-    dropdown_button_r, hairline_sep, hairline_vsep, icon_button_r, menu_row, paint_top_edge_line,
-    primary_cta_r, proportional_segmented_bar, proportional_segmented_bar_r, secondary_button,
-    show_capsule,
+    dropdown_button_clamped, dropdown_button_r, hairline_sep, hairline_vsep, icon_button_r,
+    paint_top_edge_line, primary_cta_r, proportional_segmented_bar, proportional_segmented_bar_r,
+    secondary_button, show_capsule,
 };
+use crate::ui::shell;
 use crate::ui::tokens::{self, radius, space, type_scale};
-use crate::ui::top_bar::{main_menu, menu_act_rows, shading_popup};
 use atlas_core::paint::PaintBrush;
 use atlas_core::sculpt::Brush;
 use eframe::egui::{self, Align2, CornerRadius, Margin, Pos2, Rect, RichText, Stroke, Vec2};
@@ -121,7 +119,7 @@ pub fn set_look_mode(ctx: &egui::Context, on: bool) {
     ctx.data_mut(|d| d.insert_temp(look_mode_id(), on));
 }
 
-fn switch_mobile_task(
+pub(crate) fn switch_mobile_task(
     app: &mut App,
     ctx: &egui::Context,
     task: MobileTask,
@@ -182,91 +180,77 @@ fn switch_mobile_task(
 }
 
 /// Start simple tap-to-place after adding an object on mobile.
-fn start_placing(app: &mut App, before: usize) {
+pub(crate) fn start_placing(app: &mut App, before: usize) {
     if app.scene.objects.len() > before && app.mode == Mode::Object {
         app.place_on_tap = true;
     }
 }
 
 /// Render the always-visible Mobile Top Corners (`[Mode v][+]` top-left, `[Undo][Redo][...]` top-right).
-/// Returns the bottom Y inset below the top corners for HUD/Gizmo/Toast clearance.
+/// Positioned inside `safe_view` (`safe_rect` clipped by any open landscape drawer).
+/// Returns the bottom Y inset from `content.top()` for HUD/Gizmo/Toast clearance.
 pub fn show_top_corners(
     app: &mut App,
     ctx: &egui::Context,
-    view: Rect,
+    safe_view: Rect,
     timeline_open: &mut bool,
     side: &mut Option<MobileSide>,
     hide_right_cluster: bool,
 ) -> f32 {
+    let _ = side;
     let t = tokens::ctx(ctx);
+    let content = ctx.content_rect();
     let touch_btn = Vec2::splat(space::ROW_TOUCH);
     let pad = 4i8;
-    let margin = space::SM;
+    let margin = 6.0_f32;
     let look_mode = get_look_mode(ctx);
     let cur_task = MobileTask::current(app, *timeline_open, look_mode);
 
+    // Reserve guaranteed horizontal clearance for the right capsule (`148pt`) + 8pt center gap
+    // so left & right capsules NEVER touch or overlap even on 360pt screens in Spanish.
+    let right_w = if hide_right_cluster { 0.0 } else { 148.0 + 8.0 };
+    let mode_max_w = (safe_view.width() - margin * 2.0 - right_w - (space::ROW_TOUCH + 12.0))
+        .clamp(68.0, 128.0);
+    let mode_min_w = 78.0_f32.min(mode_max_w);
+
     // Top-Left Cluster: [Mode v] [+] (16pt outer capsule, 4pt pad -> 12pt exact concentric inner!)
     let left_resp = egui::Area::new(egui::Id::unique("mobile_top_left"))
-        .fixed_pos(Pos2::new(view.left() + margin, view.top() + margin))
+        .fixed_pos(Pos2::new(safe_view.left() + margin, safe_view.top() + margin))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             show_capsule(ui, &t, radius::CAPSULE, Margin::same(pad), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = space::XS;
-                    let mode_btn = dropdown_button_r(
+                    let mode_open = mobile_menu::is_open(ctx, MenuKind::Mode);
+                    if dropdown_button_clamped(
                         ui,
                         Some(cur_task.icon()),
                         tr(cur_task.label()),
-                        cur_task != MobileTask::Object,
+                        cur_task != MobileTask::Object || mode_open,
                         false,
-                        Vec2::new(86.0, space::ROW_TOUCH),
+                        Vec2::new(mode_min_w, space::ROW_TOUCH),
+                        mode_max_w,
                         radius::CAPSULE_IN,
-                    );
-                    egui::Popup::menu(&mode_btn).show(|ui| {
-                        ui.set_min_width(184.0);
-                        ui.spacing_mut().interact_size.y = space::ROW_TOUCH;
-                        let has_mesh = app.active_object().is_some_and(|o| o.mesh().is_some());
-                        let has_arm = app.active_armature_id().is_some();
-                        for (task, enabled) in [
-                            (MobileTask::Object, true),
-                            (MobileTask::Edit, has_mesh || has_arm || app.mode == Mode::Edit),
-                            (MobileTask::Sculpt, has_mesh || app.mode == Mode::Sculpt),
-                            (MobileTask::Paint, has_mesh || app.mode == Mode::Paint),
-                            (MobileTask::Pose, has_arm || app.mode == Mode::Pose),
-                            (MobileTask::Animate, true),
-                            (MobileTask::Look, true),
-                        ] {
-                            if menu_row(
-                                ui,
-                                Some(task.icon()),
-                                tr(task.label()),
-                                "",
-                                cur_task == task,
-                                enabled,
-                            )
-                            .clicked()
-                            {
-                                switch_mobile_task(app, ui.ctx(), task, timeline_open, side);
-                                ui.close();
-                            }
-                        }
-                    });
+                    )
+                    .clicked()
+                    {
+                        mobile_menu::toggle(ctx, MenuKind::Mode);
+                    }
 
-                    let add_btn = icon_button_r(
+                    let add_open = mobile_menu::is_open(ctx, MenuKind::Add);
+                    if icon_button_r(
                         ui,
                         Some(Icon::Plus),
                         "",
-                        app.place_on_tap,
+                        app.place_on_tap || add_open,
                         touch_btn,
                         radius::CAPSULE_IN,
                     )
-                    .on_hover_text(tr("Add"));
-                    egui::Popup::menu(&add_btn).show(|ui| {
-                        ui.spacing_mut().interact_size.y = space::ROW_TOUCH;
-                        let before = app.scene.objects.len();
-                        panels::add_menu_items(ui, app);
-                        start_placing(app, before);
-                    });
+                    .on_hover_text(tr("Add"))
+                    .clicked()
+                    {
+                        mobile_menu::toggle(ctx, MenuKind::Add);
+                    }
                 });
             });
         });
@@ -275,10 +259,8 @@ pub fn show_top_corners(
 
     // Top-Right Cluster: [Undo] [Redo] [...] (16pt outer / 12pt inner concentric capsule)
     if !hide_right_cluster {
-        let mut open_scene = false;
-        let content = ctx.content_rect();
-        let right_offset_x = (view.right() - content.right()) - margin;
-        let top_offset_y = (view.top() - content.top()) + margin;
+        let right_offset_x = (safe_view.right() - content.right()) - margin;
+        let top_offset_y = (safe_view.top() - content.top()) + margin;
         let right_resp = egui::Area::new(egui::Id::unique("mobile_top_right"))
             .anchor(Align2::RIGHT_TOP, Vec2::new(right_offset_x, top_offset_y))
             .order(egui::Order::Foreground)
@@ -300,31 +282,36 @@ pub fn show_top_corners(
                             app.redo();
                         }
 
-                        let menu_btn = icon_button_r(ui, Some(Icon::Menu), "", false, touch_btn, radius::CAPSULE_IN)
-                            .on_hover_text(tr("Menu"));
-                        egui::Popup::menu(&menu_btn).show(|ui| {
-                            ui.spacing_mut().interact_size.y = space::ROW_TOUCH;
-                            main_menu(app, ui, &mut open_scene, true);
-                        });
+                        let menu_open = mobile_menu::is_open(ctx, MenuKind::Main);
+                        if icon_button_r(
+                            ui,
+                            Some(Icon::Menu),
+                            "",
+                            menu_open,
+                            touch_btn,
+                            radius::CAPSULE_IN,
+                        )
+                        .on_hover_text(tr("Menu"))
+                        .clicked()
+                        {
+                            mobile_menu::toggle(ctx, MenuKind::Main);
+                        }
                     });
                 });
             });
-        if open_scene {
-            *side = Some(MobileSide::Objects);
-            *timeline_open = false;
-        }
         bottom_y = bottom_y.max(right_resp.response.rect.bottom());
     }
 
-    (bottom_y - view.top()).max(space::HEADER_TOUCH + space::SM)
+    (bottom_y - content.top()).max((safe_view.top() - content.top()) + space::HEADER_TOUCH + space::SM)
 }
 
 /// Quiet tap-to-place hint banner when adding an object on mobile.
-pub fn show_place_banner(app: &mut App, ctx: &egui::Context, view: Rect, top_inset: f32) {
+pub fn show_place_banner(app: &mut App, ctx: &egui::Context, safe_view: Rect, top_inset: f32) {
     let t = tokens::ctx(ctx);
-    let max_w = (view.width() - 24.0).clamp(200.0, 380.0);
+    let content = ctx.content_rect();
+    let max_w = (safe_view.width() - 16.0).clamp(180.0, 380.0);
     egui::Area::new(egui::Id::unique("mobile_place_banner"))
-        .fixed_pos(Pos2::new(view.left() + space::SM, view.top() + top_inset + space::SM))
+        .fixed_pos(Pos2::new(safe_view.left() + 6.0, content.top() + top_inset + space::SM))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             show_capsule(ui, &t, radius::CAPSULE, Margin::symmetric(10, 4), |ui| {
@@ -355,11 +342,12 @@ pub fn show_place_banner(app: &mut App, ctx: &egui::Context, view: Rect, top_ins
 }
 
 /// Selection-gated & Task-Mode-Shifted Mobile Bottom Deck (`52pt` capsule, `>= 44pt` targets).
-/// Returns bottom clearance height reserved over the viewport.
+/// Always exposes a direct 1-tap `Scene` button alongside `Props` so the Scene Outliner is
+/// never buried behind Properties. Returns bottom clearance height above `open_safe.bottom()`.
 pub fn show_bottom_deck(
     app: &mut App,
     ctx: &egui::Context,
-    open_view: Rect,
+    open_safe: Rect,
     side: &mut Option<MobileSide>,
     timeline_open: bool,
 ) -> f32 {
@@ -369,454 +357,552 @@ pub fn show_bottom_deck(
     let t = tokens::ctx(ctx);
     let look_mode = get_look_mode(ctx);
     let task = MobileTask::current(app, timeline_open, look_mode);
-    let wide_enough_for_labels = open_view.width() >= 580.0;
-    let margin_b = space::SM + 2.0;
+    let wide_enough_for_labels = open_safe.width() >= 580.0;
+    let narrow_phone = open_safe.width() < 380.0;
+    let margin_b = 8.0_f32;
+    let content = ctx.content_rect();
 
     // Ultra-quiet Object mode with NOTHING selected -> bottom-right [Scene] pill only!
     if task == MobileTask::Object && app.selection.is_empty() {
-        let content = ctx.content_rect();
-        let rx = (open_view.right() - content.right()) - space::SM;
-        let by = (open_view.bottom() - content.bottom()) - margin_b;
+        let rx = (open_safe.right() - content.right()) - 8.0;
+        let by = (open_safe.bottom() - content.bottom()) - margin_b;
         let resp = egui::Area::new(egui::Id::unique("mobile_scene_pill"))
             .anchor(Align2::RIGHT_BOTTOM, Vec2::new(rx, by))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
                 show_capsule(ui, &t, radius::CAPSULE, Margin::same(4), |ui| {
+                    let scene_on = *side == Some(MobileSide::Objects);
                     if icon_button_r(
                         ui,
                         Some(Icon::Sheet),
                         tr("Scene"),
-                        *side == Some(MobileSide::Objects),
+                        scene_on,
                         Vec2::new(88.0, space::ROW_TOUCH),
                         radius::CAPSULE_IN,
                     )
                     .clicked()
                     {
-                        *side = Some(MobileSide::Objects);
+                        *side = if scene_on {
+                            None
+                        } else {
+                            Some(MobileSide::Objects)
+                        };
                     }
                 });
             });
-        return (open_view.bottom() - resp.response.rect.top()).max(56.0);
+        return (open_safe.bottom() - resp.response.rect.top()).max(56.0);
     }
 
-    // Centered single 52pt concentric capsule dock (16pt outer, 4pt pad, 12pt inner buttons)
-    let content = ctx.content_rect();
-    let cx_offset = open_view.center().x - content.center().x;
-    let by_offset = (open_view.bottom() - content.bottom()) - margin_b;
-    let max_deck_w = (open_view.width() - 16.0).max(200.0);
+    // Centered single 52pt concentric capsule dock clamped inside `open_safe.width() - 16.0`
+    let cx_offset = open_safe.center().x - content.center().x;
+    let by_offset = (open_safe.bottom() - content.bottom()) - margin_b;
+    let max_deck_w = (open_safe.width() - 16.0).max(200.0);
+    let inner_pad = if narrow_phone { 3i8 } else { 4i8 };
 
     let resp = egui::Area::new(egui::Id::unique("mobile_bottom_deck"))
         .anchor(Align2::CENTER_BOTTOM, Vec2::new(cx_offset, by_offset))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            show_capsule(ui, &t, radius::CAPSULE, Margin::same(4), |ui| {
-                ui.set_max_width(max_deck_w);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = space::XS;
-                    let sq = Vec2::splat(space::ROW_TOUCH);
-                    let in_r = radius::CAPSULE_IN;
-                    match task {
-                        MobileTask::Object => {
-                            for (tool, ic, lbl) in [
-                                (Tool::Move, Icon::Move, "Move"),
-                                (Tool::Rotate, Icon::Rotate, "Rotate"),
-                                (Tool::Scale, Icon::Scale, "Scale"),
-                            ] {
-                                let active = app.tool == tool;
-                                let txt = if wide_enough_for_labels { tr(lbl) } else { "" };
-                                if icon_button_r(ui, Some(ic), txt, active, sq, in_r)
-                                    .on_hover_text(tr(lbl))
-                                    .clicked()
-                                {
-                                    app.tool = if active { Tool::Select } else { tool };
-                                }
-                            }
-                            hairline_vsep(ui, 28.0);
+            show_capsule(ui, &t, radius::CAPSULE, Margin::same(inner_pad), |ui| {
+                let inner_max = (max_deck_w - f32::from(inner_pad) * 2.0).max(180.0);
+                ui.set_max_width(inner_max);
+                egui::ScrollArea::horizontal()
+                    .id_salt(("mobile_bottom_deck_hscroll", task as u8))
+                    .auto_shrink([true, true])
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = if narrow_phone { 2.0 } else { space::XS };
+                            let sq = Vec2::splat(space::ROW_TOUCH);
+                            let in_r = radius::CAPSULE_IN;
+                            let scene_on = *side == Some(MobileSide::Objects);
                             let props_on = *side == Some(MobileSide::Properties);
-                            if icon_button_r(
-                                ui,
-                                Some(Icon::Sliders),
-                                tr("Props"),
-                                props_on,
-                                Vec2::new(76.0, space::ROW_TOUCH),
-                                in_r,
-                            )
-                            .on_hover_text(tr("Properties"))
-                            .clicked()
-                            {
-                                *side = if props_on {
-                                    None
-                                } else {
-                                    Some(MobileSide::Properties)
-                                };
-                            }
-                        }
-                        MobileTask::Edit => {
-                            if app.active_armature_id().is_some() {
-                                for (a, ic, lbl) in [
-                                    (Act::AddBone, Icon::Plus, "Add Bone"),
-                                    (Act::ExtrudeBone, Icon::Extrude, "Extrude"),
-                                    (Act::ParentBone, Icon::Constraints, "Parent"),
-                                    (Act::Delete, Icon::Trash, "Delete"),
-                                ] {
-                                    let en = a.enabled(app);
-                                    let txt = if wide_enough_for_labels { tr(lbl) } else { "" };
-                                    let r = ui.add_enabled_ui(en, |ui| {
-                                        icon_button_r(ui, Some(ic), txt, false, sq, in_r)
-                                    });
-                                    if en && r.inner.on_hover_text(tr(lbl)).clicked() {
-                                        a.run(app, ui.ctx());
-                                    }
-                                }
-                            } else {
-                                // [V/E/F cycle] [Extrude] [Inset] [Bevel] [More v] [Props]
-                                let (mode_short, next_mode) = match app.sel_mode {
-                                    EditSelMode::Vertex => ("V", EditSelMode::Edge),
-                                    EditSelMode::Edge => ("E", EditSelMode::Face),
-                                    EditSelMode::Face => ("F", EditSelMode::Vertex),
-                                };
-                                let mode_lbl = if wide_enough_for_labels {
-                                    match app.sel_mode {
-                                        EditSelMode::Vertex => tr("Vertex"),
-                                        EditSelMode::Edge => tr("Edge"),
-                                        EditSelMode::Face => tr("Face"),
-                                    }
-                                } else {
-                                    mode_short
-                                };
-                                if icon_button_r(
-                                    ui,
-                                    Some(Icon::Select),
-                                    mode_lbl,
-                                    true,
-                                    Vec2::new(48.0, space::ROW_TOUCH),
-                                    in_r,
-                                )
-                                .on_hover_text(tr("Cycle Vertex / Edge / Face"))
-                                .clicked()
-                                {
-                                    app.set_edit_sel_mode(next_mode);
-                                }
 
-                                for (a, ic, lbl) in [
-                                    (Act::Extrude, Icon::Extrude, "Extrude"),
-                                    (Act::Inset, Icon::Inset, "Inset"),
-                                    (Act::Bevel, Icon::Bevel, "Bevel"),
-                                ] {
-                                    let en = a.enabled(app);
-                                    let txt = if wide_enough_for_labels { tr(lbl) } else { "" };
-                                    let r = ui.add_enabled_ui(en, |ui| {
-                                        icon_button_r(ui, Some(ic), txt, false, sq, in_r)
-                                    });
-                                    if en && r.inner.on_hover_text(tr(lbl)).clicked() {
-                                        a.run(app, ui.ctx());
+                            match task {
+                                MobileTask::Object => {
+                                    for (tool, ic, lbl) in [
+                                        (Tool::Move, Icon::Move, "Move"),
+                                        (Tool::Rotate, Icon::Rotate, "Rotate"),
+                                        (Tool::Scale, Icon::Scale, "Scale"),
+                                    ] {
+                                        let active = app.tool == tool;
+                                        let txt = if wide_enough_for_labels { tr(lbl) } else { "" };
+                                        if icon_button_r(ui, Some(ic), txt, active, sq, in_r)
+                                            .on_hover_text(tr(lbl))
+                                            .clicked()
+                                        {
+                                            app.tool = if active { Tool::Select } else { tool };
+                                        }
+                                    }
+                                    hairline_vsep(ui, 28.0);
+                                    if icon_button_r(
+                                        ui,
+                                        Some(Icon::Sheet),
+                                        if wide_enough_for_labels { tr("Scene") } else { "" },
+                                        scene_on,
+                                        sq,
+                                        in_r,
+                                    )
+                                    .on_hover_text(tr("Scene Objects"))
+                                    .clicked()
+                                    {
+                                        *side = if scene_on {
+                                            None
+                                        } else {
+                                            Some(MobileSide::Objects)
+                                        };
+                                    }
+                                    if icon_button_r(
+                                        ui,
+                                        Some(Icon::Sliders),
+                                        tr("Props"),
+                                        props_on,
+                                        Vec2::new(72.0, space::ROW_TOUCH),
+                                        in_r,
+                                    )
+                                    .on_hover_text(tr("Properties"))
+                                    .clicked()
+                                    {
+                                        *side = if props_on {
+                                            None
+                                        } else {
+                                            Some(MobileSide::Properties)
+                                        };
                                     }
                                 }
+                                MobileTask::Edit => {
+                                    if app.rig_ui.painting {
+                                        if icon_button_r(ui, Some(Icon::Check), if wide_enough_for_labels { tr("Done") } else { "" }, true, sq, in_r)
+                                            .on_hover_text(tr("Done"))
+                                            .clicked()
+                                        {
+                                            app.toggle_weight_paint();
+                                        }
+                                        for (act, brush, ic, lbl) in [
+                                            (Act::WeightAdd, atlas_core::weights::Brush::Add, Icon::BrushDraw, "Add"),
+                                            (Act::WeightSubtract, atlas_core::weights::Brush::Subtract, Icon::Close, "Subtract"),
+                                            (Act::WeightSmooth, atlas_core::weights::Brush::Smooth, Icon::BrushSmooth, "Smooth"),
+                                        ] {
+                                            let txt = if wide_enough_for_labels { tr(lbl) } else { "" };
+                                            if icon_button_r(ui, Some(ic), txt, app.rig_ui.brush == brush, sq, in_r)
+                                                .on_hover_text(tr(lbl))
+                                                .clicked()
+                                            {
+                                                act.run(app, ui.ctx());
+                                            }
+                                        }
+                                        if icon_button_r(
+                                            ui,
+                                            Some(Icon::Rig),
+                                            if wide_enough_for_labels { tr("Pick Bone") } else { "" },
+                                            app.rig_ui.pick_bone_mode,
+                                            sq,
+                                            in_r,
+                                        )
+                                        .on_hover_text(tr("Pick Bone"))
+                                        .clicked()
+                                        {
+                                            app.rig_ui.pick_bone_mode = !app.rig_ui.pick_bone_mode;
+                                        }
+                                        let w_open = mobile_menu::is_open(ctx, MenuKind::WeightOps);
+                                        if icon_button_r(ui, Some(Icon::More), "", w_open, sq, in_r)
+                                            .on_hover_text(tr("Weights"))
+                                            .clicked()
+                                        {
+                                            mobile_menu::toggle(ctx, MenuKind::WeightOps);
+                                        }
+                                    } else if app.active_armature_id().is_some() {
+                                        for (a, ic, lbl) in [
+                                            (Act::AddBone, Icon::Plus, "Add Bone"),
+                                            (Act::ExtrudeBone, Icon::Extrude, "Extrude"),
+                                            (Act::ParentBone, Icon::Constraints, "Parent"),
+                                            (Act::Delete, Icon::Trash, "Delete"),
+                                        ] {
+                                            let en = a.enabled(app);
+                                            let txt = if wide_enough_for_labels { tr(lbl) } else { "" };
+                                            let r = ui.add_enabled_ui(en, |ui| {
+                                                icon_button_r(ui, Some(ic), txt, false, sq, in_r)
+                                            });
+                                            if en && r.inner.on_hover_text(tr(lbl)).clicked() {
+                                                a.run(app, ui.ctx());
+                                            }
+                                        }
+                                    } else {
+                                        // [V/E/F] [Extrude] [Inset] [Bevel] [More] [Scene] [Props]
+                                        let (mode_short, next_mode) = match app.sel_mode {
+                                            EditSelMode::Vertex => ("V", EditSelMode::Edge),
+                                            EditSelMode::Edge => ("E", EditSelMode::Face),
+                                            EditSelMode::Face => ("F", EditSelMode::Vertex),
+                                        };
+                                        let mode_lbl = if wide_enough_for_labels {
+                                            match app.sel_mode {
+                                                EditSelMode::Vertex => tr("Vertex"),
+                                                EditSelMode::Edge => tr("Edge"),
+                                                EditSelMode::Face => tr("Face"),
+                                            }
+                                        } else {
+                                            mode_short
+                                        };
+                                        if icon_button_r(
+                                            ui,
+                                            Some(Icon::Select),
+                                            mode_lbl,
+                                            true,
+                                            Vec2::new(44.0, space::ROW_TOUCH),
+                                            in_r,
+                                        )
+                                        .on_hover_text(tr("Cycle Vertex / Edge / Face"))
+                                        .clicked()
+                                        {
+                                            app.set_edit_sel_mode(next_mode);
+                                        }
 
-                                let more_btn = icon_button_r(
-                                    ui,
-                                    Some(Icon::More),
-                                    if wide_enough_for_labels { tr("More") } else { "" },
-                                    false,
-                                    sq,
-                                    in_r,
-                                )
-                                .on_hover_text(tr("More"));
-                                egui::Popup::menu(&more_btn).show(|ui| {
-                                    ui.set_min_width(220.0);
-                                    ui.spacing_mut().interact_size.y = space::ROW_TOUCH;
-                                    egui::ScrollArea::vertical()
-                                        .max_height(300.0)
-                                        .show(ui, |ui| {
-                                            menu_act_rows(
-                                                ui,
-                                                app,
-                                                &[Act::LoopCut, Act::Knife, Act::Subdivide],
-                                            );
-                                            hairline_sep(ui);
-                                            menu_act_rows(ui, app, EDIT_MORE_ACTS);
+                                        for (a, ic, lbl) in [
+                                            (Act::Extrude, Icon::Extrude, "Extrude"),
+                                            (Act::Inset, Icon::Inset, "Inset"),
+                                            (Act::Bevel, Icon::Bevel, "Bevel"),
+                                        ] {
+                                            let en = a.enabled(app);
+                                            let txt = if wide_enough_for_labels { tr(lbl) } else { "" };
+                                            let r = ui.add_enabled_ui(en, |ui| {
+                                                icon_button_r(ui, Some(ic), txt, false, sq, in_r)
+                                            });
+                                            if en && r.inner.on_hover_text(tr(lbl)).clicked() {
+                                                a.run(app, ui.ctx());
+                                            }
+                                        }
+
+                                        let more_open = mobile_menu::is_open(ctx, MenuKind::EditMore);
+                                        if icon_button_r(
+                                            ui,
+                                            Some(Icon::More),
+                                            if wide_enough_for_labels { tr("More") } else { "" },
+                                            more_open,
+                                            sq,
+                                            in_r,
+                                        )
+                                        .on_hover_text(tr("More"))
+                                        .clicked()
+                                        {
+                                            mobile_menu::toggle(ctx, MenuKind::EditMore);
+                                        }
+                                    }
+
+                                    if icon_button_r(
+                                        ui,
+                                        Some(Icon::Sheet),
+                                        if wide_enough_for_labels { tr("Scene") } else { "" },
+                                        scene_on,
+                                        sq,
+                                        in_r,
+                                    )
+                                    .on_hover_text(tr("Scene Objects"))
+                                    .clicked()
+                                    {
+                                        *side = if scene_on {
+                                            None
+                                        } else {
+                                            Some(MobileSide::Objects)
+                                        };
+                                    }
+
+                                    if icon_button_r(
+                                        ui,
+                                        Some(Icon::Sliders),
+                                        if wide_enough_for_labels { tr("Props") } else { "" },
+                                        props_on,
+                                        sq,
+                                        in_r,
+                                    )
+                                    .on_hover_text(tr("Properties"))
+                                    .clicked()
+                                    {
+                                        *side = if props_on {
+                                            None
+                                        } else {
+                                            Some(MobileSide::Properties)
+                                        };
+                                    }
+                                }
+                                MobileTask::Sculpt => {
+                                    let quick_brushes = [Brush::Draw, Brush::Smooth, Brush::Grab];
+                                    for brush in quick_brushes {
+                                        let active = app.sculpt.brush == brush;
+                                        let txt = if wide_enough_for_labels {
+                                            tr(brush.name())
+                                        } else {
+                                            ""
+                                        };
+                                        if icon_button_r(
+                                            ui,
+                                            Some(sculpt_brush_icon(brush)),
+                                            txt,
+                                            active,
+                                            sq,
+                                            in_r,
+                                        )
+                                        .on_hover_text(tr(brush.tip()))
+                                        .clicked()
+                                        {
+                                            crate::sculpt_tool::brush_action(brush).run(app, ui.ctx());
+                                        }
+                                    }
+                                    hairline_vsep(ui, 28.0);
+
+                                    if icon_button_r(
+                                        ui,
+                                        None,
+                                        tr("Carve"),
+                                        app.sculpt.invert,
+                                        Vec2::new(50.0, space::ROW_TOUCH),
+                                        in_r,
+                                    )
+                                    .clicked()
+                                    {
+                                        app.sculpt.invert = !app.sculpt.invert;
+                                    }
+
+                                    if icon_button_r(ui, None, "X", app.sculpt.mirror_x, sq, in_r)
+                                        .on_hover_text(tr("Mirror X"))
+                                        .clicked()
+                                    {
+                                        app.sculpt.mirror_x = !app.sculpt.mirror_x;
+                                    }
+
+                                    let other_brush = !quick_brushes.contains(&app.sculpt.brush);
+                                    let brushes_open = mobile_menu::is_open(ctx, MenuKind::Brushes);
+                                    if dropdown_button_clamped(
+                                        ui,
+                                        None,
+                                        tr("Brushes"),
+                                        other_brush || brushes_open,
+                                        false,
+                                        Vec2::new(space::ROW_TOUCH, space::ROW_TOUCH),
+                                        84.0,
+                                        in_r,
+                                    )
+                                    .clicked()
+                                    {
+                                        mobile_menu::toggle(ctx, MenuKind::Brushes);
+                                    }
+                                }
+                                MobileTask::Paint => {
+                                    for brush in [
+                                        PaintBrush::Draw,
+                                        PaintBrush::Erase,
+                                        PaintBrush::Blur,
+                                        PaintBrush::Fill,
+                                    ] {
+                                        let active = app.paint.brush == brush;
+                                        let txt = if wide_enough_for_labels {
+                                            tr(brush.name())
+                                        } else {
+                                            ""
+                                        };
+                                        if icon_button_r(
+                                            ui,
+                                            Some(paint_brush_icon(brush)),
+                                            txt,
+                                            active,
+                                            sq,
+                                            in_r,
+                                        )
+                                        .on_hover_text(tr(brush.tip()))
+                                        .clicked()
+                                        {
+                                            app.paint.brush = brush;
+                                        }
+                                    }
+                                    if paint_color_button(ui, &mut app.paint.color, sq)
+                                        .on_hover_text(tr("Brush color"))
+                                        .clicked()
+                                    {
+                                        mobile_menu::toggle(ctx, MenuKind::PaintColor);
+                                    }
+
+                                    let cfg_open = mobile_menu::is_open(ctx, MenuKind::PaintSettings);
+                                    if icon_button_r(
+                                        ui,
+                                        Some(Icon::Settings),
+                                        "",
+                                        cfg_open,
+                                        sq,
+                                        in_r,
+                                    )
+                                    .on_hover_text(tr("Paint"))
+                                    .clicked()
+                                    {
+                                        mobile_menu::toggle(ctx, MenuKind::PaintSettings);
+                                    }
+                                }
+                                MobileTask::Pose => {
+                                    for (tool, ic, lbl) in [
+                                        (Tool::Rotate, Icon::Rotate, "Rotate"),
+                                        (Tool::Move, Icon::Move, "Move"),
+                                    ] {
+                                        let txt = if wide_enough_for_labels { tr(lbl) } else { "" };
+                                        if icon_button_r(ui, Some(ic), txt, app.tool == tool, sq, in_r)
+                                            .on_hover_text(tr(lbl))
+                                            .clicked()
+                                        {
+                                            app.tool = tool;
+                                        }
+                                    }
+                                    for (a, ic, lbl) in [
+                                        (Act::InsertKey, Icon::Diamond, "Key"),
+                                        (Act::ResetPose, Icon::Reset, "Reset"),
+                                    ] {
+                                        let en = a.enabled(app);
+                                        let txt = if wide_enough_for_labels { tr(lbl) } else { "" };
+                                        let r = ui.add_enabled_ui(en, |ui| {
+                                            icon_button_r(ui, Some(ic), txt, false, sq, in_r)
                                         });
-                                });
-                            }
-
-                            let props_on = *side == Some(MobileSide::Properties);
-                            if icon_button_r(
-                                ui,
-                                Some(Icon::Sliders),
-                                if wide_enough_for_labels { tr("Props") } else { "" },
-                                props_on,
-                                sq,
-                                in_r,
-                            )
-                            .on_hover_text(tr("Properties"))
-                            .clicked()
-                            {
-                                *side = if props_on {
-                                    None
-                                } else {
-                                    Some(MobileSide::Properties)
-                                };
-                            }
-                        }
-                        MobileTask::Sculpt => {
-                            // Two-thumb mobile sculpt deck: Draw, Smooth, Grab | Carve, X, Brushes v (>= 44pt each)
-                            let quick_brushes = [Brush::Draw, Brush::Smooth, Brush::Grab];
-                            for brush in quick_brushes {
-                                let active = app.sculpt.brush == brush;
-                                let txt = if wide_enough_for_labels {
-                                    tr(brush.name())
-                                } else {
-                                    ""
-                                };
-                                if icon_button_r(
-                                    ui,
-                                    Some(sculpt_brush_icon(brush)),
-                                    txt,
-                                    active,
-                                    sq,
-                                    in_r,
-                                )
-                                .on_hover_text(tr(brush.tip()))
-                                .clicked()
-                                {
-                                    crate::sculpt_tool::brush_action(brush).run(app, ui.ctx());
-                                }
-                            }
-                            hairline_vsep(ui, 28.0);
-
-                            if icon_button_r(
-                                ui,
-                                None,
-                                tr("Carve"),
-                                app.sculpt.invert,
-                                Vec2::new(54.0, space::ROW_TOUCH),
-                                in_r,
-                            )
-                            .on_hover_text(tr("Invert brush stroke to carve inward (same as holding Shift)"))
-                            .clicked()
-                            {
-                                app.sculpt.invert = !app.sculpt.invert;
-                            }
-
-                            if icon_button_r(ui, None, "X", app.sculpt.mirror_x, sq, in_r)
-                                .on_hover_text(tr("Mirror X"))
-                                .clicked()
-                            {
-                                app.sculpt.mirror_x = !app.sculpt.mirror_x;
-                            }
-
-                            let other_brush = !quick_brushes.contains(&app.sculpt.brush);
-                            let brushes_btn = dropdown_button_r(
-                                ui,
-                                None,
-                                tr("Brushes"),
-                                other_brush,
-                                false,
-                                Vec2::new(space::ROW_TOUCH, space::ROW_TOUCH),
-                                in_r,
-                            )
-                            .on_hover_text(tr("Sculpt Settings"));
-                            egui::Popup::menu(&brushes_btn).show(|ui| {
-                                ui.set_width(256.0);
-                                ui.spacing_mut().interact_size.y = space::ROW_TOUCH;
-                                egui::ScrollArea::vertical()
-                                    .max_height(340.0)
-                                    .show(ui, |ui| {
-                                        crate::sculpt_tool::toolbar(app, ui);
-                                    });
-                            });
-                        }
-                        MobileTask::Paint => {
-                            // [Draw] [Erase] [Blur] [Fill] [Color] [Settings v]
-                            for brush in [
-                                PaintBrush::Draw,
-                                PaintBrush::Erase,
-                                PaintBrush::Blur,
-                                PaintBrush::Fill,
-                            ] {
-                                let active = app.paint.brush == brush;
-                                let txt = if wide_enough_for_labels {
-                                    tr(brush.name())
-                                } else {
-                                    ""
-                                };
-                                if icon_button_r(
-                                    ui,
-                                    Some(paint_brush_icon(brush)),
-                                    txt,
-                                    active,
-                                    sq,
-                                    in_r,
-                                )
-                                .on_hover_text(tr(brush.tip()))
-                                .clicked()
-                                {
-                                    app.paint.brush = brush;
-                                }
-                            }
-                            let col_btn = paint_color_button(ui, &mut app.paint.color, sq)
-                                .on_hover_text(tr("Brush color"));
-                            egui::Popup::menu(&col_btn).show(|ui| {
-                                ui.color_edit_button_rgba_unmultiplied(&mut app.paint.color);
-                            });
-
-                            let cfg_btn = icon_button_r(ui, Some(Icon::Settings), "", false, sq, in_r)
-                                .on_hover_text(tr("Paint"));
-                            egui::Popup::menu(&cfg_btn).show(|ui| {
-                                ui.set_width(256.0);
-                                ui.spacing_mut().interact_size.y = space::ROW_TOUCH;
-                                egui::ScrollArea::vertical()
-                                    .max_height(320.0)
-                                    .show(ui, |ui| {
-                                        if menu_row(
-                                            ui,
-                                            Some(Icon::Material),
-                                            tr("Texture"),
-                                            "",
-                                            app.paint.target == PaintTarget::Texture,
-                                            true,
-                                        )
-                                        .clicked()
-                                        {
-                                            crate::paint_tool::flush(app);
-                                            app.paint.target = PaintTarget::Texture;
+                                        if en && r.inner.on_hover_text(tr(a.label())).clicked() {
+                                            a.run(app, ui.ctx());
                                         }
-                                        if menu_row(
-                                            ui,
-                                            Some(Icon::Mesh),
-                                            tr("Vertex Colors"),
-                                            "",
-                                            app.paint.target == PaintTarget::Vertex,
-                                            true,
-                                        )
-                                        .clicked()
-                                        {
-                                            crate::paint_tool::flush(app);
-                                            app.paint.target = PaintTarget::Vertex;
-                                        }
-                                        hairline_sep(ui);
-                                        crate::paint_tool::toolbar(app, ui);
-                                    });
-                            });
-                        }
-                        MobileTask::Pose => {
-                            // [Rotate] [Move] [IK] [Key] [Props]
-                            for (tool, ic, lbl) in [
-                                (Tool::Rotate, Icon::Rotate, "Rotate"),
-                                (Tool::Move, Icon::Move, "Move"),
-                            ] {
-                                let txt = if wide_enough_for_labels { tr(lbl) } else { "" };
-                                if icon_button_r(ui, Some(ic), txt, app.tool == tool, sq, in_r)
-                                    .on_hover_text(tr(lbl))
+                                    }
+                                    let pose_more_open = mobile_menu::is_open(ctx, MenuKind::PoseMore);
+                                    if icon_button_r(
+                                        ui,
+                                        Some(Icon::More),
+                                        if wide_enough_for_labels { tr("More") } else { "" },
+                                        pose_more_open,
+                                        sq,
+                                        in_r,
+                                    )
+                                    .on_hover_text(tr("Pose"))
                                     .clicked()
-                                {
-                                    app.tool = tool;
+                                    {
+                                        mobile_menu::toggle(ctx, MenuKind::PoseMore);
+                                    }
+                                    if icon_button_r(
+                                        ui,
+                                        Some(Icon::Sheet),
+                                        if wide_enough_for_labels { tr("Scene") } else { "" },
+                                        scene_on,
+                                        sq,
+                                        in_r,
+                                    )
+                                    .on_hover_text(tr("Scene Objects"))
+                                    .clicked()
+                                    {
+                                        *side = if scene_on {
+                                            None
+                                        } else {
+                                            Some(MobileSide::Objects)
+                                        };
+                                    }
+                                    if icon_button_r(
+                                        ui,
+                                        Some(Icon::Sliders),
+                                        if wide_enough_for_labels { tr("Props") } else { "" },
+                                        props_on,
+                                        sq,
+                                        in_r,
+                                    )
+                                    .on_hover_text(tr("Properties"))
+                                    .clicked()
+                                    {
+                                        *side = if props_on {
+                                            None
+                                        } else {
+                                            Some(MobileSide::Properties)
+                                        };
+                                    }
                                 }
-                            }
-                            for (a, ic, lbl) in [
-                                (Act::AddIk, Icon::Rig, "IK"),
-                                (Act::InsertKey, Icon::Diamond, "Key"),
-                            ] {
-                                let en = a.enabled(app);
-                                let txt = if wide_enough_for_labels { tr(lbl) } else { "" };
-                                let r = ui.add_enabled_ui(en, |ui| {
-                                    icon_button_r(ui, Some(ic), txt, false, sq, in_r)
-                                });
-                                if en && r.inner.on_hover_text(tr(a.label())).clicked() {
-                                    a.run(app, ui.ctx());
+                                MobileTask::Look => {
+                                    let shade_open = mobile_menu::is_open(ctx, MenuKind::Shading);
+                                    if dropdown_button_clamped(
+                                        ui,
+                                        Some(Icon::Wireframe),
+                                        if narrow_phone { "" } else { tr("Shading") },
+                                        shade_open,
+                                        false,
+                                        Vec2::new(if narrow_phone { 48.0 } else { 78.0 }, space::ROW_TOUCH),
+                                        90.0,
+                                        in_r,
+                                    )
+                                    .clicked()
+                                    {
+                                        mobile_menu::toggle(ctx, MenuKind::Shading);
+                                    }
+
+                                    if icon_button_r(
+                                        ui,
+                                        Some(Icon::Camera),
+                                        if wide_enough_for_labels { tr("Camera") } else { "" },
+                                        app.camera_view,
+                                        sq,
+                                        in_r,
+                                    )
+                                    .on_hover_text(tr("Camera View"))
+                                    .clicked()
+                                    {
+                                        Act::ViewCamera.run(app, ui.ctx());
+                                    }
+
+                                    if icon_button_r(
+                                        ui,
+                                        Some(Icon::Sheet),
+                                        if wide_enough_for_labels { tr("Scene") } else { "" },
+                                        scene_on,
+                                        sq,
+                                        in_r,
+                                    )
+                                    .on_hover_text(tr("Scene Objects"))
+                                    .clicked()
+                                    {
+                                        *side = if scene_on {
+                                            None
+                                        } else {
+                                            Some(MobileSide::Objects)
+                                        };
+                                    }
+
+                                    let mat_on = props_on
+                                        && matches!(
+                                            app.ui_state.props_tab,
+                                            PropsTab::Material | PropsTab::Render
+                                        );
+                                    if icon_button_r(
+                                        ui,
+                                        Some(Icon::Material),
+                                        if narrow_phone { "" } else { tr("Look") },
+                                        mat_on,
+                                        Vec2::new(if narrow_phone { space::ROW_TOUCH } else { 68.0 }, space::ROW_TOUCH),
+                                        in_r,
+                                    )
+                                    .on_hover_text(tr("Look"))
+                                    .clicked()
+                                    {
+                                        app.ui_state.props_tab = PropsTab::Material;
+                                        *side = if mat_on {
+                                            None
+                                        } else {
+                                            Some(MobileSide::Properties)
+                                        };
+                                    }
+
+                                    if primary_cta_r(
+                                        ui,
+                                        Some(Icon::Render),
+                                        tr("Render"),
+                                        Vec2::new(76.0, space::ROW_TOUCH),
+                                        in_r,
+                                    )
+                                    .clicked()
+                                    {
+                                        Act::RenderImage.run(app, ui.ctx());
+                                    }
                                 }
+                                MobileTask::Animate => {}
                             }
-                            let props_on = *side == Some(MobileSide::Properties);
-                            if icon_button_r(
-                                ui,
-                                Some(Icon::Sliders),
-                                if wide_enough_for_labels { tr("Props") } else { "" },
-                                props_on,
-                                sq,
-                                in_r,
-                            )
-                            .on_hover_text(tr("Properties"))
-                            .clicked()
-                            {
-                                *side = if props_on {
-                                    None
-                                } else {
-                                    Some(MobileSide::Properties)
-                                };
-                            }
-                        }
-                        MobileTask::Look => {
-                            // [Shading v] [Camera] [Material / FX] [Render]
-                            let shade_btn = dropdown_button_r(
-                                ui,
-                                Some(Icon::Wireframe),
-                                tr("Shading"),
-                                false,
-                                false,
-                                Vec2::new(82.0, space::ROW_TOUCH),
-                                in_r,
-                            );
-                            egui::Popup::menu(&shade_btn).show(|ui| {
-                                ui.spacing_mut().interact_size.y = space::ROW_TOUCH;
-                                shading_popup(app, ui);
-                            });
-
-                            if icon_button_r(
-                                ui,
-                                Some(Icon::Camera),
-                                if wide_enough_for_labels { tr("Camera") } else { "" },
-                                app.camera_view,
-                                sq,
-                                in_r,
-                            )
-                            .on_hover_text(tr("Camera View"))
-                            .clicked()
-                            {
-                                Act::ViewCamera.run(app, ui.ctx());
-                            }
-
-                            let mat_on = *side == Some(MobileSide::Properties)
-                                && matches!(
-                                    app.ui_state.props_tab,
-                                    PropsTab::Material | PropsTab::Render
-                                );
-                            if icon_button_r(
-                                ui,
-                                Some(Icon::Material),
-                                tr("Look"),
-                                mat_on,
-                                Vec2::new(72.0, space::ROW_TOUCH),
-                                in_r,
-                            )
-                            .clicked()
-                            {
-                                app.ui_state.props_tab = PropsTab::Material;
-                                *side = if mat_on {
-                                    None
-                                } else {
-                                    Some(MobileSide::Properties)
-                                };
-                            }
-
-                            if primary_cta_r(
-                                ui,
-                                Some(Icon::Render),
-                                tr("Render"),
-                                Vec2::new(84.0, space::ROW_TOUCH),
-                                in_r,
-                            )
-                            .clicked()
-                            {
-                                Act::RenderImage.run(app, ui.ctx());
-                            }
-                        }
-                        MobileTask::Animate => {}
-                    }
-                });
+                        });
+                    });
             });
         });
 
-    (open_view.bottom() - resp.response.rect.top()).max(56.0)
+    (open_safe.bottom() - resp.response.rect.top()).max(56.0)
 }
 
 /// Compute the current Portrait Deep Sheet height (compact 49.5% / expanded 74% detent).
@@ -865,16 +951,20 @@ pub fn show_portrait_sheet_overlay(
         spread: 0,
         color: t.float_shadow_color,
     };
+    let ins = shell::safe_insets(ctx);
+    let pad_l = (space::SM + ins.left).round().clamp(8.0, 48.0) as i8;
+    let pad_r = (space::SM + ins.right).round().clamp(8.0, 48.0) as i8;
+    let pad_b = (space::XS + ins.bottom).round().clamp(4.0, 56.0) as i8;
     let frame = egui::Frame::NONE
         .fill(t.bg_panel)
         .stroke(Stroke::new(1.0, t.hairline))
         .corner_radius(cr)
         .shadow(shadow)
         .inner_margin(Margin {
-            left: space::SM as i8,
-            right: space::SM as i8,
+            left: pad_l,
+            right: pad_r,
             top: 4,
-            bottom: space::XS as i8,
+            bottom: pad_b,
         });
 
     let mut close_requested = false;
@@ -885,8 +975,8 @@ pub fn show_portrait_sheet_overlay(
             ui.set_min_size(sheet_rect.size());
             ui.set_max_size(sheet_rect.size());
             let ir = frame.show(ui, |ui| {
-                let inner_w = (sheet_rect.width() - space::SM * 2.0).max(160.0);
-                let inner_h = (sheet_rect.height() - 8.0).max(120.0);
+                let inner_w = (sheet_rect.width() - f32::from(pad_l) - f32::from(pad_r)).max(160.0);
+                let inner_h = (sheet_rect.height() - 4.0 - f32::from(pad_b)).max(120.0);
                 ui.set_min_size(Vec2::new(inner_w, inner_h));
                 ui.set_max_size(Vec2::new(inner_w, inner_h));
                 ui.spacing_mut().interact_size.y = space::ROW_TOUCH;
@@ -1017,19 +1107,20 @@ pub fn show_portrait_sheet_overlay(
                             0 => {
                                 if app.project_bundle.is_some() {
                                     let scene_lbl = app.active_scene_title();
-                                    let sb = dropdown_button_r(
+                                    let scene_open = mobile_menu::is_open(ctx, MenuKind::Scene);
+                                    if dropdown_button_r(
                                         ui,
                                         Some(Icon::Sheet),
                                         &scene_lbl,
-                                        false,
+                                        scene_open,
                                         false,
                                         Vec2::new(ui.available_width(), space::ROW_TOUCH),
                                         radius::CTRL,
-                                    );
-                                    egui::Popup::menu(&sb).show(|ui| {
-                                        ui.spacing_mut().interact_size.y = space::ROW_TOUCH;
-                                        crate::ui::top_bar::scene_bundle_popup(app, ui);
-                                    });
+                                    )
+                                    .clicked()
+                                    {
+                                        mobile_menu::toggle(ctx, MenuKind::Scene);
+                                    }
                                     ui.add_space(space::XS);
                                 }
                                 let mut sub = ctx
@@ -1119,12 +1210,13 @@ pub fn show_portrait_sheet_overlay(
                                     panels::properties_body(app, ui);
                                 }
                             }
-                            _ => {
-                                app.ui_state.props_tab = PropsTab::Modifiers;
-                                panels::properties_body(app, ui);
+                                _ => {
+                                    app.ui_state.props_tab = PropsTab::Modifiers;
+                                    panels::properties_body(app, ui);
+                                }
                             }
-                        }
-                    });
+                            ui.add_space(space::MD);
+                        });
             });
             // Machined curved 1px specular lip along the 18pt rounded top edge of the sheet
             paint_top_edge_line(
@@ -1155,14 +1247,24 @@ pub fn show_landscape_drawer(
     side: &mut Option<MobileSide>,
 ) -> f32 {
     let t = tokens::ctx(ctx);
-    let drawer_w = 320.0_f32.min(content.width() * 0.62);
+    let ins = shell::safe_insets(ctx);
+    let drawer_w = (320.0_f32 + ins.right).min(content.width() * 0.62);
     let drawer_rect = Rect::from_min_size(
         Pos2::new(content.right() - drawer_w, content.top()),
         Vec2::new(drawer_w, content.height()),
     );
+    let pad_l = space::SM as i8;
+    let pad_r = (space::SM + ins.right).round().clamp(8.0, 56.0) as i8;
+    let pad_t = (space::SM + ins.top).round().clamp(8.0, 56.0) as i8;
+    let pad_b = (space::SM + ins.bottom).round().clamp(8.0, 56.0) as i8;
     let frame = egui::Frame::NONE
         .fill(t.bg_panel)
-        .inner_margin(Margin::symmetric(space::SM as i8, space::SM as i8));
+        .inner_margin(Margin {
+            left: pad_l,
+            right: pad_r,
+            top: pad_t,
+            bottom: pad_b,
+        });
 
     egui::Area::new(egui::Id::unique("atlas_mobile_landscape_drawer"))
         .fixed_pos(drawer_rect.min)
@@ -1172,8 +1274,8 @@ pub fn show_landscape_drawer(
             ui.set_max_size(drawer_rect.size());
             frame.show(ui, |ui| {
                 ui.set_min_size(Vec2::new(
-                    drawer_w - space::SM * 2.0,
-                    content.height() - space::SM * 2.0,
+                    (drawer_w - f32::from(pad_l) - f32::from(pad_r)).max(160.0),
+                    (content.height() - f32::from(pad_t) - f32::from(pad_b)).max(120.0),
                 ));
                 ui.spacing_mut().interact_size.y = space::ROW_TOUCH;
                 let cur = MobileSide::to_u8(*side);

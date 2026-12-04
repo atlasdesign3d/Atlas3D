@@ -21,41 +21,57 @@ pub fn constraint_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let mut drivers = o.drivers.clone();
 
     // ------------------------------------------------------------------ Constraints Section
-    ui.scope(|ui| {
-        ui.menu_button(RichText::new(format!("+ {}", tr("Add Constraint..."))).color(t.ink_primary), |ui| {
-            for (type_id, name) in [
-                ("copy_location", "Copy Location"),
-                ("copy_rotation", "Copy Rotation"),
-                ("copy_scale", "Copy Scale"),
-                ("track_to", "Track To"),
-                ("damped_track", "Damped Track"),
-                ("child_of", "Child Of"),
-                ("limit_location", "Limit Location"),
-                ("limit_rotation", "Limit Rotation"),
-                ("limit_scale", "Limit Scale"),
-                ("keep_volume", "Keep Volume"),
-            ] {
-                if ui.button(tr(name)).clicked() {
-                    let mut c = Constraint::default_for(type_id);
-                    if c.kind.has_target() {
-                        for &sel_id in &app.selection {
-                            if !atlas_core::constraints::would_loop(&app.scene, id, sel_id) {
-                                c.kind.set_target(Some(sel_id));
-                                if type_id == "child_of" {
-                                    if let Some(target_obj) = app.scene.get(sel_id) {
-                                        set_child_of_offset(&mut c, o, target_obj);
+    if crate::ui::shell::is_touch_ui(ui.ctx()) {
+        if secondary_button(
+            ui,
+            Some(Icon::Plus),
+            tr("Add Constraint..."),
+            Vec2::new(ui.available_width(), row_h),
+        )
+        .clicked()
+        {
+            crate::ui::mobile_menu::toggle(
+                ui.ctx(),
+                crate::ui::mobile_menu::MenuKind::AddConstraint(id),
+            );
+        }
+    } else {
+        ui.scope(|ui| {
+            ui.menu_button(RichText::new(format!("+ {}", tr("Add Constraint..."))).color(t.ink_primary), |ui| {
+                for (type_id, name) in [
+                    ("copy_location", "Copy Location"),
+                    ("copy_rotation", "Copy Rotation"),
+                    ("copy_scale", "Copy Scale"),
+                    ("track_to", "Track To"),
+                    ("damped_track", "Damped Track"),
+                    ("child_of", "Child Of"),
+                    ("limit_location", "Limit Location"),
+                    ("limit_rotation", "Limit Rotation"),
+                    ("limit_scale", "Limit Scale"),
+                    ("keep_volume", "Keep Volume"),
+                ] {
+                    if ui.button(tr(name)).clicked() {
+                        let mut c = Constraint::default_for(type_id);
+                        if c.kind.has_target() {
+                            for &sel_id in &app.selection {
+                                if !atlas_core::constraints::would_loop(&app.scene, id, sel_id) {
+                                    c.kind.set_target(Some(sel_id));
+                                    if type_id == "child_of" {
+                                        if let Some(target_obj) = app.scene.get(sel_id) {
+                                            set_child_of_offset(&mut c, o, target_obj);
+                                        }
                                     }
+                                    break;
                                 }
-                                break;
                             }
                         }
+                        constraints.push(c);
+                        ui.close();
                     }
-                    constraints.push(c);
-                    ui.close();
                 }
-            }
+            });
         });
-    });
+    }
 
     if constraints.is_empty() {
         ui.label(

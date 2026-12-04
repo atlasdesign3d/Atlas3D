@@ -233,12 +233,12 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     let mut start_now = false;
     let mut cancel = false;
     let mut save = false;
-    let screen = ctx.content_rect().size();
-    egui::Window::new(format!("🔥 {}", tr("Bake Textures")))
+    let screen = crate::ui::shell::safe_rect(ctx).size();
+    let win = egui::Window::new(tr("Bake Textures"))
         .open(&mut open)
         .default_width(340.0f32.min(screen.x - 20.0))
-        .max_height((screen.y - 60.0).max(200.0))
-        .show(ctx, |ui| {
+        .max_height((screen.y - 60.0).max(200.0));
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
                 match &target_name {
                     Some(n) => ui.label(RichText::new(format!("{}: {n}", tr("Bake onto"))).strong()),

@@ -181,6 +181,7 @@ fn poll_import(app: &mut App, ctx: &egui::Context) {
         app.batch_backup.imp_run = None;
         app.batch_backup.imp_progress = None;
         app.project_thumbnails.clear();
+        app.projects_cache.invalidate();
         let msg = format!("{}: {} · {}: {}", tr("Projects restored"), r.projects(), tr("Failed"), r.failed());
         app.batch_backup.imp_report = Some(r);
         app.toast(msg);
@@ -196,17 +197,17 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let running = app.batch_backup.run.is_some() || app.batch_backup.imp_run.is_some();
     let touch = app.prefs.touch || crate::platform::is_mobile();
     let row_h = if touch { 44.0 } else { 26.0 };
-    let screen = ctx.content_rect();
-    let width = (screen.width() - 32.0).clamp(300.0, 560.0);
+    let screen = crate::ui::shell::safe_rect(ctx);
+    let width = (screen.width() - 32.0).clamp(240.0, 560.0);
     let mut open = true;
     let mut switch = None;
-    egui::Window::new(format!("💾 {}", tr("Batch Backup")))
+    let win = egui::Window::new(tr("Batch Backup"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
         .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .fixed_size([width, 0.0])
-        .show(ctx, |ui| {
+        .fixed_size([width, 0.0]);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
             ui.add_enabled_ui(!running, |ui| {
                 ui.horizontal(|ui| {
                     let restore = app.batch_backup.restore;

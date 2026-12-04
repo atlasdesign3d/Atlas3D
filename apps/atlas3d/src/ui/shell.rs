@@ -9,15 +9,125 @@ use crate::panels;
 use crate::tr;
 use crate::ui::icons::{self, Icon};
 use crate::ui::mobile_deck::{self, MobileSide, MobileTask};
+use crate::ui::mobile_menu;
 use crate::ui::primitives::{
     hairline_sep, icon_button, paint_top_edge_line, popup_frame, segmented_bar_full,
 };
-use crate::ui::scrub::elastic_touch_rail_with_icon;
+use crate::ui::scrub::elastic_touch_rail_with_height;
 use crate::ui::tokens::{self, radius, space, type_scale};
 use crate::ui::{mode_strip, status_bar, timeline, tool_rail, top_bar};
 use atlas_core::modifiers::ModKind;
 use atlas_core::touch::LayoutClass;
 use eframe::egui::{self, Align2, Margin, Pos2, Rect, RichText, Stroke, Vec2};
+
+/// Logical-point safe-area insets clearing system bars, cutouts, and gesture pills.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SafeInsets {
+    pub top: f32,
+    pub bottom: f32,
+    pub left: f32,
+    pub right: f32,
+}
+
+/// True whenever the active interface is Mobile (`MobilePortrait` / `MobileLandscape`)
+/// or running on Android, so touch menus, safe insets, and PC-shortcut suppression engage.
+pub fn is_touch_ui(ctx: &egui::Context) -> bool {
+    if cfg!(target_os = "android") {
+        return true;
+    }
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique("atlas_is_mobile")))
+        .unwrap_or(false)
+}
+
+/// Platform safe-area insets in logical egui points.
+pub fn safe_insets(ctx: &egui::Context) -> SafeInsets {
+    if !is_touch_ui(ctx) {
+        return SafeInsets::default();
+    }
+    #[cfg(target_os = "android")]
+    {
+        let content = ctx.content_rect();
+        let ppp = ctx.pixels_per_point().max(1.0);
+        let px = crate::android::safe_insets_px();
+        // Safety floors clear notches, status bars, and gesture pills even before
+        // the first native inset callback completes.
+        let top = (px[0] / ppp).max(28.0).min(content.height() * 0.25);
+        let bottom = (px[1] / ppp).max(18.0).min(content.height() * 0.25);
+        let left = (px[2] / ppp).max(8.0).min(content.width() * 0.20);
+        let right = (px[3] / ppp).max(8.0).min(content.width() * 0.20);
+        SafeInsets { top, bottom, left, right }
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        SafeInsets {
+            top: 10.0,
+            bottom: 10.0,
+            left: 10.0,
+            right: 10.0,
+        }
+    }
+}
+
+/// Viewport rectangle inset by [`safe_insets`], guaranteed non-degenerate.
+pub fn safe_rect(ctx: &egui::Context) -> Rect {
+    let content = ctx.content_rect();
+    let ins = safe_insets(ctx);
+    let min = Pos2::new(
+        (content.left() + ins.left).min(content.right() - 60.0),
+        (content.top() + ins.top).min(content.bottom() - 60.0),
+    );
+    let max = Pos2::new(
+        (content.right() - ins.right).max(min.x + 60.0),
+        (content.bottom() - ins.bottom).max(min.y + 60.0),
+    );
+    Rect::from_min_max(min, max)
+}
+
+/// Pin a secondary `egui::Window` cleanly inside `safe_rect` on Mobile so dialogs
+/// never overflow phone edges; leaves Desktop windows untouched.
+pub fn mobile_constrain_window<'a>(
+    ctx: &egui::Context,
+    win: egui::Window<'a>,
+) -> egui::Window<'a> {
+    if !is_touch_ui(ctx) {
+        return win;
+    }
+    let sr = safe_rect(ctx).shrink(8.0);
+    let w = sr.width().max(160.0);
+    let h = sr.height().max(160.0);
+    win.constrain_to(sr)
+        .movable(false)
+        .collapsible(false)
+        .resizable(false)
+        .min_size([120.0, 120.0])
+        .max_size([w, h])
+        .fixed_pos(sr.min)
+        .fixed_size([w, h])
+}
+
+/// Pin a compact secondary dialog (e.g. Delete/Dissolve, Rename Marker, About)
+/// centered inside `safe_rect` on Mobile; leaves Desktop dialogs untouched.
+pub fn mobile_constrain_compact_dialog<'a>(
+    ctx: &egui::Context,
+    win: egui::Window<'a>,
+) -> egui::Window<'a> {
+    if !is_touch_ui(ctx) {
+        return win;
+    }
+    let sr = safe_rect(ctx).shrink(12.0);
+    let max_w = sr.width().clamp(180.0, 360.0);
+    let max_h = (sr.height() * 0.78).max(140.0);
+    win.constrain_to(sr)
+        .movable(false)
+        .collapsible(false)
+        .resizable(false)
+        .vscroll(true)
+        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
+        .min_width(160.0)
+        .default_width(max_w)
+        .max_width(max_w)
+        .max_height(max_h)
+}
 
 /// Which interface style the user prefers.
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug, serde::Serialize, serde::Deserialize)]
@@ -258,21 +368,29 @@ fn paint_safe_area(ctx: &egui::Context) {
 /// Quiet exit pill when Clean View (F11) hides all studio chrome.
 pub fn clean_exit_button(app: &mut App, ctx: &egui::Context) {
     let t = tokens::ctx(ctx);
+    let touch = is_touch_ui(ctx);
+    let content = ctx.content_rect();
+    let sr = safe_rect(ctx);
+    let rx = (sr.right() - content.right()) - space::SM;
+    let ty = (sr.top() - content.top()) + space::SM;
     egui::Area::new(egui::Id::unique("clean_exit"))
-        .anchor(Align2::RIGHT_TOP, Vec2::new(-space::SM, space::SM))
+        .anchor(Align2::RIGHT_TOP, Vec2::new(rx, ty))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             popup_frame(&t, radius::CARD, Margin::same(4)).show(ui, |ui| {
-                if icon_button(
+                let btn = icon_button(
                     ui,
                     Some(Icon::FrameAll),
                     tr("Show panels"),
                     false,
-                    Vec2::new(0.0, space::ROW_DESKTOP),
-                )
-                .on_hover_text(tr("Leave the clean view (F11)"))
-                .clicked()
-                {
+                    Vec2::new(0.0, if touch { space::ROW_TOUCH } else { space::ROW_DESKTOP }),
+                );
+                let btn = if touch {
+                    btn
+                } else {
+                    btn.on_hover_text(tr("Leave the clean view (F11)"))
+                };
+                if btn.clicked() {
                     app.clean_view = false;
                 }
             });
@@ -445,6 +563,8 @@ fn show_mobile(
 ) {
     let ctx = ui.ctx().clone();
     let content = ctx.content_rect();
+    let safe = safe_rect(&ctx);
+    let ins = safe_insets(&ctx);
     let is_landscape = layout == ViewportLayout::MobileLandscape;
     let portrait_sheet_open = !is_landscape && side.is_some();
     let landscape_drawer_open = is_landscape && side.is_some();
@@ -474,15 +594,15 @@ fn show_mobile(
     // Pre-seed insets for viewport HUD / Nav Gizmo before CentralPanel paints viewport
     let prev_top = ctx
         .data(|d| d.get_temp::<f32>(egui::Id::unique("mobile_top_inset")))
-        .unwrap_or(space::HEADER_TOUCH + space::SM);
+        .unwrap_or(ins.top + space::HEADER_TOUCH + space::SM);
     let prev_bot = if portrait_sheet_open {
         f32::from(radius::SHEET_TOP) + space::XS
     } else {
         ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("mobile_bottom_inset")))
-            .unwrap_or(62.0)
+            .unwrap_or(ins.bottom + 62.0)
     };
     let expected_drawer_w = if landscape_drawer_open {
-        320.0_f32.min(content.width() * 0.62)
+        (320.0_f32 + ins.right).min(content.width() * 0.62)
     } else {
         0.0
     };
@@ -511,21 +631,27 @@ fn show_mobile(
         0.0
     };
 
-    let open_view = if drawer_w > 0.0 {
-        Rect::from_min_max(view.min, Pos2::new((view.max.x - drawer_w).max(view.min.x + 120.0), view.max.y))
+    // Safe open viewport rect inside screen insets and outside any open landscape drawer.
+    let safe_right = if drawer_w > 0.0 {
+        (content.right() - drawer_w).min(safe.right())
     } else {
-        view
+        safe.right()
     };
+    let safe_bottom = view.bottom().min(safe.bottom());
+    let open_safe = Rect::from_min_max(
+        Pos2::new(safe.left(), safe.top()),
+        Pos2::new(safe_right.max(safe.left() + 120.0), safe_bottom.max(safe.top() + 120.0)),
+    );
 
     // Always-visible Mobile Top Corners ([Mode v][+] left, [Undo][Redo][...] right).
-    // Keep [Undo | Redo | Menu] visible even when Landscape drawer is open (anchored inside open_view).
+    // Keep [Undo | Redo | Menu] visible even when Landscape drawer is open (anchored inside open_safe).
     let top_inset = mobile_deck::show_top_corners(
         app,
         &ctx,
-        open_view,
+        open_safe,
         timeline_open,
         side,
-        open_view.width() < 260.0,
+        open_safe.width() < 260.0,
     );
 
     // Tap-to-place hint banner if placing a newly added object
@@ -534,12 +660,12 @@ fn show_mobile(
     }
     let placing = app.place_on_tap && !portrait_sheet_open && !landscape_drawer_open;
     if placing {
-        mobile_deck::show_place_banner(app, &ctx, open_view, top_inset);
+        mobile_deck::show_place_banner(app, &ctx, open_safe, top_inset);
     }
 
     // Bottom Deck (hidden when Portrait Deep Sheet or Compact Timeline is open)
     let bottom_inset = if !portrait_sheet_open && !*timeline_open {
-        mobile_deck::show_bottom_deck(app, &ctx, open_view, side, *timeline_open)
+        mobile_deck::show_bottom_deck(app, &ctx, open_safe, side, *timeline_open)
     } else {
         0.0
     };
@@ -549,16 +675,21 @@ fn show_mobile(
     let look_mode = mobile_deck::get_look_mode(&ctx);
     let task = MobileTask::current(app, *timeline_open, look_mode);
     if !sheet_any && !placing && !matches!(task, MobileTask::Animate | MobileTask::Look) {
+        let rail_top = (safe.top() + 66.0).max(content.top() + top_inset + space::SM);
+        let rail_bot = (safe.bottom() - 72.0).min(open_safe.bottom() - bottom_inset - space::SM);
         show_contextual_elastic_rails(
             app,
             &ctx,
-            open_view,
-            open_view.top() + top_inset + space::SM,
-            open_view.bottom() - bottom_inset - space::SM,
+            open_safe,
+            rail_top,
+            rail_bot,
             is_landscape,
             true,
         );
     }
+
+    // Touch-native drill-down modal menu sheet (zero hover cascades, scrim-backed)
+    mobile_menu::show(app, &ctx, side, timeline_open);
 
     ctx.data_mut(|d| {
         d.insert_temp(egui::Id::unique("mobile_top_inset"), top_inset);
@@ -639,16 +770,22 @@ fn show_contextual_elastic_rails(
     }
 
     let t = tokens::ctx(ctx);
-    let rail_h = if compact_landscape { 96.0 + 14.0 } else { 124.0 + 16.0 };
-    let gap = if compact_landscape { 8.0 } else { 14.0 };
-    let total_h = rail_h * rail_count as f32 + gap * (rail_count.saturating_sub(1) as f32);
+    let short_screen = compact_landscape || ctx.content_rect().height() <= 390.0;
+    let default_cap_h = if short_screen { 96.0 } else { 124.0 };
+    let caption_h = if short_screen { 14.0 } else { 16.0 };
+    let gap = if short_screen { 8.0 } else { 14.0 };
     let top_min = top_floor.max(view.top() + 8.0);
     let avail_h = bottom_ceil - top_min;
-    if avail_h < total_h {
+    let gaps_h = gap * (rail_count.saturating_sub(1) as f32);
+    let per_slot = (avail_h - gaps_h) / rail_count as f32;
+    let cap_h = (per_slot - caption_h).min(default_cap_h);
+    if cap_h < 60.0 {
         return;
     }
-    let y0 = top_min + (avail_h - total_h) * 0.5;
-    let x0 = view.left() + 10.0;
+    let rail_h = cap_h + caption_h;
+    let total_h = rail_h * rail_count as f32 + gaps_h;
+    let y0 = top_min + (avail_h - total_h).max(0.0) * 0.5;
+    let x0 = view.left() + 8.0;
 
     let dodge_id = egui::Id::unique("elastic_rail_dodge");
     let (prev_top_drag, prev_bot_drag): (f32, f32) =
@@ -961,7 +1098,7 @@ fn show_contextual_elastic_rails(
                     (prev_top_drag, prev_top_drag > 0.0)
                 };
                 let mut val = read_rail(app, spec.target);
-                let out = elastic_touch_rail_with_icon(
+                let out = elastic_touch_rail_with_height(
                     ui,
                     (spec.id, app.active()),
                     spec.icon,
@@ -973,7 +1110,8 @@ fn show_contextual_elastic_rails(
                     spec.default_val,
                     spec.perceptual,
                     spec.suffix,
-                    compact_landscape,
+                    short_screen,
+                    Some(cap_h),
                     dodge,
                     receded,
                 );

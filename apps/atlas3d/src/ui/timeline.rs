@@ -26,6 +26,8 @@ pub fn show_desktop(app: &mut App, ui: &mut egui::Ui) {
         ("atlas_graph_panel", 280.0)
     } else if app.dope.open {
         ("atlas_dope_panel", 240.0)
+    } else if app.ui_state.nla_open {
+        ("atlas_nla_panel", 210.0)
     } else {
         ("atlas_timeline_panel", app.prefs.timeline_height.clamp(124.0, 240.0))
     };
@@ -40,7 +42,7 @@ pub fn show_desktop(app: &mut App, ui: &mut egui::Ui) {
         .size_range(112.0..=(h * 0.52).max(160.0))
         .frame(frame)
         .show(ui, |ui| {
-            if !app.graph.open && !app.dope.open {
+            if !app.graph.open && !app.dope.open && !app.ui_state.nla_open {
                 app.prefs.timeline_height = ui.max_rect().height().clamp(112.0, 280.0);
             }
             show_contents(app, ui, false, None);
@@ -58,16 +60,25 @@ pub fn show_desktop(app: &mut App, ui: &mut egui::Ui) {
 /// Automatically expands slightly when user explicitly switches to Dope Sheet or Curves.
 pub fn show_mobile(app: &mut App, ui: &mut egui::Ui, close_timeline: &mut bool) {
     let t = tokens::of(ui);
+    let ins = crate::ui::shell::safe_insets(ui.ctx());
     let h = ui.ctx().content_rect().height();
-    let panel_h = if app.graph.open || app.dope.open {
-        (h * 0.48).clamp(168.0, 260.0)
+    let pad_l = (6.0 + ins.left).round().clamp(6.0, 48.0) as i8;
+    let pad_r = (6.0 + ins.right).round().clamp(6.0, 48.0) as i8;
+    let pad_b = (4.0 + ins.bottom).round().clamp(4.0, 56.0) as i8;
+    let panel_h = if app.graph.open || app.dope.open || app.ui_state.nla_open {
+        (h * 0.48 + f32::from(pad_b)).clamp(168.0, h * 0.65)
     } else {
-        92.0
+        92.0 + f32::from(pad_b)
     };
 
     let frame = egui::Frame::NONE
         .fill(t.bg_panel)
-        .inner_margin(Margin::symmetric(6, 2));
+        .inner_margin(Margin {
+            left: pad_l,
+            right: pad_r,
+            top: 2,
+            bottom: pad_b,
+        });
 
     let resp = egui::Panel::bottom("atlas_mobile_timeline_strip")
         .resizable(false)
@@ -103,33 +114,116 @@ pub fn show_contents(
         crate::graph_editor::show(app, ui, narrow);
     } else if app.dope.open {
         crate::dopesheet::show(app, ui, compact || ui.available_width() < 700.0);
+    } else if app.ui_state.nla_open {
+        crate::ui_nla::timeline_view(app, ui, compact);
     } else {
         track_area(app, ui, compact);
     }
 }
 
-fn active_view_idx(app: &App) -> usize {
+pub(crate) fn active_view_idx(app: &App) -> usize {
     if app.graph.open {
         2
     } else if app.dope.open {
         1
+    } else if app.ui_state.nla_open {
+        3
     } else {
         0
     }
 }
 
-fn set_view_idx(app: &mut App, idx: usize) {
+pub(crate) fn set_view_idx(app: &mut App, idx: usize) {
     match idx {
         0 => {
             app.graph.open = false;
             app.dope.open = false;
+            app.ui_state.nla_open = false;
         }
-        1 => crate::dopesheet::open(app),
-        _ => {
+        1 => {
+            app.ui_state.nla_open = false;
+            crate::dopesheet::open(app);
+        }
+        2 => {
             app.graph.open = true;
             app.dope.open = false;
+            app.ui_state.nla_open = false;
+        }
+        _ => {
+            app.graph.open = false;
+            app.dope.open = false;
+            app.ui_state.nla_open = true;
         }
     }
+}
+
+/// Apply an easing / interpolation mode to selected keys (or keys at the current
+/// frame on selected objects when in Timeline summary view) and update `app.interp`.
+fn apply_quick_easing(app: &mut App, interp: Interp) {
+    app.interp = interp;
+    if !app.graph.selected.is_empty() {
+        crate::graph_editor::set_interp(app, interp);
+        return;
+    }
+    let f = app.frame.round();
+    let mut changed = false;
+    for id in app.selection.clone() {
+        if let Some(o) = app.scene.get_mut(id) {
+            for c in o.action.curves.values_mut() {
+                for k in &mut c.keys {
+                    if (k.frame - f).abs() < 0.5 {
+                        k.interp = interp;
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    if changed {
+        app.scene.apply_animation(app.frame);
+        app.label("Set Interpolation");
+    }
+}
+
+/// True when keys are selected in Dope Sheet / Curves or selected objects have a key on this frame.
+fn has_active_keys_for_easing(app: &App) -> bool {
+    if !app.graph.selected.is_empty() {
+        return true;
+    }
+    let f = app.frame.round();
+    app.selection.iter().any(|id| {
+        app.scene.get(*id).is_some_and(|o| {
+            o.action
+                .curves
+                .values()
+                .any(|c| c.keys.iter().any(|k| (k.frame - f).abs() < 0.5))
+        })
+    })
+}
+
+/// Current interpolation of selected keys (falling back to `app.interp`).
+fn active_easing_interp(app: &App) -> Interp {
+    if let Some(kr) = app.graph.selected.iter().next() {
+        if let Some(k) = app
+            .scene
+            .get(kr.obj)
+            .and_then(|o| o.action.curves.get(&kr.path))
+            .and_then(|c| c.keys.get(kr.idx))
+        {
+            return k.interp;
+        }
+    }
+    let f = app.frame.round();
+    for &id in &app.selection {
+        if let Some(o) = app.scene.get(id) {
+            for c in o.action.curves.values() {
+                if let Some(k) = c.keys.iter().find(|k| (k.frame - f).abs() < 0.5) {
+                    return k.interp;
+                }
+            }
+        }
+    }
+    app.interp
 }
 
 fn desktop_header(app: &mut App, ui: &mut egui::Ui) {
@@ -143,9 +237,9 @@ fn desktop_header(app: &mut App, ui: &mut egui::Ui) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::XS;
 
-                // Left: connected [Timeline | Dope Sheet | Curves] + Onion + Paths
+                // Left: connected [Timeline | Dope Sheet | Curves | NLA] + Onion + Paths
                 let mut view_idx = active_view_idx(app);
-                let labels = [tr("Timeline"), tr("Dope Sheet"), tr("Curves")];
+                let labels = [tr("Timeline"), tr("Dope Sheet"), tr("Curves"), tr("NLA")];
                 if segmented_bar(ui, "tl_view_tabs", &labels, &mut view_idx, 24.0) {
                     set_view_idx(app, view_idx);
                 }
@@ -243,13 +337,15 @@ fn desktop_header(app: &mut App, ui: &mut egui::Ui) {
                 let key_resp = ui.add_enabled_ui(has_sel, |ui| {
                     icon_button(ui, Some(Icon::Diamond), tr("Key"), false, Vec2::new(0.0, h))
                 });
-                if has_sel
-                    && key_resp
-                        .inner
-                        .on_hover_text(tr("Save the position, rotation and scale of the selection on this frame (I)"))
-                        .clicked()
-                {
-                    app.insert_key();
+                if has_sel {
+                    let tip = if crate::ui::shell::is_touch_ui(ui.ctx()) {
+                        tr("Insert Keyframe")
+                    } else {
+                        tr("Save the position, rotation and scale of the selection on this frame (I)")
+                    };
+                    if key_resp.inner.on_hover_text(tip).clicked() {
+                        app.insert_key();
+                    }
                 }
 
                 // Auto-key button with danger indicator when armed
@@ -271,6 +367,24 @@ fn desktop_header(app: &mut App, ui: &mut egui::Ui) {
                     if app.auto_key { t.danger } else { t.ink_secondary },
                 );
                 ak_resp.on_hover_text(tr("Auto Keying: every move adds a keyframe"));
+
+                // Compact 1-click Easing / Interpolation chips when keys are selected.
+                if has_active_keys_for_easing(app) {
+                    hairline_vsep(ui, 20.0);
+                    let cur_i = active_easing_interp(app);
+                    for (interp, lbl) in [
+                        (Interp::Linear, "Linear"),
+                        (Interp::Bezier, "Smooth"),
+                        (Interp::Constant, "Step"),
+                    ] {
+                        if icon_button(ui, None, tr(lbl), cur_i == interp, Vec2::new(0.0, h))
+                            .on_hover_text(tr("Interpolation"))
+                            .clicked()
+                        {
+                            apply_quick_easing(app, interp);
+                        }
+                    }
+                }
 
                 hairline_vsep(ui, 20.0);
 
@@ -311,35 +425,44 @@ fn compact_header(app: &mut App, ui: &mut egui::Ui, close_timeline: Option<&mut 
             match cur_idx {
                 1 => tr("Dope Sheet"),
                 2 => tr("Curves"),
+                3 => tr("NLA"),
                 _ => tr("Timeline"),
             }
         };
+        let mode_open = crate::ui::mobile_menu::is_open(ui.ctx(), crate::ui::mobile_menu::MenuKind::TimelineMode);
         let mode_btn = dropdown_button(
             ui,
             Some(Icon::Timeline),
             cur_lbl,
-            false,
+            mode_open,
             true,
             Vec2::new(if ultra_narrow { btn_h } else { 108.0 }, btn_h),
         )
         .on_hover_text(tr("Timeline"));
-        egui::Popup::menu(&mode_btn).show(|ui| {
-            ui.set_min_width(168.0);
-            ui.spacing_mut().interact_size.y = space::ROW_TOUCH;
-            for (i, (ic, lbl)) in [
-                (Icon::Timeline, "Timeline"),
-                (Icon::Grid, "Dope Sheet"),
-                (Icon::Curve, "Curves"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                if menu_row(ui, Some(ic), tr(lbl), "", cur_idx == i, true).clicked() {
-                    set_view_idx(app, i);
-                    ui.close();
-                }
+        if crate::ui::shell::is_touch_ui(ui.ctx()) {
+            if mode_btn.clicked() {
+                crate::ui::mobile_menu::toggle(ui.ctx(), crate::ui::mobile_menu::MenuKind::TimelineMode);
             }
-        });
+        } else {
+            egui::Popup::menu(&mode_btn).show(|ui| {
+                ui.set_min_width(168.0);
+                ui.spacing_mut().interact_size.y = space::ROW_TOUCH;
+                for (i, (ic, lbl)) in [
+                    (Icon::Timeline, "Timeline"),
+                    (Icon::Grid, "Dope Sheet"),
+                    (Icon::Curve, "Curves"),
+                    (Icon::Sheet, "NLA"),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if menu_row(ui, Some(ic), tr(lbl), "", cur_idx == i, true).clicked() {
+                        set_view_idx(app, i);
+                        ui.close();
+                    }
+                }
+            });
+        }
 
         if icon_button(ui, Some(Icon::JumpStart), "", false, sq)
             .on_hover_text(tr("Jump to Start"))
@@ -401,10 +524,17 @@ fn compact_header(app: &mut App, ui: &mut egui::Ui, close_timeline: Option<&mut 
         );
         ak_resp.on_hover_text(tr("Auto Keying: every move adds a keyframe"));
 
-        let more_btn = icon_button(ui, Some(Icon::More), "", false, sq)
+        let more_open = crate::ui::mobile_menu::is_open(ui.ctx(), crate::ui::mobile_menu::MenuKind::TimelineMore);
+        let more_btn = icon_button(ui, Some(Icon::More), "", more_open, sq)
             .on_hover_text(tr("More"));
-        egui::Popup::menu(&more_btn)
-            .show(|ui| playback_overflow_popup(app, ui, true, Some(&mut req_close)));
+        if crate::ui::shell::is_touch_ui(ui.ctx()) {
+            if more_btn.clicked() {
+                crate::ui::mobile_menu::toggle(ui.ctx(), crate::ui::mobile_menu::MenuKind::TimelineMore);
+            }
+        } else {
+            egui::Popup::menu(&more_btn)
+                .show(|ui| playback_overflow_popup(app, ui, true, Some(&mut req_close)));
+        }
 
         if close_timeline.is_some() {
             if ultra_narrow {
@@ -433,7 +563,7 @@ fn compact_header(app: &mut App, ui: &mut egui::Ui, close_timeline: Option<&mut 
     }
 }
 
-fn playback_overflow_popup(
+pub(crate) fn playback_overflow_popup(
     app: &mut App,
     ui: &mut egui::Ui,
     compact: bool,
@@ -515,6 +645,19 @@ fn playback_overflow_popup(
 
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("Interpolation")).color(t.ink_secondary));
+                let cur_i = active_easing_interp(app);
+                for (interp, lbl) in [
+                    (Interp::Linear, "Linear"),
+                    (Interp::Bezier, "Smooth"),
+                    (Interp::Constant, "Step"),
+                ] {
+                    if ui.selectable_label(cur_i == interp, tr(lbl)).clicked() {
+                        apply_quick_easing(app, interp);
+                    }
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("Curve")).color(t.ink_secondary));
                 egui::ComboBox::from_id_salt("tl_interp")
                     .selected_text(tr(app.interp.name()))
                     .show_ui(ui, |ui| {
@@ -810,5 +953,7 @@ fn track_area(app: &mut App, ui: &mut egui::Ui, compact: bool) {
             app.delete_key();
         }
     }
-    resp.on_hover_text(tr("Click or drag to scrub frame - drag a diamond to move - right-click a diamond to delete"));
+    if !crate::ui::shell::is_touch_ui(ui.ctx()) {
+        resp.on_hover_text(tr("Click or drag to scrub frame - drag a diamond to move - right-click a diamond to delete"));
+    }
 }

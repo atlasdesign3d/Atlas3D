@@ -6,11 +6,11 @@
 use crate::actions::Act;
 use crate::app::{App, Mode};
 use crate::camera::Eye;
-use crate::textures::TexImage;
+use crate::textures::{LivePatch, TexImage};
 use crate::tr;
 use atlas_core::glam::{Mat4, Vec2, Vec3};
-use atlas_core::mesh::Mesh;
-use atlas_core::paint::{encode_srgb, Canvas, PaintBrush, PaintParams};
+use atlas_core::mesh::{Mesh, MeshBvh};
+use atlas_core::paint::{encode_srgb, merge_dirty_rect, Canvas, PaintBrush, PaintParams, PaintScratch};
 use atlas_core::scene::ObjId;
 use atlas_core::texture::TextureSlot;
 use eframe::egui::{self, Color32, Pos2, Rect, Stroke};
@@ -29,6 +29,19 @@ pub const TEXTURE_SIZES: [u32; 4] = [256, 512, 1024, 2048];
 const SWATCHES: [[f32; 3]; 8] =
     [[0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.9, 0.15, 0.15], [0.95, 0.55, 0.1], [0.95, 0.85, 0.15], [0.2, 0.7, 0.25], [0.2, 0.45, 0.9], [0.6, 0.3, 0.8]];
 
+/// Cached BVH for the active painted mesh so raycasts and sphere face queries
+/// run in O(log F) without rebuilding the tree per pointer event.
+struct PaintBvhCache {
+    obj: ObjId,
+    target: PaintTarget,
+    /// Pointer identity of the source mesh (`Arc::as_ptr`) + topology signature.
+    mesh_ptr: usize,
+    /// For texture paint, `0`; for vertex paint, `mesh_ref.rev()` at last non-vcolor rebuild
+    /// (vertex paint only changes `vcolors`, never positions/faces, so geometry counts validate it).
+    topo: (usize, usize, u64),
+    bvh: Arc<MeshBvh>,
+}
+
 /// The canvas of the object being texture-painted.
 struct Live {
     obj: ObjId,
@@ -38,7 +51,39 @@ struct Live {
     /// Pixels changed since they were written to the material.
     unsaved: bool,
     rev: u64,
+    /// Full image cache for the UV editor (`live_image`).
     image: Option<(u64, Arc<TexImage>)>,
+    /// Lightweight dirty-rect update cache for the 3D viewport (`live_draw_image`).
+    draw_image: Option<(u64, Arc<TexImage>)>,
+    /// Inclusive pixel bounds `[min_x, min_y, max_x, max_y]` dirty since last GPU upload.
+    dirty_rect: Option<[u32; 4]>,
+    /// Whether the renderer has already received a full upload of this canvas.
+    uploaded_full: bool,
+    /// True after an active stroke finishes so the GPU regenerates mipmaps once.
+    needs_mipmap: bool,
+}
+
+impl Live {
+    fn new(obj: ObjId, key: String, canvas: Canvas, unsaved: bool) -> Self {
+        Self {
+            obj,
+            key,
+            canvas,
+            unsaved,
+            rev: 1,
+            image: None,
+            draw_image: None,
+            dirty_rect: None,
+            uploaded_full: false,
+            needs_mipmap: false,
+        }
+    }
+
+    fn record_dirty(&mut self, rect: [u32; 4]) {
+        self.dirty_rect = merge_dirty_rect(self.dirty_rect, Some(rect));
+        self.unsaved = true;
+        self.rev += 1;
+    }
 }
 
 pub struct PaintState {
@@ -62,6 +107,8 @@ pub struct PaintState {
     clone_uv: Option<Vec2>,
     clone_pos: Option<Vec3>,
     live: Option<Live>,
+    bvh_cache: Option<PaintBvhCache>,
+    scratch: PaintScratch,
 }
 
 impl Default for PaintState {
@@ -83,11 +130,15 @@ impl Default for PaintState {
             clone_uv: None,
             clone_pos: None,
             live: None,
+            bvh_cache: None,
+            scratch: PaintScratch::default(),
         }
     }
 }
 
 /// An in-progress stroke (pointer still down).
+/// Caches the evaluated mesh, BVH, and world transform once on stroke start so
+/// per-dab interpolation performs zero `app.eval()` lookups and O(log F) raycasts.
 #[derive(Clone, Debug)]
 pub struct PaintStroke {
     id: ObjId,
@@ -97,11 +148,18 @@ pub struct PaintStroke {
     clone_vert: Option<Vec3>,
     /// Fill acts once per press.
     fill_done: bool,
+    /// Cached evaluated mesh for Texture paint strokes (None for UV-editor or Vertex strokes).
+    mesh: Option<Arc<Mesh>>,
+    /// Cached BVH for O(log F) raycast and local sphere face queries.
+    bvh: Option<Arc<MeshBvh>>,
+    world: Mat4,
+    inv_world: Mat4,
+    scale: f32,
 }
 
 impl PaintState {
-    /// Pixels of the canvas being painted on `id`, when it mirrors `slot_key`.
-    /// The image is marked `live` so the renderer refreshes one GPU texture.
+    /// Full pixels of the canvas being painted on `id`, when it mirrors `slot_key`
+    /// (used by the UV editor to upload the 2D canvas preview).
     pub fn live_image(&mut self, id: ObjId, slot_key: &str) -> Option<Arc<TexImage>> {
         let l = self.live.as_mut()?;
         if l.obj != id || l.key != slot_key {
@@ -111,6 +169,79 @@ impl PaintState {
             l.image = Some((l.rev, Arc::new(image_of(&l.canvas, true))));
         }
         l.image.as_ref().map(|(_, i)| i.clone())
+    }
+
+    /// Lightweight live texture update for the 3D viewport: uploads the full
+    /// canvas once, then sends only the accumulated dirty pixel sub-rectangle
+    /// (`LivePatch`) per frame so active strokes never clone 4-16 MB buffers.
+    pub fn live_draw_image(&mut self, id: ObjId, slot_key: &str) -> Option<Arc<TexImage>> {
+        let in_stroke = self.stroke.is_some();
+        let l = self.live.as_mut()?;
+        if l.obj != id || l.key != slot_key {
+            return None;
+        }
+        if !l.uploaded_full {
+            let full = Arc::new(image_of(&l.canvas, true));
+            l.uploaded_full = true;
+            l.dirty_rect = None;
+            l.needs_mipmap = false;
+            l.draw_image = Some((l.rev, full.clone()));
+            return Some(full);
+        }
+        if let Some([x0, y0, x1, y1]) = l.dirty_rect.take() {
+            let rw = x1 - x0 + 1;
+            let rh = y1 - y0 + 1;
+            let mut patch_rgba = Vec::with_capacity((rw * rh * 4) as usize);
+            let stride = (l.canvas.width as usize) * 4;
+            let x_byte = (x0 as usize) * 4;
+            let row_bytes = (rw as usize) * 4;
+            for y in y0..=y1 {
+                let start = (y as usize) * stride + x_byte;
+                patch_rgba.extend_from_slice(&l.canvas.rgba[start..start + row_bytes]);
+            }
+            l.needs_mipmap = in_stroke;
+            let img = Arc::new(TexImage {
+                width: l.canvas.width,
+                height: l.canvas.height,
+                rgba: Vec::new(),
+                hdr_f16: None,
+                live: true,
+                patch: Some(LivePatch {
+                    rect: [x0, y0, rw, rh],
+                    rgba: patch_rgba,
+                    in_stroke,
+                }),
+            });
+            l.draw_image = Some((l.rev, img.clone()));
+            return Some(img);
+        }
+        if !in_stroke && l.needs_mipmap {
+            l.needs_mipmap = false;
+            let img = Arc::new(TexImage {
+                width: l.canvas.width,
+                height: l.canvas.height,
+                rgba: Vec::new(),
+                hdr_f16: None,
+                live: true,
+                patch: Some(LivePatch {
+                    rect: [0, 0, 0, 0],
+                    rgba: Vec::new(),
+                    in_stroke: false,
+                }),
+            });
+            l.draw_image = Some((l.rev, img.clone()));
+            return Some(img);
+        }
+        l.draw_image.as_ref().map(|(_, i)| i.clone())
+    }
+
+    /// Mark the live canvas for a full re-upload next time the viewport draws
+    /// in textured mode (guards against GPU texture cache eviction while in
+    /// Solid or Wireframe shading).
+    pub fn mark_live_needs_full(&mut self) {
+        if let Some(l) = self.live.as_mut() {
+            l.uploaded_full = false;
+        }
     }
 
     /// Revision of the live canvas (changes on every dab), for UI caches.
@@ -128,13 +259,15 @@ impl PaintState {
 }
 
 fn image_of(c: &Canvas, live: bool) -> TexImage {
-    TexImage { width: c.width, height: c.height, rgba: c.rgba.clone(), live }
+    TexImage { width: c.width, height: c.height, rgba: c.rgba.clone(), hdr_f16: None, live, patch: None }
 }
 
 fn encode_png(c: &Canvas) -> Vec<u8> {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
     use image::ImageEncoder;
     let mut png = Vec::new();
-    let _ = image::codecs::png::PngEncoder::new(&mut png).write_image(&c.rgba, c.width, c.height, image::ExtendedColorType::Rgba8);
+    let _ = PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::NoFilter)
+        .write_image(&c.rgba, c.width, c.height, image::ExtendedColorType::Rgba8);
     png
 }
 
@@ -188,6 +321,7 @@ pub fn leave(app: &mut App) {
     app.paint.ring = None;
     flush(app);
     app.paint.live = None;
+    app.paint.bvh_cache = None;
 }
 
 /// Cancel a stroke the user did not mean (a pinch started).
@@ -211,7 +345,7 @@ pub fn new_texture(app: &mut App, id: ObjId) {
     let bc = o.material.base_color;
     let canvas = Canvas::new(size, size, [encode_srgb(bc[0]), encode_srgb(bc[1]), encode_srgb(bc[2]), 1.0]);
     o.material.base_color = [1.0, 1.0, 1.0, bc[3]];
-    app.paint.live = Some(Live { obj: id, key: String::new(), canvas, unsaved: true, rev: 1, image: None });
+    app.paint.live = Some(Live::new(id, String::new(), canvas, true));
     flush(app);
     app.label("New Paint Texture");
     let msg = if made_uvs {
@@ -246,7 +380,7 @@ fn prepare_texture(app: &mut App, id: ObjId) -> bool {
     };
     match Canvas::from_rgba(img.width, img.height, img.rgba.clone()) {
         Some(canvas) => {
-            app.paint.live = Some(Live { obj: id, key: slot.key(), canvas, unsaved: false, rev: 1, image: None });
+            app.paint.live = Some(Live::new(id, slot.key(), canvas, false));
             true
         }
         None => false,
@@ -264,53 +398,86 @@ struct Hit {
     scale: f32,
 }
 
-fn hit_on(mesh: &Mesh, w: Mat4, eye: &Eye, m: Vec2) -> Option<Hit> {
-    let inv = w.inverse();
-    let (ro, rd) = eye.ray(m);
-    let (lo, ld) = (inv.transform_point3(ro), inv.transform_vector3(rd));
-    let (t, fi) = mesh.raycast(lo, ld)?;
-    let local = lo + ld * t;
-    let normal = mesh.face_normal(mesh.faces.get(fi)?).normalize_or(Vec3::Z);
-    let s = w.to_scale_rotation_translation().0;
-    Some(Hit { local, normal, world: w.transform_point3(local), face: fi, scale: ((s.x.abs() + s.y.abs() + s.z.abs()) / 3.0).max(1e-6) })
+fn mesh_topo_sig(mesh: &Mesh) -> (usize, usize, u64) {
+    let sample = mesh
+        .verts
+        .first()
+        .map_or(0u64, |v| (v.x.to_bits() as u64) ^ ((v.y.to_bits() as u64) << 21) ^ ((v.z.to_bits() as u64) << 42))
+        ^ mesh
+            .verts
+            .last()
+            .map_or(0u64, |v| (v.x.to_bits() as u64).rotate_left(7) ^ (v.z.to_bits() as u64).rotate_left(19));
+    (mesh.verts.len(), mesh.faces.len(), sample)
 }
 
-/// Raycast the active object. Texture paint hits the evaluated mesh (what is
-/// on screen); vertex colors live on the base mesh.
-fn raycast(app: &mut App, eye: &Eye, m: Vec2, id: ObjId) -> Option<Hit> {
-    let w = app.scene.world_matrix(id);
-    if app.paint.target == PaintTarget::Vertex {
-        hit_on(app.scene.get(id)?.mesh()?, w, eye, m)
-    } else {
-        let (mesh, _) = app.eval(id)?;
-        hit_on(&mesh, w, eye, m)
+fn cached_bvh_for_mesh(
+    cache: &mut Option<PaintBvhCache>,
+    obj: ObjId,
+    target: PaintTarget,
+    mesh: &Mesh,
+    mesh_ptr: usize,
+) -> Arc<MeshBvh> {
+    let topo = mesh_topo_sig(mesh);
+    if let Some(c) = cache.as_ref() {
+        if c.obj == obj && c.target == target && c.mesh_ptr == mesh_ptr && c.topo == topo {
+            return c.bvh.clone();
+        }
     }
+    let bvh = Arc::new(MeshBvh::build(mesh));
+    *cache = Some(PaintBvhCache { obj, target, mesh_ptr, topo, bvh: bvh.clone() });
+    bvh
+}
+
+fn hit_with_bvh(mesh: &Mesh, bvh: &MeshBvh, w: Mat4, inv: Mat4, scale: f32, eye: &Eye, m: Vec2) -> Option<Hit> {
+    let (ro, rd) = eye.ray(m);
+    let (lo, ld) = (inv.transform_point3(ro), inv.transform_vector3(rd));
+    let (t, fi) = if !bvh.is_empty() { bvh.raycast(lo, ld)? } else { mesh.raycast(lo, ld)? };
+    let local = lo + ld * t;
+    let normal = mesh.face_normal(mesh.faces.get(fi)?).normalize_or(Vec3::Z);
+    Some(Hit { local, normal, world: w.transform_point3(local), face: fi, scale })
+}
+
+fn world_scale(w: Mat4) -> f32 {
+    let s = w.to_scale_rotation_translation().0;
+    ((s.x.abs() + s.y.abs() + s.z.abs()) / 3.0).max(1e-6)
 }
 
 fn mirrored(v: Vec3) -> Vec3 {
     Vec3::new(-v.x, v.y, v.z)
 }
 
-/// Apply one dab at `hit`. Returns true when something changed.
-fn dab(app: &mut App, id: ObjId, hit: &Hit, st: &PaintStroke, eye: &Eye) -> bool {
+/// Apply one dab at `hit` using the stroke's cached mesh/BVH and reusable scratch.
+fn dab(app: &mut App, hit: &Hit, st: &PaintStroke, eye: &Eye) -> bool {
     let (p, size) = app.paint.effective();
     let radius = size * eye.units_per_px(hit.world) / hit.scale;
     let mirror = app.paint.mirror_x;
+    let bvh = st.bvh.as_deref();
     if app.paint.target == PaintTarget::Vertex {
-        let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) else { return false };
-        return m.paint_vertices(hit.local, radius, &p, mirror, st.clone_vert);
+        let Some(m) = app.scene.get_mut(st.id).and_then(|o| o.mesh_mut()) else { return false };
+        return m.paint_vertices_bvh(bvh, &mut app.paint.scratch, hit.local, radius, &p, mirror, st.clone_vert);
     }
-    let Some((mesh, _)) = app.eval(id) else { return false };
+    let Some(mesh) = st.mesh.as_ref() else { return false };
     let Some(l) = app.paint.live.as_mut() else { return false };
-    let mut changed = l.canvas.dab_mesh(&mesh, hit.local, hit.normal, radius, &p, st.clone_tex);
+    let mut dirty = l.canvas.dab_mesh_bvh(mesh, bvh, &mut app.paint.scratch, hit.local, hit.normal, radius, &p, st.clone_tex);
     if mirror && p.brush != PaintBrush::Clone {
-        changed |= l.canvas.dab_mesh(&mesh, mirrored(hit.local), mirrored(hit.normal), radius, &p, None);
+        let mirror_dirty = l.canvas.dab_mesh_bvh(
+            mesh,
+            bvh,
+            &mut app.paint.scratch,
+            mirrored(hit.local),
+            mirrored(hit.normal),
+            radius,
+            &p,
+            None,
+        );
+        dirty = merge_dirty_rect(dirty, mirror_dirty);
     }
-    if changed {
-        l.unsaved = true;
-        l.rev += 1;
+    if let Some(rect) = dirty {
+        l.record_dirty(rect);
+        true
+    } else {
+        false
     }
-    changed
 }
 
 // ------------------------------------------------------------------ viewport
@@ -334,27 +501,71 @@ fn update_pressure(app: &mut App, ctx: &egui::Context) {
 
 fn begin_stroke(app: &mut App, eye: &Eye, p: Vec2, ctrl: bool) {
     let Some(id) = app.active() else { return };
-    let Some(hit) = raycast(app, eye, p, id) else { return };
+    let w = app.scene.world_matrix(id);
+    let inv = w.inverse();
+    let scale = world_scale(w);
+
+    let (cached_mesh, bvh, hit) = if app.paint.target == PaintTarget::Vertex {
+        let Some(mr) = app.scene.get(id).and_then(|o| o.mesh_ref()) else { return };
+        let mesh_ptr = Arc::as_ptr(&mr.0) as usize;
+        let mesh_ref = mr.get();
+        let bvh = cached_bvh_for_mesh(&mut app.paint.bvh_cache, id, PaintTarget::Vertex, mesh_ref, mesh_ptr);
+        let Some(hit) = hit_with_bvh(mesh_ref, &bvh, w, inv, scale, eye, p) else { return };
+        (None, bvh, hit)
+    } else {
+        let Some((mesh, _)) = app.eval(id) else { return };
+        let mesh_ptr = Arc::as_ptr(&mesh) as usize;
+        let bvh = cached_bvh_for_mesh(&mut app.paint.bvh_cache, id, PaintTarget::Texture, &mesh, mesh_ptr);
+        let Some(hit) = hit_with_bvh(&mesh, &bvh, w, inv, scale, eye, p) else { return };
+        (Some(mesh), bvh, hit)
+    };
+
     let clone = app.paint.brush == PaintBrush::Clone;
     // Set the clone source (Ctrl+click, or the "set source" toggle on touch).
     if clone && (ctrl || app.paint.picking_source) {
         if app.paint.target == PaintTarget::Vertex {
             app.paint.clone_pos = Some(hit.local);
-        } else if let Some((mesh, _)) = app.eval(id) {
+        } else if let Some(mesh) = cached_mesh.as_ref() {
             app.paint.clone_uv = mesh.uv_on_face(hit.face, hit.local);
         }
         app.paint.picking_source = false;
         app.toast(tr("Clone source set"));
         return;
     }
-    let mut st = PaintStroke { id, last: p, clone_tex: None, clone_vert: None, fill_done: false };
+
     if app.paint.target == PaintTarget::Texture && !prepare_texture(app, id) {
         return;
     }
+    // If prepare_texture auto-unwrapped UVs, refresh the evaluated mesh + BVH once.
+    let (cached_mesh, bvh) = if app.paint.target == PaintTarget::Texture {
+        if cached_mesh.as_ref().is_some_and(|m| m.has_uvs()) {
+            (cached_mesh, bvh)
+        } else {
+            let Some((mesh, _)) = app.eval(id) else { return };
+            let mesh_ptr = Arc::as_ptr(&mesh) as usize;
+            let bvh = cached_bvh_for_mesh(&mut app.paint.bvh_cache, id, PaintTarget::Texture, &mesh, mesh_ptr);
+            (Some(mesh), bvh)
+        }
+    } else {
+        (cached_mesh, bvh)
+    };
+
+    let mut st = PaintStroke {
+        id,
+        last: p,
+        clone_tex: None,
+        clone_vert: None,
+        fill_done: false,
+        mesh: cached_mesh,
+        bvh: Some(bvh),
+        world: w,
+        inv_world: inv,
+        scale,
+    };
     if clone {
         if app.paint.target == PaintTarget::Vertex {
             st.clone_vert = app.paint.clone_pos.map(|s| hit.local - s);
-        } else if let (Some(src), Some((mesh, _)), Some(l)) = (app.paint.clone_uv, app.eval(id), app.paint.live.as_ref()) {
+        } else if let (Some(src), Some(mesh), Some(l)) = (app.paint.clone_uv, st.mesh.as_ref(), app.paint.live.as_ref()) {
             let here = mesh.uv_on_face(hit.face, hit.local).map(|uv| l.canvas.texel_of_uv(uv));
             let from = l.canvas.texel_of_uv(src);
             st.clone_tex = here.map(|h| (h.0 as i32 - from.0 as i32, h.1 as i32 - from.1 as i32));
@@ -365,28 +576,46 @@ fn begin_stroke(app: &mut App, eye: &Eye, p: Vec2, ctrl: bool) {
         }
     }
     app.label("Paint");
-    dab(app, id, &hit, &st, eye);
+    dab(app, &hit, &st, eye);
     st.fill_done = app.paint.brush == PaintBrush::Fill;
     app.paint.stroke = Some(st);
 }
 
-/// Continue a stroke to screen point `m`: dabs every few pixels along the way.
+/// Continue a stroke to screen point `m`: dabs every few pixels along the way
+/// using the stroke's cached mesh and BVH (zero `app.eval()` per dab).
 fn advance(app: &mut App, eye: &Eye, st: &mut PaintStroke, m: Vec2) {
+    const MAX_DABS_PER_FRAME: usize = 24;
     let (_, px) = app.paint.effective();
-    let spacing = (px * 0.2).max(2.0);
+    let spacing = (px * 0.25).max(3.0);
     let d = (m - st.last).length();
     if d < spacing || st.fill_done {
         return;
     }
-    let n = ((d / spacing) as usize).min(48);
+    let n = ((d / spacing) as usize).min(MAX_DABS_PER_FRAME);
     let dir = (m - st.last) / d;
+    let bvh = st.bvh.clone();
+    let is_vertex = app.paint.target == PaintTarget::Vertex;
     for k in 1..=n {
         let q = st.last + dir * spacing * k as f32;
-        if let Some(hit) = raycast(app, eye, q, st.id) {
-            dab(app, st.id, &hit, st, eye);
+        let hit = if is_vertex {
+            app.scene.get(st.id).and_then(|o| o.mesh()).and_then(|mesh| {
+                let bvh_ref = bvh.as_deref();
+                match bvh_ref {
+                    Some(tree) => hit_with_bvh(mesh, tree, st.world, st.inv_world, st.scale, eye, q),
+                    None => hit_with_bvh(mesh, &MeshBvh::default(), st.world, st.inv_world, st.scale, eye, q),
+                }
+            })
+        } else {
+            st.mesh.as_ref().and_then(|mesh| match bvh.as_deref() {
+                Some(tree) => hit_with_bvh(mesh, tree, st.world, st.inv_world, st.scale, eye, q),
+                None => hit_with_bvh(mesh, &MeshBvh::default(), st.world, st.inv_world, st.scale, eye, q),
+            })
+        };
+        if let Some(hit) = hit {
+            dab(app, &hit, st, eye);
         }
     }
-    st.last = if n == 48 { m } else { st.last + dir * spacing * n as f32 };
+    st.last = if n == MAX_DABS_PER_FRAME { m } else { st.last + dir * spacing * n as f32 };
 }
 
 /// Self-test helper: a whole stroke from `a` to `b` (screen points).
@@ -487,7 +716,18 @@ pub fn uv_input(app: &mut App, ctx: &egui::Context, painter: &egui::Painter, id:
         if !prepare_texture(app, id) {
             return;
         }
-        let mut st = PaintStroke { id, last: v2(p), clone_tex: None, clone_vert: None, fill_done: app.paint.brush == PaintBrush::Fill };
+        let mut st = PaintStroke {
+            id,
+            last: v2(p),
+            clone_tex: None,
+            clone_vert: None,
+            fill_done: app.paint.brush == PaintBrush::Fill,
+            mesh: None,
+            bvh: None,
+            world: Mat4::IDENTITY,
+            inv_world: Mat4::IDENTITY,
+            scale: 1.0,
+        };
         if clone {
             if let (Some(src), Some(l)) = (app.paint.clone_uv, app.paint.live.as_ref()) {
                 let (a, b) = (l.canvas.texel_of_uv(uv), l.canvas.texel_of_uv(src));
@@ -532,9 +772,8 @@ pub fn uv_input(app: &mut App, ctx: &egui::Context, painter: &egui::Painter, id:
 fn uv_dab(app: &mut App, uv: Vec2, radius_uv: f32, st: &PaintStroke) {
     let (p, _) = app.paint.effective();
     let Some(l) = app.paint.live.as_mut() else { return };
-    if l.canvas.dab_uv(uv, radius_uv, &p, st.clone_tex) {
-        l.unsaved = true;
-        l.rev += 1;
+    if let Some(rect) = l.canvas.dab_uv_rect(uv, radius_uv, &p, st.clone_tex) {
+        l.record_dirty(rect);
     }
 }
 
@@ -616,9 +855,14 @@ pub fn toolbar(app: &mut App, ui: &mut egui::Ui) {
     }
     if app.paint.brush == PaintBrush::Clone {
         let text = if labels { format!("⌖  {}", tr("Set clone source")) } else { "⌖".to_string() };
+        let tip = if crate::ui::shell::is_touch_ui(ui.ctx()) {
+            tr("Then tap the place to copy from")
+        } else {
+            tr("Then tap the place to copy from (same as Ctrl+click)")
+        };
         if ui
             .add_sized(big, egui::Button::selectable(app.paint.picking_source, text))
-            .on_hover_text(tr("Then tap the place to copy from (same as Ctrl+click)"))
+            .on_hover_text(tip)
             .clicked()
         {
             app.paint.picking_source = !app.paint.picking_source;
@@ -697,7 +941,12 @@ pub fn uv_bar(app: &mut App, ui: &mut egui::Ui) {
         crate::ui::scrub::elastic_scrub_w(ui, "uv_paint_strength", tr("Strength"), &mut app.paint.strength, 0.0, 1.0, 0.02, "", false, Some(130.0));
         crate::ui::scrub::elastic_scrub_w(ui, "uv_paint_hardness", tr("Hardness"), &mut app.paint.hardness, 0.0, 1.0, 0.02, "", false, Some(130.0));
         if app.paint.brush == PaintBrush::Clone {
-            ui.toggle_value(&mut app.paint.picking_source, tr("Set clone source")).on_hover_text(tr("Then tap the place to copy from (same as Ctrl+click)"));
+            let tip = if crate::ui::shell::is_touch_ui(ui.ctx()) {
+                tr("Then tap the place to copy from")
+            } else {
+                tr("Then tap the place to copy from (same as Ctrl+click)")
+            };
+            ui.toggle_value(&mut app.paint.picking_source, tr("Set clone source")).on_hover_text(tip);
         }
     });
 }

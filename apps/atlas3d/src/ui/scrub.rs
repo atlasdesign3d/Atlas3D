@@ -705,7 +705,7 @@ fn paint_capsule_liquid(
 /// - Full-width smooth vertical gradient liquid fill clipped to the rounded capsule + `1.5px` specular meniscus
 /// - Active drag widen/stretch + `tanh` overscroll squash-and-stretch + analytical `Spring` snap-back
 /// - Double-tap reset to `default_value`, clean click-to-type numeric entry, and luminance-aware ink contrast.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)]
 pub fn elastic_touch_rail_with_icon(
     ui: &mut egui::Ui,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
@@ -722,13 +722,51 @@ pub fn elastic_touch_rail_with_icon(
     external_dodge_y: f32,
     receded: bool,
 ) -> ElasticRailOut {
+    elastic_touch_rail_with_height(
+        ui,
+        id_salt,
+        icon,
+        label,
+        value,
+        min,
+        max,
+        step,
+        default_value,
+        perceptual,
+        suffix,
+        compact_landscape,
+        None,
+        external_dodge_y,
+        receded,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn elastic_touch_rail_with_height(
+    ui: &mut egui::Ui,
+    id_salt: impl std::hash::Hash + std::fmt::Debug,
+    icon: Icon,
+    label: &str,
+    value: &mut f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    default_value: f32,
+    perceptual: bool,
+    suffix: &str,
+    compact_landscape: bool,
+    height_override: Option<f32>,
+    external_dodge_y: f32,
+    receded: bool,
+) -> ElasticRailOut {
     let t = tokens::of(ui);
     let base_w = if compact_landscape { 46.0 } else { 52.0 };
-    let base_h = if compact_landscape { 96.0 } else { 124.0 };
+    let default_h = if compact_landscape { 96.0 } else { 124.0 };
+    let base_h = height_override.map_or(default_h, |h| h.clamp(60.0, default_h));
     let exp_w = if compact_landscape { 52.0 } else { 58.0 };
-    let exp_h = if compact_landscape { 108.0 } else { 140.0 };
+    let exp_h = (base_h + if compact_landscape { 10.0 } else { 16.0 }).min(default_h + 16.0);
     let caption_h = if compact_landscape { 14.0 } else { 16.0 };
-    let dodge_mag = if compact_landscape { 14.0 } else { 20.0 };
+    let dodge_mag = if compact_landscape { 10.0 } else { 20.0 };
     let cr_u8 = if compact_landscape { radius::RAIL_COMPACT } else { radius::CAPSULE };
     let span = (max - min).max(1e-5);
     let to_norm = |v: f32| -> f32 {

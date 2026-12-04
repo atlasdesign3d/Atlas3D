@@ -14,7 +14,12 @@ use eframe::egui::{self, RichText};
 pub fn curve_props(app: &mut App, ui: &mut egui::Ui, id: ObjId, data: &CurveData) {
     let mut c2 = data.clone();
     ui.heading(tr("Curve"));
-    ui.label(RichText::new(tr("Edit the points in Edit Mode (Tab): select them and move with the gizmo or G.")).weak());
+    let edit_hint = if crate::ui::shell::is_touch_ui(ui.ctx()) {
+        tr("Edit the points in Edit Mode: select them and move with the gizmo.")
+    } else {
+        tr("Edit the points in Edit Mode (Tab): select them and move with the gizmo or G.")
+    };
+    ui.label(RichText::new(edit_hint).weak());
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.label(tr("Type"));

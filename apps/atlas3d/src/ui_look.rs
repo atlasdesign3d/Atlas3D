@@ -289,12 +289,20 @@ pub fn realism_check(app: &mut App, ui: &mut egui::Ui) {
     }
     let issues = atlas_core::realism::audit(&app.scene);
     let h = big(app);
-    egui::CollapsingHeader::new(RichText::new(format!("🔍 {}", tr("Realism check"))).strong())
-        .id_salt("realism_check_v2")
-        .default_open(true)
-        .show(ui, |ui| {
+    let badge = if issues.is_empty() {
+        None
+    } else {
+        Some(issues.len().to_string())
+    };
+    crate::ui::primitives::disclosure(
+        ui,
+        "realism_check_v3",
+        tr("Realism check"),
+        false,
+        badge.as_deref(),
+        |ui| {
             if issues.is_empty() {
-                ui.label(RichText::new(format!("✔ {}", tr("Nothing looks artificial."))).weak());
+                ui.label(RichText::new(tr("Nothing looks artificial.")).weak());
                 return;
             }
             let mut one = None;
@@ -310,7 +318,8 @@ pub fn realism_check(app: &mut App, ui: &mut egui::Ui) {
                 app.fix_realism(Some(i));
             }
             crate::panels::act_button(ui, app, crate::actions::Act::FixRealism, false);
-        });
+        },
+    );
 }
 
 /// Open the Render tab with the Look settings.
@@ -379,84 +388,184 @@ fn screen_filter_ui(ui: &mut egui::Ui, f: &mut atlas_core::screen_fx::ScreenFilt
     });
 }
 
-/// The "Look" section (Render properties).
-pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
-    ui.separator();
+/// Render -> "Look & Sky" sub-tab: 1-click Studio Lighting presets, Float HDRI
+/// sky loader, Scene Look FX Rack, and compact Look presets.
+pub fn look_sky_tab(app: &mut App, ui: &mut egui::Ui) {
+    use crate::app::StudioLightPreset;
+    use crate::ui::icons::Icon;
+    use crate::ui::primitives::{hairline_sep, secondary_button, toggle_row};
+    use crate::ui::scrub::elastic_scrub;
+    use crate::ui::tokens::{self, space, type_scale};
+
+    let t = tokens::of(ui);
+    let row_h = tokens::row_height(ui);
+
+    // 1-Click Studio Lighting Presets
+    ui.label(
+        RichText::new(tr("Studio Lighting"))
+            .font(tokens::font_semibold(type_scale::TITLE))
+            .color(t.ink_primary),
+    );
+    ui.add_space(space::XS);
+    ui.horizontal_wrapped(|ui| {
+        for preset in StudioLightPreset::ALL {
+            if secondary_button(ui, Some(Icon::Light), tr(preset.name()), egui::Vec2::new(0.0, row_h)).clicked() {
+                app.apply_studio_lighting(preset);
+            }
+        }
+    });
+
+    hairline_sep(ui);
+
+    // Float HDRI / 360 Panorama Sky
+    let base_dir = app.file.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
+    let has_pano = !app.scene.look.panorama.empty();
+    let is_hdr16 = has_pano
+        && app
+            .tex_cache
+            .get(&app.scene.look.panorama, base_dir.as_deref())
+            .is_some_and(|im| im.is_hdr_float());
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(tr("HDRI Sky"))
+                .font(tokens::font_semibold(type_scale::TITLE))
+                .color(t.ink_primary),
+        );
+        if is_hdr16 {
+            ui.label(
+                RichText::new("RGBA16F HDR")
+                    .font(egui::FontId::monospace(type_scale::META))
+                    .color(t.accent),
+            );
+        }
+    });
+    ui.add_space(space::XS);
+    ui.horizontal_wrapped(|ui| {
+        if secondary_button(ui, Some(Icon::FolderPlus), tr("Load HDRI / Sky..."), egui::Vec2::new(0.0, row_h))
+            .on_hover_text(tr("Load a 360 .hdr, PNG or JPG environment map"))
+            .clicked()
+        {
+            crate::actions::Act::LoadPanorama.run(app, ui.ctx());
+        }
+        if has_pano
+            && secondary_button(ui, Some(Icon::Trash), tr("Remove panorama"), egui::Vec2::new(0.0, row_h)).clicked()
+        {
+            app.scene.look.panorama.clear();
+            app.label("Look");
+        }
+    });
+    let mut l_env = app.scene.look.clone();
+    toggle_row(ui, tr("Sky lighting"), &mut l_env.environment);
+    if l_env.environment || has_pano {
+        elastic_scrub(ui, "sky_rot_quick", tr("Sky rotation"), &mut l_env.sky_rotation, 0.0, 360.0, 1.0, " deg", false);
+        elastic_scrub(ui, "sky_str_quick", tr("Environment strength"), &mut l_env.environment_strength, 0.0, 3.0, 0.05, "", false);
+    }
+    if l_env != app.scene.look {
+        app.scene.look = l_env;
+        app.label("Look");
+    }
+
+    hairline_sep(ui);
+
+    // Scene Look FX Rack
+    crate::ui::fx_rack::scene_fx_rack(app, ui);
+
+    hairline_sep(ui);
+
+    // Compact Look Presets
     ui.horizontal(|ui| {
-        ui.heading(format!("{ICON} {}", tr("Look")));
+        ui.label(
+            RichText::new(tr("Look"))
+                .font(tokens::font_semibold(type_scale::TITLE))
+                .color(t.ink_primary),
+        );
         let mut en = app.scene.look.enabled;
-        if ui.checkbox(&mut en, tr("On")).on_hover_text(tr("Post-processing for Material Preview and renders")).changed() {
+        if ui
+            .checkbox(&mut en, tr("On"))
+            .on_hover_text(tr("Post-processing for Material Preview and renders"))
+            .changed()
+        {
             app.toggle_look();
         }
     });
     if app.shading != Shading::Material {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(tr("Looks show in Material Preview (🌕) and renders.")).weak());
+            ui.label(RichText::new(tr("Switch to Material Preview to see lighting and look effects.")).color(t.ink_muted).small());
             if ui.small_button(tr("Show")).clicked() {
                 app.shading = Shading::Material;
             }
         });
     }
     looks_grid(app, ui);
-    crate::ui::fx_rack::scene_fx_rack(app, ui);
-    realism_check(app, ui);
-    ui.horizontal(|ui| {
-        crate::panels::act_button(ui, app, crate::actions::Act::SaveLook, false);
-    });
+    ui.add_space(space::XS);
+    if secondary_button(ui, Some(Icon::Save), tr("Save Look"), egui::Vec2::new(0.0, row_h)).clicked() {
+        crate::actions::Act::SaveLook.run(app, ui.ctx());
+    }
+}
+
+/// Render -> "Advanced" sub-tab: Realtime lighting, Color/Lens/PostFX, Realism check,
+/// and device quality all cleanly collapsed into disclosures.
+pub fn look_advanced_tab(app: &mut App, ui: &mut egui::Ui) {
+    use crate::ui::primitives::disclosure;
+
     let mut l = app.scene.look.clone();
-    egui::CollapsingHeader::new(tr("Realtime lighting")).default_open(l.ssr || l.ssgi || l.contact_shadows || l.volumetric).show(ui, |ui| {
+    let rt_active = l.ssr || l.ssgi || l.contact_shadows || l.volumetric;
+    let rt_badge = if rt_active { Some(tr("Active")) } else { None };
+    disclosure(ui, "adv_rt_lighting", tr("Realtime lighting"), false, rt_badge, |ui| {
         egui::ComboBox::from_id_salt("lighting_quality").selected_text(tr(l.lighting_quality.name())).show_ui(ui, |ui| {
-            for q in Quality::ALL { ui.selectable_value(&mut l.lighting_quality,q,tr(q.name())); }
+            for q in Quality::ALL { ui.selectable_value(&mut l.lighting_quality, q, tr(q.name())); }
         });
-        ui.checkbox(&mut l.shadows,tr("Soft shadows"));
-        let current=match l.shadow_light { None=>tr("Automatic"), Some(id)=>app.scene.get(id).map(|o|o.name.as_str()).unwrap_or(tr("Missing light")) };
-        egui::ComboBox::from_id_salt("shadow_light").selected_text(current).show_ui(ui,|ui| {
-            ui.selectable_value(&mut l.shadow_light,None,tr("Automatic"));
+        ui.checkbox(&mut l.shadows, tr("Soft shadows"));
+        let current = match l.shadow_light {
+            None => tr("Automatic"),
+            Some(id) => app.scene.get(id).map(|o| o.name.as_str()).unwrap_or(tr("Missing light")),
+        };
+        egui::ComboBox::from_id_salt("shadow_light").selected_text(current).show_ui(ui, |ui| {
+            ui.selectable_value(&mut l.shadow_light, None, tr("Automatic"));
             for o in &app.scene.objects {
-                if matches!(&o.kind,ObjKind::Light(light) if light.kind != atlas_core::scene::LightKind::Point) {
-                    ui.selectable_value(&mut l.shadow_light,Some(o.id),&o.name);
+                if matches!(&o.kind, ObjKind::Light(light) if light.kind != atlas_core::scene::LightKind::Point) {
+                    ui.selectable_value(&mut l.shadow_light, Some(o.id), &o.name);
                 }
             }
         });
-        slider(ui,"Shadow distance",&mut l.shadow_distance,1.0..=200.0);
-        slider(ui,"Shadow bias",&mut l.shadow_bias,0.00001..=0.02);
-        slider(ui,"Light size (soft penumbra)",&mut l.shadow_softness,0.0..=10.0);
-        ui.checkbox(&mut l.contact_shadows,tr("Contact shadows")).on_hover_text(tr("Short rays toward the light so objects sit on the floor"));
+        slider(ui, "Shadow distance", &mut l.shadow_distance, 1.0..=200.0);
+        slider(ui, "Shadow bias", &mut l.shadow_bias, 0.00001..=0.02);
+        slider(ui, "Light size (soft penumbra)", &mut l.shadow_softness, 0.0..=10.0);
+        ui.checkbox(&mut l.contact_shadows, tr("Contact shadows")).on_hover_text(tr("Short rays toward the light so objects sit on the floor"));
         if l.contact_shadows {
-            slider(ui,"Contact length",&mut l.contact_length,0.05..=2.0);
-            slider(ui,"Contact strength",&mut l.contact_strength,0.0..=1.0);
+            slider(ui, "Contact length", &mut l.contact_length, 0.05..=2.0);
+            slider(ui, "Contact strength", &mut l.contact_strength, 0.0..=1.0);
         }
-        ui.checkbox(&mut l.ssr,tr("Screen reflections")).on_hover_text(tr("Shiny floors and objects reflect nearby things (heavier on phones)"));
+        ui.checkbox(&mut l.ssr, tr("Screen reflections")).on_hover_text(tr("Shiny floors and objects reflect nearby things (heavier on phones)"));
         if l.ssr {
-            slider(ui,"Reflection strength",&mut l.ssr_strength,0.0..=1.0);
-            slider(ui,"Reflection distance",&mut l.ssr_distance,1.0..=60.0);
+            slider(ui, "Reflection strength", &mut l.ssr_strength, 0.0..=1.0);
+            slider(ui, "Reflection distance", &mut l.ssr_distance, 1.0..=60.0);
         }
-        ui.checkbox(&mut l.ssgi,tr("Bounce light (GI)")).on_hover_text(tr("Nearby surfaces tint each other with their color"));
+        ui.checkbox(&mut l.ssgi, tr("Bounce light (GI)")).on_hover_text(tr("Nearby surfaces tint each other with their color"));
         if l.ssgi {
-            slider(ui,"Bounce strength",&mut l.ssgi_strength,0.0..=3.0);
-            slider(ui,"Bounce radius",&mut l.ssgi_radius,0.1..=6.0);
+            slider(ui, "Bounce strength", &mut l.ssgi_strength, 0.0..=3.0);
+            slider(ui, "Bounce radius", &mut l.ssgi_radius, 0.1..=6.0);
         }
-        ui.checkbox(&mut l.volumetric,tr("Volumetric fog")).on_hover_text(tr("Fog lit by the shadow light: visible beams. Turn on Soft shadows for beams"));
+        ui.checkbox(&mut l.volumetric, tr("Volumetric fog")).on_hover_text(tr("Fog lit by the shadow light: visible beams. Turn on Soft shadows for beams"));
         if l.volumetric {
-            slider(ui,"Fog density",&mut l.volumetric_density,0.0..=0.5);
-            slider(ui,"Forward scatter",&mut l.volumetric_anisotropy,-0.9..=0.9);
-            slider(ui,"Fog distance",&mut l.volumetric_distance,5.0..=200.0);
+            slider(ui, "Fog density", &mut l.volumetric_density, 0.0..=0.5);
+            slider(ui, "Forward scatter", &mut l.volumetric_anisotropy, -0.9..=0.9);
+            slider(ui, "Fog distance", &mut l.volumetric_distance, 5.0..=200.0);
         }
-        ui.checkbox(&mut l.ao,tr("Ambient occlusion"));
-        slider(ui,"Occlusion radius",&mut l.ao_radius,0.01..=5.0);
-        slider(ui,"Occlusion strength",&mut l.ao_strength,0.0..=3.0);
-        ui.checkbox(&mut l.shafts,tr("Light shafts"));
-        slider(ui,"Shaft strength",&mut l.shaft_strength,0.0..=2.0);
-        ui.checkbox(&mut l.environment,tr("Sky lighting"));
-        ui.horizontal(|ui| {ui.label(tr("Horizon"));ui.color_edit_button_rgb(&mut l.horizon);});
-        ui.horizontal(|ui| {ui.label(tr("Zenith"));ui.color_edit_button_rgb(&mut l.zenith);});
-        ui.horizontal(|ui| {ui.label(tr("Sun color"));ui.color_edit_button_rgb(&mut l.sun_color);});
-        slider(ui,"Sky rotation",&mut l.sky_rotation,0.0..=360.0);
-        slider(ui,"Sun size",&mut l.sun_size,0.1..=20.0);
-        slider(ui,"Environment strength",&mut l.environment_strength,0.0..=3.0);
+        ui.checkbox(&mut l.ao, tr("Ambient occlusion"));
+        slider(ui, "Occlusion radius", &mut l.ao_radius, 0.01..=5.0);
+        slider(ui, "Occlusion strength", &mut l.ao_strength, 0.0..=3.0);
+        ui.checkbox(&mut l.shafts, tr("Light shafts"));
+        slider(ui, "Shaft strength", &mut l.shaft_strength, 0.0..=2.0);
+        ui.horizontal(|ui| { ui.label(tr("Horizon")); ui.color_edit_button_rgb(&mut l.horizon); });
+        ui.horizontal(|ui| { ui.label(tr("Zenith")); ui.color_edit_button_rgb(&mut l.zenith); });
+        ui.horizontal(|ui| { ui.label(tr("Sun color")); ui.color_edit_button_rgb(&mut l.sun_color); });
+        slider(ui, "Sun size", &mut l.sun_size, 0.1..=20.0);
     });
-    ui.add_enabled_ui(l.enabled, |ui| {
-        egui::CollapsingHeader::new(RichText::new(tr("Color")).strong()).default_open(true).show(ui, |ui| {
+
+    disclosure(ui, "adv_post_color", tr("Color, Lens & PostFX"), false, None, |ui| {
+        ui.add_enabled_ui(l.enabled, |ui| {
             egui::Grid::new("look_color").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
                 ui.label(tr("Tone curve"));
                 egui::ComboBox::from_id_salt("tonemap").selected_text(tr(l.tonemap.name())).show_ui(ui, |ui| {
@@ -473,90 +582,81 @@ pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
                 slider(ui, "Warmth", &mut l.warmth, -1.0..=1.0);
                 crate::ui_lens::color_rows(ui, &mut l);
             });
-        });
-        crate::ui_lens::section(ui, &mut l, app.prefs.render_quality);
-        effect_row(ui, &mut l.bloom, "Bloom", "Bright things glow", |ui| {
-            slider(ui, "Intensity", &mut l.bloom_intensity, 0.0..=2.0);
-            slider(ui, "Threshold", &mut l.bloom_threshold, 0.0..=4.0);
-            slider(ui, "Radius", &mut l.bloom_radius, 0.0..=1.0);
-        });
-        if l.bloom {
-            ui.indent("dirt", |ui| {
-                effect_row(ui, &mut l.lens_dirt, "Dirty lens", "Smudges on the lens light up with the glow", |ui| {
-                    slider(ui, "Amount", &mut l.lens_dirt_amount, 0.0..=2.0);
+            crate::ui_lens::section(ui, &mut l, app.prefs.render_quality);
+            effect_row(ui, &mut l.bloom, "Bloom", "Bright things glow", |ui| {
+                slider(ui, "Intensity", &mut l.bloom_intensity, 0.0..=2.0);
+                slider(ui, "Threshold", &mut l.bloom_threshold, 0.0..=4.0);
+                slider(ui, "Radius", &mut l.bloom_radius, 0.0..=1.0);
+            });
+            if l.bloom {
+                ui.indent("dirt", |ui| {
+                    effect_row(ui, &mut l.lens_dirt, "Dirty lens", "Smudges on the lens light up with the glow", |ui| {
+                        slider(ui, "Amount", &mut l.lens_dirt_amount, 0.0..=2.0);
+                    });
                 });
-            });
-        }
-        effect_row(ui, &mut l.fog, "Fog", "Haze that grows with distance (and can stay near the ground)", |ui| {
-            slider(ui, "Density", &mut l.fog_density, 0.0..=0.5);
-            ui.label(tr("Start"));
-            ui.add(egui::DragValue::new(&mut l.fog_start).speed(0.1).range(0.0..=1000.0).suffix(" m"));
-            ui.end_row();
-            slider(ui, "Ground fog", &mut l.fog_falloff, 0.0..=4.0);
-            if l.fog_falloff > 0.0 {
-                ui.label(tr("Fog height"));
-                ui.add(egui::DragValue::new(&mut l.fog_height).speed(0.05).range(-100.0..=100.0).suffix(" m"));
-                ui.end_row();
             }
-            ui.label(tr("Color"));
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut l.fog_world_color, tr("World"));
-                if !l.fog_world_color {
-                    ui.color_edit_button_rgb(&mut l.fog_color);
+            effect_row(ui, &mut l.fog, "Fog", "Haze that grows with distance (and can stay near the ground)", |ui| {
+                slider(ui, "Density", &mut l.fog_density, 0.0..=0.5);
+                ui.label(tr("Start"));
+                ui.add(egui::DragValue::new(&mut l.fog_start).speed(0.1).range(0.0..=1000.0).suffix(" m"));
+                ui.end_row();
+                slider(ui, "Ground fog", &mut l.fog_falloff, 0.0..=4.0);
+                if l.fog_falloff > 0.0 {
+                    ui.label(tr("Fog height"));
+                    ui.add(egui::DragValue::new(&mut l.fog_height).speed(0.05).range(-100.0..=100.0).suffix(" m"));
+                    ui.end_row();
                 }
+                ui.label(tr("Color"));
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut l.fog_world_color, tr("World"));
+                    if !l.fog_world_color {
+                        ui.color_edit_button_rgb(&mut l.fog_color);
+                    }
+                });
+                ui.end_row();
             });
-            ui.end_row();
+            effect_row(ui, &mut l.vignette, "Vignette", "Darker corners", |ui| {
+                slider(ui, "Amount", &mut l.vignette_amount, 0.0..=1.0);
+                slider(ui, "Size", &mut l.vignette_size, 0.0..=1.0);
+            });
+            effect_row(ui, &mut l.rain, "Rain on the lens", "Water drops on the glass (animated with the timeline)", |ui| {
+                slider(ui, "Amount", &mut l.rain_amount, 0.0..=1.0);
+            });
+            effect_row(ui, &mut l.grain, "Film grain", "Fine moving noise like film", |ui| {
+                slider(ui, "Amount", &mut l.grain_amount, 0.0..=0.5);
+            });
+            effect_row(ui, &mut l.chroma, "Color fringes", "Subtle chromatic aberration at the edges", |ui| {
+                slider(ui, "Amount", &mut l.chroma_amount, 0.0..=1.0);
+            });
+            let cam_dof = app.scene.active_camera.and_then(|c| app.scene.get(c)).is_some_and(|o| matches!(&o.kind, ObjKind::Camera(c) if c.dof.enabled));
+            effect_row(ui, &mut l.bg_blur.enabled, "Blur background", "Blurs everything behind the subject, like a portrait photo (the camera focus marks the subject)", |ui| {
+                slider(ui, "Amount", &mut l.bg_blur.amount, 0.0..=1.0);
+            });
+            if l.bg_blur.enabled {
+                let t = if cam_dof { "The camera depth of field is on and takes priority." } else { "Sharp at the camera focus (Data tab of the camera). Seen in camera view and renders." };
+                ui.label(RichText::new(tr(t)).weak());
+            }
+            screen_filter_ui(ui, &mut l.screen, big(app));
         });
-        effect_row(ui, &mut l.vignette, "Vignette", "Darker corners", |ui| {
-            slider(ui, "Amount", &mut l.vignette_amount, 0.0..=1.0);
-            slider(ui, "Size", &mut l.vignette_size, 0.0..=1.0);
-        });
-        effect_row(ui, &mut l.rain, "Rain on the lens", "Water drops on the glass (animated with the timeline)", |ui| {
-            slider(ui, "Amount", &mut l.rain_amount, 0.0..=1.0);
-        });
-        effect_row(ui, &mut l.grain, "Film grain", "Fine moving noise like film", |ui| {
-            slider(ui, "Amount", &mut l.grain_amount, 0.0..=0.5);
-        });
-        effect_row(ui, &mut l.chroma, "Color fringes", "Subtle chromatic aberration at the edges", |ui| {
-            slider(ui, "Amount", &mut l.chroma_amount, 0.0..=1.0);
-        });
-        let cam_dof = app.scene.active_camera.and_then(|c| app.scene.get(c)).is_some_and(|o| matches!(&o.kind, ObjKind::Camera(c) if c.dof.enabled));
-        effect_row(ui, &mut l.bg_blur.enabled, "Blur background", "Blurs everything behind the subject, like a portrait photo (the camera focus marks the subject)", |ui| {
-            slider(ui, "Amount", &mut l.bg_blur.amount, 0.0..=1.0);
-        });
-        if l.bg_blur.enabled {
-            let t = if cam_dof { "The camera depth of field is on and takes priority." } else { "Sharp at the camera focus (Data tab of the camera). Seen in camera view and renders." };
-            ui.label(RichText::new(tr(t)).weak());
-        }
-        screen_filter_ui(ui, &mut l.screen, big(app));
     });
+
     if l != app.scene.look {
         app.scene.look = l;
         app.label("Look");
     }
-    ui.horizontal(|ui| {
-        crate::panels::act_button(ui,app,crate::actions::Act::LoadPanorama,false);
-        if !app.scene.look.panorama.empty() && ui.button(tr("Remove panorama")).clicked() {
-            app.scene.look.panorama.clear(); app.label("Look");
-        }
+
+    realism_check(app, ui);
+
+    disclosure(ui, "adv_device_quality", tr("Viewport quality (this device)"), false, None, |ui| {
+        quality_props(app, ui);
     });
-    if app.scene.look.panorama.empty() {
-        ui.label(RichText::new(tr("Your own sky: a 360° image (PNG, JPG or .hdr). It also lights the scene; use Sky rotation and Environment strength.")).weak());
-    }
-    let cam = app.scene.active_camera.and_then(|c| app.scene.get(c)).and_then(|o| match &o.kind {
-        ObjKind::Camera(c) => Some(c.dof.enabled),
-        _ => None,
-    });
-    ui.label(
-        RichText::new(match cam {
-            Some(true) => tr("Depth of field: on (camera settings)."),
-            Some(false) => tr("Depth of field is set on the camera (Data tab)."),
-            None => tr("Add a camera to use depth of field."),
-        })
-        .weak(),
-    );
-    ui.add_space(4.0);
-    quality_props(app, ui);
+}
+
+/// Legacy wrapper kept for any callers expecting combined Look settings.
+#[allow(dead_code)]
+pub fn look_props(app: &mut App, ui: &mut egui::Ui) {
+    look_sky_tab(app, ui);
+    look_advanced_tab(app, ui);
 }
 
 /// Viewport quality (saved per device, not in the file).
@@ -624,12 +724,12 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
     let Some(mut name) = ctx.data(|d| d.get_temp::<String>(id)) else { return };
     let mut open = true;
     let mut done = false;
-    egui::Window::new(format!("{ICON} {}", tr("Save Look")))
+    let win = egui::Window::new(tr("Save Look"))
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-        .show(ctx, |ui| {
+        .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO);
+    crate::ui::shell::mobile_constrain_compact_dialog(ctx, win).show(ctx, |ui| {
             ui.label(tr("Name"));
             let r = ui.text_edit_singleline(&mut name);
             r.request_focus();

@@ -695,7 +695,7 @@ impl App {
             }
         };
         let Some((frame, restore)) = self.begin_anim_render() else { return };
-        self.render_job = Some(RenderJob { anim: true, frame, dir: None, waiting: false, restore_frame: restore, kind: RenderKind::Gif, out: Some(path), gif: Some(gif), encoding: None });
+        self.render_job = Some(RenderJob { anim: true, frame, dir: None, waiting: false, restore_frame: restore, kind: RenderKind::Gif, out: Some(path), gif: Some(gif), encoding: None, turntable: None });
     }
 
     #[cfg(not(target_os = "android"))]
@@ -753,7 +753,7 @@ impl App {
             return;
         }
         let Some((frame, restore)) = self.begin_anim_render() else { return };
-        self.render_job = Some(RenderJob { anim: true, frame, dir: Some(tmp), waiting: false, restore_frame: restore, kind: RenderKind::Mp4, out: Some(path), gif: None, encoding: None });
+        self.render_job = Some(RenderJob { anim: true, frame, dir: Some(tmp), waiting: false, restore_frame: restore, kind: RenderKind::Mp4, out: Some(path), gif: None, encoding: None, turntable: None });
     }
 
     /// Last animation frame rendered: close the GIF, mux the MP4, or toast

@@ -122,10 +122,15 @@ pub fn camera_format_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     }
 }
 
-/// Render tab: size of the camera that renders, platform presets, camera
-/// chooser, frame guides and the memory estimate.
-pub fn render_format_props(app: &mut App, ui: &mut egui::Ui) {
-    let cams: Vec<(ObjId, String)> = app.scene.objects.iter().filter(|o| matches!(o.kind, ObjKind::Camera(_))).map(|o| (o.id, o.name.clone())).collect();
+/// Active render camera chooser (shown only when scene has >1 camera).
+pub fn render_camera_picker(app: &mut App, ui: &mut egui::Ui) {
+    let cams: Vec<(ObjId, String)> = app
+        .scene
+        .objects
+        .iter()
+        .filter(|o| matches!(o.kind, ObjKind::Camera(_)))
+        .map(|o| (o.id, o.name.clone()))
+        .collect();
     if cams.len() > 1 {
         let cur = app.scene.active_camera;
         ui.horizontal(|ui| {
@@ -141,6 +146,47 @@ pub fn render_format_props(app: &mut App, ui: &mut egui::Ui) {
             });
         });
     }
+}
+
+/// Advanced tab: Platform presets, camera frame guides, and memory estimate.
+pub fn render_guides_and_memory(app: &mut App, ui: &mut egui::Ui) {
+    platform_chips(app, ui);
+    ui.add_space(4.0);
+
+    let g = app.scene.frame_guides;
+    let mut g2 = g;
+    ui.label(tr("Frame in camera view"));
+    ui.add(egui::Slider::new(&mut g2.mask, 0.0..=1.0).text(tr("Outside mask")));
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut g2.thirds, tr("Thirds guides"));
+        ui.checkbox(&mut g2.safe, tr("Safe zone"));
+    });
+    if g2 != g {
+        app.scene.frame_guides = g2;
+        app.label("Frame Guides");
+    }
+
+    let (w, h) = app.scene.render_size();
+    let need = cf::memory_estimate(w, h, app.scene.render.samples);
+    let mut text = format!("{} ~ {}", tr("Memory needed"), cf::human_bytes(need));
+    let mut warn = false;
+    if let Some(avail) = cf::available_memory() {
+        text += &format!(" ({} {})", cf::human_bytes(avail), tr("free"));
+        warn = need > avail / 10 * 8;
+    }
+    if warn {
+        ui.colored_label(egui::Color32::from_rgb(240, 160, 60), format!("! {text}"));
+        ui.label(RichText::new(tr("This may not fit in memory: lower the size or the smooth edges.")).small());
+    } else {
+        ui.label(RichText::new(text).weak());
+    }
+}
+
+/// Render tab: size of the camera that renders, platform presets, camera
+/// chooser, frame guides and the memory estimate.
+#[allow(dead_code)]
+pub fn render_format_props(app: &mut App, ui: &mut egui::Ui) {
+    render_camera_picker(app, ui);
     let own = app.scene.active_camera.filter(|&id| matches!(app.scene.get(id).map(|o| &o.kind), Some(ObjKind::Camera(c)) if c.format.is_some()));
     ui.label(tr("Size"));
     if let Some(id) = own {
@@ -160,33 +206,5 @@ pub fn render_format_props(app: &mut App, ui: &mut egui::Ui) {
             app.label("Render Settings");
         }
     }
-    platform_chips(app, ui);
-
-    let g = app.scene.frame_guides;
-    let mut g2 = g;
-    ui.label(tr("Frame in camera view"));
-    ui.add(egui::Slider::new(&mut g2.mask, 0.0..=1.0).text(tr("Outside mask")));
-    ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut g2.thirds, tr("Thirds guides"));
-        ui.checkbox(&mut g2.safe, tr("Safe zone"));
-    });
-    if g2 != g {
-        app.scene.frame_guides = g2;
-        app.label("Frame Guides");
-    }
-
-    let (w, h) = app.scene.render_size();
-    let need = cf::memory_estimate(w, h, app.scene.render.samples);
-    let mut text = format!("{} ≈ {}", tr("Memory needed"), cf::human_bytes(need));
-    let mut warn = false;
-    if let Some(avail) = cf::available_memory() {
-        text += &format!(" ({} {})", cf::human_bytes(avail), tr("free"));
-        warn = need > avail / 10 * 8;
-    }
-    if warn {
-        ui.colored_label(egui::Color32::from_rgb(240, 160, 60), format!("⚠ {text}"));
-        ui.label(RichText::new(tr("This may not fit in memory: lower the size or the smooth edges.")).small());
-    } else {
-        ui.label(RichText::new(text).weak());
-    }
+    render_guides_and_memory(app, ui);
 }

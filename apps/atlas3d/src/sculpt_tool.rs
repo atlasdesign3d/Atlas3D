@@ -236,8 +236,10 @@ pub fn toolbar_settings(app: &mut App, ui: &mut egui::Ui) {
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
     elastic_scrub(ui, "sculpt_radius", tr("Radius"), &mut app.sculpt.radius, 0.05, 5.0, 0.05, " m", false);
     elastic_scrub(ui, "sculpt_strength", tr("Strength"), &mut app.sculpt.strength, 0.0, 1.0, 0.02, "", false);
-    toggle_row(ui, tr("Carve"), &mut app.sculpt.invert)
-        .on_hover_text(tr("Invert brush stroke to carve inward (same as holding Shift)"));
+    let carve_row = toggle_row(ui, tr("Carve"), &mut app.sculpt.invert);
+    if !crate::ui::shell::is_touch_ui(ui.ctx()) {
+        carve_row.on_hover_text(tr("Invert brush stroke to carve inward (same as holding Shift)"));
+    }
     toggle_row(ui, tr("Mirror X"), &mut app.sculpt.mirror_x)
         .on_hover_text(tr("Mirror every stroke on the local X axis"));
     toggle_row(ui, tr("Mirror Y"), &mut app.sculpt.mirror_y);
