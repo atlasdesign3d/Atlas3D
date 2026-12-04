@@ -4,8 +4,9 @@
 //! cameras, lights and transform animation (time samples).
 
 use super::scene_export::{decompose, unwrap_degrees, unique_ident, ExKind, ExScene, ExTexture, UpAxis};
+use crate::backup_import::crc32;
 use crate::scene::LightKind;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write;
 
 /// Text layer plus the texture files it points at (relative paths).
@@ -14,18 +15,32 @@ pub struct UsdPackage {
     pub files: Vec<(String, Vec<u8>)>,
 }
 
-fn f(v: f32) -> String {
-    let t = format!("{v:.6}");
-    let t = t.trim_end_matches('0').trim_end_matches('.');
-    if t.is_empty() || t == "-" || t == "-0" {
-        "0".into()
-    } else {
-        t.to_string()
-    }
+fn push_f(o: &mut String, v: f32) {
+    super::push_f32_trimmed6(o, v);
 }
 
-fn vec3(v: glam::Vec3) -> String {
-    format!("({}, {}, {})", f(v.x), f(v.y), f(v.z))
+fn push_vec3(o: &mut String, v: glam::Vec3) {
+    o.push('(');
+    push_f(o, v.x);
+    o.push_str(", ");
+    push_f(o, v.y);
+    o.push_str(", ");
+    push_f(o, v.z);
+    o.push(')');
+}
+
+fn push_vec2(o: &mut String, v: glam::Vec2) {
+    o.push('(');
+    push_f(o, v.x);
+    o.push_str(", ");
+    push_f(o, v.y);
+    o.push(')');
+}
+
+fn f(v: f32) -> String {
+    let mut s = String::with_capacity(16);
+    push_f(&mut s, v);
+    s
 }
 
 fn quote(s: &str) -> String {
@@ -34,7 +49,17 @@ fn quote(s: &str) -> String {
 
 /// Build the layer. `stem` names the texture files.
 pub fn build(scene: &ExScene, stem: &str) -> UsdPackage {
-    let mut o = String::new();
+    let mut est = 1024usize;
+    for n in &scene.nodes {
+        if let ExKind::Mesh { mesh, .. } = &n.kind {
+            let corners: usize = mesh.faces.iter().map(Vec::len).sum();
+            est += mesh.verts.len() * 32 + corners * 36 + mesh.faces.len() * 4;
+            if mesh.has_uvs() {
+                est += corners * 22;
+            }
+        }
+    }
+    let mut o = String::with_capacity(est);
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     let animated = scene.nodes.iter().any(|n| n.anim.len() > 1);
     let _ = writeln!(o, "#usda 1.0\n(");
@@ -73,7 +98,9 @@ pub fn build(scene: &ExScene, stem: &str) -> UsdPackage {
                     let _ = writeln!(o, "                color3f inputs:diffuseColor.connect = <{base}/Base.outputs:rgb>");
                 }
                 None => {
-                    let _ = writeln!(o, "                color3f inputs:diffuseColor = ({}, {}, {})", f(m.base_color[0]), f(m.base_color[1]), f(m.base_color[2]));
+                    o.push_str("                color3f inputs:diffuseColor = ");
+                    push_vec3(&mut o, glam::Vec3::new(m.base_color[0], m.base_color[1], m.base_color[2]));
+                    o.push('\n');
                 }
             }
             match &et {
@@ -82,13 +109,9 @@ pub fn build(scene: &ExScene, stem: &str) -> UsdPackage {
                 }
                 None if m.emission > 0.0 => {
                     let e = m.emission;
-                    let _ = writeln!(
-                        o,
-                        "                color3f inputs:emissiveColor = ({}, {}, {})",
-                        f(m.base_color[0] * e),
-                        f(m.base_color[1] * e),
-                        f(m.base_color[2] * e)
-                    );
+                    o.push_str("                color3f inputs:emissiveColor = ");
+                    push_vec3(&mut o, glam::Vec3::new(m.base_color[0] * e, m.base_color[1] * e, m.base_color[2] * e));
+                    o.push('\n');
                 }
                 None => {}
             }
@@ -122,7 +145,7 @@ pub fn build(scene: &ExScene, stem: &str) -> UsdPackage {
     }
 
     // Names unique among siblings.
-    let mut sibling_names: Vec<String> = Vec::new();
+    let mut sibling_names: Vec<String> = Vec::with_capacity(scene.nodes.len());
     let mut used_by_parent: std::collections::HashMap<Option<usize>, HashSet<String>> = Default::default();
     used_by_parent.entry(None).or_default().insert("Materials".into());
     for n in &scene.nodes {
@@ -157,7 +180,6 @@ fn write_node(o: &mut String, scene: &ExScene, i: usize, children: &[Vec<usize>]
         ExKind::Empty => "Xform",
     };
     let bind = matches!(node.kind, ExKind::Mesh { .. });
-    let mut head = format!("{pad}def {ty} \"{}\"", names[i]);
     let mut apis: Vec<&str> = Vec::new();
     if bind {
         apis.push("MaterialBindingAPI");
@@ -165,11 +187,12 @@ fn write_node(o: &mut String, scene: &ExScene, i: usize, children: &[Vec<usize>]
     if matches!(&node.kind, ExKind::Light(l) if l.kind == LightKind::Spot) {
         apis.push("ShapingAPI");
     }
-    if !apis.is_empty() {
+    if apis.is_empty() {
+        let _ = writeln!(o, "{pad}def {ty} \"{}\"\n{pad}{{", names[i]);
+    } else {
         let list: Vec<String> = apis.iter().map(|a| quote(a)).collect();
-        head = format!("{pad}def {ty} \"{}\" (\n{pad}    prepend apiSchemas = [{}]\n{pad})", names[i], list.join(", "));
+        let _ = writeln!(o, "{pad}def {ty} \"{}\" (\n{pad}    prepend apiSchemas = [{}]\n{pad})\n{pad}{{", names[i], list.join(", "));
     }
-    let _ = writeln!(o, "{head}\n{pad}{{");
     let p2 = format!("{pad}    ");
     // Transform: translate / rotateXYZ / scale, with time samples if animated.
     let (t, r, sc) = decompose(node.local);
@@ -178,44 +201,150 @@ fn write_node(o: &mut String, scene: &ExScene, i: usize, children: &[Vec<usize>]
         let parts: Vec<_> = node.anim.iter().map(|k| decompose(k.local)).collect();
         let mut rots: Vec<glam::Vec3> = parts.iter().map(|x| x.1).collect();
         unwrap_degrees(&mut rots);
-        let samples = |vals: Vec<glam::Vec3>| -> String {
-            let mut s = String::from(" = {\n");
+        let write_samples = |o: &mut String, label: &str, vals: &mut dyn Iterator<Item = glam::Vec3>| {
+            o.push_str(&p2);
+            o.push_str(label);
+            o.push_str(" = {\n");
             for (k, v) in node.anim.iter().zip(vals) {
-                let _ = writeln!(s, "{p2}    {}: {},", f(k.frame), vec3(v));
+                o.push_str(&p2);
+                o.push_str("    ");
+                push_f(o, k.frame);
+                o.push_str(": ");
+                push_vec3(o, v);
+                o.push_str(",\n");
             }
-            let _ = write!(s, "{p2}}}");
-            s
+            o.push_str(&p2);
+            o.push_str("}\n");
         };
-        let _ = writeln!(o, "{p2}double3 xformOp:translate.timeSamples{}", samples(parts.iter().map(|x| x.0).collect()));
-        let _ = writeln!(o, "{p2}float3 xformOp:rotateXYZ.timeSamples{}", samples(rots));
-        let _ = writeln!(o, "{p2}float3 xformOp:scale.timeSamples{}", samples(parts.iter().map(|x| x.2).collect()));
+        write_samples(o, "double3 xformOp:translate.timeSamples", &mut parts.iter().map(|x| x.0));
+        write_samples(o, "float3 xformOp:rotateXYZ.timeSamples", &mut rots.into_iter());
+        write_samples(o, "float3 xformOp:scale.timeSamples", &mut parts.iter().map(|x| x.2));
     } else {
-        let _ = writeln!(o, "{p2}double3 xformOp:translate = {}", vec3(t));
-        let _ = writeln!(o, "{p2}float3 xformOp:rotateXYZ = {}", vec3(r));
-        let _ = writeln!(o, "{p2}float3 xformOp:scale = {}", vec3(sc));
+        o.push_str(&p2);
+        o.push_str("double3 xformOp:translate = ");
+        push_vec3(o, t);
+        o.push('\n');
+        o.push_str(&p2);
+        o.push_str("float3 xformOp:rotateXYZ = ");
+        push_vec3(o, r);
+        o.push('\n');
+        o.push_str(&p2);
+        o.push_str("float3 xformOp:scale = ");
+        push_vec3(o, sc);
+        o.push('\n');
     }
     let _ = writeln!(o, "{p2}uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\", \"xformOp:scale\"]");
     match &node.kind {
-        ExKind::Mesh { mesh, material } => {
+        ExKind::Mesh { mesh, material, extra_materials } => {
             let _ = writeln!(o, "{p2}rel material:binding = </Root/Materials/{}>", mats[*material]);
-            let pts: Vec<String> = mesh.verts.iter().map(|v| vec3(*v)).collect();
-            let _ = writeln!(o, "{p2}point3f[] points = [{}]", pts.join(", "));
-            let counts: Vec<String> = mesh.faces.iter().map(|fc| fc.len().to_string()).collect();
-            let _ = writeln!(o, "{p2}int[] faceVertexCounts = [{}]", counts.join(", "));
-            let idx: Vec<String> = mesh.faces.iter().flatten().map(|v| v.to_string()).collect();
-            let _ = writeln!(o, "{p2}int[] faceVertexIndices = [{}]", idx.join(", "));
+            o.push_str(&p2);
+            o.push_str("point3f[] points = [");
+            for (vi, &v) in mesh.verts.iter().enumerate() {
+                if vi > 0 {
+                    o.push_str(", ");
+                }
+                push_vec3(o, v);
+            }
+            o.push_str("]\n");
+
+            o.push_str(&p2);
+            o.push_str("int[] faceVertexCounts = [");
+            for (fi, fc) in mesh.faces.iter().enumerate() {
+                if fi > 0 {
+                    o.push_str(", ");
+                }
+                super::push_usize(o, fc.len());
+            }
+            o.push_str("]\n");
+
+            o.push_str(&p2);
+            o.push_str("int[] faceVertexIndices = [");
+            let mut first = true;
+            for fc in &mesh.faces {
+                for &v in fc {
+                    if !first {
+                        o.push_str(", ");
+                    }
+                    first = false;
+                    super::push_usize(o, v as usize);
+                }
+            }
+            o.push_str("]\n");
+
             let _ = writeln!(o, "{p2}uniform token subdivisionScheme = \"none\"");
+            o.push_str(&p2);
+            o.push_str("normal3f[] normals = [");
             if mesh.smooth {
-                let nrm: Vec<String> = mesh.vertex_normals().iter().map(|v| vec3(*v)).collect();
-                let _ = writeln!(o, "{p2}normal3f[] normals = [{}] (\n{p2}    interpolation = \"vertex\"\n{p2})", nrm.join(", "));
+                let vn = mesh.vertex_normals();
+                for (vi, &v) in vn.iter().enumerate() {
+                    if vi > 0 {
+                        o.push_str(", ");
+                    }
+                    push_vec3(o, v);
+                }
+                let _ = writeln!(o, "] (\n{p2}    interpolation = \"vertex\"\n{p2})");
             } else {
-                let nrm: Vec<String> =
-                    mesh.faces.iter().flat_map(|fc| std::iter::repeat_n(vec3(mesh.face_normal(fc)), fc.len())).collect();
-                let _ = writeln!(o, "{p2}normal3f[] normals = [{}] (\n{p2}    interpolation = \"faceVarying\"\n{p2})", nrm.join(", "));
+                let mut first_n = true;
+                let mut nstr = String::with_capacity(32);
+                for fc in &mesh.faces {
+                    nstr.clear();
+                    push_vec3(&mut nstr, mesh.face_normal(fc));
+                    for _ in 0..fc.len() {
+                        if !first_n {
+                            o.push_str(", ");
+                        }
+                        first_n = false;
+                        o.push_str(&nstr);
+                    }
+                }
+                let _ = writeln!(o, "] (\n{p2}    interpolation = \"faceVarying\"\n{p2})");
             }
             if mesh.uvs.len() == mesh.faces.len() && mesh.uvs.iter().zip(&mesh.faces).all(|(u, fc)| u.len() == fc.len()) {
-                let uv: Vec<String> = mesh.uvs.iter().flatten().map(|t| format!("({}, {})", f(t.x), f(t.y))).collect();
-                let _ = writeln!(o, "{p2}texCoord2f[] primvars:st = [{}] (\n{p2}    interpolation = \"faceVarying\"\n{p2})", uv.join(", "));
+                o.push_str(&p2);
+                o.push_str("texCoord2f[] primvars:st = [");
+                let mut first_u = true;
+                for uv_face in &mesh.uvs {
+                    for &t in uv_face {
+                        if !first_u {
+                            o.push_str(", ");
+                        }
+                        first_u = false;
+                        push_vec2(o, t);
+                    }
+                }
+                let _ = writeln!(o, "] (\n{p2}    interpolation = \"faceVarying\"\n{p2})");
+            }
+            if mesh.has_face_materials() && !extra_materials.is_empty() {
+                let slot_count = 1 + extra_materials.len();
+                let mut by_slot: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+                for fi in 0..mesh.faces.len() {
+                    let raw = mesh.face_material(fi) as usize;
+                    let slot = if raw < slot_count { raw } else { 0 };
+                    by_slot.entry(slot).or_default().push(fi);
+                }
+                if by_slot.len() > 1 {
+                    let _ = writeln!(o, "{p2}uniform token subset:materialBind:familyType = \"partition\"");
+                    let mut used_subsets: HashSet<String> = children[i].iter().map(|&c| names[c].clone()).collect();
+                    let p3 = format!("{p2}    ");
+                    for (slot, face_ids) in by_slot {
+                        let mat_idx = if slot == 0 { *material } else { extra_materials[slot - 1] };
+                        let sname = unique_ident(&format!("mat_slot_{slot}"), &mut used_subsets);
+                        let _ = writeln!(o, "{p2}def GeomSubset \"{sname}\" (\n{p3}prepend apiSchemas = [\"MaterialBindingAPI\"]\n{p2})\n{p2}{{");
+                        let _ = writeln!(o, "{p3}uniform token elementType = \"face\"");
+                        let _ = writeln!(o, "{p3}uniform token familyName = \"materialBind\"");
+                        o.push_str(&p3);
+                        o.push_str("int[] indices = [");
+                        for (k, &fi) in face_ids.iter().enumerate() {
+                            if k > 0 {
+                                o.push_str(", ");
+                            }
+                            super::push_usize(o, fi);
+                        }
+                        o.push_str("]\n");
+                        let _ = writeln!(o, "{p3}rel material:binding = </Root/Materials/{}>", mats[mat_idx]);
+                        let _ = writeln!(o, "{p2}}}");
+                    }
+                }
             }
         }
         ExKind::Camera(c) => {
@@ -229,7 +358,10 @@ fn write_node(o: &mut String, scene: &ExScene, i: usize, children: &[Vec<usize>]
             let _ = writeln!(o, "{p2}float2 clippingRange = ({}, {})", f(c.near), f(c.far));
         }
         ExKind::Light(l) => {
-            let _ = writeln!(o, "{p2}color3f inputs:color = ({}, {}, {})", f(l.color[0]), f(l.color[1]), f(l.color[2]));
+            o.push_str(&p2);
+            o.push_str("color3f inputs:color = ");
+            push_vec3(o, glam::Vec3::new(l.color[0], l.color[1], l.color[2]));
+            o.push('\n');
             match l.kind {
                 LightKind::Sun => {
                     let _ = writeln!(o, "{p2}float inputs:intensity = {}", f(l.power));
@@ -254,83 +386,68 @@ fn write_node(o: &mut String, scene: &ExScene, i: usize, children: &[Vec<usize>]
 
 // ---------------------------------------------------------------- usdz
 
-fn crc32(data: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for (i, t) in table.iter_mut().enumerate() {
-        let mut c = i as u32;
-        for _ in 0..8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
-        }
-        *t = c;
-    }
-    let mut c = !0u32;
-    for &b in data {
-        c = table[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8);
-    }
-    !c
-}
-
 /// An uncompressed zip whose file data starts on 64-byte boundaries (the
 /// usdz rule): the local-header "extra" field is padded to get there.
 pub fn zip_usdz(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
-    let mut out: Vec<u8> = Vec::new();
-    let mut central: Vec<u8> = Vec::new();
+    let mut data_est = 22usize;
+    let mut cd_est = 0usize;
+    for (name, data) in entries {
+        data_est += 30 + name.len() + 68 + data.len();
+        cd_est += 46 + name.len();
+    }
+    let mut out: Vec<u8> = Vec::with_capacity(data_est + cd_est);
+    let mut central: Vec<u8> = Vec::with_capacity(cd_est);
     for (name, data) in entries {
         let offset = out.len() as u32;
         let crc = crc32(data);
-        let fixed = 30 + name.len();
+        let nb = name.as_bytes();
+        let fixed = 30 + nb.len();
         let mut pad = (64 - (out.len() + fixed) % 64) % 64;
         if pad > 0 && pad < 4 {
             pad += 64; // an extra field needs at least its 4-byte header
         }
-        out.extend_from_slice(&0x0403_4b50u32.to_le_bytes());
-        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
-        out.extend_from_slice(&0u16.to_le_bytes()); // flags
-        out.extend_from_slice(&0u16.to_le_bytes()); // stored
-        out.extend_from_slice(&0u16.to_le_bytes()); // time
-        out.extend_from_slice(&0x21u16.to_le_bytes()); // date: 1980-01-01
-        out.extend_from_slice(&crc.to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        out.extend_from_slice(&(pad as u16).to_le_bytes());
-        out.extend_from_slice(name.as_bytes());
+        let len = data.len() as u32;
+        let mut lh = [0u8; 30];
+        lh[0..4].copy_from_slice(&0x0403_4b50u32.to_le_bytes());
+        lh[4..6].copy_from_slice(&20u16.to_le_bytes());
+        lh[12..14].copy_from_slice(&0x21u16.to_le_bytes());
+        lh[14..18].copy_from_slice(&crc.to_le_bytes());
+        lh[18..22].copy_from_slice(&len.to_le_bytes());
+        lh[22..26].copy_from_slice(&len.to_le_bytes());
+        lh[26..28].copy_from_slice(&(nb.len() as u16).to_le_bytes());
+        lh[28..30].copy_from_slice(&(pad as u16).to_le_bytes());
+        out.extend_from_slice(&lh);
+        out.extend_from_slice(nb);
         if pad > 0 {
             out.extend_from_slice(&0x1986u16.to_le_bytes());
             out.extend_from_slice(&((pad - 4) as u16).to_le_bytes());
-            out.extend(std::iter::repeat_n(0u8, pad - 4));
+            out.resize(out.len() + pad - 4, 0);
         }
         debug_assert_eq!(out.len() % 64, 0);
         out.extend_from_slice(data);
 
-        central.extend_from_slice(&0x0201_4b50u32.to_le_bytes());
-        central.extend_from_slice(&20u16.to_le_bytes()); // made by
-        central.extend_from_slice(&20u16.to_le_bytes()); // needed
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes());
-        central.extend_from_slice(&0x21u16.to_le_bytes());
-        central.extend_from_slice(&crc.to_le_bytes());
-        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        central.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        central.extend_from_slice(&(name.len() as u16).to_le_bytes());
-        central.extend_from_slice(&0u16.to_le_bytes()); // extra
-        central.extend_from_slice(&0u16.to_le_bytes()); // comment
-        central.extend_from_slice(&0u16.to_le_bytes()); // disk
-        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
-        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
-        central.extend_from_slice(&offset.to_le_bytes());
-        central.extend_from_slice(name.as_bytes());
+        let mut ch = [0u8; 46];
+        ch[0..4].copy_from_slice(&0x0201_4b50u32.to_le_bytes());
+        ch[4..6].copy_from_slice(&20u16.to_le_bytes());
+        ch[6..8].copy_from_slice(&20u16.to_le_bytes());
+        ch[14..16].copy_from_slice(&0x21u16.to_le_bytes());
+        ch[16..20].copy_from_slice(&crc.to_le_bytes());
+        ch[20..24].copy_from_slice(&len.to_le_bytes());
+        ch[24..28].copy_from_slice(&len.to_le_bytes());
+        ch[28..30].copy_from_slice(&(nb.len() as u16).to_le_bytes());
+        ch[42..46].copy_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(&ch);
+        central.extend_from_slice(nb);
     }
     let cd_at = out.len() as u32;
     out.extend_from_slice(&central);
-    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes());
-    out.extend_from_slice(&[0, 0, 0, 0]);
-    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(central.len() as u32).to_le_bytes());
-    out.extend_from_slice(&cd_at.to_le_bytes());
-    out.extend_from_slice(&0u16.to_le_bytes());
+    let mut eocd = [0u8; 22];
+    eocd[0..4].copy_from_slice(&0x0605_4b50u32.to_le_bytes());
+    eocd[8..10].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+    eocd[10..12].copy_from_slice(&(entries.len() as u16).to_le_bytes());
+    eocd[12..16].copy_from_slice(&(central.len() as u32).to_le_bytes());
+    eocd[16..20].copy_from_slice(&cd_at.to_le_bytes());
+    out.extend_from_slice(&eocd);
     out
 }
 
@@ -440,5 +557,38 @@ mod tests {
     #[test]
     fn crc_matches_known_value() {
         assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn multi_material_emits_geom_subsets_and_distinct_materials() {
+        let mut s = Scene::default();
+        let mut cube = crate::primitives::cube(2.0);
+        cube.assign_material_to_faces(&[2, 3], 1);
+        cube.assign_material_to_faces(&[4, 5], 2);
+        let mut obj = Object::new(0, "MultiBox", ObjKind::Mesh(MeshRef::new(cube)));
+        obj.material.base_color = [1.0, 0.0, 0.0, 1.0];
+        obj.material.metallic = 0.2;
+        obj.add_material_slot(crate::scene::Material { base_color: [0.0, 1.0, 0.0, 1.0], metallic: 0.5, ..Default::default() });
+        obj.add_material_slot(crate::scene::Material { base_color: [0.0, 0.0, 1.0, 1.0], metallic: 0.9, ..Default::default() });
+        s.add(obj);
+
+        let ex = build_scene(&s, &[], &ExportOptions { up: UpAxis::Z, ..Default::default() }, 1.0, &|_| None);
+        let u = build(&ex, "multi").usda;
+        assert!(u.contains("def Material \"MultiBox_mat\""));
+        assert!(u.contains("def Material \"MultiBox_mat_1\""));
+        assert!(u.contains("def Material \"MultiBox_mat_2\""));
+        assert!(u.contains("uniform token subset:materialBind:familyType = \"partition\""));
+        assert!(u.contains("def GeomSubset \"mat_slot_0\""));
+        assert!(u.contains("def GeomSubset \"mat_slot_1\""));
+        assert!(u.contains("def GeomSubset \"mat_slot_2\""));
+        assert!(u.contains("uniform token elementType = \"face\""));
+        assert!(u.contains("uniform token familyName = \"materialBind\""));
+        assert!(u.contains("int[] indices = [0, 1]"));
+        assert!(u.contains("int[] indices = [2, 3]"));
+        assert!(u.contains("int[] indices = [4, 5]"));
+        assert!(u.contains("rel material:binding = </Root/Materials/MultiBox_mat>"));
+        assert!(u.contains("rel material:binding = </Root/Materials/MultiBox_mat_1>"));
+        assert!(u.contains("rel material:binding = </Root/Materials/MultiBox_mat_2>"));
+        assert_eq!(u.matches('{').count(), u.matches('}').count());
     }
 }

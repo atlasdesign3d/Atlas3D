@@ -82,6 +82,13 @@ fn check_valid(name: &str, input: &str, m: &Mesh) {
     if !m.vcolors.is_empty() {
         assert_eq!(m.vcolors.len(), m.verts.len(), "{name} on {input}: vertex colour length");
     }
+    if !m.face_materials.is_empty() {
+        assert_eq!(
+            m.face_materials.len(),
+            m.faces.len(),
+            "{name} on {input}: face_materials length != faces"
+        );
+    }
 }
 
 fn signed_volume(m: &Mesh) -> f32 {
@@ -195,7 +202,7 @@ fn extreme_parameters_do_not_panic_or_produce_nan() {
             ModKind::Screw { angle_deg: x, offset: x, steps: 0, iterations: 0 },
             ModKind::Wireframe { thickness: x, depth: x },
             ModKind::Skin { radius: x },
-            ModKind::Bevel { width: x },
+            ModKind::Bevel { width: x, segments: 1, profile: 0.5 },
             ModKind::Hook { target: Some(EMPTY_T), rest: None, radius: x, strength: x },
             ModKind::Lattice { target: Some(LAT_T), strength: x },
             ModKind::Shrinkwrap { target: Some(MESH_T), mode: ShrinkMode::Project, offset: x },
@@ -550,7 +557,7 @@ fn skin_makes_volume_around_edges() {
 #[test]
 fn bevel_adds_faces_stays_closed_oriented_and_keeps_most_volume() {
     let c = primitives::cube(2.0);
-    let out = eval(&c, &ModKind::Bevel { width: 0.1 }, 0.0);
+    let out = eval(&c, &ModKind::Bevel { width: 0.1, segments: 1, profile: 0.5 }, 0.0);
     assert!(out.faces.len() > c.faces.len(), "{} faces", out.faces.len());
     check_valid("Bevel", "cube", &out);
     assert!(is_closed(&out), "bevelled cube must be watertight");
@@ -570,7 +577,7 @@ fn bevel_adds_faces_stays_closed_oriented_and_keeps_most_volume() {
     assert!((hi.x - lo.x - 2.0).abs() < 0.05);
     let (v, v0) = (signed_volume(&out), signed_volume(&c));
     assert!(v < v0 && v > 0.9 * v0, "volume {v} of {v0}");
-    assert_eq!(eval(&c, &ModKind::Bevel { width: 0.0 }, 0.0).faces.len(), out.faces.len(), "zero width keeps the same topology");
+    assert_eq!(eval(&c, &ModKind::Bevel { width: 0.0, segments: 1, profile: 0.5 }, 0.0).faces.len(), c.faces.len(), "zero width keeps the original mesh");
 }
 
 #[test]
@@ -664,7 +671,7 @@ fn material_slots_survive_modifiers_that_keep_faces() {
     let mut s = Scene::default();
     let mut o = Object::new(0, "Cube", ObjKind::Mesh(MeshRef::new(primitives::cube(2.0))));
     o.material.base_color = [0.2, 0.4, 0.6, 1.0];
-    o.modifiers = vec![Modifier { kind: ModKind::Bevel { width: 0.1 }, enabled: true }, Modifier { kind: ModKind::Triangulate, enabled: true }];
+    o.modifiers = vec![Modifier { kind: ModKind::Bevel { width: 0.1, segments: 1, profile: 0.5 }, enabled: true }, Modifier { kind: ModKind::Triangulate, enabled: true }];
     let id = s.add(o);
     s.evaluated(id, 1.0).unwrap();
     assert_eq!(s.get(id).unwrap().material.base_color, [0.2, 0.4, 0.6, 1.0]);
@@ -706,4 +713,142 @@ fn uv_coords_stay_inside_the_unit_square_through_uv_preserving_modifiers() {
             assert!(u.x >= -1e-4 && u.x <= 1.0001 && u.y >= -1e-4 && u.y <= 1.0001 && *u != Vec2::splat(f32::NAN), "{}: UV {u:?}", k.name());
         }
     }
+}
+
+#[test]
+fn per_face_materials_survive_all_face_preserving_and_splitting_modifiers() {
+    let mut cube = uv_cube();
+    for fi in 0..cube.faces.len() {
+        cube.set_face_material(fi, (fi % 3) as u16);
+    }
+    let mut grid = primitives::grid(4, 2.0);
+    for fi in 0..grid.faces.len() {
+        grid.set_face_material(fi, (fi % 3) as u16);
+    }
+    let mut sphere = primitives::uv_sphere(16, 10, 1.0);
+    for fi in 0..sphere.faces.len() {
+        sphere.set_face_material(fi, (fi % 3) as u16);
+    }
+
+    let cases: Vec<(&str, &Mesh, ModKind)> = vec![
+        ("Subdivision", &cube, ModKind::Subdivision { levels: 1, render_levels: None }),
+        ("Mirror", &cube, ModKind::Mirror { axis: [true, false, false], merge: false }),
+        ("Array", &cube, ModKind::Array { count: 3, offset: Vec3::X * 2.5 }),
+        ("Solidify", &grid, ModKind::Solidify { thickness: 0.15 }),
+        ("Triangulate", &cube, ModKind::Triangulate),
+        ("Smooth", &cube, ModKind::Smooth { factor: 0.5, iterations: 2 }),
+        ("Displace", &cube, ModKind::Displace { strength: 0.1, scale: 1.5, seed: 3 }),
+        ("Wave", &grid, ModKind::Wave { height: 0.2, width: 1.0, speed: 0.2 }),
+        ("Twist", &cube, ModKind::Twist { angle_deg: 45.0 }),
+        ("Bend", &cube, ModKind::Bend { axis: 0, angle_deg: 45.0 }),
+        ("Taper", &cube, ModKind::Taper { axis: 2, factor: -0.3 }),
+        ("Weld", &cube, ModKind::Weld { distance: 0.01 }),
+        ("Decimate", &sphere, ModKind::Decimate { ratio: 0.5 }),
+        ("Boolean-Diff", &cube, ModKind::Boolean { target: Some(EMPTY_T), op: BooleanOp::Difference }),
+        ("Boolean-Union", &cube, ModKind::Boolean { target: Some(EMPTY_T), op: BooleanOp::Union }),
+        ("Boolean-Inter", &cube, ModKind::Boolean { target: Some(EMPTY_T), op: BooleanOp::Intersection }),
+        ("Bevel", &cube, ModKind::Bevel { width: 0.1, segments: 1, profile: 0.5 }),
+        ("Wireframe", &cube, ModKind::Wireframe { thickness: 0.08, depth: 0.05 }),
+        ("Shrinkwrap", &grid, ModKind::Shrinkwrap { target: Some(MESH_T), mode: ShrinkMode::Nearest, offset: 0.0 }),
+        ("Hook", &cube, ModKind::Hook { target: Some(EMPTY_T), rest: Some(Mat4::IDENTITY), radius: 3.0, strength: 1.0 }),
+        ("Cast", &cube, ModKind::Cast { shape: CastShape::Sphere, factor: 0.5, radius: 0.0 }),
+        ("Lattice", &cube, ModKind::Lattice { target: Some(LAT_T), strength: 1.0 }),
+        ("Curve", &grid, ModKind::Curve { target: Some(EMPTY_T), axis: 0 }),
+    ];
+
+    for (label, input, kind) in cases {
+        let out = eval(input, &kind, 1.0);
+        check_valid(label, "multi-material", &out);
+        assert!(
+            out.has_face_materials() || label == "Boolean-Inter",
+            "{label} dropped face_materials"
+        );
+        if out.has_face_materials() {
+            assert_eq!(out.face_materials.len(), out.faces.len(), "{label} length mismatch");
+            assert!(
+                out.face_materials.iter().all(|&s| s <= 2),
+                "{label} emitted out-of-range material slot: {:?}",
+                out.face_materials.iter().max()
+            );
+            if label != "Boolean-Inter" {
+                let unique: std::collections::HashSet<u16> =
+                    out.face_materials.iter().copied().collect();
+                assert!(unique.len() >= 2, "{label} collapsed material slots: {unique:?}");
+            }
+        }
+    }
+
+    // Boolean with a cutter that has high foreign material slots (e.g. slot 9)
+    // must keep A's slots and never leak foreign slot indices from B.
+    let mut cutter = primitives::cube(0.8);
+    cutter.transform(Mat4::from_translation(Vec3::new(0.5, 0.0, 0.0)));
+    for fi in 0..cutter.faces.len() {
+        cutter.set_face_material(fi, 9);
+    }
+    for op in BooleanOp::ALL {
+        let res = atlas_core::csg::boolean(&cube, &cutter, op).unwrap();
+        check_valid("Boolean foreign cutter", &format!("{op:?}"), &res);
+        assert!(
+            res.face_materials.iter().all(|&s| s <= 2),
+            "Boolean {op:?} leaked cutter material slot > 2"
+        );
+    }
+}
+
+#[test]
+fn triangulate_concave_ngons_end_to_end() {
+    // Build an extruded L-shaped prism (height 2, cross-section area 3 -> volume 6).
+    let bot = [
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(2.0, 0.0, 0.0),
+        Vec3::new(2.0, 1.0, 0.0),
+        Vec3::new(1.0, 1.0, 0.0),
+        Vec3::new(1.0, 2.0, 0.0),
+        Vec3::new(0.0, 2.0, 0.0),
+    ];
+    let mut verts: Vec<Vec3> = bot.to_vec();
+    verts.extend(bot.iter().map(|&p| p + Vec3::new(0.0, 0.0, 2.0)));
+    let mut faces = vec![
+        vec![5, 4, 3, 2, 1, 0],     // bottom (-Z)
+        vec![6, 7, 8, 9, 10, 11],   // top (+Z)
+    ];
+    for i in 0..6u32 {
+        let j = (i + 1) % 6;
+        faces.push(vec![i, j, j + 6, i + 6]);
+    }
+    let mut prism = Mesh::new(verts, faces);
+    prism.unwrap_smart(None);
+    prism.set_face_material(0, 1);
+    prism.set_face_material(1, 2);
+
+    assert!((signed_volume(&prism) - 6.0).abs() < 1e-4, "volume {}", signed_volume(&prism));
+    // Ray through the open notch (1.5, 1.5, 5) straight down must miss the L-prism!
+    assert!(prism.raycast(Vec3::new(1.5, 1.5, 5.0), -Vec3::Z).is_none());
+
+    let tri = eval(&prism, &ModKind::Triangulate, 0.0);
+    check_valid("Triangulate", "concave L-prism", &tri);
+    assert!(tri.faces.iter().all(|f| f.len() == 3));
+    assert!(is_closed(&tri), "triangulated L-prism must stay closed manifold");
+    assert!((signed_volume(&tri) - 6.0).abs() < 1e-4, "triangulated volume {}", signed_volume(&tri));
+    assert!(tri.raycast(Vec3::new(1.5, 1.5, 5.0), -Vec3::Z).is_none());
+    assert_eq!(tri.uvs.len(), tri.faces.len());
+    assert_eq!(tri.face_materials.len(), tri.faces.len());
+    // Bottom face yielded 4 tris with slot 1; top face yielded 4 tris with slot 2.
+    assert_eq!(tri.face_materials.iter().filter(|&&s| s == 1).count(), 4);
+    assert_eq!(tri.face_materials.iter().filter(|&&s| s == 2).count(), 4);
+
+    // CSG Boolean on the concave L-prism preserves exact concave geometry (no notch bridge)
+    // and mesh A's material slots.
+    let mut box_b = primitives::cube(1.0); // [-0.5, 0.5]^3 -> overlaps [0, 0.5]x[0, 0.5]x[0, 0.5] = 0.125
+    let diff = atlas_core::csg::boolean(&prism, &box_b, BooleanOp::Difference).unwrap();
+    check_valid("Boolean", "concave L-prism", &diff);
+    assert!(is_closed(&diff));
+    assert!((signed_volume(&diff) - (6.0 - 0.125)).abs() < 0.05, "diff vol {}", signed_volume(&diff));
+    assert!(diff.raycast(Vec3::new(1.5, 1.5, 5.0), -Vec3::Z).is_none());
+    assert!(diff.has_face_materials());
+    assert!(diff.face_materials.contains(&2));
+    // And box_b placed strictly inside the open notch (1.5, 1.5, 1.0) must NOT intersect the L-prism!
+    box_b.transform(Mat4::from_translation(Vec3::new(1.5, 1.5, 1.0)));
+    let notch_inter = atlas_core::csg::boolean(&prism, &box_b, BooleanOp::Intersection).unwrap();
+    assert!(notch_inter.faces.is_empty(), "box inside open L-notch must have empty intersection");
 }

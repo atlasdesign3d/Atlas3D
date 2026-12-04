@@ -258,17 +258,23 @@ fn body_combo(app: &App, ui: &mut egui::Ui, salt: (ObjId, u8), label: &str, valu
 
 /// Data tab of an Empty: turn it into a joint or a force field.
 pub fn empty_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
+    use crate::ui::primitives::{hairline_sep, toggle_row};
+    use crate::ui::scrub::elastic_scrub;
+    use crate::ui::tokens;
+    let t = tokens::of(ui);
     let Some(o) = app.scene.get(id).cloned() else { return };
     let mut s = o.sim.clone();
-    ui.separator();
-    ui.heading(format!("🔗 {}", tr("Joint")));
-    ui.label(egui::RichText::new(tr("Links two physics bodies. It turns or slides along its blue Z axis.")).weak());
+    hairline_sep(ui);
+    ui.label(egui::RichText::new(tr("Joint")).font(tokens::font_semibold(tokens::type_scale::TITLE)).color(t.ink_primary));
+    ui.label(egui::RichText::new(tr("Links two physics bodies. It turns or slides along its blue Z axis.")).color(t.ink_muted).small());
     ui.horizontal_wrapped(|ui| {
         if ui.selectable_label(s.joint.is_none(), tr("None")).clicked() {
             s.joint = None;
         }
         for k in JointKind::ALL {
-            if ui.selectable_label(s.joint.as_ref().is_some_and(|j| j.kind == k), tr(k.name())).clicked() && s.joint.as_ref().map(|j| j.kind) != Some(k) {
+            if ui.selectable_label(s.joint.as_ref().is_some_and(|j| j.kind == k), tr(k.name())).clicked()
+                && s.joint.as_ref().map(|j| j.kind) != Some(k)
+            {
                 let mut j = Joint::new(k);
                 if let Some(old) = &s.joint {
                     (j.a, j.b) = (old.a, old.b);
@@ -284,52 +290,54 @@ pub fn empty_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         match j.kind {
             JointKind::Fixed => {}
             JointKind::Spring => {
-                ui.add(egui::Slider::new(&mut j.stiffness, 1.0..=1000.0).logarithmic(true).text(tr("Stiffness")));
-                ui.add(egui::Slider::new(&mut j.damping, 0.0..=100.0).text(tr("Damping")));
-                ui.checkbox(&mut j.limits, tr("Limit the length"));
+                elastic_scrub(ui, ("j_stiff", id), tr("Stiffness"), &mut j.stiffness, 1.0, 1000.0, 1.0, "", false);
+                elastic_scrub(ui, ("j_damp", id), tr("Damping"), &mut j.damping, 0.0, 100.0, 0.5, "", false);
+                toggle_row(ui, tr("Limit the length"), &mut j.limits);
                 if j.limits {
-                    ui.add(egui::Slider::new(&mut j.min, 0.0..=20.0).text(tr("Shortest")).suffix(" m"));
-                    ui.add(egui::Slider::new(&mut j.max, 0.0..=20.0).text(tr("Longest")).suffix(" m"));
+                    elastic_scrub(ui, ("j_smin", id), tr("Shortest"), &mut j.min, 0.0, 20.0, 0.1, " m", false);
+                    elastic_scrub(ui, ("j_smax", id), tr("Longest"), &mut j.max, 0.0, 20.0, 0.1, " m", false);
                 }
             }
             JointKind::Hinge => {
-                ui.checkbox(&mut j.limits, tr("Limit the angle"));
+                toggle_row(ui, tr("Limit the angle"), &mut j.limits);
                 if j.limits {
-                    ui.add(egui::Slider::new(&mut j.min, -180.0..=0.0).text(tr("Minimum angle")).suffix("°"));
-                    ui.add(egui::Slider::new(&mut j.max, 0.0..=180.0).text(tr("Maximum angle")).suffix("°"));
+                    elastic_scrub(ui, ("j_hmin", id), tr("Minimum angle"), &mut j.min, -180.0, 0.0, 1.0, " deg", false);
+                    elastic_scrub(ui, ("j_hmax", id), tr("Maximum angle"), &mut j.max, 0.0, 180.0, 1.0, " deg", false);
                 }
             }
             JointKind::Slider => {
-                ui.checkbox(&mut j.limits, tr("Limit the travel"));
+                toggle_row(ui, tr("Limit the travel"), &mut j.limits);
                 if j.limits {
-                    ui.add(egui::Slider::new(&mut j.min, -10.0..=0.0).text(tr("Back")).suffix(" m"));
-                    ui.add(egui::Slider::new(&mut j.max, 0.0..=10.0).text(tr("Forward")).suffix(" m"));
+                    elastic_scrub(ui, ("j_lmin", id), tr("Back"), &mut j.min, -10.0, 0.0, 0.1, " m", false);
+                    elastic_scrub(ui, ("j_lmax", id), tr("Forward"), &mut j.max, 0.0, 10.0, 0.1, " m", false);
                 }
             }
         }
-        ui.label(egui::RichText::new(tr("Bodies need Physics: Active (or Passive). Then use Bake.")).weak());
+        ui.label(egui::RichText::new(tr("Bodies need Physics: Active (or Passive). Then use Bake.")).color(t.ink_muted).small());
     }
-    ui.separator();
-    ui.heading(format!("🌀 {}", tr("Force Field")));
-    ui.label(egui::RichText::new(tr("Pushes bodies, soft bodies, fluids and effects near it.")).weak());
+    hairline_sep(ui);
+    ui.label(egui::RichText::new(tr("Force Field")).font(tokens::font_semibold(tokens::type_scale::TITLE)).color(t.ink_primary));
+    ui.label(egui::RichText::new(tr("Pushes bodies, soft bodies, fluids and effects near it.")).color(t.ink_muted).small());
     ui.horizontal_wrapped(|ui| {
         if ui.selectable_label(s.field.is_none(), tr("None")).clicked() {
             s.field = None;
         }
         for k in FieldKind::ALL {
-            if ui.selectable_label(s.field.as_ref().is_some_and(|f| f.kind == k), tr(k.name())).clicked() && s.field.as_ref().map(|f| f.kind) != Some(k) {
+            if ui.selectable_label(s.field.as_ref().is_some_and(|f| f.kind == k), tr(k.name())).clicked()
+                && s.field.as_ref().map(|f| f.kind) != Some(k)
+            {
                 s.field = Some(ForceField::new(k));
                 s.joint = None;
             }
         }
     });
     if let Some(f) = s.field.as_mut() {
-        ui.checkbox(&mut f.enabled, tr("Enabled"));
-        let range = if f.kind == FieldKind::Attractor { -60.0..=60.0 } else { -40.0..=40.0 };
-        ui.add(egui::Slider::new(&mut f.strength, range).text(tr("Strength")).suffix(" m/s²"));
-        ui.add(egui::Slider::new(&mut f.radius, 0.0..=30.0).text(tr("Reach (0 = unlimited)")).suffix(" m"));
+        toggle_row(ui, tr("Enabled"), &mut f.enabled);
+        let (fmin, fmax) = if f.kind == FieldKind::Attractor { (-60.0, 60.0) } else { (-40.0, 40.0) };
+        elastic_scrub(ui, ("f_str", id), tr("Strength"), &mut f.strength, fmin, fmax, 0.5, " m/s2", false);
+        elastic_scrub(ui, ("f_rad", id), tr("Reach (0 = unlimited)"), &mut f.radius, 0.0, 30.0, 0.1, " m", false);
         if f.kind == FieldKind::Turbulence {
-            ui.add(egui::Slider::new(&mut f.scale, 0.2..=10.0).logarithmic(true).text(tr("Gust size")).suffix(" m"));
+            elastic_scrub(ui, ("f_scl", id), tr("Gust size"), &mut f.scale, 0.2, 10.0, 0.1, " m", false);
         }
         let tip = match f.kind {
             FieldKind::Wind => tr("Blows along the blue Z axis."),
@@ -337,28 +345,33 @@ pub fn empty_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             FieldKind::Turbulence => tr("Random gusts that change over time."),
             FieldKind::Attractor => tr("Pulls toward it; a negative strength pushes away."),
         };
-        ui.label(egui::RichText::new(tip).weak());
+        ui.label(egui::RichText::new(tip).color(t.ink_muted).small());
     }
     if s != o.sim {
-        if let Some(t) = app.scene.get_mut(id) {
-            t.sim = s;
+        if let Some(t_obj) = app.scene.get_mut(id) {
+            t_obj.sim = s;
         }
         app.label("Simulation");
     }
 }
 
-/// Soft body and fluid sections for a mesh, at the end of its Physics section.
+/// Soft body and fluid sections for a mesh, inside Physics & Simulation disclosure.
 pub fn mesh_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
+    use crate::ui::primitives::{hairline_sep, toggle_row};
+    use crate::ui::scrub::elastic_scrub;
+    use crate::ui::tokens::{self, space};
+    let t = tokens::of(ui);
     let Some(o) = app.scene.get(id).cloned() else { return };
     if o.mesh().is_none() {
         return;
     }
     let mut s = o.sim.clone();
     let mut phys = o.physics;
-    ui.separator();
-    ui.heading(format!("◍ {}", tr("Soft Body")));
+    hairline_sep(ui);
+    ui.label(egui::RichText::new(tr("Soft Body")).color(t.ink_primary));
     let mut soft = s.soft.is_some();
-    ui.checkbox(&mut soft, tr("Soft body (squashes and bounces)")).on_hover_text(tr("Subdivide the mesh first for a smoother squish"));
+    toggle_row(ui, tr("Soft body (squashes and bounces)"), &mut soft)
+        .on_hover_text(tr("Subdivide the mesh first for a smoother squish"));
     if soft && s.soft.is_none() {
         s.soft = Some(SoftBody::default());
         s.fluid = None;
@@ -367,17 +380,18 @@ pub fn mesh_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         s.soft = None;
     }
     if let Some(sb) = s.soft.as_mut() {
-        ui.add(egui::Slider::new(&mut sb.stiffness, 0.05..=1.0).text(tr("Stiffness")));
-        ui.add(egui::Slider::new(&mut sb.damping, 0.0..=1.0).text(tr("Damping")));
-        ui.label(egui::RichText::new(tr("Low stiffness is jelly, high is almost rigid. Bounciness and friction come from Physics above.")).weak());
+        elastic_scrub(ui, ("sb_stiff", id), tr("Stiffness"), &mut sb.stiffness, 0.05, 1.0, 0.02, "", false);
+        elastic_scrub(ui, ("sb_damp", id), tr("Damping"), &mut sb.damping, 0.0, 1.0, 0.02, "", false);
+        ui.label(egui::RichText::new(tr("Low stiffness is jelly, high is almost rigid. Bounciness and friction come from Physics above.")).color(t.ink_muted).small());
         if o.mesh().is_some_and(|m| m.verts.len() > atlas_core::softbody::MAX_VERTS) {
-            ui.colored_label(egui::Color32::from_rgb(230, 120, 60), tr("Too many vertices for a soft body"));
+            ui.colored_label(t.warn, tr("Too many vertices for a soft body"));
         }
     }
-    ui.add_space(4.0);
-    ui.heading(format!("💧 {}", tr("Fluid")));
+    ui.add_space(space::XS);
+    ui.label(egui::RichText::new(tr("Fluid")).color(t.ink_primary));
     let mut fluid = s.fluid.is_some();
-    ui.checkbox(&mut fluid, tr("Fluid source (fills this shape with liquid)")).on_hover_text(tr("A sphere-like mesh fills as a ball, anything else as a box"));
+    toggle_row(ui, tr("Fluid source (fills this shape with liquid)"), &mut fluid)
+        .on_hover_text(tr("A sphere-like mesh fills as a ball, anything else as a box"));
     if fluid && s.fluid.is_none() {
         s.fluid = Some(Fluid::default());
         s.soft = None;
@@ -386,7 +400,7 @@ pub fn mesh_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         s.fluid = None;
     }
     if let Some(f) = s.fluid.as_mut() {
-        ui.label(tr("Quality"));
+        ui.label(egui::RichText::new(tr("Quality")).color(t.ink_secondary));
         ui.horizontal(|ui| {
             for q in Quality::ALL {
                 let tip = match q {
@@ -399,13 +413,13 @@ pub fn mesh_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 }
             }
         });
-        ui.add(egui::Slider::new(&mut f.viscosity, 0.0..=1.0).text(tr("Thickness")));
-        ui.add(egui::Slider::new(&mut f.domain, 1.0..=6.0).text(tr("Spread area")));
-        ui.label(egui::RichText::new(tr("The fluid spills over a floor this many times wider than the source. Rigid bodies marked Active or Passive block it.")).weak());
+        elastic_scrub(ui, ("fl_visc", id), tr("Thickness"), &mut f.viscosity, 0.0, 1.0, 0.02, "", false);
+        elastic_scrub(ui, ("fl_dom", id), tr("Spread area"), &mut f.domain, 1.0, 6.0, 0.1, "", false);
+        ui.label(egui::RichText::new(tr("The fluid spills over a floor this many times wider than the source. Rigid bodies marked Active or Passive block it.")).color(t.ink_muted).small());
     }
     if let Some(c) = &o.sim.cache {
         let what = if c.kind == atlas_core::sim::CacheKind::Points { tr("particles") } else { tr("vertices") };
-        ui.label(egui::RichText::new(format!("{}: {} {} × {} {}", tr("Baked"), c.n, what, c.frames(), tr("frames"))).weak());
+        ui.label(egui::RichText::new(format!("{}: {} {} x {} {}", tr("Baked"), c.n, what, c.frames(), tr("frames"))).color(t.ink_muted).small());
         ui.horizontal_wrapped(|ui| {
             if c.kind == atlas_core::sim::CacheKind::Points {
                 crate::panels::act_button(ui, app, Act::FluidToMesh, false);
@@ -419,9 +433,9 @@ pub fn mesh_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         s.cache = None;
     }
     if s != o.sim || phys != o.physics {
-        if let Some(t) = app.scene.get_mut(id) {
-            t.sim = s;
-            t.physics = phys;
+        if let Some(t_obj) = app.scene.get_mut(id) {
+            t_obj.sim = s;
+            t_obj.physics = phys;
         }
         app.label("Simulation");
     }
@@ -452,29 +466,67 @@ impl App {
     }
 }
 
-pub fn secondary_props(app:&mut App,ui:&mut egui::Ui,id:ObjId) {
-    let Some(o)=app.scene.get(id).cloned() else{return};
-    let mut sim=o.sim.clone();
-    ui.separator();ui.heading(tr("Secondary Motion"));
-    if o.mesh().is_some() {crate::panels::act_button(ui,app,Act::EnableCloth,false);}
-    if sim.cloth.is_some() {if let Err(e)=atlas_core::secondary::cloth_vertices(&app.scene,id,app.frame){ui.colored_label(egui::Color32::YELLOW,e);}}
-    if let Some(c)=&mut sim.cloth {
-        ui.add(egui::Slider::new(&mut c.stiffness,0.0..=1.0).text(tr("Stiffness")));
-        ui.add(egui::Slider::new(&mut c.damping,0.0..=1.0).text(tr("Damping")));
-        ui.add(egui::Slider::new(&mut c.gravity,-2.0..=2.0).text(tr("Gravity")));
-        ui.label(tr("Pins follow the object; collisions never move pinned vertices"));
-        let mut pins=c.pins.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
-        ui.label(tr("Pinned vertex indices (comma separated)"));
-        if ui.text_edit_singleline(&mut pins).changed(){c.pins=pins.split(',').filter_map(|v|v.trim().parse().ok()).collect();}
-        if ui.button(tr("Pin top edge")).clicked(){if let Some(m)=o.mesh(){let top=m.verts.iter().map(|p|p.z).fold(f32::NEG_INFINITY,f32::max);c.pins=m.verts.iter().enumerate().filter(|(_,p)|(p.z-top).abs()<0.001).map(|(i,_)|i).collect();}}
-        if ui.button(tr("Pin left edge")).clicked(){if let Some(m)=o.mesh(){let left=m.verts.iter().map(|p|p.x).fold(f32::INFINITY,f32::min);c.pins=m.verts.iter().enumerate().filter(|(_,p)|(p.x-left).abs()<0.001).map(|(i,_)|i).collect();}}
-        if ui.button(tr("Disable Cloth")).clicked(){sim.cloth=None;}
+pub fn secondary_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
+    use crate::ui::primitives::{hairline_sep, secondary_button};
+    use crate::ui::scrub::elastic_scrub;
+    use crate::ui::tokens;
+    let t = tokens::of(ui);
+    let Some(o) = app.scene.get(id).cloned() else { return };
+    let mut sim = o.sim.clone();
+    hairline_sep(ui);
+    ui.label(egui::RichText::new(tr("Secondary Motion")).color(t.ink_primary));
+    if o.mesh().is_some() {
+        crate::panels::act_button(ui, app, Act::EnableCloth, false);
     }
-    if let Some(c)=&mut sim.secondary_collider {
-        ui.add(egui::Slider::new(&mut c.radius,0.01..=10.0).text(tr("Radius")));
-        ui.add(egui::Slider::new(&mut c.b.z,0.0..=10.0).text(tr("Capsule length (zero is sphere)")));
+    if sim.cloth.is_some() {
+        if let Err(e) = atlas_core::secondary::cloth_vertices(&app.scene, id, app.frame) {
+            ui.colored_label(t.warn, e);
+        }
     }
-    crate::panels::act_button(ui,app,Act::AddSecondaryCollider,false);
-    crate::panels::act_button(ui,app,Act::BakeSecondary,false);
-    if sim!=o.sim {if let Some(o)=app.scene.get_mut(id){o.sim=sim;}app.label("Secondary Motion");}
+    let mut disable_cloth = false;
+    if let Some(c) = &mut sim.cloth {
+        elastic_scrub(ui, ("cl_stiff", id), tr("Stiffness"), &mut c.stiffness, 0.0, 1.0, 0.02, "", false);
+        elastic_scrub(ui, ("cl_damp", id), tr("Damping"), &mut c.damping, 0.0, 1.0, 0.02, "", false);
+        elastic_scrub(ui, ("cl_grav", id), tr("Gravity"), &mut c.gravity, -2.0, 2.0, 0.05, "", false);
+        ui.label(egui::RichText::new(tr("Pins follow the object; collisions never move pinned vertices")).color(t.ink_muted).small());
+        let mut pins = c.pins.iter().map(usize::to_string).collect::<Vec<_>>().join(",");
+        ui.label(egui::RichText::new(tr("Pinned vertex indices (comma separated)")).color(t.ink_secondary));
+        if ui.text_edit_singleline(&mut pins).changed() {
+            c.pins = pins.split(',').filter_map(|v| v.trim().parse().ok()).collect();
+        }
+        ui.horizontal_wrapped(|ui| {
+            if secondary_button(ui, None, tr("Pin top edge"), egui::Vec2::ZERO).clicked() {
+                if let Some(m) = o.mesh() {
+                    let top = m.verts.iter().map(|p| p.z).fold(f32::NEG_INFINITY, f32::max);
+                    c.pins = m.verts.iter().enumerate().filter(|(_, p)| (p.z - top).abs() < 0.001).map(|(i, _)| i).collect();
+                }
+            }
+            if secondary_button(ui, None, tr("Pin left edge"), egui::Vec2::ZERO).clicked() {
+                if let Some(m) = o.mesh() {
+                    let left = m.verts.iter().map(|p| p.x).fold(f32::INFINITY, f32::min);
+                    c.pins = m.verts.iter().enumerate().filter(|(_, p)| (p.x - left).abs() < 0.001).map(|(i, _)| i).collect();
+                }
+            }
+            if secondary_button(ui, None, tr("Disable Cloth"), egui::Vec2::ZERO).clicked() {
+                disable_cloth = true;
+            }
+        });
+    }
+    if disable_cloth {
+        sim.cloth = None;
+    }
+    if let Some(c) = &mut sim.secondary_collider {
+        elastic_scrub(ui, ("sc_rad", id), tr("Radius"), &mut c.radius, 0.01, 10.0, 0.05, " m", false);
+        elastic_scrub(ui, ("sc_len", id), tr("Capsule length (zero is sphere)"), &mut c.b.z, 0.0, 10.0, 0.05, " m", false);
+    }
+    ui.horizontal_wrapped(|ui| {
+        crate::panels::act_button(ui, app, Act::AddSecondaryCollider, false);
+        crate::panels::act_button(ui, app, Act::BakeSecondary, false);
+    });
+    if sim != o.sim {
+        if let Some(t_obj) = app.scene.get_mut(id) {
+            t_obj.sim = sim;
+        }
+        app.label("Secondary Motion");
+    }
 }

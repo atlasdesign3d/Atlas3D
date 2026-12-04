@@ -96,18 +96,19 @@ pub struct BakeImage {
 
 // ------------------------------------------------------------------ geometry
 
+#[derive(Clone, Copy)]
 struct Tri {
     a: Vec3,
-    b: Vec3,
-    c: Vec3,
+    e1: Vec3,
+    e2: Vec3,
+    idx: u32,
 }
 
 /// Möller–Trumbore. Returns (t, u, v).
+#[inline]
 fn ray_tri(o: Vec3, d: Vec3, t: &Tri) -> Option<(f32, f32, f32)> {
-    let e1 = t.b - t.a;
-    let e2 = t.c - t.a;
-    let p = d.cross(e2);
-    let det = e1.dot(p);
+    let p = d.cross(t.e2);
+    let det = t.e1.dot(p);
     if det.abs() < 1e-12 {
         return None;
     }
@@ -117,12 +118,12 @@ fn ray_tri(o: Vec3, d: Vec3, t: &Tri) -> Option<(f32, f32, f32)> {
     if !(0.0..=1.0).contains(&u) {
         return None;
     }
-    let q = s.cross(e1);
+    let q = s.cross(t.e1);
     let v = d.dot(q) * inv;
     if v < 0.0 || u + v > 1.0 {
         return None;
     }
-    let tt = e2.dot(q) * inv;
+    let tt = t.e2.dot(q) * inv;
     (tt > 0.0).then_some((tt, u, v))
 }
 
@@ -130,28 +131,45 @@ fn ray_tri(o: Vec3, d: Vec3, t: &Tri) -> Option<(f32, f32, f32)> {
 struct Node {
     lo: Vec3,
     hi: Vec3,
-    /// Leaf: first tri index into `order`; inner: left child (right = left+1).
+    /// Leaf: first tri index into `tris`; inner: left child (right = left+1).
     start: u32,
     count: u32, // 0 = inner
 }
 
-/// Small median-split BVH over triangles.
+#[inline]
+fn slab_hit(n: &Node, o: Vec3, inv: Vec3, limit: f32) -> Option<f32> {
+    let t1 = (n.lo - o) * inv;
+    let t2 = (n.hi - o) * inv;
+    let tmin = t1.min(t2).max_element();
+    let tmax = t1.max(t2).min_element();
+    if tmax < tmin.max(0.0) || tmin > limit {
+        None
+    } else {
+        Some(tmin)
+    }
+}
+
+/// Small median-split BVH over triangles, stored contiguously in leaf order.
 struct Bvh {
     tris: Vec<Tri>,
-    order: Vec<u32>,
     nodes: Vec<Node>,
 }
 
 impl Bvh {
-    fn new(tris: Vec<Tri>) -> Self {
-        let mut order: Vec<u32> = (0..tris.len() as u32).collect();
-        let mut nodes = Vec::new();
-        if !tris.is_empty() {
-            let cent: Vec<Vec3> = tris.iter().map(|t| (t.a + t.b + t.c) / 3.0).collect();
+    fn new(raw_tris: Vec<Tri>) -> Self {
+        let mut order: Vec<u32> = (0..raw_tris.len() as u32).collect();
+        let mut nodes = Vec::with_capacity(raw_tris.len().saturating_mul(2));
+        if !raw_tris.is_empty() {
+            let cent: Vec<Vec3> = raw_tris
+                .iter()
+                .map(|t| t.a + (t.e1 + t.e2) * (1.0 / 3.0))
+                .collect();
             nodes.push(Node { lo: Vec3::ZERO, hi: Vec3::ZERO, start: 0, count: 0 });
-            Self::build(&tris, &cent, &mut order, &mut nodes, 0, 0, tris.len());
+            Self::build(&raw_tris, &cent, &mut order, &mut nodes, 0, 0, raw_tris.len());
         }
-        Self { tris, order, nodes }
+        // Reorder triangles into leaf order so leaf traversal is sequential with zero indirection.
+        let tris: Vec<Tri> = order.into_iter().map(|i| raw_tris[i as usize]).collect();
+        Self { tris, nodes }
     }
 
     fn build(tris: &[Tri], cent: &[Vec3], order: &mut [u32], nodes: &mut Vec<Node>, ni: usize, s: usize, e: usize) {
@@ -159,8 +177,10 @@ impl Bvh {
         let (mut clo, mut chi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for &i in &order[s..e] {
             let t = &tris[i as usize];
-            lo = lo.min(t.a).min(t.b).min(t.c);
-            hi = hi.max(t.a).max(t.b).max(t.c);
+            let b = t.a + t.e1;
+            let c = t.a + t.e2;
+            lo = lo.min(t.a).min(b).min(c);
+            hi = hi.max(t.a).max(b).max(c);
             clo = clo.min(cent[i as usize]);
             chi = chi.max(cent[i as usize]);
         }
@@ -170,8 +190,10 @@ impl Bvh {
         }
         let ext = chi - clo;
         let axis = if ext.x >= ext.y && ext.x >= ext.z { 0 } else if ext.y >= ext.z { 1 } else { 2 };
-        order[s..e].sort_unstable_by(|&a, &b| cent[a as usize][axis].total_cmp(&cent[b as usize][axis]));
         let mid = (s + e) / 2;
+        order[s..e].select_nth_unstable_by(mid - s, |&a, &b| {
+            cent[a as usize][axis].total_cmp(&cent[b as usize][axis])
+        });
         let left = nodes.len();
         nodes.push(Node { lo, hi, start: 0, count: 0 });
         nodes.push(Node { lo, hi, start: 0, count: 0 });
@@ -186,33 +208,60 @@ impl Bvh {
             return None;
         }
         let inv = Vec3::new(1.0 / d.x, 1.0 / d.y, 1.0 / d.z);
-        let mut best: Option<(f32, u32, f32, f32)> = None;
         let mut limit = max_t;
-        let mut stack = [0u32; 64];
-        let mut sp = 1;
+        slab_hit(&self.nodes[0], o, inv, limit)?;
+        let mut best: Option<(f32, u32, f32, f32)> = None;
+        let mut stack = [(0u32, 0.0f32); 64];
+        let mut sp = 1usize;
+        stack[0] = (0, 0.0);
         while sp > 0 {
             sp -= 1;
-            let n = &self.nodes[stack[sp] as usize];
-            let t1 = (n.lo - o) * inv;
-            let t2 = (n.hi - o) * inv;
-            let tmin = t1.min(t2).max_element();
-            let tmax = t1.max(t2).min_element();
-            if tmax < tmin.max(0.0) || tmin > limit {
+            let (ni, node_tmin) = stack[sp];
+            if node_tmin > limit {
                 continue;
             }
+            let n = &self.nodes[ni as usize];
             if n.count == 0 {
-                if sp + 2 <= stack.len() {
-                    stack[sp] = n.start;
-                    stack[sp + 1] = n.start + 1;
-                    sp += 2;
+                let li = n.start;
+                let ri = n.start + 1;
+                let hl = slab_hit(&self.nodes[li as usize], o, inv, limit);
+                let hr = slab_hit(&self.nodes[ri as usize], o, inv, limit);
+                match (hl, hr) {
+                    (Some(tl), Some(tr)) => {
+                        if sp + 2 <= stack.len() {
+                            // Push farther child first so nearer child is popped first.
+                            if tl <= tr {
+                                stack[sp] = (ri, tr);
+                                stack[sp + 1] = (li, tl);
+                            } else {
+                                stack[sp] = (li, tl);
+                                stack[sp + 1] = (ri, tr);
+                            }
+                            sp += 2;
+                        }
+                    }
+                    (Some(tl), None) => {
+                        if sp < stack.len() {
+                            stack[sp] = (li, tl);
+                            sp += 1;
+                        }
+                    }
+                    (None, Some(tr)) => {
+                        if sp < stack.len() {
+                            stack[sp] = (ri, tr);
+                            sp += 1;
+                        }
+                    }
+                    (None, None) => {}
                 }
             } else {
-                for k in 0..n.count {
-                    let ti = self.order[(n.start + k) as usize];
-                    if let Some((t, u, v)) = ray_tri(o, d, &self.tris[ti as usize]) {
+                let start = n.start as usize;
+                let end = start + n.count as usize;
+                for tri in &self.tris[start..end] {
+                    if let Some((t, u, v)) = ray_tri(o, d, tri) {
                         if t < limit {
                             limit = t;
-                            best = Some((t, ti, u, v));
+                            best = Some((t, tri.idx, u, v));
                             if any {
                                 return best;
                             }
@@ -225,7 +274,7 @@ impl Bvh {
     }
 }
 
-/// Triangles of a mesh (n-gons as fans) with the corner data baking needs.
+/// Triangles of a mesh (ear-clipped for concave faces) with the corner data baking needs.
 struct TriData {
     verts: [u32; 3],
     uv: [Vec2; 3],
@@ -233,29 +282,35 @@ struct TriData {
 }
 
 fn triangulate(m: &Mesh) -> Vec<TriData> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity(m.tri_count());
     for (fi, f) in m.faces.iter().enumerate() {
-        for k in 1..f.len().saturating_sub(1) {
+        m.for_each_face_tri(f, |[i0, i1, i2]| {
             out.push(TriData {
-                verts: [f[0], f[k], f[k + 1]],
-                uv: [m.uv_corner(fi, 0), m.uv_corner(fi, k), m.uv_corner(fi, k + 1)],
+                verts: [f[i0], f[i1], f[i2]],
+                uv: [m.uv_corner(fi, i0), m.uv_corner(fi, i1), m.uv_corner(fi, i2)],
                 face: fi,
             });
-        }
+        });
     }
     out
 }
 
-fn bvh_of(m: &Mesh) -> (Bvh, Vec<TriData>) {
-    let td = triangulate(m);
-    let tris = td
+fn bvh_from_tris(m: &Mesh, td: &[TriData]) -> Bvh {
+    let tris: Vec<Tri> = td
         .iter()
-        .map(|t| Tri { a: m.verts[t.verts[0] as usize], b: m.verts[t.verts[1] as usize], c: m.verts[t.verts[2] as usize] })
+        .enumerate()
+        .map(|(i, t)| {
+            let a = m.verts[t.verts[0] as usize];
+            let b = m.verts[t.verts[1] as usize];
+            let c = m.verts[t.verts[2] as usize];
+            Tri { a, e1: b - a, e2: c - a, idx: i as u32 }
+        })
         .collect();
-    (Bvh::new(tris), td)
+    Bvh::new(tris)
 }
 
 /// Surface normal at barycentrics (u, v) of triangle `t`.
+#[inline]
 fn shading_normal(m: &Mesh, vn: &[Vec3], td: &TriData, u: f32, v: f32) -> Vec3 {
     if m.smooth {
         let n = vn[td.verts[0] as usize] * (1.0 - u - v) + vn[td.verts[1] as usize] * u + vn[td.verts[2] as usize] * v;
@@ -278,31 +333,43 @@ struct Texel {
 
 const EMPTY: Texel = Texel { pos: Vec3::ZERO, nrm: Vec3::Z, tangent: Vec3::X, covered: false };
 
-fn rasterize(m: &Mesh, size: u32) -> Vec<Texel> {
+fn rasterize(m: &Mesh, tris: &[TriData], size: u32) -> Vec<Texel> {
     let n = size as usize;
     let mut buf = vec![EMPTY; n * n];
-    let vn = m.vertex_normals();
+    let vn = if m.smooth { m.vertex_normals() } else { Vec::new() };
     let s = size as f32;
-    for td in triangulate(m) {
+    for td in tris {
         let p = td.verts.map(|i| m.verts[i as usize]);
         // UV → pixel space (v up, image rows top-first).
         let q = td.uv.map(|uv| Vec2::new(uv.x * s, (1.0 - uv.y) * s));
-        let area = (q[1] - q[0]).perp_dot(q[2] - q[0]);
+        let e1 = q[1] - q[0];
+        let e2 = q[2] - q[0];
+        let area = e1.perp_dot(e2);
         if area.abs() < 1e-9 {
             continue;
         }
+        let inv_area = 1.0 / area;
+        let inv_neg_area = -inv_area;
         // Tangent along +U from the triangle's UV derivative.
         let duv1 = td.uv[1] - td.uv[0];
         let duv2 = td.uv[2] - td.uv[0];
         let det = duv1.x * duv2.y - duv2.x * duv1.y;
         let tan = if det.abs() > 1e-12 { ((p[1] - p[0]) * duv2.y - (p[2] - p[0]) * duv1.y) / det } else { Vec3::X };
+        let flat_nrm = if m.smooth { Vec3::Z } else { m.face_normal(&m.faces[td.face]) };
+        let (vn0, vn1, vn2) = if m.smooth {
+            (vn[td.verts[0] as usize], vn[td.verts[1] as usize], vn[td.verts[2] as usize])
+        } else {
+            (Vec3::Z, Vec3::Z, Vec3::Z)
+        };
         let lo = q[0].min(q[1]).min(q[2]).floor().max(Vec2::ZERO);
         let hi = q[0].max(q[1]).max(q[2]).ceil().min(Vec2::splat(s));
         for y in lo.y as usize..hi.y as usize {
+            let cy = y as f32 + 0.5 - q[0].y;
+            let row = y * n;
             for x in lo.x as usize..hi.x as usize {
-                let c = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-                let w1 = (c - q[0]).perp_dot(q[2] - q[0]) / -area;
-                let w2 = (q[1] - q[0]).perp_dot(c - q[0]) / area;
+                let cx = x as f32 + 0.5 - q[0].x;
+                let w1 = (cx * e2.y - cy * e2.x) * inv_neg_area;
+                let w2 = (e1.x * cy - e1.y * cx) * inv_area;
                 let w0 = 1.0 - w1 - w2;
                 // Tolerance keeps edge pixels shared by neighbours covered.
                 let e = -1e-4;
@@ -310,8 +377,12 @@ fn rasterize(m: &Mesh, size: u32) -> Vec<Texel> {
                     continue;
                 }
                 let pos = p[0] * w0 + p[1] * w1 + p[2] * w2;
-                let nrm = shading_normal(m, &vn, &td, w1, w2);
-                buf[y * n + x] = Texel { pos, nrm, tangent: tan, covered: true };
+                let nrm = if m.smooth {
+                    (vn0 * w0 + vn1 * w1 + vn2 * w2).normalize_or(Vec3::Z)
+                } else {
+                    flat_nrm
+                };
+                buf[row + x] = Texel { pos, nrm, tangent: tan, covered: true };
             }
         }
     }
@@ -320,6 +391,7 @@ fn rasterize(m: &Mesh, size: u32) -> Vec<Texel> {
 
 // ------------------------------------------------------------------ shading
 
+#[inline]
 fn hash(mut x: u32) -> u32 {
     x ^= x >> 16;
     x = x.wrapping_mul(0x7feb352d);
@@ -328,30 +400,30 @@ fn hash(mut x: u32) -> u32 {
     x ^ (x >> 16)
 }
 
+#[inline]
 fn rnd(seed: u32, i: u32) -> f32 {
-    (hash(seed.wrapping_add(i.wrapping_mul(0x9e3779b9))) >> 8) as f32 / (1u32 << 24) as f32
+    (hash(seed.wrapping_add(i.wrapping_mul(0x9e3779b9))) >> 8) as f32 * (1.0 / (1u32 << 24) as f32)
 }
 
+#[inline]
 fn basis(n: Vec3) -> (Vec3, Vec3) {
     let a = if n.x.abs() > 0.9 { Vec3::Y } else { Vec3::X };
     let t = n.cross(a).normalize_or(Vec3::X);
     (t, n.cross(t))
 }
 
-fn cos_dir(n: Vec3, seed: u32, i: u32) -> Vec3 {
-    let (u1, u2) = (rnd(seed, i * 2), rnd(seed, i * 2 + 1));
-    let r = u1.sqrt();
-    let phi = std::f32::consts::TAU * u2;
-    let (t, b) = basis(n);
-    (t * (r * phi.cos()) + b * (r * phi.sin()) + n * (1.0 - u1).sqrt()).normalize_or(n)
-}
-
 fn shade_ao(bvh: &Bvh, t: &Texel, s: &BakeSettings, eps: f32, dist: f32, seed: u32) -> f32 {
     let n = s.samples.max(1);
-    let mut hits = 0;
+    let (tb, bb) = basis(t.nrm);
+    let o = t.pos + t.nrm * eps;
+    let mut hits = 0u32;
     for i in 0..n {
-        let d = cos_dir(t.nrm, seed, i);
-        if bvh.cast(t.pos + t.nrm * eps, d, dist, true).is_some() {
+        let u1 = rnd(seed, i * 2);
+        let u2 = rnd(seed, i * 2 + 1);
+        let r = u1.sqrt();
+        let (sin_p, cos_p) = (std::f32::consts::TAU * u2).sin_cos();
+        let d = (tb * (r * cos_p) + bb * (r * sin_p) + t.nrm * (1.0 - u1).sqrt()).normalize_or(t.nrm);
+        if bvh.cast(o, d, dist, true).is_some() {
             hits += 1;
         }
     }
@@ -409,11 +481,18 @@ pub fn bake(target: &Mesh, source: Option<&Mesh>, s: &BakeSettings, ctl: &BakeCo
     ctl.done.store(0, Ordering::Relaxed);
     ctl.total.store(n, Ordering::Relaxed);
 
-    let texels = rasterize(target, size);
+    let target_tris = triangulate(target);
+    let texels = rasterize(target, &target_tris, size);
     let src_mesh = source.unwrap_or(target);
-    let (bvh, _) = bvh_of(if s.kind == BakeKind::Normals { src_mesh } else { target });
-    let src = (bvh, triangulate(if s.kind == BakeKind::Normals { src_mesh } else { target }));
-    let svn = src_mesh.vertex_normals();
+    let use_other_src = s.kind == BakeKind::Normals && source.is_some();
+    let src_tris = if use_other_src { triangulate(src_mesh) } else { target_tris };
+    let bvh = bvh_from_tris(if use_other_src { src_mesh } else { target }, &src_tris);
+    let src = (bvh, src_tris);
+    let svn = if s.kind == BakeKind::Normals && src_mesh.smooth {
+        src_mesh.vertex_normals()
+    } else {
+        Vec::new()
+    };
 
     let diag = target.bounds().map(|(a, b)| (b - a).length()).unwrap_or(1.0).max(1e-4);
     let eps = diag * 1e-4;
@@ -421,7 +500,7 @@ pub fn bake(target: &Mesh, source: Option<&Mesh>, s: &BakeSettings, ctl: &BakeCo
 
     // Linear RGB floats per pixel, filled by worker threads row by row.
     let rows = AtomicUsize::new(0);
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).min(8);
+    let threads = std::thread::available_parallelism().map(|t| t.get()).unwrap_or(2).min(8);
     let mut pixels = vec![[0f32; 3]; n * n];
     let chunks: Vec<std::sync::Mutex<&mut [[f32; 3]]>> = pixels.chunks_mut(n).map(std::sync::Mutex::new).collect();
     std::thread::scope(|sc| {
@@ -434,20 +513,20 @@ pub fn bake(target: &Mesh, source: Option<&Mesh>, s: &BakeSettings, ctl: &BakeCo
                 if y >= n {
                     return;
                 }
-                let mut row = vec![[0f32; 3]; n];
+                let mut row = chunks[y].lock().unwrap();
+                let row_off = y * n;
                 for (x, out) in row.iter_mut().enumerate() {
-                    let t = &texels[y * n + x];
+                    let t = &texels[row_off + x];
                     if !t.covered {
                         continue;
                     }
-                    let seed = hash((y * n + x) as u32);
+                    let seed = hash((row_off + x) as u32);
                     *out = match s.kind {
                         BakeKind::Ao => [shade_ao(&src.0, t, s, eps, dist, seed); 3],
                         BakeKind::Lit => shade_lit(&src.0, t, s, eps, seed).to_array(),
                         BakeKind::Normals => (shade_normal(&src, src_mesh, &svn, t, dist) * 0.5 + Vec3::splat(0.5)).to_array(),
                     };
                 }
-                chunks[y].lock().unwrap().copy_from_slice(&row);
                 ctl.done.fetch_add(1, Ordering::Relaxed);
             });
         }
@@ -457,45 +536,90 @@ pub fn bake(target: &Mesh, source: Option<&Mesh>, s: &BakeSettings, ctl: &BakeCo
         return None;
     }
 
-    // Fill uncovered pixels with a flat default, then bleed island edges.
+    // Fill uncovered pixels with a flat default, then bleed island edges via frontier BFS.
     let flat = match s.kind {
         BakeKind::Normals => [0.5, 0.5, 1.0],
         BakeKind::Ao => [1.0; 3],
         BakeKind::Lit => s.base_color,
     };
     let mut covered: Vec<bool> = texels.iter().map(|t| t.covered).collect();
-    for (p, c) in pixels.iter_mut().zip(&covered) {
+    for (p, &c) in pixels.iter_mut().zip(&covered) {
         if !c {
             *p = flat;
         }
     }
-    for _ in 0..s.margin {
-        let prev = covered.clone();
-        let snap = pixels.clone();
+    if s.margin > 0 {
+        const DIRS: [(i32, i32); 8] = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)];
+        let ni = n as i32;
+        let mut queued = covered.clone();
+        let mut frontier: Vec<usize> = Vec::new();
         for y in 0..n {
             for x in 0..n {
-                if prev[y * n + x] {
+                let idx = y * n + x;
+                if !covered[idx] {
                     continue;
                 }
-                let (mut acc, mut cnt) = ([0f32; 3], 0f32);
-                for (dx, dy) in [(-1i32, 0i32), (1, 0), (0, -1), (0, 1), (-1, -1), (1, -1), (-1, 1), (1, 1)] {
+                for (dx, dy) in DIRS {
                     let (nx, ny) = (x as i32 + dx, y as i32 + dy);
-                    if nx < 0 || ny < 0 || nx >= n as i32 || ny >= n as i32 {
-                        continue;
-                    }
-                    let i = ny as usize * n + nx as usize;
-                    if prev[i] {
-                        for k in 0..3 {
-                            acc[k] += snap[i][k];
+                    if nx >= 0 && ny >= 0 && nx < ni && ny < ni {
+                        let nb = ny as usize * n + nx as usize;
+                        if !queued[nb] {
+                            queued[nb] = true;
+                            frontier.push(nb);
                         }
-                        cnt += 1.0;
+                    }
+                }
+            }
+        }
+        let mut next_frontier: Vec<usize> = Vec::new();
+        let mut updates: Vec<(usize, [f32; 3])> = Vec::new();
+        for _ in 0..s.margin {
+            if frontier.is_empty() {
+                break;
+            }
+            updates.clear();
+            for &idx in &frontier {
+                let x = (idx % n) as i32;
+                let y = (idx / n) as i32;
+                let (mut acc, mut cnt) = ([0f32; 3], 0f32);
+                for (dx, dy) in DIRS {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx >= 0 && ny >= 0 && nx < ni && ny < ni {
+                        let nb = ny as usize * n + nx as usize;
+                        if covered[nb] {
+                            let p = pixels[nb];
+                            acc[0] += p[0];
+                            acc[1] += p[1];
+                            acc[2] += p[2];
+                            cnt += 1.0;
+                        }
                     }
                 }
                 if cnt > 0.0 {
-                    pixels[y * n + x] = acc.map(|v| v / cnt);
-                    covered[y * n + x] = true;
+                    let inv = 1.0 / cnt;
+                    updates.push((idx, [acc[0] * inv, acc[1] * inv, acc[2] * inv]));
                 }
             }
+            next_frontier.clear();
+            for &(idx, col) in &updates {
+                pixels[idx] = col;
+                covered[idx] = true;
+            }
+            for &(idx, _) in &updates {
+                let x = (idx % n) as i32;
+                let y = (idx / n) as i32;
+                for (dx, dy) in DIRS {
+                    let (nx, ny) = (x + dx, y + dy);
+                    if nx >= 0 && ny >= 0 && nx < ni && ny < ni {
+                        let nb = ny as usize * n + nx as usize;
+                        if !queued[nb] {
+                            queued[nb] = true;
+                            next_frontier.push(nb);
+                        }
+                    }
+                }
+            }
+            std::mem::swap(&mut frontier, &mut next_frontier);
         }
     }
 

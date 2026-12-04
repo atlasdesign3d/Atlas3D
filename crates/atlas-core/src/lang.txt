@@ -2323,3 +2323,327 @@ Dock panels on the left§Acoplar paneles a la izquierda
 Play Start-up Animation§Reproducir animación de inicio
 Start-up animation§Animación de inicio
 Show the logo animation when the app starts§Mostrar la animación del logo al iniciar la app
+Fresnel§Fresnel
+Voronoi Texture§Textura Voronoi
+Randomness§Aleatoriedad
+Overlay§Superponer
+Math§Matemáticas
+Converter§Conversor
+Divide§Dividir
+Power§Potencia
+Sine§Seno
+Cosine§Coseno
+Abs§Valor absoluto
+Min§Mínimo
+Max§Máximo
+Smoothstep§Paso suave
+Clamp§Limitar
+Mapping§Mapeo
+Vector Math§Matemáticas vectoriales
+Length§Longitud
+Normalize§Normalizar
+Bump§Relieve
+Subdivide Mesh§Subdividir malla
+Catmull-Clark§Catmull-Clark
+Simple§Simple
+Set Shade Smooth§Definir sombreado suave
+Flat§Plano
+Add Constraint...§Añadir restricción...
+Alpha§Alfa
+Animations are saved as numbered PNG images (frame_0001.png...).§Las animaciones se guardan como imágenes PNG numeradas (frame_0001.png...).
+Bake Textures...§Hornear texturas...
+Choose image...§Elegir imagen...
+Click to make active - double-click to rename - drag objects here§Clic para activarla - doble clic para renombrar - arrastra objetos aquí
+Click to select - Shift+click to add - double-click to rename - drag onto another object to parent, onto a collection to move§Clic para seleccionar - Mayús+clic para añadir - doble clic para renombrar - arrastra sobre otro objeto para emparentar, o sobre una colección para mover
+Grow (end size x)§Crecimiento (tamaño final x)
+Lights are visible in Material Preview and renders.§Las luces se ven en Vista de material y en los renders.
+Metaballs with the same name (Ball, Ball.001...) fuse into one surface. Add > Metaball again to add more.§Las metabolas con el mismo nombre (Ball, Ball.001...) se funden en una sola superficie. Usa Añadir > Metabola otra vez para añadir más.
+New objects go into the active collection - drop here to take things out of collections§Los objetos nuevos van a la colección activa - suelta aquí para sacar cosas de las colecciones
+Object Opacity§Opacidad del objeto
+Physics & Simulation§Física y simulación
+Quick Decimate§Reducir polígonos rápido
+Render Animation as GIF...§Renderizar animación como GIF...
+Render Animation as MP4...§Renderizar animación como MP4...
+Render Animation...§Renderizar animación...
+Render Queue...§Cola de render...
+Target Bone§Hueso destino
+Target Object§Objeto destino
+The scene is empty. Use Add to create an object.§La escena está vacía. Usa Añadir para crear un objeto.
+Click bone | E extrude | G/R/S transform | Tab Object Mode§Clic hueso | E extruir | G/R/S transformar | Tab Modo Objeto
+Click bone | R rotate | G move | I keyframe | Alt+R reset | Ctrl+Tab Object Mode§Clic hueso | R rotar | G mover | I clave | Alt+R restablecer | Ctrl+Tab Modo Objeto
+Click or drag to scrub frame - drag a diamond to move - right-click a diamond to delete§Clic o arrastra para cambiar fotograma - arrastra un rombo para moverlo - clic derecho para borrarlo
+Click select | Drag empty box select | Alt+drag orbit | Shift+A add | F3 search§Clic seleccionar | Arrastrar vacío caja | Alt+arrastrar orbitar | Mayús+A añadir | F3 buscar
+Click select | Shift add | G/R/S transform | E extrude | Tab Object Mode§Clic seleccionar | Mayús añadir | G/R/S transformar | E extruir | Tab Modo Objeto
+Cycle Vertex / Edge / Face§Alternar Vértice / Arista / Cara
+Dope§Planilla
+Drag paint | Ctrl+click clone source | Alt+drag orbit | P Object Mode§Arrastrar pintar | Ctrl+clic origen de clonado | Alt+arrastrar orbitar | P Modo Objeto
+Drag sculpt | Shift+drag invert | Alt+drag orbit | V Object Mode§Arrastrar esculpir | Mayús+arrastrar invertir | Alt+arrastrar orbitar | V Modo Objeto
+Drag to orbit | click an axis to view along it§Arrastra para orbitar | pulsa un eje para mirar desde él
+Inspector§Inspector
+Joining the video and the sound...§Uniendo el vídeo y el sonido...
+Key§Clave
+Move pointer | X/Y/Z lock axis | Click confirm | Esc cancel§Mueve el puntero | X/Y/Z bloquear eje | Clic confirmar | Esc cancelar
+Orthographic§Ortográfica
+Perspective§Perspectiva
+Playback§Reproducción
+Props§Props
+Rendering...§Renderizando...
+Tap to place - drag to move§Toca para colocar - arrastra para mover
+Unsaved§Sin guardar
+X/Y/Z: lock axis | type a number | Ctrl: snap | Click/Enter: confirm | Esc: cancel§X/Y/Z: bloquear eje | escribe un número | Ctrl: ajustar | Clic/Intro: confirmar | Esc: cancelar
+obj§obj
+tri§tri
+Brushes§Brochas
+Carve§Tallar
+Drag to resize or close§Arrastra para cambiar el tamaño o cerrar
+Invert brush stroke to carve inward (same as holding Shift)§Invierte el trazo de la brocha para tallar hacia dentro (igual que mantener Shift)
+Mods§Mods
+Outliner§Esquema
+Rig§Rig
+Profile§Perfil
+More Brushes§Más brochas
+Safe mode active after repeated crashes§Modo seguro activo tras varios cierres inesperados
+Unsaved session recovered§Sesión sin guardar recuperada
+Recover Session§Recuperar sesión
+Open Last Saved§Abrir último guardado
+Dismiss§Descartar
+Session recovered§Sesión recuperada
+Open a project to save a version§Abre un proyecto para guardar una versión
+Open a project to add more scenes§Abre un proyecto para añadir más escenas
+Scene duplicated§Escena duplicada
+Scene renamed§Escena renombrada
+Scene deleted§Escena eliminada
+Rename Scene§Renombrar escena
+Switch or manage scenes§Cambiar o gestionar escenas
+Save Image...§Guardar imagen...
+Type to search any command...§Escribe para buscar cualquier orden...
+Export...§Exportar...
+Macro Inputs§Entradas de macro
+Remap§Remapear
+Unclamped§Sin límite
+Knob 0§Perilla 0
+Knob 1§Perilla 1
+Knob 2§Perilla 2
+Knob 3§Perilla 3
+From Min§Mínimo origen
+From Max§Máximo origen
+To Min§Mínimo destino
+To Max§Máximo destino
+Add FX§Añadir FX
+Crack Open FX§Abrir motor FX
+FX Catalog§Catálogo FX
+Filter effects...§Filtrar efectos...
+Import .atlas-fx...§Importar .atlas-fx...
+FX Rack§Rack de FX
+Promoted FX modifiers to stack§Modificadores FX promovidos a la pila
+Look FX Rack§Rack de Look FX
+Crack Open§Abrir motor
+Toggle FX§Activar/desactivar FX
+Run Generator§Ejecutar generador
+Internal Engine§Motor interno
+Export .atlas-fx...§Exportar .atlas-fx...
+Promote to Stack§Promover a pila
+Unlock knob range§Desbloquear rango de perilla
+Material Graph§Grafo de material
+Geometry Graph§Grafo de geometría
+Open in Node Editor§Abrir en editor de nodos
+Rhai Generator Script§Script generador Rhai
+Composite Layers§Capas compuestas
+Generator error§Error del generador
+Generated§Generado
+Added FX§FX añadido
+Select an object first§Selecciona un objeto primero
+No FX cards on this object or scene yet§Aún no hay tarjetas FX en este objeto o escena
+Invalid FX file§Archivo FX no válido
+Could not read file§No se pudo leer el archivo
+Place .atlas-fx files in your project folder§Coloca los archivos .atlas-fx en la carpeta de tu proyecto
+Exported FX§FX exportado
+Export failed§Error al exportar
+Generator§Generador
+Composite§Compuesto
+Iterations§Iteraciones
+Tonemap§Mapeo de tonos
+Grain§Grano
+Save the project first§Guarda el proyecto primero
+Edit FX Nodes§Editar nodos FX
+Look FX§Look FX
+Confirm§Confirmar
+Save timed out§Tiempo de guardado agotado
+Download from Link...§Descargar desde enlace...
+Search library...§Buscar en la biblioteca...
+Then tap the place to copy from§Después toca el lugar desde donde copiar
+Touch gestures: 1-finger drag orbits, 2-finger drag pans, pinch zooms, press and hold opens the menu.§Gestos táctiles: arrastra con 1 dedo para orbitar, con 2 dedos para desplazar, pellizca para acercar y mantén pulsado para abrir el menú.
+No help topic matches. Try another word, or use Search in the menu.§No coincide ningún tema de ayuda. Prueba con otra palabra o usa Buscar en el menú.
+Tap + Add to add a node. Drag from a socket to connect.§Toca + Añadir para agregar un nodo. Arrastra desde un conector para enlazar.
+Edit the points in Edit Mode: select them and move with the gizmo.§Edita los puntos en Modo Edición: selecciónalos y muévelos con el gizmo.
+Added Look FX§Look FX añadido
+Export Project Backup...§Exportar copia de seguridad...
+Import Project Backup...§Importar copia de seguridad...
+Import Unity Project...§Importar proyecto Unity...
+Search projects...§Buscar proyectos...
+Surface FX§FX de superficie
+1. Starting Point§1. Punto de partida
+2. Name, Category & Knobs§2. Nombre, categoría y controles
+3. Save & Apply§3. Guardar y aplicar
+3D Cursor§Cursor 3D
+Add Knob§Añadir control
+Add an armature first (Add -> Armature).§Añade primero un esqueleto (Añadir -> Esqueleto).
+Align Camera to View§Alinear cámara a la vista
+Apply & Origin§Aplicar y origen
+Apply All§Aplicar todo
+Apply All Transforms§Aplicar todas las transformaciones
+Apply Location§Aplicar ubicación
+Apply Rotation§Aplicar rotación
+Apply Scale§Aplicar escala
+Apply Transforms§Aplicar transformaciones
+Apply to Scene§Aplicar a la escena
+Attachments§Anclajes
+Blank Rhai Generator§Generador Rhai en blanco
+Camera Framing§Encuadre de cámara
+Camera aligned to view§Cámara alineada a la vista
+Category§Categoría
+Choose...§Elegir...
+Clay Check§Revisión de arcilla
+Color, Lens & PostFX§Color, lente y PostFX
+Create Effect§Crear efecto
+Create a custom .atlas-fx effect§Crea un efecto personalizado .atlas-fx
+Description§Descripción
+Effect deleted from My Effects§Efecto eliminado de Mis efectos
+Exit§Salir
+Exit isolated view and show all objects§Salir de la vista aislada y mostrar todos los objetos
+Export PNG§Exportar PNG
+Export Video (WebM)§Exportar vídeo (WebM)
+Float§Decimal
+From Current Look§Desde el estilo actual
+From Current Material§Desde el material actual
+From Current Modifiers§Desde los modificadores actuales
+Gravity & Physics§Gravedad y física
+HDRI Sky§Cielo HDRI
+High Contrast§Alto contraste
+Int§Entero
+Isolated§Aislado
+Knob§Control
+Label§Etiqueta
+Live Knob Preview§Vista previa de controles
+Load HDRI / Sky...§Cargar HDRI / cielo...
+Load a 360 .hdr, PNG or JPG environment map§Carga un mapa de entorno 360 .hdr, PNG o JPG
+Look & Sky§Estilo y cielo
+Merge§Fusionar
+My Effects§Mis efectos
+No custom effects saved yet.§Aún no hay efectos personalizados guardados.
+Origin to 3D Cursor§Origen al cursor 3D
+Origin to Bottom§Origen a la base
+Output§Salida
+PNG Seq§Secuencia PNG
+Pack§Empaquetar
+Platforms, Guides & Memory§Plataformas, guías y memoria
+Quick Rig & Retargeting§Rig rápido y retargeting
+Quick Save§Guardado rápido
+Render Animation as GIF§Renderizar animación como GIF
+Render Animation as MP4§Renderizar animación como MP4
+Render Animation as WebM (transparent)§Renderizar animación como WebM (transparente)
+Render Still (PNG)§Renderizar imagen (PNG)
+Render a 360-degree turntable GIF around the model§Renderiza un GIF giratorio de 360 grados alrededor del modelo
+Render a PNG image with transparent alpha background§Renderiza una imagen PNG con fondo transparente
+Rendering 360 turntable...§Renderizando giro 360...
+Resolution & Aspect§Resolución y aspecto
+Save a tweaked variant into My Effects§Guarda una variante ajustada en Mis efectos
+Save as Custom FX§Guardar como FX propio
+Save immediately into the renders folder§Guardar al instante en la carpeta de renders
+Save to My Effects§Guardar en Mis efectos
+Saved to My Effects§Guardado en Mis efectos
+Script OK§Script correcto
+Set Origin§Definir origen
+Short description...§Descripción corta...
+Skinning & Auto-Rig§Piel y Auto-Rig
+Soft Rim§Contraluz suave
+Spring Bones§Huesos con resorte
+Square 1:1§Cuadrado 1:1
+Stretch§Estiramiento
+Stretch: blue shrunk | green average | red enlarged§Estiramiento: azul encogido | verde normal | rojo estirado
+Studio Lighting§Iluminación de estudio
+Studio Neutral§Estudio neutro
+Switch to Material Preview to see lighting and look effects.§Cambia a Vista de materiales para ver la iluminación y los efectos de estilo.
+Test Script§Probar script
+Toggle§Interruptor
+Transparent PNG§PNG transparente
+Turntable 360§Giro 360
+Unwrap§Desplegar
+Vertical 9:16§Vertical 9:16
+Warm Golden§Dorado cálido
+1080p 16:9§1080p 16:9
+4K§4K
+x§x
+Add Material Slot§Añadir ranura de material
+Add Slot§Añadir ranura
+All vertex weights normalized§Todos los pesos de vértices normalizados
+Analytic 2-Bone§Analítico 2 huesos
+Assign Material Slot§Asignar ranura de material
+Assign to Selected Faces§Asignar a caras seleccionadas
+Auto-Seam§Costuras automáticas
+Auto-seam edges marked§Aristas de costura marcadas
+Automatically mark seams on sharp edges§Marcar costuras automáticamente en aristas agudas
+Base§Base
+Bijective low-distortion SLIM unwrap with Skyline packing§Despliegue SLIM biyectivo de baja distorsión con empaquetado Skyline
+Bind a mesh to an armature first§Vincula primero una malla a un esqueleto
+Binding Method§Método de vinculación
+Bones are matched by role (Hips, UpperArm.L...), so Mixamo-style names work.§Los huesos se emparejan por rol (Hips, UpperArm.L...), así funcionan nombres estilo Mixamo.
+CCD§CCD
+Click a corner or face to select | drag to move | right-drag to scale | drag empty space to box-select | Shift adds§Pulsa una esquina o cara para seleccionar | arrastra para mover | arrastra con botón derecho para escalar | arrastra en vacío para seleccionar con caja | Mayús añade
+Copy Pose§Copiar pose
+Copy a pose first§Copia una pose primero
+Drag the orange markers in the viewport or adjust below. The right side mirrors the left.§Arrastra los marcadores naranjas en el visor o ajústalos abajo. El lado derecho refleja el izquierdo.
+Drag to paint on the texture | Ctrl+click sets the clone source§Arrastra para pintar en la textura | Ctrl+clic fija el origen de clonado
+Dual Contour Remesh§Remallado Dual Contour
+FABRIK§FABRIK
+Fast Distance§Distancia rápida
+Flipped§Invertidos
+Geodesic Voxel§Vóxel geodésico
+Heatmap: blue 0, cyan 0.25, green 0.5, yellow 0.75, red 1§Mapa de calor: azul 0, cian 0,25, verde 0,5, amarillo 0,75, rojo 1
+IK Pole Target§Objetivo de polo IK
+Limit 4 Bones§Limitar a 4 huesos
+Limited to top 4 bone influences per vertex§Limitado a los 4 huesos principales por vértice
+Material Slots§Ranuras de material
+Mirror Weights X§Reflejar pesos X
+Mirror X (L <-> R)§Reflejar X (I <-> D)
+Mirrored pose pasted§Pose reflejada pegada
+Move NLA Strip§Mover pista NLA
+Move the pole target to the 3D cursor§Mover el objetivo de polo al cursor 3D
+NLA§NLA
+NLA Tracks§Pistas NLA
+No matching L/R bone pair to mirror§No hay pares de huesos I/D para reflejar
+No matching bones in armature§No hay huesos coincidentes en el esqueleto
+No strips§Sin pistas
+Normalize All§Normalizar todo
+Normalize Weights§Normalizar pesos
+Paste Mirrored§Pegar reflejada
+Paste Pose§Pegar pose
+Paste Pose Mirrored§Pegar pose reflejada
+Pick Bone§Elegir hueso
+Pole§Polo
+Pole Target§Objetivo de polo
+Pole from Cursor§Polo desde cursor
+Pose copied§Pose copiada
+Pose pasted§Pose pegada
+Preserve sharp features§Conservar bordes afilados
+Remesh§Remallar
+Remesh failed: try a smaller or larger voxel size§Falló el remallado: prueba un tamaño de vóxel menor o mayor
+Remeshed§Remallado
+Remove Material Slot§Quitar ranura de material
+Remove Slot§Quitar ranura
+Reset Pose§Restablecer pose
+SLIM Unwrap§Despliegue SLIM
+Save an action first.§Guarda una acción primero.
+Select Faces§Seleccionar caras
+Select an animated object and click Save Action to stack NLA strips.§Selecciona un objeto animado y pulsa Guardar acción para apilar pistas NLA.
+Select faces in Edit Mode first§Selecciona caras en Modo Edición primero
+Skyline Pack§Empaquetar Skyline
+Slot§Ranura
+Smooth Weights§Suavizar pesos
+Solver§Solucionador
+Step§Paso
+Tap or click any bone in the viewport to paint its weights§Toca o pulsa cualquier hueso en el visor para pintar sus pesos
+UV Efficiency§Eficiencia UV
+Weight Paint§Pintar pesos
+Weights§Pesos
+Weights mirrored across X§Pesos reflejados en X

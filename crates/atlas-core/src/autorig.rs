@@ -9,9 +9,13 @@
 
 use crate::mesh::Mesh;
 use crate::quickchar::human_armature;
-use crate::rig::Armature;
+use crate::rig::{Armature, Skin};
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Default voxel resolution for geodesic auto-weighting (fast on both mobile & desktop).
+pub const DEFAULT_GEODESIC_RESOLUTION: usize = 48;
 
 // ---------------------------------------------------------------- markers
 
@@ -130,11 +134,10 @@ fn piecewise(x: f32, knots: &[f32], values: &[f32]) -> f32 {
 }
 
 fn lerp_pts(x: f32, knots: &[f32], pts: &[Vec3]) -> Vec3 {
-    Vec3::new(
-        piecewise(x, knots, &pts.iter().map(|p| p.x).collect::<Vec<_>>()),
-        piecewise(x, knots, &pts.iter().map(|p| p.y).collect::<Vec<_>>()),
-        piecewise(x, knots, &pts.iter().map(|p| p.z).collect::<Vec<_>>()),
-    )
+    let n = knots.len();
+    let seg = (1..n - 1).find(|&i| x < knots[i]).unwrap_or(n - 1) - 1;
+    let t = (x - knots[seg]) / (knots[seg + 1] - knots[seg]);
+    pts[seg].lerp(pts[seg + 1], t)
 }
 
 /// The standard humanoid skeleton fitted to the markers. All bones keep the
@@ -168,7 +171,7 @@ pub fn fit_human(markers: &Markers) -> Armature {
     let spine_v = [m.groin.z, m.neck.z, m.chin.z, m.top];
 
     for b in &mut arm.bones {
-        let name = b.name.clone();
+        let name = b.name.as_str();
         let right = name.ends_with(".R");
         let sign = if right { -1.0 } else { 1.0 };
         let is_leg = ["UpperLeg", "LowerLeg", "Foot", "Toe"].iter().any(|p| name.starts_with(p));
@@ -195,6 +198,28 @@ pub fn fit_human(markers: &Markers) -> Armature {
 /// Like [`lerp_pts`] but extends the last segment beyond the final knot.
 fn lerp_ext(x: f32, knots: &[f32], pts: &[Vec3]) -> Vec3 {
     lerp_pts(x.max(knots[0]), knots, pts)
+}
+
+/// Compute geodesic voxel auto-weights (Dionne & de Lasa, 2013) mapping `mesh` onto `arm`.
+pub fn auto_weights_geodesic(
+    mesh: &Mesh,
+    arm: &Armature,
+    mesh_to_arm: Mat4,
+    resolution: usize,
+) -> BTreeMap<String, Vec<f32>> {
+    Skin::automatic_geodesic_weights(mesh, arm, mesh_to_arm, resolution)
+}
+
+/// Build a [`Skin`] bound via Geodesic Voxel Binding in armature space.
+pub fn bind_geodesic(mesh: &Mesh, arm: &Armature, resolution: usize) -> Skin {
+    Skin::automatic_geodesic(mesh, arm, resolution)
+}
+
+/// Fit the standard humanoid armature to `markers` and bind `mesh` via Geodesic Voxel Binding.
+pub fn auto_rig_human(mesh: &Mesh, markers: &Markers, resolution: usize) -> (Armature, Skin) {
+    let arm = fit_human(markers);
+    let skin = Skin::automatic_geodesic(mesh, &arm, resolution);
+    (arm, skin)
 }
 
 // ---------------------------------------------------------------- bone names
@@ -351,9 +376,10 @@ fn depth(arm: &Armature, mut i: usize) -> usize {
 /// closest to the root wins and the others are left out.
 pub fn standard_names(arm: &Armature) -> Vec<Option<String>> {
     let mut out: Vec<Option<String>> = arm.bones.iter().map(|b| standard_name(&b.name)).collect();
+    let depths: Vec<usize> = (0..arm.bones.len()).map(|i| depth(arm, i)).collect();
     let mut order: Vec<usize> = (0..arm.bones.len()).collect();
-    order.sort_by_key(|&i| (depth(arm, i), i));
-    let mut seen = std::collections::HashSet::new();
+    order.sort_unstable_by_key(|&i| (depths[i], i));
+    let mut seen = std::collections::HashSet::with_capacity(arm.bones.len());
     for i in order {
         if let Some(n) = &out[i] {
             if !seen.insert(n.clone()) {
@@ -368,24 +394,38 @@ pub fn standard_names(arm: &Armature) -> Vec<Option<String>> {
 /// the standard names, then by identical names for the rest.
 pub fn map_bones(src: &Armature, dst: &Armature) -> Vec<(usize, usize)> {
     let (sn, dn) = (standard_names(src), standard_names(dst));
-    let mut out = Vec::new();
-    let mut used = vec![false; dst.bones.len()];
+    let mut dn_by_name: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(dst.bones.len());
+    for (j, d) in dn.iter().enumerate() {
+        if let Some(name) = d.as_deref() {
+            dn_by_name.entry(name).or_insert(j);
+        }
+    }
+    let mut dst_by_name: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::with_capacity(dst.bones.len());
+    for (j, b) in dst.bones.iter().enumerate() {
+        dst_by_name.entry(b.name.as_str()).or_insert(j);
+    }
+    let mut out = Vec::with_capacity(src.bones.len().min(dst.bones.len()));
+    let mut src_used = vec![false; src.bones.len()];
+    let mut dst_used = vec![false; dst.bones.len()];
     for (i, n) in sn.iter().enumerate() {
-        if let Some(n) = n {
-            if let Some(j) = dn.iter().position(|d| d.as_deref() == Some(n.as_str())) {
+        if let Some(n) = n.as_deref() {
+            if let Some(&j) = dn_by_name.get(n) {
                 out.push((i, j));
-                used[j] = true;
+                src_used[i] = true;
+                dst_used[j] = true;
             }
         }
     }
     for (i, b) in src.bones.iter().enumerate() {
-        if out.iter().any(|p| p.0 == i) {
+        if src_used[i] {
             continue;
         }
-        if let Some(j) = dst.find(&b.name) {
-            if !used[j] {
+        if let Some(&j) = dst_by_name.get(b.name.as_str()) {
+            if !dst_used[j] {
                 out.push((i, j));
-                used[j] = true;
+                dst_used[j] = true;
             }
         }
     }
@@ -504,5 +544,57 @@ mod tests {
         m.ankle.z = -9.0;
         let a = fit_human(&m);
         assert!(a.bones.iter().all(|b| b.head.is_finite() && b.tail.is_finite()));
+    }
+
+    #[test]
+    fn auto_rig_human_geodesic_separates_left_and_right_legs() {
+        // Simple humanoid with torso + two close parallel legs separated by a narrow gap.
+        let mut mesh = Mesh::default();
+        let mut add_part = |mut p: Mesh, t: Mat4| {
+            p.transform(t);
+            mesh.append(&p);
+        };
+        add_part(crate::primitives::cube(0.32), Mat4::from_translation(Vec3::new(0.0, 0.0, 1.25)));
+        add_part(crate::primitives::uv_sphere(8, 6, 0.12), Mat4::from_translation(Vec3::new(0.0, 0.0, 1.63)));
+        // Left (+X) and Right (-X) leg cylinders centered at x = +-0.09, radius = 0.055 (gap = 0.07).
+        add_part(crate::primitives::cylinder(10, 0.055, 0.90), Mat4::from_translation(Vec3::new(0.09, 0.0, 0.45)));
+        add_part(crate::primitives::cylinder(10, 0.055, 0.90), Mat4::from_translation(Vec3::new(-0.09, 0.0, 0.45)));
+
+        let markers = Markers::from_mesh(&mesh, Mat4::IDENTITY).unwrap();
+        let (arm, skin) = auto_rig_human(&mesh, &markers, DEFAULT_GEODESIC_RESOLUTION);
+        assert!(!arm.bones.is_empty());
+
+        for v in 0..mesh.verts.len() {
+            let sum: f32 = skin.weights.values().map(|c| c[v]).sum();
+            assert!((sum - 1.0).abs() < 1e-4, "vertex {v} weight sum = {sum}");
+        }
+
+        // Left-leg vertices (+X, low Z) must be driven almost exclusively by `.L` leg bones, not `.R`.
+        let mut left_leg_verts = 0;
+        let mut right_leg_verts = 0;
+        for (v, &p) in mesh.verts.iter().enumerate() {
+            if p.z < 0.75 {
+                let wl: f32 = skin
+                    .weights
+                    .iter()
+                    .filter(|(k, _)| k.ends_with(".L"))
+                    .map(|(_, c)| c[v])
+                    .sum();
+                let wr: f32 = skin
+                    .weights
+                    .iter()
+                    .filter(|(k, _)| k.ends_with(".R"))
+                    .map(|(_, c)| c[v])
+                    .sum();
+                if p.x > 0.02 {
+                    assert!(wl > 0.95, "left leg vert {v} ({p:?}) bled into right leg: L={wl}, R={wr}");
+                    left_leg_verts += 1;
+                } else if p.x < -0.02 {
+                    assert!(wr > 0.95, "right leg vert {v} ({p:?}) bled into left leg: L={wl}, R={wr}");
+                    right_leg_verts += 1;
+                }
+            }
+        }
+        assert!(left_leg_verts >= 10 && right_leg_verts >= 10);
     }
 }

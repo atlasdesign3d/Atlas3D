@@ -67,6 +67,9 @@ pub fn read(bytes: &[u8], dir: Option<&Path>, default_name: &str) -> Result<Vec<
     }
 
     let mut out = Vec::new();
+    let mut dir_cache: Option<Vec<std::path::PathBuf>> = None;
+    let mut remap: Vec<u32> = Vec::new();
+    let mut touched: Vec<usize> = Vec::new();
     for obj in &ctx.objects {
         if obj.faces.is_empty() || obj.verts.is_empty() {
             continue;
@@ -77,7 +80,7 @@ pub fn read(bytes: &[u8], dir: Option<&Path>, default_name: &str) -> Result<Vec<
         let mut groups: Vec<(Option<String>, Vec<usize>)> = Vec::new();
 
         for (mat_name, face_indices) in &obj.face_mats {
-            let mut valid_indices = Vec::new();
+            let mut valid_indices = Vec::with_capacity(face_indices.len());
             for &idx in face_indices {
                 if idx < obj.faces.len() {
                     face_assigned[idx] = true;
@@ -99,31 +102,48 @@ pub fn read(bytes: &[u8], dir: Option<&Path>, default_name: &str) -> Result<Vec<
         }
 
         let base_obj_name = if obj.name.is_empty() { default_name } else { &obj.name };
+        let max_v = obj.verts.len().max(
+            obj.faces
+                .iter()
+                .flat_map(|t| t.iter().map(|&v| v as usize + 1))
+                .max()
+                .unwrap_or(0),
+        );
+        if remap.len() < max_v {
+            remap.resize(max_v, u32::MAX);
+        }
 
         for (mat_name, face_indices) in groups {
-            let mut sub_mesh = Mesh { smooth: true, ..Default::default() };
-            let mut remap: HashMap<u16, u32> = HashMap::new();
+            let mut sub_mesh = Mesh {
+                verts: Vec::with_capacity(obj.verts.len().min(face_indices.len() * 3)),
+                faces: Vec::with_capacity(face_indices.len()),
+                uvs: if !obj.uvs.is_empty() { Vec::with_capacity(face_indices.len()) } else { Vec::new() },
+                smooth: true,
+                ..Default::default()
+            };
 
             for &face_idx in &face_indices {
                 let tri = obj.faces[face_idx];
                 let mut poly = Vec::with_capacity(3);
-                let mut poly_uv = Vec::with_capacity(3);
+                let mut poly_uv = if !obj.uvs.is_empty() { Vec::with_capacity(3) } else { Vec::new() };
 
                 for &v_idx in &tri {
-                    let remapped = *remap.entry(v_idx).or_insert_with(|| {
+                    let vi = v_idx as usize;
+                    let slot = &mut remap[vi];
+                    let remapped = if *slot != u32::MAX {
+                        *slot
+                    } else {
                         let new_idx = sub_mesh.verts.len() as u32;
-                        let pos = if (v_idx as usize) < obj.verts.len() {
-                            obj.verts[v_idx as usize]
-                        } else {
-                            Vec3::ZERO
-                        };
+                        let pos = obj.verts.get(vi).copied().unwrap_or(Vec3::ZERO);
                         sub_mesh.verts.push(pos);
+                        *slot = new_idx;
+                        touched.push(vi);
                         new_idx
-                    });
+                    };
                     poly.push(remapped);
 
-                    if (v_idx as usize) < obj.uvs.len() {
-                        poly_uv.push(obj.uvs[v_idx as usize]);
+                    if vi < obj.uvs.len() {
+                        poly_uv.push(obj.uvs[vi]);
                     }
                 }
 
@@ -132,6 +152,10 @@ pub fn read(bytes: &[u8], dir: Option<&Path>, default_name: &str) -> Result<Vec<
                     sub_mesh.uvs.push(poly_uv);
                 }
             }
+            for &vi in &touched {
+                remap[vi] = u32::MAX;
+            }
+            touched.clear();
 
             if sub_mesh.faces.is_empty() {
                 continue;
@@ -144,7 +168,7 @@ pub fn read(bytes: &[u8], dir: Option<&Path>, default_name: &str) -> Result<Vec<
                         ..Default::default()
                     };
                     if !mat_data.texture.is_empty() {
-                        mat.base_tex = resolve_3ds_tex(dir, &mat_data.texture);
+                        mat.base_tex = resolve_3ds_tex(dir, &mat_data.texture, &mut dir_cache);
                     }
                     (Some(mat_data.color), Some(mat))
                 } else {
@@ -177,7 +201,7 @@ pub fn read(bytes: &[u8], dir: Option<&Path>, default_name: &str) -> Result<Vec<
     Ok(out)
 }
 
-fn resolve_3ds_tex(dir: Option<&Path>, filename: &str) -> TextureSlot {
+fn resolve_3ds_tex(dir: Option<&Path>, filename: &str, dir_cache: &mut Option<Vec<std::path::PathBuf>>) -> TextureSlot {
     let mut slot = TextureSlot::default();
     let name = filename.trim();
     if name.is_empty() {
@@ -193,14 +217,16 @@ fn resolve_3ds_tex(dir: Option<&Path>, filename: &str) -> TextureSlot {
     let found = if direct.exists() {
         Some(direct)
     } else {
-        files_below(dir, 128)
-            .into_iter()
+        let files = dir_cache.get_or_insert_with(|| files_below(dir, 128));
+        files
+            .iter()
             .find(|p| {
                 p.file_name()
                     .and_then(|n| n.to_str())
                     .map(|n| n.eq_ignore_ascii_case(name))
                     .unwrap_or(false)
             })
+            .cloned()
     };
 
     if let Some(p) = found {
@@ -264,6 +290,7 @@ fn parse_chunks(
                         let n = u16::from_le_bytes([b[body], b[body + 1]]) as usize;
                         let mut p = body + 2;
                         let obj = &mut ctx.objects[idx];
+                        obj.verts.reserve(n.min((end - p) / 12));
                         for _ in 0..n {
                             if p + 12 > end {
                                 break;
@@ -284,6 +311,7 @@ fn parse_chunks(
                         let n = u16::from_le_bytes([b[body], b[body + 1]]) as usize;
                         let mut p = body + 2;
                         let obj = &mut ctx.objects[idx];
+                        obj.faces.reserve(n.min((end - p) / 8));
                         for _ in 0..n {
                             if p + 8 > end {
                                 break;
@@ -308,7 +336,7 @@ fn parse_chunks(
                     if next + 2 <= end {
                         let n = u16::from_le_bytes([b[next], b[next + 1]]) as usize;
                         let mut p = next + 2;
-                        let mut list = Vec::with_capacity(n);
+                        let mut list = Vec::with_capacity(n.min((end - p) / 2));
                         for _ in 0..n {
                             if p + 2 > end {
                                 break;
@@ -328,6 +356,7 @@ fn parse_chunks(
                         let n = u16::from_le_bytes([b[body], b[body + 1]]) as usize;
                         let mut p = body + 2;
                         let obj = &mut ctx.objects[idx];
+                        obj.uvs.reserve(n.min((end - p) / 8));
                         for _ in 0..n {
                             if p + 8 > end {
                                 break;

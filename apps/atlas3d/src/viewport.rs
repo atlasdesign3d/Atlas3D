@@ -758,7 +758,7 @@ impl App {
         }
         let ObjKind::Mesh(mr) = &o.kind else { return None };
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        mr.ptr().hash(&mut h);
+        mr.cache_key().hash(&mut h);
         let mut s: Vec<u32> = self.edit_sel.iter().copied().collect();
         s.sort_unstable();
         s.hash(&mut h);
@@ -851,11 +851,11 @@ impl App {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         mesh.sculpt_mask.iter().for_each(|m| ((m * 1000.0) as i32).hash(&mut h));
         let key = h.finish();
-        let ptr = match &o.kind {
-            ObjKind::Mesh(mr) => mr.ptr(),
-            _ => 0,
+        let mesh_key = match &o.kind {
+            ObjKind::Mesh(mr) => mr.cache_key(),
+            _ => (0, 0),
         };
-        let dirty = self.sculpt_tint.as_ref().is_none_or(|(p, k, _)| *p != ptr || *k != key);
+        let dirty = self.sculpt_tint.as_ref().is_none_or(|(p, k, _)| *p != mesh_key || *k != key);
         if dirty {
             let faces: Vec<Vec<u32>> = mesh
                 .faces
@@ -864,7 +864,7 @@ impl App {
                 .cloned()
                 .collect();
             let built = (!faces.is_empty()).then(|| Arc::new(RenderMesh::build(&atlas_core::mesh::Mesh::new(mesh.verts.clone(), faces))));
-            self.sculpt_tint = Some((ptr, key, built));
+            self.sculpt_tint = Some((mesh_key, key, built));
         }
         let model = self.scene.world_matrix(id);
         self.sculpt_tint.as_ref().and_then(|(_, _, b)| b.clone()).map(|b| (b, model, [0.45, 0.02, 0.02, 0.5]))
@@ -872,7 +872,10 @@ impl App {
 
     /// Everything the GPU needs for one frame.
     pub fn build_desc(&mut self, eye: &Eye, for_render: bool) -> FrameDesc {
-        let base_view = self.mode == Mode::Sculpt || (self.mode == Mode::Paint && self.paint.target == crate::paint_tool::PaintTarget::Vertex);
+        let weight_heatmap_mode = !for_render && self.mode == Mode::Edit && self.rig_ui.painting;
+        let base_view = self.mode == Mode::Sculpt
+            || (self.mode == Mode::Paint && self.paint.target == crate::paint_tool::PaintTarget::Vertex)
+            || weight_heatmap_mode;
         if !base_view || self.active().is_none() {
             self.base_mesh_cache.clear();
         }
@@ -919,9 +922,143 @@ impl App {
                             continue;
                         }
                     }
-                    // Sculpting edits the base mesh, so that is what is shown (like Blender).
-                    let rm = if !for_render && base_view && Some(id) == active {
+                    // Smooth shaded weight heatmap override when Weight Painting is active on this skinned mesh.
+                    let weight_heatmap_bone: Option<String> = if weight_heatmap_mode && Some(id) == active {
+                        o.skin.as_ref().and_then(|s| {
+                            self.rig_ui.weight_bone.clone().or_else(|| {
+                                self.scene
+                                    .get(s.armature)
+                                    .and_then(|a| a.armature())
+                                    .and_then(|a| a.bones.first())
+                                    .map(|b| b.name.clone())
+                            })
+                        })
+                    } else {
+                        None
+                    };
+                    if let (Some(bone_name), Some(m), Some(skin)) = (&weight_heatmap_bone, o.mesh_ref(), o.skin.as_ref()) {
+                        let rm = self.base_mesh_cache.get_for_weight_heatmap(
+                            id,
+                            m,
+                            skin,
+                            bone_name,
+                            self.rig_ui.weight_rev,
+                        );
+                        items.push(DrawItem {
+                            mesh: rm,
+                            model: w,
+                            color: [1.0, 1.0, 1.0, 1.0],
+                            cast_shadow: o.cast_shadow,
+                            receive_shadow: o.receive_shadow,
+                            metallic: 0.0,
+                            roughness: 0.72,
+                            emission: 0.0,
+                            toon: false,
+                            toon_style: Default::default(),
+                            pure_emission: false,
+                            uv_transform: [1.0, 1.0, 0.0, 0.0],
+                            bump: 0.0,
+                            base_tex: None,
+                            norm_tex: None,
+                            emit_tex: None,
+                            surface: crate::render::SurfaceDraw::default(),
+                            selected: 0,
+                            wire: None,
+                        });
+                        continue;
+                    }
+
+                    // Sculpting and vertex painting edit the base mesh directly.
+                    let use_base = !for_render && base_view && Some(id) == active && !weight_heatmap_mode;
+                    let edit = !for_render && self.mode == Mode::Edit && Some(id) == active;
+                    let (eff_mat, fx_glsl) = if o.has_surface_fx() {
+                        match self.effective_object_material(id, for_render || !textured) {
+                            Some((m, g)) => (Some(m), g),
+                            None => (None, None),
+                        }
+                    } else {
+                        (None, None)
+                    };
+
+                    // Multi-material per-face slot rendering: emit one DrawItem per active material slot.
+                    let slot_batches = if !use_base && !o.extra_materials.is_empty() {
+                        self.eval_slot_meshes(id)
+                    } else {
+                        None
+                    };
+                    if let Some(batches_by_slot) = slot_batches {
+                        for (slot_idx, slot_rm) in batches_by_slot.iter() {
+                            let mat = if *slot_idx == 0 {
+                                eff_mat.as_ref().unwrap_or(&o.material)
+                            } else {
+                                o.material_at(*slot_idx)
+                            };
+                            let mut color = mat.base_color;
+                            if shading == Shading::Solid && !for_render {
+                                color[3] = color[3].max(0.999);
+                            }
+                            color[3] *= o.opacity.clamp(0.0, 1.0);
+                            if color[3] <= 0.0 {
+                                continue;
+                            }
+                            let (bt, nt, et) = if textured {
+                                let live = if for_render || *slot_idx != 0 {
+                                    None
+                                } else {
+                                    self.paint.live_draw_image(id, &mat.base_tex.key())
+                                };
+                                (
+                                    live.or_else(|| self.tex_cache.get(&mat.base_tex, base_dir.as_deref())),
+                                    self.tex_cache.get_normal(&mat.normal_tex, base_dir.as_deref()),
+                                    self.tex_cache.get(&mat.emit_tex, base_dir.as_deref()),
+                                )
+                            } else {
+                                (None, None, None)
+                            };
+                            let mut surface = crate::render::SurfaceDraw::of(mat, &mut self.tex_cache, base_dir.as_deref(), textured);
+                            if textured && *slot_idx == 0 {
+                                if let Some((glsl, knobs)) = &fx_glsl {
+                                    surface.glsl_mat = Some(glsl.clone());
+                                    surface.fx_knobs = *knobs;
+                                }
+                            }
+                            items.push(DrawItem {
+                                mesh: slot_rm.clone(),
+                                model: w,
+                                color,
+                                cast_shadow: o.cast_shadow,
+                                receive_shadow: o.receive_shadow,
+                                metallic: mat.metallic,
+                                roughness: mat.roughness,
+                                emission: mat.emission,
+                                toon: mat.toon,
+                                toon_style: mat.toon_style.clone(),
+                                pure_emission: mat.pure_emission,
+                                uv_transform: mat.uv_transform,
+                                bump: mat.bump,
+                                base_tex: bt,
+                                norm_tex: nt,
+                                emit_tex: et,
+                                surface,
+                                selected: if edit { 0 } else { selected },
+                                wire: None,
+                            });
+                        }
+                        if o.video.is_some() {
+                            if let Some((mesh, rm)) = self.eval(id) {
+                                if let Some(q) = self.video_quad(id, rm, &mesh) {
+                                    quads.push(q);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+
+                    let rm = if use_base {
                         match o.mesh_ref() {
+                            Some(m) if self.mode == Mode::Paint && self.paint.target == crate::paint_tool::PaintTarget::Vertex => {
+                                self.base_mesh_cache.get_for_vpaint(id, m)
+                            }
                             Some(m) => self.base_mesh_cache.get(id, m),
                             None => continue,
                         }
@@ -929,42 +1066,52 @@ impl App {
                         let Some((_, rm)) = self.eval(id) else { continue };
                         rm
                     };
-                    let edit = !for_render && self.mode == Mode::Edit && Some(id) == active;
-                    let mut color = o.material.base_color;
+                    let mat = eff_mat.as_ref().unwrap_or(&o.material);
+                    let mut color = mat.base_color;
                     if shading == Shading::Solid && !for_render {
                         color[3] = color[3].max(0.999);
                     }
                     color[3] *= o.opacity.clamp(0.0, 1.0);
                     if color[3] <= 0.0 { continue; }
                     let (bt, nt, et) = if textured {
-                        // A texture being painted is shown straight from its canvas.
-                        let live = if for_render { None } else { self.paint.live_image(id, &o.material.base_tex.key()) };
+                        // A texture being painted streams incremental dirty-rect patches straight from its canvas.
+                        let live = if for_render { None } else { self.paint.live_draw_image(id, &mat.base_tex.key()) };
                         (
-                            live.or_else(|| self.tex_cache.get(&o.material.base_tex, base_dir.as_deref())),
-                            self.tex_cache.get_normal(&o.material.normal_tex, base_dir.as_deref()),
-                            self.tex_cache.get(&o.material.emit_tex, base_dir.as_deref()),
+                            live.or_else(|| self.tex_cache.get(&mat.base_tex, base_dir.as_deref())),
+                            self.tex_cache.get_normal(&mat.normal_tex, base_dir.as_deref()),
+                            self.tex_cache.get(&mat.emit_tex, base_dir.as_deref()),
                         )
                     } else {
+                        if !for_render && Some(id) == active {
+                            self.paint.mark_live_needs_full();
+                        }
                         (None, None, None)
                     };
+                    let mut surface = crate::render::SurfaceDraw::of(mat, &mut self.tex_cache, base_dir.as_deref(), textured);
+                    if textured {
+                        if let Some((glsl, knobs)) = fx_glsl {
+                            surface.glsl_mat = Some(glsl);
+                            surface.fx_knobs = knobs;
+                        }
+                    }
                     items.push(DrawItem {
                         mesh: rm.clone(),
                         model: w,
                         color,
                         cast_shadow: o.cast_shadow,
                         receive_shadow: o.receive_shadow,
-                        metallic: o.material.metallic,
-                        roughness: o.material.roughness,
-                        emission: o.material.emission,
-                        toon: o.material.toon,
-                        toon_style: o.material.toon_style.clone(),
-                        pure_emission: o.material.pure_emission,
-                        uv_transform: o.material.uv_transform,
-                        bump: o.material.bump,
+                        metallic: mat.metallic,
+                        roughness: mat.roughness,
+                        emission: mat.emission,
+                        toon: mat.toon,
+                        toon_style: mat.toon_style.clone(),
+                        pure_emission: mat.pure_emission,
+                        uv_transform: mat.uv_transform,
+                        bump: mat.bump,
                         base_tex: bt,
                         norm_tex: nt,
                         emit_tex: et,
-                        surface: crate::render::SurfaceDraw::of(&o.material, &mut self.tex_cache, base_dir.as_deref(), textured),
+                        surface,
                         selected: if edit { 0 } else { selected },
                         wire: None,
                     });
@@ -1000,15 +1147,9 @@ impl App {
                             },
                         },
                     });
-                    if !for_render {
+                    if !for_render && l.kind != LightKind::Point {
                         let c = if selected > 0 { SELECT } else { [0.1, 0.1, 0.1, 1.0] };
-                        let r = 0.25;
-                        for a in Vec3::AXES {
-                            extras.line(pos - a * r, pos + a * r, c);
-                        }
-                        if l.kind != LightKind::Point {
-                            extras.line(pos, pos - z * 2.0, c);
-                        }
+                        extras.line(pos, pos - z * 2.0, c);
                     }
                 }
                 ObjKind::Camera(c) => {
@@ -1120,7 +1261,7 @@ impl App {
             p.motion = self.motion_desc(eye, for_render, &items, &owners);
         }
         let world = self.scene.world.clone();
-        let mut lighting = self.scene.look.clone();
+        let mut lighting = self.scene.effective_look();
         let perf = self.perf();
         if !for_render {
             // The view never pays for more than the quality profile allows.
@@ -1128,7 +1269,7 @@ impl App {
         }
         let lod_budget = if !for_render && self.mode == Mode::Object && self.camera_moving() { perf.moving_tris } else { 0 };
         let mut tint = Vec::new();
-        if !for_render && self.mode == Mode::Edit {
+        if !for_render && self.mode == Mode::Edit && !self.rig_ui.painting {
             if let Some((e, p, t)) = self.edit_overlay() {
                 let model = e.model;
                 batches.push(e);
@@ -1266,6 +1407,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     });
     if pinch_owns_touch {
         crate::ui_rig::cancel_weight_stroke(app);
+        crate::ui_rig::end_rig_handle_drag(app, true);
         app.sculpt_stroke = None;
         crate::paint_tool::cancel_stroke(app);
         app.box_sel = None;
@@ -1349,6 +1491,18 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         ctx.request_repaint();
+    } else if app.rig_ui.handle_drag.is_some() {
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            crate::ui_rig::end_rig_handle_drag(app, true);
+        } else if !primary_down || pinch_owns_touch {
+            crate::ui_rig::end_rig_handle_drag(app, pinch_owns_touch);
+        } else {
+            let d = resp.drag_delta();
+            if d != egui::Vec2::ZERO {
+                crate::ui_rig::update_rig_handle_drag(app, &eye, Vec2::new(d.x, d.y));
+            }
+        }
+        ctx.request_repaint();
     } else if app.ui_state.ux.tool != crate::ux::DrawTool::None {
         if !pinch_owns_touch {
             crate::ux::tool_input(app, &ctx, &resp, &eye);
@@ -1401,7 +1555,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.gizmo_hover = if hovered && !primary_down && !knife_owns_pointer { mouse.and_then(|m| app.hit_gizmo(&eye, m)) } else { app.gizmo_hover };
         if !pinch_owns_touch && !knife_owns_pointer && resp.drag_started_by(egui::PointerButton::Primary) && !mods.alt {
             let start = ctx.input(|i| i.pointer.press_origin()).map(v2).unwrap_or_default();
-            if let Some(h) = app.hit_gizmo(&eye, start) {
+            if crate::ui_rig::try_begin_rig_handle_drag(app, &eye, start) {
+                let d = resp.drag_delta();
+                if d != egui::Vec2::ZERO {
+                    crate::ui_rig::update_rig_handle_drag(app, &eye, Vec2::new(d.x, d.y));
+                }
+                ctx.request_repaint();
+            } else if let Some(h) = app.hit_gizmo(&eye, start) {
                 let (kind, axis) = match h {
                     Handle::Axis(k, i) => (k, Some(i)),
                     Handle::Center(k) => (k, None),
@@ -1410,6 +1570,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 if let Some(x) = app.xform.as_mut() {
                     x.mouse = mouse.unwrap_or(start);
                 }
+                app.update_xform(app.snap ^ (mods.command || mods.ctrl));
+                ctx.request_repaint();
             } else if !app.prefs.touch || (app.tool == Tool::Select && app.multi_select) {
                 // Touch: dragging on empty space orbits; the box only comes
                 // with multi-select on.
@@ -1636,12 +1798,17 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if jit.time != 0.0 {
             app.scene.apply_animation(base_frame + jit.time);
         }
-        let reye = match app.camera_matrices(aspect, 1.0) {
-            Some((v, p)) => {
-                let (v, p) = app.jitter_matrices(v, p, w as f32, h as f32, &prog, &jit);
-                Eye::from_matrices(v, p, false, Vec2::ZERO, Vec2::new(w as f32, h as f32))
+        let turntable = app.render_job.as_ref().and_then(|j| j.turntable.clone());
+        let reye = if let Some(tt) = turntable {
+            tt.eye(w as f32, h as f32)
+        } else {
+            match app.camera_matrices(aspect, 1.0) {
+                Some((v, p)) => {
+                    let (v, p) = app.jitter_matrices(v, p, w as f32, h as f32, &prog, &jit);
+                    Eye::from_matrices(v, p, false, Vec2::ZERO, Vec2::new(w as f32, h as f32))
+                }
+                None => app.view.eye(Vec2::ZERO, Vec2::new(w as f32, h as f32)),
             }
-            None => app.view.eye(Vec2::ZERO, Vec2::new(w as f32, h as f32)),
         };
         let mut d = app.build_desc(&reye, true);
         if app.lens_dof_active() {
@@ -1756,44 +1923,26 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if app.mode == Mode::Paint {
         crate::paint_tool::overlay(app, &painter);
     }
+    if app.rig_ui.painting {
+        crate::ui_rig::weight_overlay(app, &painter);
+    }
+    crate::ui_rig::handle_overlay(app, &painter, &eye);
     crate::dopesheet::draw_paths(app, &painter, &eye);
     crate::ux::draw_marks(app, &painter, &eye, rect);
-    // Light icons so lights are easy to see and click.
+    // Light icons so lights are easy to see and click (native vector icon, zero emoji).
     for o in app.scene.objects.iter().filter(|o| app.scene.is_obj_visible(o) && matches!(o.kind, ObjKind::Light(_))) {
         if let Some(s) = eye.project(app.scene.world_matrix(o.id).w_axis.truncate()) {
             let sel = app.selection.contains(&o.id);
-            painter.circle(p2(s), 9.0, Color32::from_black_alpha(120), Stroke::new(1.5, if sel { Color32::from_rgb(255, 150, 40) } else { Color32::from_gray(30) }));
-            painter.text(p2(s), egui::Align2::CENTER_CENTER, "💡", egui::FontId::proportional(12.0), Color32::from_rgb(255, 230, 150));
+            crate::ui::viewport_hud::draw_light_marker(&painter, p2(s), sel, ui.visuals().dark_mode);
         }
     }
     if let Some(e) = GL_ERROR.get().and_then(|m| m.lock().unwrap().clone()) {
         painter.text(rect.center(), egui::Align2::CENTER_CENTER, format!("{}\n{e}", tr("OpenGL error")), egui::FontId::proportional(14.0), Color32::RED);
     }
 
-    // View name and active object (top-left).
-    let view_name = if app.camera_view {
-        tr("Camera View")
-    } else if app.view.ortho {
-        tr("User Orthographic")
-    } else {
-        tr("User Perspective")
-    };
-    let obj_name = app.active_object().map(|o| o.name.clone()).unwrap_or_default();
-    let mode_name = match app.mode {
-        Mode::Edit => format!(" · {}", tr("Edit Mode")),
-        Mode::Pose => format!(" · {}", tr("Pose Mode")),
-        Mode::Sculpt => format!(" · {}", tr("Sculpt Mode")),
-        Mode::Paint if app.paint.target == crate::paint_tool::PaintTarget::Vertex => format!(" · {}", tr("Vertex Paint Mode")),
-        Mode::Paint => format!(" · {}", tr("Texture Paint Mode")),
-        Mode::Object => String::new(),
-    };
-    painter.text(
-        rect.min + egui::vec2(10.0, 8.0),
-        egui::Align2::LEFT_TOP,
-        format!("{view_name}{mode_name}\n({}) {obj_name}", app.frame as i32),
-        egui::FontId::proportional(13.0),
-        Color32::from_gray(225),
-    );
+    // Contrast-safe top-left Viewport HUD (Dark & Light WCAG compliant).
+    crate::ui::viewport_hud::draw_top_left_hud(app, &ctx, &painter, rect);
+    crate::ui::viewport_hud::draw_isolated_pill(app, ui, rect);
     let ppp = ctx.pixels_per_point();
     crate::stability::stats_overlay(app, &painter, rect, [rect.width() * ppp, rect.height() * ppp]);
 
@@ -1806,18 +1955,19 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             (op, _) => tr(App::special_label(op)),
         };
         let axis = match (x.custom_axis, x.axis) {
-            (Some(_), _) => format!(" · {}", tr("along normal")),
-            (None, Some(i)) => format!(" · {} {}", tr("axis"), ["X", "Y", "Z"][i]),
+            (Some(_), _) => format!(" | {}", tr("along normal")),
+            (None, Some(i)) => format!(" | {} {}", tr("axis"), ["X", "Y", "Z"][i]),
             _ => String::new(),
         };
         let val = if x.numeric.is_empty() { x.value_text.clone() } else { format!("[{}]", x.numeric) };
-        let help = if x.from_gizmo { String::new() } else { format!("   {}", tr("X/Y/Z: lock axis · type a number · Ctrl: snap · Click/Enter: confirm · Esc/Right-click: cancel")) };
-        let prop = if x.prop_start.is_empty() { String::new() } else { format!(" · {} {:.2}", tr("Proportional size"), app.mt.prop_radius) };
+        let help = if x.from_gizmo || crate::ui::shell::is_touch_ui(&ctx) {
+            String::new()
+        } else {
+            format!("   {}", tr("X/Y/Z: lock axis | type a number | Ctrl: snap | Click/Enter: confirm | Esc: cancel"))
+        };
+        let prop = if x.prop_start.is_empty() { String::new() } else { format!(" | {} {:.2}", tr("Proportional size"), app.mt.prop_radius) };
         let text = format!("{what}{axis}: {val}{prop}{help}");
-        let galley = painter.layout_no_wrap(text, egui::FontId::proportional(14.0), Color32::WHITE);
-        let pos = Pos2::new(rect.center().x - galley.size().x / 2.0, rect.min.y + 8.0);
-        painter.rect_filled(Rect::from_min_size(pos - egui::vec2(8.0, 4.0), galley.size() + egui::vec2(16.0, 8.0)), 6.0, Color32::from_black_alpha(170));
-        painter.galley(pos, galley, Color32::WHITE);
+        crate::ui::viewport_hud::draw_modal_banner(&ctx, &painter, rect, &text, false);
         // Proportional influence circle around the selection centre.
         if !x.prop_start.is_empty() {
             if let Some(c) = eye.project(x.pivot) {
@@ -1836,11 +1986,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 
     if app.knife_active {
-        let help_text = tr("Knife: drag across mesh to cut (Esc to cancel)");
-        let galley = painter.layout_no_wrap(help_text.to_string(), egui::FontId::proportional(14.0), Color32::WHITE);
-        let pos = Pos2::new(rect.center().x - galley.size().x / 2.0, rect.min.y + 12.0);
-        painter.rect_filled(Rect::from_min_size(pos - egui::vec2(8.0, 4.0), galley.size() + egui::vec2(16.0, 8.0)), 6.0, Color32::from_rgb(180, 40, 40));
-        painter.galley(pos, galley, Color32::WHITE);
+        let help_text = if crate::ui::shell::is_touch_ui(&ctx) {
+            tr("Knife")
+        } else {
+            tr("Knife: drag across mesh to cut (Esc to cancel)")
+        };
+        crate::ui::viewport_hud::draw_modal_banner(&ctx, &painter, rect, help_text, true);
         if let (Some(p0), Some(p1)) = (app.knife_start, pointer) {
             if primary_down && p0.distance(p1) > 2.0 {
                 painter.line_segment([p0, p1], Stroke::new(2.5, Color32::from_rgb(255, 60, 60)));
@@ -1974,22 +2125,42 @@ fn place_drag(app: &mut App, ctx: &egui::Context, resp: &egui::Response, eye: &E
 }
 
 /// Navigation gizmo (top-right): click an axis to look along it, drag the
-/// ball to orbit, and big buttons for zoom / pan / camera / perspective.
+/// ball to orbit, and 4 themed vector helper buttons (Zoom, Pan, Ortho, Frame All).
 fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactive: bool) {
+    let t = crate::ui::tokens::of(ui);
     let scale = if app.prefs.touch { atlas_core::touch::metrics(rect.height(), app.prefs.touch_button_size).gizmo_scale } else { 1.0 };
-    let r = 42.0 * scale;
-    // Touch: keep clear of the edge where the system "back" swipe starts.
-    let edge = if app.prefs.touch { atlas_core::touch::EDGE_SAFE } else { 14.0 };
-    // The mobile floating bar sits at the top right: the gizmo goes under it.
+    let compact_short = app.prefs.touch && rect.height() < 460.0;
+    let r = if compact_short { (32.0 * scale).min(28.0) } else { 38.0 * scale };
+    let edge = 14.0;
     let inset = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("mobile_top_inset"))).unwrap_or(0.0);
-    let center = Pos2::new(rect.max.x - r - edge, rect.min.y + r + 14.0 + inset);
+    let right_inset = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("right_drawer_inset"))).unwrap_or(0.0);
+    let is_touch = crate::ui::shell::is_touch_ui(ui.ctx());
+    let safe = crate::ui::shell::safe_rect(ui.ctx());
+    let max_x = if is_touch {
+        (rect.max.x - right_inset).min(safe.right())
+    } else {
+        rect.max.x - right_inset
+    };
+    let nav_rect = Rect::from_min_max(
+        rect.min,
+        Pos2::new(max_x.max(rect.min.x + 120.0), rect.max.y),
+    );
+    let top_pad = if compact_short { 4.0 } else { 10.0 };
+    let min_cy = if is_touch {
+        (safe.top() + 66.0 + r).max(nav_rect.min.y + r + top_pad + inset)
+    } else {
+        nav_rect.min.y + r + top_pad + inset
+    };
+    let center = Pos2::new(nav_rect.max.x - r - edge, min_cy);
     let ball = Rect::from_center_size(center, egui::vec2(r * 2.0, r * 2.0));
     let resp = ui.interact(ball, ui.scope_id().with("navball"), Sense::click_and_drag());
-    let painter = ui.painter_at(rect);
+    let painter = ui.painter_at(nav_rect);
     if resp.hovered() || resp.dragged() {
-        painter.circle_filled(center, r, Color32::from_white_alpha(18));
+        painter.circle_filled(center, r, t.bg_hover.gamma_multiply(0.55));
+        painter.circle_stroke(center, r, Stroke::new(1.0, t.hairline));
     }
     let rot = Mat4::from_quat(Quat::from_mat4(&eye.view));
+    let axis_cols = [t.ax_x, t.ax_y, t.ax_z];
     let mut axes: Vec<(f32, Pos2, usize, bool)> = Vec::new();
     for i in 0..3 {
         for neg in [false, true] {
@@ -2002,14 +2173,15 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactiv
     let mouse = ui.ctx().pointer_latest_pos();
     let mut clicked_axis = None;
     for (_, p, i, neg) in &axes {
-        let col = AXIS_COLORS[*i];
+        let col = axis_cols[*i];
         let hot = mouse.is_some_and(|m| m.distance(*p) < 9.0 * scale);
         if !neg {
             painter.line_segment([center, *p], Stroke::new(2.0, col));
-            painter.circle_filled(*p, 8.0 * scale, if hot { Color32::WHITE } else { col });
-            painter.text(*p, egui::Align2::CENTER_CENTER, ["X", "Y", "Z"][*i], egui::FontId::proportional(10.0 * scale), Color32::BLACK);
+            painter.circle_filled(*p, 8.0 * scale, if hot { t.ink_primary } else { col });
+            let label_ink = if t.dark { t.bg_deep } else { Color32::WHITE };
+            painter.text(*p, egui::Align2::CENTER_CENTER, ["X", "Y", "Z"][*i], egui::FontId::proportional(10.0 * scale), label_ink);
         } else {
-            painter.circle(*p, 7.0 * scale, if hot { Color32::WHITE } else { col.gamma_multiply(0.35) }, Stroke::new(1.0, col));
+            painter.circle(*p, 6.5 * scale, if hot { t.ink_primary } else { col.gamma_multiply(0.35) }, Stroke::new(1.0, col));
         }
         if interactive && hot && resp.clicked() {
             clicked_axis = Some((*i, *neg));
@@ -2030,58 +2202,33 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactiv
         let d = resp.drag_delta();
         app.view.orbit(Vec2::new(d.x, d.y));
     }
-    resp.on_hover_text(tr("Drag to orbit · click an axis to view along it"));
+    if !is_touch {
+        resp.on_hover_text(tr("Drag to orbit | click an axis to view along it"));
+    }
 
-    // Buttons under the ball.
-    let bs = 30.0 * scale;
-    let mut y = center.y + r + 10.0;
-    let horizontal = app.prefs.touch && y + 5.0 * (bs + 6.0) > rect.max.y;
-    let mut x = if horizontal { (rect.max.x - 5.0 * (bs + 6.0) - edge).max(rect.min.x) } else { center.x - bs / 2.0 };
-    let mut button = |ui: &mut egui::Ui, icon: &str, tip: &str, sense: Sense, on: bool| -> egui::Response {
-        let br = Rect::from_min_size(Pos2::new(x, y), egui::vec2(bs, bs));
-        if horizontal {
-            x += bs + 6.0;
-        } else {
-            y += bs + 6.0;
-        }
-        let resp = ui.interact(br, ui.scope_id().with(tip), sense);
-        let fill = if on {
-            Color32::from_rgb(70, 110, 170)
-        } else if resp.hovered() || resp.dragged() {
-            Color32::from_gray(90)
-        } else {
-            Color32::from_black_alpha(110)
-        };
-        ui.painter().circle_filled(br.center(), bs / 2.0, fill);
-        ui.painter().text(br.center(), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(15.0 * scale), Color32::WHITE);
-        resp.on_hover_text(tr(tip))
+    // Desktop keeps the 4 crisp vector nav gizmo buttons under the 3D axis ball.
+    // Mobile relies on native touch gestures (1-finger orbit, 2-finger pan, pinch zoom)
+    // and keeps ONLY the clean 3D orientation axis gizmo for an unobstructed canvas.
+    let is_mobile = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(egui::Id::unique("atlas_is_mobile")))
+        .unwrap_or(false);
+    let gizmo_rect = if is_mobile {
+        ball
+    } else {
+        let btns_rect = crate::ui::viewport_hud::draw_nav_buttons(
+            app,
+            ui,
+            nav_rect,
+            center,
+            r,
+            edge,
+            scale,
+            interactive,
+        );
+        ball.union(btns_rect)
     };
-    let z = button(ui, "🔍", "Drag up/down to zoom", Sense::drag(), false);
-    if interactive && z.dragged() {
-        leave_camera_view(app);
-        app.view.zoom(1.0 + z.drag_delta().y * 0.01);
-    }
-    let p = button(ui, "✋", "Drag to pan the view", Sense::drag(), false);
-    if interactive && p.dragged() {
-        leave_camera_view(app);
-        let d = p.drag_delta();
-        app.view.pan(Vec2::new(d.x, d.y), rect.height());
-    }
-    let has_cam = app.scene.active_camera.is_some();
-    if button(ui, "🎥", "Look through the scene camera (0)", Sense::click(), app.camera_view).clicked() && interactive {
-        if has_cam {
-            app.camera_view = !app.camera_view;
-        } else {
-            app.toast(tr("Add a camera first (Add → Camera)"));
-        }
-    }
-    let ortho = app.view.ortho;
-    if button(ui, if ortho { "▦" } else { "⛶" }, "Perspective / Orthographic (5)", Sense::click(), ortho).clicked() && interactive {
-        app.view.ortho = !app.view.ortho;
-    }
-    if button(ui, "⌂", "Frame all objects (Home)", Sense::click(), false).clicked() && interactive {
-        app.frame_all();
-    }
+    ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("atlas_nav_gizmo_rect"), gizmo_rect));
 }
 
 
@@ -2130,5 +2277,48 @@ mod modeling_input_tests {
         }
         assert_eq!(segment, Some((a,b)));
         assert!(start.is_none());
+    }
+
+    #[test]
+    fn multi_material_slots_split_into_distinct_draw_items() {
+        let mut app = crate::app::test_app_empty();
+        let mut cube = atlas_core::primitives::Primitive::Cube.build();
+        assert_eq!(cube.faces.len(), 6);
+        cube.assign_material_to_faces(&[0, 1], 1);
+        cube.assign_material_to_faces(&[2], 2);
+
+        let mut obj = atlas_core::scene::Object::new(
+            0,
+            "MultiMat",
+            ObjKind::Mesh(atlas_core::mesh::MeshRef::new(cube)),
+        );
+        obj.material.base_color = [1.0, 0.0, 0.0, 1.0];
+        let mat1 = atlas_core::scene::Material {
+            base_color: [0.0, 1.0, 0.0, 1.0],
+            metallic: 0.8,
+            ..Default::default()
+        };
+        let mat2 = atlas_core::scene::Material {
+            base_color: [0.0, 0.0, 1.0, 1.0],
+            roughness: 0.15,
+            ..Default::default()
+        };
+        obj.add_material_slot(mat1);
+        obj.add_material_slot(mat2);
+
+        let id = app.scene.add(obj);
+        app.select_only(id);
+        let eye = app.view.eye(Vec2::ZERO, Vec2::new(640.0, 480.0));
+        let desc = app.build_desc(&eye, false);
+
+        assert_eq!(desc.items.len(), 3, "expected 3 distinct DrawItems for 3 active material slots");
+        assert_eq!(desc.items[0].color[0], 1.0);
+        assert_eq!(desc.items[1].color[1], 1.0);
+        assert!((desc.items[1].metallic - 0.8).abs() < 1e-5);
+        assert_eq!(desc.items[2].color[2], 1.0);
+        assert!((desc.items[2].roughness - 0.15).abs() < 1e-5);
+        // Total triangulated vertices across all 3 slots == 6 quads * 2 tris * 3 verts = 36 verts.
+        let total_verts: usize = desc.items.iter().map(|it| it.mesh.tris.len() / it.mesh.stride).sum();
+        assert_eq!(total_verts, 36);
     }
 }

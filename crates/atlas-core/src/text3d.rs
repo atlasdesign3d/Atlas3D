@@ -10,7 +10,7 @@
 //! Characters missing from the font are skipped; complex scripts are not
 //! shaped (no ligatures or right-to-left layout).
 
-use crate::mesh::Mesh;
+use crate::mesh::{fast_map_with_capacity, FastHashMap, Mesh};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
@@ -352,6 +352,21 @@ fn point_in_tri(p: Pt, a: Pt, b: Pt, c: Pt) -> bool {
     (d1 > 1e-9 && d2 > 1e-9 && d3 > 1e-9) || (d1 < -1e-9 && d2 < -1e-9 && d3 < -1e-9)
 }
 
+#[inline]
+fn poly_bounds(poly: &[Pt]) -> [f64; 4] {
+    let mut x0 = f64::MAX;
+    let mut y0 = f64::MAX;
+    let mut x1 = f64::MIN;
+    let mut y1 = f64::MIN;
+    for &p in poly {
+        x0 = x0.min(p[0]);
+        y0 = y0.min(p[1]);
+        x1 = x1.max(p[0]);
+        y1 = y1.max(p[1]);
+    }
+    [x0, y0, x1, y1]
+}
+
 /// Is `(a, b, c)` a valid ear of the current polygon? The tip must be
 /// convex, the triangle interior must hold no part of the boundary
 /// (neither a crossing edge nor a vertex strictly inside; touches at
@@ -359,22 +374,52 @@ fn point_in_tri(p: Pt, a: Pt, b: Pt, c: Pt) -> bool {
 /// triangle must lie in the material: bridge splices make the polygon
 /// weakly simple, and a convex, boundary-free triangle can otherwise
 /// fan across the void from the hole boundary.
-fn ear_ok(a: Pt, b: Pt, c: Pt, p: &[Pt], idx: &[usize], outer: &[Pt], holes: &[Vec<Pt>]) -> bool {
+fn ear_ok(
+    tri: [Pt; 3],
+    p: &[Pt],
+    idx: &[usize],
+    outer: &[Pt],
+    holes: &[Vec<Pt>],
+    hole_boxes: &[[f64; 4]],
+) -> bool {
+    let [a, b, c] = tri;
     if orient2(a, b, c) <= 0.0 {
         return false; // reflex: never an ear tip
     }
-    for k in 0..idx.len() {
-        let (u, v) = (p[idx[k]], p[idx[(k + 1) % idx.len()]]);
+    let min_x = a[0].min(b[0]).min(c[0]);
+    let max_x = a[0].max(b[0]).max(c[0]);
+    let min_y = a[1].min(b[1]).min(c[1]);
+    let max_y = a[1].max(b[1]).max(c[1]);
+    let n = idx.len();
+    for k in 0..n {
+        let u = p[idx[k]];
+        let v = p[idx[if k + 1 < n { k + 1 } else { 0 }]];
+        // Fast AABB reject: skips 90%+ of edges with 4 comparisons.
+        if u[0].max(v[0]) < min_x
+            || u[0].min(v[0]) > max_x
+            || u[1].max(v[1]) < min_y
+            || u[1].min(v[1]) > max_y
+        {
+            continue;
+        }
         if seg_cross(u, v, a, b) || seg_cross(u, v, b, c) || seg_cross(u, v, c, a) {
             return false;
         }
-        if point_in_tri(u, a, b, c) || point_in_tri(v, a, b, c) {
+        if point_in_tri(u, a, b, c) {
             return false;
         }
     }
     let cx = (a[0] + b[0] + c[0]) / 3.0;
     let cy = (a[1] + b[1] + c[1]) / 3.0;
-    point_in_poly([cx, cy], outer) && !holes.iter().any(|h| point_in_poly([cx, cy], h))
+    if !point_in_poly([cx, cy], outer) {
+        return false;
+    }
+    for (h, hb) in holes.iter().zip(hole_boxes) {
+        if cx >= hb[0] && cx <= hb[2] && cy >= hb[1] && cy <= hb[3] && point_in_poly([cx, cy], h) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Triangles of a simple polygon (CCW in, CCW out). `outer`/`holes`
@@ -406,8 +451,9 @@ fn earclip(poly: &[Pt], outer: &[Pt], holes: &[Vec<Pt>]) -> Vec<[usize; 3]> {
         p.reverse();
         map.reverse();
     }
+    let hole_boxes: Vec<[f64; 4]> = holes.iter().map(|h| poly_bounds(h)).collect();
     let mut idx: Vec<usize> = (0..p.len()).collect();
-    let mut tris = Vec::new();
+    let mut tris = Vec::with_capacity(p.len().saturating_sub(2));
     // Backstop only (every pass removes a vertex or breaks): fixed up front,
     // since idx.len() shrinks as ears are cut.
     let limit = idx.len() * idx.len() + 10;
@@ -419,7 +465,9 @@ fn earclip(poly: &[Pt], outer: &[Pt], holes: &[Vec<Pt>]) -> Vec<[usize; 3]> {
         // dropping one is area-neutral.
         let mut flat = None;
         for i in 0..n {
-            let (a, b, c) = (p[idx[(i + n - 1) % n]], p[idx[i]], p[idx[(i + 1) % n]]);
+            let prev = if i == 0 { n - 1 } else { i - 1 };
+            let next = if i + 1 < n { i + 1 } else { 0 };
+            let (a, b, c) = (p[idx[prev]], p[idx[i]], p[idx[next]]);
             let ab2 = (b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2);
             let bc2 = (c[0] - b[0]).powi(2) + (c[1] - b[1]).powi(2);
             if orient2(a, b, c).abs() <= 1e-9 * (ab2 + bc2).max(1.0) {
@@ -433,8 +481,10 @@ fn earclip(poly: &[Pt], outer: &[Pt], holes: &[Vec<Pt>]) -> Vec<[usize; 3]> {
         }
         let mut cut = None;
         for i in 0..n {
-            let (a, b, c) = (p[idx[(i + n - 1) % n]], p[idx[i]], p[idx[(i + 1) % n]]);
-            if ear_ok(a, b, c, &p, &idx, outer, holes) {
+            let prev = if i == 0 { n - 1 } else { i - 1 };
+            let next = if i + 1 < n { i + 1 } else { 0 };
+            let (a, b, c) = (p[idx[prev]], p[idx[i]], p[idx[next]]);
+            if ear_ok([a, b, c], &p, &idx, outer, holes, &hole_boxes) {
                 cut = Some(i);
                 break;
             }
@@ -442,7 +492,9 @@ fn earclip(poly: &[Pt], outer: &[Pt], holes: &[Vec<Pt>]) -> Vec<[usize; 3]> {
         match cut {
             Some(i) => {
                 let n = idx.len();
-                tris.push([map[idx[(i + n - 1) % n]], map[idx[i]], map[idx[(i + 1) % n]]]);
+                let prev = if i == 0 { n - 1 } else { i - 1 };
+                let next = if i + 1 < n { i + 1 } else { 0 };
+                tris.push([map[idx[prev]], map[idx[i]], map[idx[next]]]);
                 idx.remove(i);
             }
             None => break, // degenerate input: keep what we have
@@ -460,18 +512,69 @@ fn earclip(poly: &[Pt], outer: &[Pt], holes: &[Vec<Pt>]) -> Vec<[usize; 3]> {
 // at +depth/2, both CCW seen from the outside.
 // ---------------------------------------------------------------------------
 
-/// One placed glyph: its contours in font units plus the pen position.
+struct CachedPiece {
+    /// Rings for wall extrusion: outer (CCW) followed by holes (CW), in glyph-local font units.
+    rings: Vec<Vec<Pt>>,
+    /// Triangulated cap vertices and triangle indices in glyph-local font units.
+    merged: Vec<Pt>,
+    tris: Vec<[usize; 3]>,
+}
+
+struct CachedGlyph {
+    pieces: Vec<CachedPiece>,
+    bounds: [f64; 4], // [x0, y0, x1, y1]
+}
+
+fn build_cached_glyph(f: &ttf_parser::Face<'static>, g: ttf_parser::GlyphId) -> Option<CachedGlyph> {
+    let mut b = Contours { list: Vec::new() };
+    f.outline_glyph(g, &mut b)?;
+    let cs: Vec<Vec<Pt>> = b.list.into_iter().map(|c| clean(&c)).filter(|c| c.len() >= 3).collect();
+    if cs.is_empty() {
+        return None;
+    }
+    let mut x0 = f64::MAX;
+    let mut y0 = f64::MAX;
+    let mut x1 = f64::MIN;
+    let mut y1 = f64::MIN;
+    for c in &cs {
+        for p in c {
+            x0 = x0.min(p[0]);
+            y0 = y0.min(p[1]);
+            x1 = x1.max(p[0]);
+            y1 = y1.max(p[1]);
+        }
+    }
+    let mut pieces = Vec::new();
+    for (outer, holes) in classify(cs) {
+        let mut merged = outer.clone();
+        for h in &holes {
+            merged = bridge_hole(merged, h);
+        }
+        let tris: Vec<[usize; 3]> = earclip(&merged, &outer, &holes)
+            .into_iter()
+            .filter(|&[a, b, c]| orient2(merged[a], merged[b], merged[c]).abs() >= 1e-6)
+            .collect();
+        let mut rings = Vec::with_capacity(1 + holes.len());
+        rings.push(outer);
+        rings.extend(holes);
+        pieces.push(CachedPiece { rings, merged, tris });
+    }
+    Some(CachedGlyph { pieces, bounds: [x0, y0, x1, y1] })
+}
+
+/// One placed glyph: its cache key plus the pen position.
 struct Placed {
-    contours: Vec<Vec<Pt>>,
+    gid: u16,
     ox: f64,
     oz: f64,
 }
 
-fn layout(text: &str) -> (Vec<Placed>, f64, f64) {
+fn layout(text: &str) -> (Vec<Placed>, FastHashMap<u16, CachedGlyph>, f64, f64) {
     let f = face();
     let upm = f.units_per_em() as f64;
     let advance_y = (f.ascender() - f.descender() + f.line_gap()).max(1) as f64;
     let space_w = f.glyph_index(' ').and_then(|g| f.glyph_hor_advance(g)).unwrap_or(upm as u16) as f64;
+    let mut cache: FastHashMap<u16, Option<CachedGlyph>> = fast_map_with_capacity(64);
     let mut glyphs = Vec::new();
     let mut y = 0.0;
     // First pass: place lines top to bottom, then center the block.
@@ -487,13 +590,9 @@ fn layout(text: &str) -> (Vec<Placed>, f64, f64) {
             let Some(g) = f.glyph_index(c) else { continue };
             let w = f.glyph_hor_advance(g).unwrap_or(0) as f64;
             if !c.is_whitespace() {
-                let mut b = Contours { list: Vec::new() };
-                if f.outline_glyph(g, &mut b).is_some() {
-                    // Empty outlines (e.g. space) add nothing.
-                    let cs: Vec<Vec<Pt>> = b.list.into_iter().map(|c| clean(&c)).filter(|c| c.len() >= 3).collect();
-                    if !cs.is_empty() {
-                        row.push(Placed { contours: cs, ox: x, oz: y });
-                    }
+                let entry = cache.entry(g.0).or_insert_with(|| build_cached_glyph(f, g));
+                if entry.is_some() {
+                    row.push(Placed { gid: g.0, ox: x, oz: y });
                 }
             }
             x += w;
@@ -501,18 +600,21 @@ fn layout(text: &str) -> (Vec<Placed>, f64, f64) {
         y -= advance_y;
         lines.push(row);
     }
-    // Horizontal centering per line from the real ink bounds.
+    let mut ready: FastHashMap<u16, CachedGlyph> = fast_map_with_capacity(cache.len());
+    for (k, v) in cache {
+        if let Some(cg) = v {
+            ready.insert(k, cg);
+        }
+    }
+    // Horizontal centering per line from the cached ink bounds.
     let mut bounds: Option<[f64; 4]> = None;
     for row in lines.iter_mut() {
         let mut lo = f64::MAX;
         let mut hi = f64::MIN;
         for g in row.iter() {
-            for c in &g.contours {
-                for p in c {
-                    lo = lo.min(g.ox + p[0]);
-                    hi = hi.max(g.ox + p[0]);
-                }
-            }
+            let gb = ready[&g.gid].bounds;
+            lo = lo.min(g.ox + gb[0]);
+            hi = hi.max(g.ox + gb[2]);
         }
         if lo <= hi {
             let shift = -(lo + hi) * 0.5;
@@ -523,21 +625,18 @@ fn layout(text: &str) -> (Vec<Placed>, f64, f64) {
         glyphs.append(row);
     }
     for g in &glyphs {
-        for c in &g.contours {
-            for p in c {
-                let (x, yy) = (g.ox + p[0], g.oz + p[1]);
-                bounds = Some(match bounds {
-                    Some([x0, y0, x1, y1]) => [x0.min(x), y0.min(yy), x1.max(x), y1.max(yy)],
-                    None => [x, yy, x, yy],
-                });
-            }
-        }
+        let gb = ready[&g.gid].bounds;
+        let (gx0, gy0, gx1, gy1) = (g.ox + gb[0], g.oz + gb[1], g.ox + gb[2], g.oz + gb[3]);
+        bounds = Some(match bounds {
+            Some([x0, y0, x1, y1]) => [x0.min(gx0), y0.min(gy0), x1.max(gx1), y1.max(gy1)],
+            None => [gx0, gy0, gx1, gy1],
+        });
     }
     let (cx, cy) = match bounds {
         Some([x0, y0, x1, y1]) => ((x0 + x1) * 0.5, (y0 + y1) * 0.5),
         None => (0.0, 0.0),
     };
-    (glyphs, cx, cy)
+    (glyphs, ready, cx, cy)
 }
 
 impl TextData {
@@ -550,51 +649,54 @@ impl TextData {
     pub fn build_mesh(&self) -> Mesh {
         let mut m = Mesh { smooth: false, ..Default::default() };
         let (size, depth) = self.params();
-        let (glyphs, cx, cy) = layout(&self.text);
+        let (glyphs, cache, cx, cy) = layout(&self.text);
         if glyphs.is_empty() {
             return m;
         }
         let s = size as f64 / face().units_per_em() as f64;
+        let inv_size = 1.0 / size;
         let d = depth as f64 * 0.5;
+        let df = d as f32;
         // Position-deduplicated cap verts: bridge splices repeat vertices.
-        let mut cap_idx: std::collections::HashMap<[i64; 2], (u32, u32)> = std::collections::HashMap::new();
+        let mut cap_idx: FastHashMap<[i64; 2], (u32, u32)> =
+            fast_map_with_capacity(glyphs.len().saturating_mul(32));
         let mut cap_vert = |m: &mut Mesh, x: f64, y: f64, front: bool| -> u32 {
             let key = [(x * 1e6).round() as i64, (y * 1e6).round() as i64];
             let e = cap_idx.entry(key).or_insert_with(|| {
-                let z = s * (y - cy);
-                let x3 = s * (x - cx);
+                let z = (s * (y - cy)) as f32;
+                let x3 = (s * (x - cx)) as f32;
                 let fi = m.verts.len() as u32;
-                m.verts.push(glam::Vec3::new(x3 as f32, -d as f32, z as f32));
+                m.verts.push(glam::Vec3::new(x3, -df, z));
                 let bi = m.verts.len() as u32;
-                m.verts.push(glam::Vec3::new(x3 as f32, d as f32, z as f32));
+                m.verts.push(glam::Vec3::new(x3, df, z));
                 (fi, bi)
             });
             if front { e.0 } else { e.1 }
         };
+        let cap_uv = |x: f64, y: f64| {
+            glam::Vec2::new((s * (x - cx)) as f32 * inv_size, (s * (y - cy)) as f32 * inv_size)
+        };
+        let vd = 2.0 * df * inv_size;
         for g in &glyphs {
-            for (outer, holes) in classify(g.contours.clone()) {
-                let shift = |p: &[Pt]| p.iter().map(|q| [q[0] + g.ox, q[1] + g.oz]).collect::<Vec<_>>();
-                let outer = shift(&outer);
-                // Caps: holes bridged in, then ear-clipped (CCW: faces -Y).
-                let mut merged = outer.clone();
-                for h in &holes {
-                    merged = bridge_hole(merged, &shift(h));
-                }
-                for [a, b, c] in earclip(&merged, &outer, &holes) {
-                    let (pa, pb, pc) = (merged[a], merged[b], merged[c]);
-                    if orient2(pa, pb, pc).abs() < 1e-6 {
-                        continue; // bridge sliver
-                    }
-                    let (fa, fb, fc) = (cap_vert(&mut m, pa[0], pa[1], true), cap_vert(&mut m, pb[0], pb[1], true), cap_vert(&mut m, pc[0], pc[1], true));
+            let cg = &cache[&g.gid];
+            for piece in &cg.pieces {
+                for &[a, b, c] in &piece.tris {
+                    let pa = [piece.merged[a][0] + g.ox, piece.merged[a][1] + g.oz];
+                    let pb = [piece.merged[b][0] + g.ox, piece.merged[b][1] + g.oz];
+                    let pc = [piece.merged[c][0] + g.ox, piece.merged[c][1] + g.oz];
+                    let fa = cap_vert(&mut m, pa[0], pa[1], true);
+                    let fb = cap_vert(&mut m, pb[0], pb[1], true);
+                    let fc = cap_vert(&mut m, pc[0], pc[1], true);
                     // Cap UVs: the letter outline itself, one unit per text size.
-                    let cap_uv = |q: Pt| glam::Vec2::new((s * (q[0] - cx)) as f32 / size, (s * (q[1] - cy)) as f32 / size);
-                    let (ua, ub, uc) = (cap_uv(pa), cap_uv(pb), cap_uv(pc));
+                    let (ua, ub, uc) = (cap_uv(pa[0], pa[1]), cap_uv(pb[0], pb[1]), cap_uv(pc[0], pc[1]));
                     if fa != fb && fb != fc && fa != fc {
                         m.faces.push(vec![fa, fb, fc]);
                         m.uvs.push(vec![ua, ub, uc]);
                     }
                     if d > 0.0 {
-                        let (ba, bb, bc) = (cap_vert(&mut m, pa[0], pa[1], false), cap_vert(&mut m, pb[0], pb[1], false), cap_vert(&mut m, pc[0], pc[1], false));
+                        let ba = cap_vert(&mut m, pa[0], pa[1], false);
+                        let bb = cap_vert(&mut m, pb[0], pb[1], false);
+                        let bc = cap_vert(&mut m, pc[0], pc[1], false);
                         if ba != bb && bb != bc && ba != bc {
                             m.faces.push(vec![ba, bc, bb]);
                             m.uvs.push(vec![ua, uc, ub]);
@@ -603,23 +705,27 @@ impl TextData {
                 }
                 // Walls around every contour (outers CCW, holes CW).
                 if d > 0.0 {
-                    let mut rings = vec![outer];
-                    rings.extend(holes.iter().map(|h| shift(h)));
-                    for ring in rings {
+                    for ring in &piece.rings {
+                        let rlen = ring.len();
                         let base = m.verts.len() as u32;
-                        for q in &ring {
-                            let (x3, z3) = ((s * (q[0] - cx)) as f32, (s * (q[1] - cy)) as f32);
-                            m.verts.push(glam::Vec3::new(x3, -d as f32, z3));
-                            m.verts.push(glam::Vec3::new(x3, d as f32, z3));
+                        m.verts.reserve(rlen * 2);
+                        m.faces.reserve(rlen);
+                        m.uvs.reserve(rlen);
+                        for q in ring {
+                            let x3 = (s * (q[0] + g.ox - cx)) as f32;
+                            let z3 = (s * (q[1] + g.oz - cy)) as f32;
+                            m.verts.push(glam::Vec3::new(x3, -df, z3));
+                            m.verts.push(glam::Vec3::new(x3, df, z3));
                         }
                         // Wall UVs: U runs along the outline, V across the depth.
-                        let vd = 2.0 * d as f32 / size;
                         let mut run = 0.0f32;
-                        for i in 0..ring.len() {
-                            let j = (i + 1) % ring.len();
-                            m.faces.push(vec![base + 2 * i as u32, base + 2 * i as u32 + 1, base + 2 * j as u32 + 1, base + 2 * j as u32]);
-                            let (vi, vj) = (m.verts[(base + 2 * i as u32) as usize], m.verts[(base + 2 * j as u32) as usize]);
-                            let next = run + vi.distance(vj) / size;
+                        for i in 0..rlen {
+                            let j = if i + 1 < rlen { i + 1 } else { 0 };
+                            let i2 = base + 2 * i as u32;
+                            let j2 = base + 2 * j as u32;
+                            m.faces.push(vec![i2, i2 + 1, j2 + 1, j2]);
+                            let (vi, vj) = (m.verts[i2 as usize], m.verts[j2 as usize]);
+                            let next = run + vi.distance(vj) * inv_size;
                             m.uvs.push(vec![
                                 glam::Vec2::new(run, 0.0),
                                 glam::Vec2::new(run, vd),

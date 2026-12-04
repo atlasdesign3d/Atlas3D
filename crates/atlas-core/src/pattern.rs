@@ -65,35 +65,51 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+const INV_24: f32 = 1.0 / 16777215.0;
+
 #[inline]
 fn hash2(x: i32, y: i32) -> f32 {
     let mut h = (x as u32)
         .wrapping_mul(374761393)
         .wrapping_add((y as u32).wrapping_mul(668265263));
     h = (h ^ (h >> 13)).wrapping_mul(1274126177);
-    ((h ^ (h >> 16)) & 0xffffff) as f32 / 16777215.0
+    ((h ^ (h >> 16)) & 0xffffff) as f32 * INV_24
 }
 
 /// Value noise that repeats every `period` cells (seamless textures).
+#[inline]
 pub fn noise(x: f32, y: f32, period: i32) -> f32 {
-    let x0 = x.floor() as i32;
-    let y0 = y.floor() as i32;
-    let mut fx = x - x0 as f32;
-    let mut fy = y - y0 as f32;
+    let xf = x.floor();
+    let yf = y.floor();
+    let x0 = xf as i32;
+    let y0 = yf as i32;
+    let mut fx = x - xf;
+    let mut fy = y - yf;
     fx = fx * fx * (3.0 - 2.0 * fx);
     fy = fy * fy * (3.0 - 2.0 * fy);
     let p = period.max(1);
-    let w = |a: i32| ((a % p) + p) % p;
-    let a00 = hash2(w(x0), w(y0));
-    let a10 = hash2(w(x0 + 1), w(y0));
-    let a01 = hash2(w(x0), w(y0 + 1));
-    let a11 = hash2(w(x0 + 1), w(y0 + 1));
+    let (wx0, wx1, wy0, wy1) = if (p & (p - 1)) == 0 {
+        let mask = p - 1;
+        (x0 & mask, (x0 + 1) & mask, y0 & mask, (y0 + 1) & mask)
+    } else {
+        let pu = p as u32;
+        let wx0 = if (x0 as u32) < pu { x0 } else { x0.rem_euclid(p) };
+        let wy0 = if (y0 as u32) < pu { y0 } else { y0.rem_euclid(p) };
+        let wx1 = if wx0 + 1 == p { 0 } else { wx0 + 1 };
+        let wy1 = if wy0 + 1 == p { 0 } else { wy0 + 1 };
+        (wx0, wx1, wy0, wy1)
+    };
+    let a00 = hash2(wx0, wy0);
+    let a10 = hash2(wx1, wy0);
+    let a01 = hash2(wx0, wy1);
+    let a11 = hash2(wx1, wy1);
     let l0 = a00 + (a10 - a00) * fx;
     let l1 = a01 + (a11 - a01) * fx;
     l0 + (l1 - l0) * fy
 }
 
 /// Fractal Brownian Motion combining multiple octaves of seamless noise.
+#[inline]
 pub fn fbm(mut x: f32, mut y: f32, mut period: i32, octaves: usize) -> f32 {
     let mut v = 0.0;
     let mut a = 0.5;
@@ -109,12 +125,10 @@ pub fn fbm(mut x: f32, mut y: f32, mut period: i32, octaves: usize) -> f32 {
     v / sum.max(1e-5)
 }
 
-/// Compute the procedural pattern value (in 0.0..=1.0) at normalized UV coords (0..1).
-pub fn pattern_value(kind: PatternKind, u: f32, v: f32, scale: f32) -> f32 {
-    let sc = (scale.clamp(1.0, 32.0) / 2.0).round().max(1.0) * 2.0;
+#[inline]
+fn pattern_value_scaled(kind: PatternKind, u: f32, v: f32, sc: f32, period: i32) -> f32 {
     let x = u * sc;
     let y = v * sc;
-    let period = sc.round().max(1.0) as i32;
     match kind {
         PatternKind::Gradient => 0.5 - 0.5 * (v * 2.0 * PI).cos(),
         PatternKind::Noise => fbm(x, y, period, 5),
@@ -135,7 +149,7 @@ pub fn pattern_value(kind: PatternKind, u: f32, v: f32, scale: f32) -> f32 {
         PatternKind::Wood => {
             let d = y + fbm(x, y, period, 3) * 1.5;
             let ring = frac(d * 2.0);
-            ring.powf(3.0) * 0.85 + fbm(x * 4.0, y * 4.0, period * 4, 2) * 0.15
+            ring * ring * ring * 0.85 + fbm(x * 4.0, y * 4.0, period * 4, 2) * 0.15
         }
         PatternKind::Marble => {
             let t = ((x + y) * PI + fbm(x, y, period, 5) * 7.0).sin();
@@ -143,7 +157,7 @@ pub fn pattern_value(kind: PatternKind, u: f32, v: f32, scale: f32) -> f32 {
         }
         PatternKind::Bricks => {
             let by = y * 2.0;
-            let bx = x + if ((by.floor() as i32) % 2) == 0 {
+            let bx = x + if ((by.floor() as i32) & 1) == 0 {
                 0.0
             } else {
                 0.5
@@ -170,6 +184,13 @@ pub fn pattern_value(kind: PatternKind, u: f32, v: f32, scale: f32) -> f32 {
     }
 }
 
+/// Compute the procedural pattern value (in 0.0..=1.0) at normalized UV coords (0..1).
+pub fn pattern_value(kind: PatternKind, u: f32, v: f32, scale: f32) -> f32 {
+    let sc = (scale.clamp(1.0, 32.0) / 2.0).round().max(1.0) * 2.0;
+    let period = sc.round().max(1.0) as i32;
+    pattern_value_scaled(kind, u, v, sc, period)
+}
+
 /// Generate pattern pixels: returns `(mask, rgba)` where mask has values 0.0..=1.0
 /// and rgba has `width * height * 4` bytes with interpolated colors.
 pub fn generate_pattern(
@@ -180,27 +201,70 @@ pub fn generate_pattern(
     width: u32,
     height: u32,
 ) -> (Vec<f32>, Vec<u8>) {
-    let w = width.max(1);
-    let h = height.max(1);
-    let total = (w * h) as usize;
-    let mut mask = Vec::with_capacity(total);
-    let mut rgba = Vec::with_capacity(total * 4);
+    let w = width.max(1) as usize;
+    let h = height.max(1) as usize;
+    let total = w * h;
+    let sc = (scale.clamp(1.0, 32.0) / 2.0).round().max(1.0) * 2.0;
+    let period = sc.round().max(1.0) as i32;
+    let inv_w = 1.0 / w as f32;
+    let inv_h = 1.0 / h as f32;
+    let dc = [
+        col_b[0] - col_a[0],
+        col_b[1] - col_a[1],
+        col_b[2] - col_a[2],
+        col_b[3] - col_a[3],
+    ];
 
-    for y in 0..h {
-        let v = y as f32 / h as f32;
-        for x in 0..w {
-            let u = x as f32 / w as f32;
-            let t = pattern_value(kind, u, v, scale).clamp(0.0, 1.0);
-            mask.push(t);
-            let r = (col_a[0] + (col_b[0] - col_a[0]) * t).clamp(0.0, 1.0);
-            let g = (col_a[1] + (col_b[1] - col_a[1]) * t).clamp(0.0, 1.0);
-            let b = (col_a[2] + (col_b[2] - col_a[2]) * t).clamp(0.0, 1.0);
-            let a = (col_a[3] + (col_b[3] - col_a[3]) * t).clamp(0.0, 1.0);
-            rgba.push((r * 255.0).round() as u8);
-            rgba.push((g * 255.0).round() as u8);
-            rgba.push((b * 255.0).round() as u8);
-            rgba.push((a * 255.0).round() as u8);
+    let fill_rows = |y0: usize, mask_slice: &mut [f32], rgba_slice: &mut [u8]| {
+        let rows = mask_slice.len() / w;
+        for dy in 0..rows {
+            let y = y0 + dy;
+            let v = y as f32 * inv_h;
+            let mrow = &mut mask_slice[dy * w..(dy + 1) * w];
+            let prow = &mut rgba_slice[dy * w * 4..(dy + 1) * w * 4];
+            for (x, m) in mrow.iter_mut().enumerate() {
+                let u = x as f32 * inv_w;
+                let t = pattern_value_scaled(kind, u, v, sc, period).clamp(0.0, 1.0);
+                *m = t;
+                let r = (col_a[0] + dc[0] * t).clamp(0.0, 1.0);
+                let g = (col_a[1] + dc[1] * t).clamp(0.0, 1.0);
+                let b = (col_a[2] + dc[2] * t).clamp(0.0, 1.0);
+                let a = (col_a[3] + dc[3] * t).clamp(0.0, 1.0);
+                let o = x * 4;
+                prow[o] = (r * 255.0).round() as u8;
+                prow[o + 1] = (g * 255.0).round() as u8;
+                prow[o + 2] = (b * 255.0).round() as u8;
+                prow[o + 3] = (a * 255.0).round() as u8;
+            }
         }
+    };
+
+    let mut mask = vec![0.0f32; total];
+    let mut rgba = vec![0u8; total * 4];
+    let heavy = matches!(
+        kind,
+        PatternKind::Noise | PatternKind::Clouds | PatternKind::Wood | PatternKind::Marble | PatternKind::Bricks | PatternKind::Tiles
+    );
+    if heavy && total >= 16_384 && h >= 8 {
+        let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).min(8).min(h);
+        let chunk_rows = h.div_ceil(threads);
+        std::thread::scope(|scope| {
+            let mut m_rem = mask.as_mut_slice();
+            let mut r_rem = rgba.as_mut_slice();
+            let mut y = 0usize;
+            while y < h {
+                let rows = chunk_rows.min(h - y);
+                let (m_cur, m_rest) = m_rem.split_at_mut(rows * w);
+                let (r_cur, r_rest) = r_rem.split_at_mut(rows * w * 4);
+                m_rem = m_rest;
+                r_rem = r_rest;
+                let y0 = y;
+                scope.spawn(move || fill_rows(y0, m_cur, r_cur));
+                y += rows;
+            }
+        });
+    } else {
+        fill_rows(0, &mut mask, &mut rgba);
     }
 
     (mask, rgba)
@@ -214,34 +278,32 @@ pub fn height_to_normal_map(
     strength: f32,
     flip_green: bool,
 ) -> Vec<u8> {
-    let w = width.max(1);
-    let h = height.max(1);
-    let mut out = Vec::with_capacity((w * h * 4) as usize);
+    let w = width.max(1) as usize;
+    let h = height.max(1) as usize;
+    let mut out = Vec::with_capacity(w * h * 4);
     let str_factor = strength.max(0.01) * 4.0;
+    let y_sign = if flip_green { 1.0f32 } else { -1.0f32 };
 
     for y in 0..h {
+        let row = y * w;
+        let yd_row = if y == 0 { h - 1 } else { y - 1 } * w;
+        let yu_row = if y + 1 == h { 0 } else { y + 1 } * w;
         for x in 0..w {
             let xl = if x == 0 { w - 1 } else { x - 1 };
             let xr = if x + 1 == w { 0 } else { x + 1 };
-            let yd = if y == 0 { h - 1 } else { y - 1 };
-            let yu = if y + 1 == h { 0 } else { y + 1 };
 
-            let h_l = heights[(y * w + xl) as usize];
-            let h_r = heights[(y * w + xr) as usize];
-            let h_d = heights[(yd * w + x) as usize];
-            let h_u = heights[(yu * w + x) as usize];
+            let h_l = heights[row + xl];
+            let h_r = heights[row + xr];
+            let h_d = heights[yd_row + x];
+            let h_u = heights[yu_row + x];
 
             let dx = (h_r - h_l) * str_factor;
             let dy = (h_u - h_d) * str_factor;
 
-            let len = (dx * dx + dy * dy + 1.0).sqrt();
-            let nx = -dx / len;
-            let mut ny = -dy / len;
-            let nz = 1.0 / len;
-
-            if flip_green {
-                ny = -ny;
-            }
+            let inv_len = (dx * dx + dy * dy + 1.0).sqrt().recip();
+            let nx = -dx * inv_len;
+            let ny = dy * y_sign * inv_len;
+            let nz = inv_len;
 
             let r = ((nx * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
             let g = ((ny * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
@@ -316,21 +378,6 @@ pub fn tune_normal_map(rgba: &mut [u8], width: u32, height: u32, flip_green: boo
 
 /// Encode raw RGBA8 pixels into valid PNG bytes using standard zlib compression.
 pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    // 8-byte PNG signature
-    out.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
-
-    // IHDR chunk: 13 bytes
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&width.to_be_bytes());
-    ihdr.extend_from_slice(&height.to_be_bytes());
-    ihdr.push(8); // Bit depth
-    ihdr.push(6); // Color type: RGBA
-    ihdr.push(0); // Compression: deflate
-    ihdr.push(0); // Filter: standard
-    ihdr.push(0); // Interlace: none
-    write_chunk(&mut out, b"IHDR", &ihdr);
-
     // Prepare scanlines with filter byte 0 (None)
     let bpp = 4;
     let row_bytes = (width as usize) * bpp;
@@ -344,9 +391,24 @@ pub fn encode_png_rgba(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
 
     // Compress with zlib via miniz_oxide
     let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&uncompressed, 6);
-    write_chunk(&mut out, b"IDAT", &compressed);
 
-    // IEND chunk
+    let mut out = Vec::with_capacity(8 + 25 + 12 + compressed.len() + 12);
+    // 8-byte PNG signature
+    out.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
+
+    // IHDR chunk: 13 bytes
+    let wb = width.to_be_bytes();
+    let hb = height.to_be_bytes();
+    let ihdr = [
+        wb[0], wb[1], wb[2], wb[3], hb[0], hb[1], hb[2], hb[3],
+        8, // Bit depth
+        6, // Color type: RGBA
+        0, // Compression: deflate
+        0, // Filter: standard
+        0, // Interlace: none
+    ];
+    write_chunk(&mut out, b"IHDR", &ihdr);
+    write_chunk(&mut out, b"IDAT", &compressed);
     write_chunk(&mut out, b"IEND", &[]);
 
     out
@@ -361,14 +423,26 @@ fn write_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.to_be_bytes());
 }
 
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0u32;
+    while i < 256 {
+        let mut c = i;
+        let mut k = 0;
+        while k < 8 {
+            c = if (c & 1) != 0 { 0xedb88320 ^ (c >> 1) } else { c >> 1 };
+            k += 1;
+        }
+        table[i as usize] = c;
+        i += 1;
+    }
+    table
+};
+
 fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xffffffffu32;
     for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            let mask = if (crc & 1) != 0 { 0xedb88320 } else { 0 };
-            crc = (crc >> 1) ^ mask;
-        }
+        crc = CRC32_TABLE[((crc ^ b as u32) & 0xff) as usize] ^ (crc >> 8);
     }
     !crc
 }

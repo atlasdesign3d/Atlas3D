@@ -3,11 +3,14 @@
 //! them when it is evaluated, so stored keys are never touched.
 
 use crate::app::App;
+use crate::ui::primitives::{disclosure, prop_row, secondary_button, toggle_row};
+use crate::ui::scrub::{elastic_scrub, elastic_scrub_u32, elastic_scrub_w, elastic_vec3};
+use crate::ui::tokens::{self, space};
 use atlas_core::camera_fx::{Shake, ShakeStyle, KEY_SHAKE_INTENSITY, KEY_SHAKE_SPEED};
 use atlas_core::constraints::{self, Follow};
 use atlas_core::i18n::tr;
 use atlas_core::scene::{ObjId, ObjKind};
-use eframe::egui::{self, RichText};
+use eframe::egui::{self, RichText, Vec2};
 
 // ------------------------------------------------------------------ commands
 
@@ -66,7 +69,7 @@ impl App {
         }
         self.label(if follow { "Follow" } else { "Look At" });
         let msg = if follow { tr("The camera travels with") } else { tr("The camera always looks at") };
-        self.toast(format!("{msg} «{name}»"));
+        self.toast(format!("{msg} \"{name}\""));
     }
 
     pub fn clear_look_follow(&mut self) {
@@ -82,19 +85,20 @@ impl App {
 
 // ------------------------------------------------------------------ panel
 
-/// "Camera Motion" section of the Object tab (open by default on cameras).
+/// "Camera Motion" section of the Object tab (collapsed by default unless Camera or active).
 pub fn cinema_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let Some(o) = app.scene.get(id).cloned() else { return };
     let is_cam = matches!(o.kind, ObjKind::Camera(_));
-    ui.separator();
-    let title = format!("🎬 {}", tr("Camera Motion"));
-    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(("cinema", id)).default_open(is_cam || constraints::has_rig(&o)).show(ui, |ui| {
+    let has_rig = constraints::has_rig(&o);
+    let badge = if has_rig { Some(tr("Active")) } else { None };
+    disclosure(ui, ("cinema", id), tr("Camera Motion"), is_cam || has_rig, badge, |ui| {
+        let t = tokens::of(ui);
         let mut obj = o.clone();
         let frame = app.frame.round();
         let mut key: Option<&str> = None;
 
         // Shake: presets are one click; sliders only when it is on.
-        ui.label(RichText::new(tr("Shake")).strong());
+        ui.label(RichText::new(tr("Shake")).color(t.ink_secondary));
         ui.horizontal_wrapped(|ui| {
             if ui.selectable_label(!obj.shake.is_on(), tr("Off")).clicked() {
                 obj.shake.intensity = 0.0;
@@ -107,60 +111,62 @@ pub fn cinema_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             }
         });
         if obj.shake.is_on() {
-            egui::Grid::new("shake").num_columns(3).spacing([6.0, 6.0]).show(ui, |ui| {
-                ui.label(tr("Intensity"));
-                ui.add(egui::Slider::new(&mut obj.shake.intensity, 0.0..=3.0));
-                if crate::panels::keyed_button(ui, &o, &[KEY_SHAKE_INTENSITY], frame) {
-                    key = Some(KEY_SHAKE_INTENSITY);
-                }
-                ui.end_row();
-                ui.label(tr("Speed"));
-                ui.add(egui::Slider::new(&mut obj.shake.speed, 0.1..=4.0));
-                if crate::panels::keyed_button(ui, &o, &[KEY_SHAKE_SPEED], frame) {
-                    key = Some(KEY_SHAKE_SPEED);
-                }
-                ui.end_row();
-                ui.label(tr("Variation"));
-                ui.add(egui::DragValue::new(&mut obj.shake.seed).range(0..=9999)).on_hover_text(tr("Another number gives another, repeatable motion"));
-                ui.end_row();
-                if obj.shake.style == ShakeStyle::Explosion {
-                    ui.label(tr("Blast frame"));
-                    ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut obj.shake.start).speed(1.0));
-                        if ui.button(tr("This frame")).clicked() {
-                            obj.shake.start = frame;
-                        }
-                    });
-                    ui.end_row();
-                }
+            let key_tip = tr("Insert a keyframe for this property on the current frame");
+            let slot_i = crate::panels::key_slot(&o, &[KEY_SHAKE_INTENSITY], frame);
+            if prop_row(ui, Some(slot_i), key_tip, |ui, w| {
+                elastic_scrub_w(ui, ("shake_int", id), tr("Intensity"), &mut obj.shake.intensity, 0.0, 3.0, 0.02, "", false, Some(w));
+            }) {
+                key = Some(KEY_SHAKE_INTENSITY);
+            }
+            let slot_s = crate::panels::key_slot(&o, &[KEY_SHAKE_SPEED], frame);
+            if prop_row(ui, Some(slot_s), key_tip, |ui, w| {
+                elastic_scrub_w(ui, ("shake_spd", id), tr("Speed"), &mut obj.shake.speed, 0.1, 4.0, 0.05, "", false, Some(w));
+            }) {
+                key = Some(KEY_SHAKE_SPEED);
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("Variation")).color(t.ink_secondary));
+                ui.add(egui::DragValue::new(&mut obj.shake.seed).range(0..=9999))
+                    .on_hover_text(tr("Another number gives another, repeatable motion"));
             });
+            if obj.shake.style == ShakeStyle::Explosion {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(tr("Blast frame")).color(t.ink_secondary));
+                    ui.add(egui::DragValue::new(&mut obj.shake.start).speed(1.0));
+                    if secondary_button(ui, None, tr("This frame"), Vec2::ZERO).clicked() {
+                        obj.shake.start = frame;
+                    }
+                });
+            }
         }
 
         // Look At / Follow pickers.
-        ui.add_space(4.0);
+        ui.add_space(space::XS);
         let candidates: Vec<(ObjId, String)> = app
             .scene
             .objects
             .iter()
             .filter(|c| c.id != id && !constraints::would_loop(&app.scene, id, c.id))
-            .map(|c| (c.id, format!("{} {}", c.icon(), c.name)))
+            .map(|c| (c.id, c.name.clone()))
             .collect();
-        let name_of = |t: Option<ObjId>| {
-            t.and_then(|t| app.scene.get(t)).map(|c| c.name.clone()).unwrap_or_else(|| tr("None").to_string())
+        let name_of = |tid: Option<ObjId>| {
+            tid.and_then(|tid| app.scene.get(tid))
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| tr("None").to_string())
         };
         let mut follow_pick: Option<Option<ObjId>> = None;
-        egui::Grid::new("rig").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
-            ui.label(tr("Look at"));
-            egui::ComboBox::from_id_salt("look_at").selected_text(name_of(obj.look_at)).show_ui(ui, |ui| {
+        egui::Grid::new(("rig", id)).num_columns(2).spacing([space::SM, space::XS]).show(ui, |ui| {
+            ui.label(RichText::new(tr("Look at")).color(t.ink_secondary));
+            egui::ComboBox::from_id_salt(("look_at", id)).selected_text(name_of(obj.look_at)).show_ui(ui, |ui| {
                 ui.selectable_value(&mut obj.look_at, None, tr("None"));
                 for (cid, n) in &candidates {
                     ui.selectable_value(&mut obj.look_at, Some(*cid), n);
                 }
             });
             ui.end_row();
-            ui.label(tr("Follow"));
+            ui.label(RichText::new(tr("Follow")).color(t.ink_secondary));
             let current = obj.follow.map(|f| f.target);
-            egui::ComboBox::from_id_salt("follow").selected_text(name_of(current)).show_ui(ui, |ui| {
+            egui::ComboBox::from_id_salt(("follow", id)).selected_text(name_of(current)).show_ui(ui, |ui| {
                 if ui.selectable_label(current.is_none(), tr("None")).clicked() {
                     follow_pick = Some(None);
                 }
@@ -173,30 +179,29 @@ pub fn cinema_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             ui.end_row();
         });
         let here = app.scene.world_matrix(id).w_axis.truncate();
-        let offset_to = |t: ObjId| here - app.scene.world_matrix(t).w_axis.truncate();
+        let offset_to = |tid: ObjId| here - app.scene.world_matrix(tid).w_axis.truncate();
         match follow_pick {
-            Some(Some(t)) => obj.follow = Some(Follow { target: t, offset: offset_to(t) }),
+            Some(Some(tid)) => obj.follow = Some(Follow { target: tid, offset: offset_to(tid) }),
             Some(None) => obj.follow = None,
             None => {}
         }
         if let Some(f) = &mut obj.follow {
-            ui.horizontal(|ui| {
-                ui.label(tr("Offset"));
-                for i in 0..3 {
-                    ui.add(egui::DragValue::new(&mut f.offset[i]).speed(0.05).suffix(" m"));
-                }
-            });
-            if ui.button(tr("Keep current distance")).on_hover_text(tr("Use where it is now as the offset")).clicked() {
+            ui.label(RichText::new(tr("Offset")).color(t.ink_secondary));
+            elastic_vec3(ui, ("follow_off", id), &mut f.offset, 0.05, " m", None);
+            if secondary_button(ui, None, tr("Keep current distance"), Vec2::ZERO)
+                .on_hover_text(tr("Use where it is now as the offset"))
+                .clicked()
+            {
                 f.offset = offset_to(f.target);
             }
         }
-        ui.label(RichText::new(tr("Shake, Look At and Follow are added when the scene plays or renders: your keys stay as they are.")).weak());
+        ui.label(RichText::new(tr("Shake, Look At and Follow are added when the scene plays or renders: your keys stay as they are.")).color(t.ink_muted).small());
 
         if obj.shake != o.shake || obj.look_at != o.look_at || obj.follow != o.follow {
-            if let Some(t) = app.scene.get_mut(id) {
-                t.shake = obj.shake;
-                t.look_at = obj.look_at;
-                t.follow = obj.follow;
+            if let Some(target_obj) = app.scene.get_mut(id) {
+                target_obj.shake = obj.shake;
+                target_obj.look_at = obj.look_at;
+                target_obj.follow = obj.follow;
             }
             app.label("Camera Motion");
         }
@@ -217,9 +222,12 @@ pub fn light_fx_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let spot = l.kind == LightKind::Spot;
     let old = o.light_fx;
     let mut fx = old;
-    let title = format!("🎭 {}", tr("Light effects"));
-    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(("lightfx", id)).default_open(!old.is_default()).show(ui, |ui| {
-        ui.label(RichText::new(tr("Gobo")).strong()).on_hover_text(tr("A cut-out in front of the spotlight: the light throws its shape"));
+    let active = !old.is_default();
+    let badge = if active { Some(tr("Active")) } else { None };
+    disclosure(ui, ("lightfx", id), tr("Light effects"), active, badge, |ui| {
+        let t = tokens::of(ui);
+        ui.label(RichText::new(tr("Gobo")).color(t.ink_secondary))
+            .on_hover_text(tr("A cut-out in front of the spotlight: the light throws its shape"));
         if spot {
             ui.horizontal_wrapped(|ui| {
                 for g in Gobo::ALL {
@@ -229,20 +237,16 @@ pub fn light_fx_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 }
             });
             if fx.gobo != Gobo::None {
-                egui::Grid::new(("gobo", id)).num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
-                    ui.label(tr("Turn"));
-                    ui.add(egui::Slider::new(&mut fx.gobo_rotation, -180.0..=180.0).suffix("°"));
-                    ui.end_row();
-                    ui.label(tr("Pattern size"));
-                    ui.add(egui::Slider::new(&mut fx.gobo_scale, 0.3..=4.0).logarithmic(true)).on_hover_text(tr("Bigger = more, smaller repeats"));
-                    ui.end_row();
-                });
+                elastic_scrub(ui, ("gobo_rot", id), tr("Turn"), &mut fx.gobo_rotation, -180.0, 180.0, 1.0, " deg", false);
+                elastic_scrub(ui, ("gobo_scl", id), tr("Pattern size"), &mut fx.gobo_scale, 0.3, 4.0, 0.05, "", false)
+                    .on_hover_text(tr("Bigger = more, smaller repeats"));
             }
         } else {
-            ui.label(RichText::new(tr("Gobos work on Spot lights: change the type above.")).weak());
+            ui.label(RichText::new(tr("Gobos work on Spot lights: change the type above.")).color(t.ink_muted).small());
         }
-        ui.add_space(4.0);
-        ui.checkbox(&mut fx.flicker.on, tr("Flicker")).on_hover_text(tr("The light strength wobbles over time (when playing and rendering)"));
+        ui.add_space(space::XS);
+        toggle_row(ui, tr("Flicker"), &mut fx.flicker.on)
+            .on_hover_text(tr("The light strength wobbles over time (when playing and rendering)"));
         if fx.flicker.on {
             ui.horizontal_wrapped(|ui| {
                 for s in FlickerStyle::ALL {
@@ -251,22 +255,18 @@ pub fn light_fx_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     }
                 }
             });
-            egui::Grid::new(("flicker", id)).num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
-                ui.label(tr("Amount"));
-                ui.add(egui::Slider::new(&mut fx.flicker.amount, 0.0..=1.0));
-                ui.end_row();
-                ui.label(tr("Speed"));
-                ui.add(egui::Slider::new(&mut fx.flicker.speed, 0.5..=20.0));
-                ui.end_row();
-                ui.label(tr("Variation"));
-                ui.add(egui::DragValue::new(&mut fx.flicker.seed).range(0..=9999)).on_hover_text(tr("Another number gives another, repeatable motion"));
-                ui.end_row();
+            elastic_scrub(ui, ("flk_amt", id), tr("Amount"), &mut fx.flicker.amount, 0.0, 1.0, 0.02, "", false);
+            elastic_scrub(ui, ("flk_spd", id), tr("Speed"), &mut fx.flicker.speed, 0.5, 20.0, 0.2, "", false);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr("Variation")).color(t.ink_secondary));
+                ui.add(egui::DragValue::new(&mut fx.flicker.seed).range(0..=9999))
+                    .on_hover_text(tr("Another number gives another, repeatable motion"));
             });
         }
     });
     if fx != old {
-        if let Some(t) = app.scene.get_mut(id) {
-            t.light_fx = fx;
+        if let Some(t_obj) = app.scene.get_mut(id) {
+            t_obj.light_fx = fx;
         }
         app.label("Light Effects");
     }
@@ -276,10 +276,12 @@ pub fn light_fx_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
 
 /// "Progressive render" block of the Render tab.
 pub fn progressive_props(app: &mut App, ui: &mut egui::Ui) {
+    let t = tokens::of(ui);
     let old = app.scene.progressive;
     let mut p = old;
-    ui.add_space(6.0);
-    ui.label(RichText::new(tr("Progressive render")).strong()).on_hover_text(tr("Several passes averaged into one image: smoother edges, real depth of field and motion blur"));
+    ui.add_space(space::SM);
+    ui.label(RichText::new(tr("Progressive render")).color(t.ink_primary))
+        .on_hover_text(tr("Several passes averaged into one image: smoother edges, real depth of field and motion blur"));
     ui.horizontal_wrapped(|ui| {
         for (name, n) in [("Off", 1), ("Quick", 8), ("Good", 32), ("Best", 128)] {
             if ui.selectable_label(p.passes == n, tr(name)).clicked() {
@@ -287,14 +289,15 @@ pub fn progressive_props(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     });
-    ui.add(egui::Slider::new(&mut p.passes, 1..=atlas_core::cinema::Progressive::MAX_PASSES).logarithmic(true).text(tr("Passes")));
+    elastic_scrub_u32(ui, "prog_passes", tr("Passes"), &mut p.passes, 1, atlas_core::cinema::Progressive::MAX_PASSES, "");
     if p.is_on() {
-        ui.checkbox(&mut p.lens, tr("Depth of field from the lens")).on_hover_text(tr("Uses the camera's Depth of Field settings"));
-        ui.checkbox(&mut p.motion, tr("Motion blur"));
+        toggle_row(ui, tr("Depth of field from the lens"), &mut p.lens)
+            .on_hover_text(tr("Uses the camera's Depth of Field settings"));
+        toggle_row(ui, tr("Motion blur"), &mut p.motion);
         if p.motion {
-            ui.add(egui::Slider::new(&mut p.shutter, 0.05..=2.0).text(tr("Shutter (frames)")));
+            elastic_scrub(ui, "prog_shutter", tr("Shutter (frames)"), &mut p.shutter, 0.05, 2.0, 0.05, "", false);
         }
-        ui.label(RichText::new(tr("You see the image build up pass by pass: press Stop to keep what is ready.")).weak());
+        ui.label(RichText::new(tr("You see the image build up pass by pass: press Stop to keep what is ready.")).color(t.ink_muted).small());
     }
     if p != old {
         app.scene.progressive = p;

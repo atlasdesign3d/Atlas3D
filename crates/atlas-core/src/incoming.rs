@@ -13,6 +13,8 @@
 //! * [`DownloadWatcher`]: catches finished model downloads in a folder.
 
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -21,18 +23,33 @@ pub const AUX_EXTS: [&str; 14] = [
     "png", "jpg", "jpeg", "tga", "bmp", "webp", "tif", "tiff", "dds", "hdr", "mtl", "bin", "vtf", "vmt",
 ];
 
+#[inline]
+fn ext_str(path: &Path) -> Option<&str> {
+    path.extension().and_then(|e| e.to_str())
+}
+
+#[inline]
+fn ext_eq(path: &Path, want: &str) -> bool {
+    ext_str(path).is_some_and(|e| e.eq_ignore_ascii_case(want))
+}
+
+#[inline]
+fn ext_in(path: &Path, list: &[&str]) -> bool {
+    ext_str(path).is_some_and(|e| list.iter().any(|&w| e.eq_ignore_ascii_case(w)))
+}
+
 /// Whether a file is an auxiliary file of some model.
 pub fn is_aux(path: &Path) -> bool {
-    ext_of(path).is_some_and(|e| AUX_EXTS.contains(&e.as_str()))
+    ext_in(path, &AUX_EXTS)
 }
 
 /// Whether a file is something ATLAS opens by itself (model, scene, backup).
 pub fn is_main(path: &Path) -> bool {
-    ext_of(path).is_some_and(|e| e == "atlas" || e == "zip" || crate::io::IMPORT_EXTS.contains(&e.as_str()))
-}
-
-fn ext_of(path: &Path) -> Option<String> {
-    path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase())
+    ext_str(path).is_some_and(|e| {
+        e.eq_ignore_ascii_case("atlas")
+            || e.eq_ignore_ascii_case("zip")
+            || crate::io::IMPORT_EXTS.iter().any(|&w| e.eq_ignore_ascii_case(w))
+    })
 }
 
 /// One thing to open plus the files that belong to it.
@@ -48,8 +65,21 @@ pub fn list_batches(root: &Path) -> Vec<PathBuf> {
         .into_iter()
         .flatten()
         .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir() && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("b_") && !n.ends_with(".part")))
+        .filter_map(|e| {
+            let name = e.file_name();
+            let s = name.to_str()?;
+            if !s.starts_with("b_") || s.ends_with(".part") {
+                return None;
+            }
+            let p = e.path();
+            let is_dir = match e.file_type() {
+                Ok(ft) if ft.is_dir() => true,
+                Ok(ft) if ft.is_symlink() => p.is_dir(),
+                Ok(_) => false,
+                Err(_) => p.is_dir(),
+            };
+            is_dir.then_some(p)
+        })
         .collect();
     v.sort();
     v
@@ -72,7 +102,13 @@ pub fn files_in(dir: &Path) -> Vec<PathBuf> {
         }
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let p = e.path();
-            if p.is_dir() {
+            let is_dir = match e.file_type() {
+                Ok(ft) if ft.is_dir() => true,
+                Ok(ft) if ft.is_symlink() => p.is_dir(),
+                Ok(_) => false,
+                Err(_) => p.is_dir(),
+            };
+            if is_dir {
                 walk(&p, out, depth + 1);
             } else {
                 out.push(p);
@@ -106,24 +142,30 @@ pub fn group_batch(files: &[PathBuf]) -> Vec<Group> {
         groups.push(Group { main: (*main).clone(), aux: mine });
     }
     // Scenes and backups first, then models (they do not need other files).
-    groups.sort_by_key(|g| match ext_of(&g.main).as_deref() {
-        Some("atlas") | Some("zip") => 0,
-        _ => 1,
+    groups.sort_by_key(|g| {
+        if ext_eq(&g.main, "atlas") || ext_eq(&g.main, "zip") {
+            0
+        } else {
+            1
+        }
     });
     groups
 }
 
 fn base_name_lower(s: &str) -> Option<String> {
-    let s = s.replace('\\', "/");
-    s.rsplit('/').next().map(|n| n.to_lowercase()).filter(|n| !n.is_empty())
+    s.rsplit(['/', '\\']).next().filter(|n| !n.is_empty()).map(|n| n.to_lowercase())
 }
 
 /// Relative file names a model refers to (textures, `.mtl`, `.bin`).
 /// Only OBJ (+ its MTL), glTF and ASCII-free formats we can read cheaply.
 pub fn referenced_files(main: &Path) -> Vec<String> {
     let mut out = direct_refs(main);
-    if ext_of(main).as_deref() == Some("obj") {
-        let mtls: Vec<String> = out.iter().filter(|r| r.to_ascii_lowercase().ends_with(".mtl")).cloned().collect();
+    if ext_eq(main, "obj") {
+        let mtls: Vec<String> = out
+            .iter()
+            .filter(|r| r.len() >= 4 && r.as_bytes()[r.len() - 4..].eq_ignore_ascii_case(b".mtl"))
+            .cloned()
+            .collect();
         for m in mtls {
             if let Some(d) = main.parent() {
                 out.extend(mtl_textures(&d.join(m)));
@@ -149,51 +191,64 @@ pub fn missing_aux(main: &Path) -> Vec<String> {
 /// Only what this very file names (an OBJ names its MTL, not the MTL's textures).
 fn direct_refs(main: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    match ext_of(main).as_deref() {
-        Some("obj") => {
-            let Ok(text) = std::fs::read_to_string(main) else { return out };
-            for line in text.lines() {
-                if let Some(rest) = line.trim().strip_prefix("mtllib ") {
-                    let name = rest.trim().to_string();
-                    if !name.is_empty() {
-                        out.push(name);
+    let Some(ext) = ext_str(main) else { return out };
+    if ext.eq_ignore_ascii_case("obj") {
+        // Stream line-by-line so large OBJ meshes are not loaded into RAM just to scan mtllib.
+        let Ok(file) = File::open(main) else { return out };
+        let mut reader = BufReader::new(file);
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            if let Some(rest) = line.trim().strip_prefix("mtllib ") {
+                let name = rest.trim();
+                if !name.is_empty() {
+                    out.push(name.to_string());
+                }
+            }
+            line.clear();
+        }
+    } else if ext.eq_ignore_ascii_case("gltf") {
+        let Ok(file) = File::open(main) else { return out };
+        let Ok(json) = serde_json::from_reader::<_, serde_json::Value>(BufReader::new(file)) else { return out };
+        for key in ["buffers", "images"] {
+            for item in json.get(key).and_then(|v| v.as_array()).into_iter().flatten() {
+                if let Some(uri) = item.get("uri").and_then(|u| u.as_str()) {
+                    if !uri.starts_with("data:") {
+                        out.push(percent_decode(uri));
                     }
                 }
             }
         }
-        Some("gltf") => {
-            let Ok(text) = std::fs::read_to_string(main) else { return out };
-            let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) else { return out };
-            for key in ["buffers", "images"] {
-                for item in json.get(key).and_then(|v| v.as_array()).into_iter().flatten() {
-                    if let Some(uri) = item.get("uri").and_then(|u| u.as_str()) {
-                        if !uri.starts_with("data:") {
-                            out.push(percent_decode(uri));
-                        }
-                    }
-                }
-            }
-        }
-        Some("mtl") => out.extend(mtl_textures(main)),
-        _ => {}
+    } else if ext.eq_ignore_ascii_case("mtl") {
+        out.extend(mtl_textures(main));
     }
     out
 }
 
+#[inline]
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len() && s.is_char_boundary(prefix.len()) && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
 fn mtl_textures(mtl: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(mtl) else { return Vec::new() };
+    let Ok(file) = File::open(mtl) else { return Vec::new() };
+    let mut reader = BufReader::new(file);
+    let mut line = String::new();
     let mut out = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        let lower = line.to_ascii_lowercase();
-        if lower.starts_with("map_") || lower.starts_with("bump") || lower.starts_with("norm") || lower.starts_with("disp") {
+    while reader.read_line(&mut line).unwrap_or(0) > 0 {
+        let trimmed = line.trim();
+        if starts_with_ignore_ascii_case(trimmed, "map_")
+            || starts_with_ignore_ascii_case(trimmed, "bump")
+            || starts_with_ignore_ascii_case(trimmed, "norm")
+            || starts_with_ignore_ascii_case(trimmed, "disp")
+        {
             // File name is the last token; options come before it.
-            if let Some(name) = line.split_whitespace().last() {
+            if let Some(name) = trimmed.split_whitespace().last() {
                 if name.contains('.') {
                     out.push(name.to_string());
                 }
             }
         }
+        line.clear();
     }
     out
 }
@@ -293,11 +348,11 @@ impl DownloadWatcher {
         let mut present = HashSet::new();
         for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
             let path = e.path();
-            let Ok(meta) = e.metadata() else { continue };
-            if !meta.is_file() || ext_of(&path).is_some_and(|x| PARTIAL.contains(&x.as_str())) {
+            if ext_in(&path, &PARTIAL) || !is_main(&path) {
                 continue;
             }
-            if !is_main(&path) {
+            let Ok(meta) = e.metadata() else { continue };
+            if !meta.is_file() {
                 continue;
             }
             present.insert(path.clone());

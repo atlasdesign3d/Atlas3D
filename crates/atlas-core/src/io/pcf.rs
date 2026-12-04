@@ -381,6 +381,7 @@ fn parse_dmx(b: &[u8]) -> Result<Vec<El>, String> {
         if !(0..=1_000_000).contains(&na) {
             return Err("the .pcf file is damaged".into());
         }
+        e.attrs.reserve((na as usize).min(4096));
         for _ in 0..na {
             let an = sym(&mut r)?;
             let t = r.byte()?;
@@ -450,7 +451,7 @@ fn value(r: &mut Reader, t: u8, ver: u32, sym: &mut Sym, in_array: bool) -> Resu
             if !(0..=10_000_000).contains(&n) {
                 return Err("the .pcf file is damaged".into());
             }
-            let mut list = Vec::new();
+            let mut list = Vec::with_capacity((n as usize).min(r.b.len().saturating_sub(r.p)));
             for _ in 0..n {
                 list.push(value(r, t - 14, ver, sym, true)?);
             }
@@ -575,11 +576,13 @@ fn to_scene(v: [f32; 3]) -> [f32; 3] {
 }
 
 fn convert(els: &[El], def: &El) -> Option<PcfFx> {
-    if ops(els, def, "emitters").is_empty() {
+    let emitters = ops(els, def, "emitters");
+    if emitters.is_empty() {
         return None;
     }
     // Without a renderer it only guides other systems: nothing to see.
-    if ops(els, def, "renderers").is_empty() {
+    let renderers = ops(els, def, "renderers");
+    if renderers.is_empty() {
         return None;
     }
     let mut fx = PcfFx { name: def.name.clone(), ..Default::default() };
@@ -597,7 +600,7 @@ fn convert(els: &[El], def: &El) -> Option<PcfFx> {
     let (mut alpha_min, mut alpha_max) = (1.0, 1.0);
     let mut has_life = false;
 
-    for e in ops(els, def, "emitters") {
+    for e in emitters {
         match fname(e) {
             "emit_continuously" => {
                 fx.rate += fnum(e.attrs.get("emission_rate"), 100.0);
@@ -768,7 +771,7 @@ fn convert(els: &[El], def: &El) -> Option<PcfFx> {
         fx.fade_out *= k;
     }
 
-    for e in ops(els, def, "renderers") {
+    for e in renderers {
         match fname(e) {
             "render_rope" | "render_sprite_trail" => fx.rope = true,
             _ => {}

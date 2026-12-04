@@ -6,10 +6,9 @@
 //! Supports radial deformation (ribs/grooves), twist, holes (checker grid),
 //! lathe profile generation, and quads/triangles topology.
 
-use crate::mesh::Mesh;
+use crate::mesh::{fast_map_with_capacity, FastHashMap, Mesh};
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -350,18 +349,36 @@ fn capsule_profile(rings: u32, r: f32, h: f32) -> Vec<Vec3> {
     prof
 }
 
+#[inline]
 fn ring_point(prof: Vec3, t: f32, a0: f32) -> Vec3 {
-    let a = a0 + t * TAU;
-    Vec3::new(a.cos() * prof.x, a.sin() * prof.x, prof.y)
+    let (s, c) = (a0 + t * TAU).sin_cos();
+    Vec3::new(c * prof.x, s * prof.x, prof.y)
 }
 
 fn lathe(polys: &mut Vec<Poly>, prof: &[Vec3], seg: u32, start_deg: f32, tri: bool) {
     let a0 = start_deg.to_radians();
+    let inv_seg = 1.0 / seg as f32;
+    let seg_u = seg as usize;
+    // Precompute unit circle (cos, sin) for unshifted and half-shifted rings.
+    let mut cs0 = Vec::with_capacity(seg_u + 1);
+    let mut cs1 = Vec::with_capacity(seg_u + 1);
+    for i in 0..=seg {
+        let (s0, c0) = (a0 + i as f32 * inv_seg * TAU).sin_cos();
+        cs0.push((c0, s0));
+        if tri {
+            let (s1, c1) = (a0 + (i as f32 + 0.5) * inv_seg * TAU).sin_cos();
+            cs1.push((c1, s1));
+        }
+    }
+    polys.reserve((prof.len().saturating_sub(1)) * seg_u * if tri { 2 } else { 1 });
+
     for j in 0..prof.len() - 1 {
         let p0 = prof[j];
         let p1 = prof[j + 1];
-        let o0 = if tri && (j & 1) == 1 { 0.5 } else { 0.0 };
-        let o1 = if tri && ((j + 1) & 1) == 1 { 0.5 } else { 0.0 };
+        let shift0 = tri && (j & 1) == 1;
+        let shift1 = tri && ((j + 1) & 1) == 1;
+        let o0 = if shift0 { 0.5 } else { 0.0 };
+        let o1 = if shift1 { 0.5 } else { 0.0 };
         let bottom = p0.x < 1e-6;
         let top = p1.x < 1e-6;
         if bottom && top {
@@ -370,32 +387,41 @@ fn lathe(polys: &mut Vec<Poly>, prof: &[Vec3], seg: u32, start_deg: f32, tri: bo
 
         let flat = (p0.y - p1.y).abs() < 1e-6;
         if flat && (bottom || top) {
-            let mut ring = Vec::with_capacity(seg as usize);
-            let mut ru = Vec::with_capacity(seg as usize);
+            let mut ring = Vec::with_capacity(seg_u);
+            let mut ru = Vec::with_capacity(seg_u);
             let rp = if bottom { p1 } else { p0 };
             let ro = if bottom { o1 } else { o0 };
             let rr = rp.x.max(1e-5);
+            let inv_2rr = 1.0 / (2.0 * rr);
             for k in 0..seg {
                 // If bottom lid (normal -Z), order clockwise: seg - 1 - k.
                 let q = if bottom { seg - 1 - k } else { k };
-                let p = ring_point(rp, (q as f32 + ro) / seg as f32, a0);
-                ru.push(Vec2::new(0.5 + p.x / (2.0 * rr), 0.5 + p.y / (2.0 * rr)));
+                let p = ring_point(rp, (q as f32 + ro) * inv_seg, a0);
+                ru.push(Vec2::new(0.5 + p.x * inv_2rr, 0.5 + p.y * inv_2rr));
                 ring.push(p);
             }
             polys.push(Poly { p: ring, uv: ru, cell: 0 });
             continue;
         }
 
-        for i in 0..seg {
-            let u_a = (i as f32 + o0) / seg as f32;
-            let u_b = (i as f32 + 1.0 + o0) / seg as f32;
-            let u_c = (i as f32 + 1.0 + o1) / seg as f32;
-            let u_d = (i as f32 + o1) / seg as f32;
+        let r0_cs = if shift0 { &cs1 } else { &cs0 };
+        let r1_cs = if shift1 { &cs1 } else { &cs0 };
 
-            let pt_a = ring_point(p0, u_a, a0);
-            let pt_b = ring_point(p0, u_b, a0);
-            let pt_c = ring_point(p1, u_c, a0);
-            let pt_d = ring_point(p1, u_d, a0);
+        for i in 0..seg {
+            let iu = i as usize;
+            let u_a = (i as f32 + o0) * inv_seg;
+            let u_b = (i as f32 + 1.0 + o0) * inv_seg;
+            let u_c = (i as f32 + 1.0 + o1) * inv_seg;
+            let u_d = (i as f32 + o1) * inv_seg;
+
+            let (ca, sa) = r0_cs[iu];
+            let (cb, sb) = r0_cs[iu + 1];
+            let (cc, sc) = r1_cs[iu + 1];
+            let (cd, sd) = r1_cs[iu];
+            let pt_a = Vec3::new(ca * p0.x, sa * p0.x, p0.y);
+            let pt_b = Vec3::new(cb * p0.x, sb * p0.x, p0.y);
+            let pt_c = Vec3::new(cc * p1.x, sc * p1.x, p1.y);
+            let pt_d = Vec3::new(cd * p1.x, sd * p1.x, p1.y);
 
             let uv_a = Vec2::new(u_a, p0.z);
             let uv_b = Vec2::new(u_b, p0.z);
@@ -408,7 +434,7 @@ fn lathe(polys: &mut Vec<Poly>, prof: &[Vec3], seg: u32, start_deg: f32, tri: bo
             } else if top {
                 polys.push(Poly { p: vec![pt_a, pt_b, pt_c], uv: vec![uv_a, uv_b, uv_c], cell });
             } else if tri {
-                if o0 > 0.0 {
+                if shift0 {
                     polys.push(Poly { p: vec![pt_a, pt_b, pt_c], uv: vec![uv_a, uv_b, uv_c], cell });
                     polys.push(Poly { p: vec![pt_a, pt_c, pt_d], uv: vec![uv_a, uv_c, uv_d], cell: cell + 1 });
                 } else {
@@ -423,24 +449,37 @@ fn lathe(polys: &mut Vec<Poly>, prof: &[Vec3], seg: u32, start_deg: f32, tri: bo
 }
 
 fn torus_polys(polys: &mut Vec<Poly>, seg: u32, rings: u32, major_r: f32, minor_r: f32, tri: bool) {
-    let pos = |u: f32, v: f32| -> Vec3 {
-        let a = u * TAU;
-        let b = v * TAU;
-        let d = major_r + minor_r * b.cos();
-        Vec3::new(a.cos() * d, a.sin() * d, minor_r * b.sin())
-    };
+    let inv_seg = 1.0 / seg as f32;
+    let inv_rings = 1.0 / rings as f32;
+    let mut u_cs = Vec::with_capacity(seg as usize + 1);
+    for i in 0..=seg {
+        let (s, c) = (i as f32 * inv_seg * TAU).sin_cos();
+        u_cs.push((c, s));
+    }
+    let mut v_dz = Vec::with_capacity(rings as usize + 1);
+    for j in 0..=rings {
+        let (s, c) = (j as f32 * inv_rings * TAU).sin_cos();
+        v_dz.push((major_r + minor_r * c, minor_r * s));
+    }
+    polys.reserve((rings * seg) as usize * if tri { 2 } else { 1 });
 
     for j in 0..rings {
+        let ju = j as usize;
+        let v0 = j as f32 * inv_rings;
+        let v1 = (j + 1) as f32 * inv_rings;
+        let (d0, z0) = v_dz[ju];
+        let (d1, z1) = v_dz[ju + 1];
         for i in 0..seg {
-            let u0 = i as f32 / seg as f32;
-            let u1 = (i + 1) as f32 / seg as f32;
-            let v0 = j as f32 / rings as f32;
-            let v1 = (j + 1) as f32 / rings as f32;
+            let iu = i as usize;
+            let u0 = i as f32 * inv_seg;
+            let u1 = (i + 1) as f32 * inv_seg;
+            let (c0, s0) = u_cs[iu];
+            let (c1, s1) = u_cs[iu + 1];
 
-            let a = pos(u0, v0);
-            let b = pos(u1, v0);
-            let c = pos(u1, v1);
-            let d = pos(u0, v1);
+            let a = Vec3::new(c0 * d0, s0 * d0, z0);
+            let b = Vec3::new(c1 * d0, s1 * d0, z0);
+            let c = Vec3::new(c1 * d1, s1 * d1, z1);
+            let d = Vec3::new(c0 * d1, s0 * d1, z1);
 
             let ua = Vec2::new(u0, v0);
             let ub = Vec2::new(u1, v0);
@@ -626,6 +665,21 @@ fn split_quads(polys: Vec<Poly>, alternate: bool) -> Vec<Poly> {
 // Radial deformation, twist and scale
 
 fn deform(polys: &mut [Poly], g: &GeoParams, uniform: bool) {
+    let amount = g.deform.clamp(0.0, 1.0) * 0.6 * (if g.sink { -1.0 } else { 1.0 });
+    let twist = g.twist.to_radians();
+    let size = if uniform { g.radius.clamp(0.02, 40.0) } else { 1.0 };
+
+    if amount == 0.0 && twist == 0.0 {
+        if size != 1.0 {
+            for f in polys.iter_mut() {
+                for p in &mut f.p {
+                    *p *= size;
+                }
+            }
+        }
+        return;
+    }
+
     let ax = g.axis.min(2);
     let a1 = (ax + 1) % 3;
     let a2 = (ax + 2) % 3;
@@ -634,41 +688,21 @@ fn deform(polys: &mut [Poly], g: &GeoParams, uniform: bool) {
     let mut hi = f32::MIN;
     for f in polys.iter() {
         for p in &f.p {
-            let val = match ax {
-                0 => p.x,
-                1 => p.y,
-                _ => p.z,
-            };
+            let val = p[ax];
             lo = lo.min(val);
             hi = hi.max(val);
         }
     }
-    let span = (hi - lo).max(1e-5);
-    let amount = g.deform.clamp(0.0, 1.0) * 0.6 * (if g.sink { -1.0 } else { 1.0 });
-    let twist = g.twist.to_radians();
-    let size = if uniform { g.radius.clamp(0.02, 40.0) } else { 1.0 };
+    let inv_span = 1.0 / (hi - lo).max(1e-5);
     let waves = g.waves.clamp(1, 64) as f32;
 
     for f in polys.iter_mut() {
-        for k in 0..f.p.len() {
-            let mut p = f.p[k];
-            let p_ax = match ax {
-                0 => p.x,
-                1 => p.y,
-                _ => p.z,
-            };
-            let mut x = match a1 {
-                0 => p.x,
-                1 => p.y,
-                _ => p.z,
-            };
-            let mut y = match a2 {
-                0 => p.x,
-                1 => p.y,
-                _ => p.z,
-            };
+        for p in &mut f.p {
+            let p_ax = p[ax];
+            let mut x = p[a1];
+            let mut y = p[a2];
 
-            let h = (p_ax - lo) / span; // 0 bottom .. 1 top
+            let h = (p_ax - lo) * inv_span; // 0 bottom .. 1 top
             if amount != 0.0 {
                 let ang = y.atan2(x);
                 let w = if g.mirror { 1.0 } else { h };
@@ -678,25 +712,16 @@ fn deform(polys: &mut [Poly], g: &GeoParams, uniform: bool) {
             }
             if twist != 0.0 {
                 let t = twist * (h - 0.5);
-                let (c, sn) = (t.cos(), t.sin());
+                let (sn, c) = t.sin_cos();
                 let nx = x * c - y * sn;
                 let ny = x * sn + y * c;
                 x = nx;
                 y = ny;
             }
 
-            match a1 {
-                0 => p.x = x,
-                1 => p.y = x,
-                _ => p.z = x,
-            }
-            match a2 {
-                0 => p.x = y,
-                1 => p.y = y,
-                _ => p.z = y,
-            }
-
-            f.p[k] = p * size;
+            p[a1] = x;
+            p[a2] = y;
+            *p *= size;
         }
     }
 }
@@ -704,6 +729,7 @@ fn deform(polys: &mut [Poly], g: &GeoParams, uniform: bool) {
 // ---------------------------------------------------------------------------
 // Mesh assembly & vertex welding
 
+#[inline]
 fn snap_key(v: Vec3) -> (i32, i32, i32) {
     (
         (v.x * 1e4).round() as i32,
@@ -713,14 +739,14 @@ fn snap_key(v: Vec3) -> (i32, i32, i32) {
 }
 
 fn mesh_from_polys(polys: Vec<Poly>, smooth: bool) -> Mesh {
-    let mut verts = Vec::new();
-    let mut faces = Vec::new();
-    let mut uvs = Vec::new();
-    let mut weld: HashMap<(i32, i32, i32), u32> = HashMap::new();
+    let mut verts = Vec::with_capacity(polys.len().saturating_mul(2));
+    let mut faces = Vec::with_capacity(polys.len());
+    let mut uvs = Vec::with_capacity(polys.len());
+    let mut weld: FastHashMap<(i32, i32, i32), u32> = fast_map_with_capacity(polys.len().saturating_mul(2));
 
     for poly in &polys {
-        let mut face_idx = Vec::with_capacity(poly.p.len());
-        let mut face_uv = Vec::with_capacity(poly.uv.len());
+        let mut clean_idx = Vec::with_capacity(poly.p.len());
+        let mut clean_uv = Vec::with_capacity(poly.p.len());
 
         for (k, &pt) in poly.p.iter().enumerate() {
             let key = snap_key(pt);
@@ -728,19 +754,14 @@ fn mesh_from_polys(polys: Vec<Poly>, smooth: bool) -> Mesh {
                 verts.push(pt);
                 (verts.len() - 1) as u32
             });
-            face_idx.push(idx);
-            face_uv.push(if k < poly.uv.len() { poly.uv[k] } else { Vec2::ZERO });
-        }
-
-        // Drop degenerates (e.g. consecutive duplicates at poles)
-        let mut clean_idx = Vec::with_capacity(face_idx.len());
-        let mut clean_uv = Vec::with_capacity(face_uv.len());
-        for i in 0..face_idx.len() {
-            let prev = if i == 0 { *face_idx.last().unwrap() } else { face_idx[i - 1] };
-            if face_idx[i] != prev {
-                clean_idx.push(face_idx[i]);
-                clean_uv.push(face_uv[i]);
+            if clean_idx.last().copied() != Some(idx) {
+                clean_idx.push(idx);
+                clean_uv.push(if k < poly.uv.len() { poly.uv[k] } else { Vec2::ZERO });
             }
+        }
+        if clean_idx.len() > 1 && clean_idx.first() == clean_idx.last() {
+            clean_idx.pop();
+            clean_uv.pop();
         }
 
         if clean_idx.len() >= 3 {

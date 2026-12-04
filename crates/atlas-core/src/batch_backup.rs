@@ -216,10 +216,13 @@ fn backup_one(root: &Path, name: &str, dest: &Path, secs: u64, opts: Options, re
         return Err("project is too large for a single ZIP (over 65000 files or 3.5 GB)".into());
     }
     let zip = projects::create_projects_zip(root, Some(name))?;
+    let zip_len = zip.len() as u64;
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     let target = unique_path(dest, &backup_file_name(name, secs));
     let part = target.with_extension("zip.part");
     let written = std::fs::write(&part, &zip).map_err(|e| e.to_string());
+    // Release the packed ZIP buffer before reading the written file back for verification.
+    drop(zip);
     let checked = written.and_then(|()| {
         if opts.verify {
             let back = std::fs::read(&part).map_err(|e| e.to_string())?;
@@ -236,7 +239,7 @@ fn backup_one(root: &Path, name: &str, dest: &Path, secs: u64, opts: Options, re
         let _ = std::fs::remove_file(&part);
         e.to_string()
     })?;
-    rep.bytes_out = zip.len() as u64;
+    rep.bytes_out = zip_len;
     rep.path = Some(target);
     rep.pruned = prune(dest, name, opts.keep_last);
     Ok(())

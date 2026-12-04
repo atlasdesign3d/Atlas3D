@@ -10,9 +10,52 @@
 //! Brushes: draw, erase, blur, clone and fill, all with size, strength and
 //! hardness. Erase makes texels transparent (vertices go back to white).
 
-use crate::mesh::Mesh;
+use crate::mesh::{Mesh, MeshBvh};
 use glam::{Vec2, Vec3};
-use std::collections::HashMap;
+
+/// Reusable scratch buffers for high-frequency texture and vertex paint dabs
+/// (eliminates per-dab `HashMap` and `Vec` heap allocations).
+#[derive(Default, Debug)]
+pub struct PaintScratch {
+    faces: Vec<usize>,
+    touched: Vec<(u32, f32)>,
+    out: Vec<(usize, [u8; 4])>,
+    verts: Vec<usize>,
+    src_faces: Vec<usize>,
+    src_verts: Vec<usize>,
+}
+
+/// Union of two inclusive pixel dirty rectangles `[min_x, min_y, max_x, max_y]`.
+#[inline]
+pub fn merge_dirty_rect(a: Option<[u32; 4]>, b: Option<[u32; 4]>) -> Option<[u32; 4]> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some([a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    }
+}
+
+#[inline]
+fn expand_dirty(bounds: &mut Option<[u32; 4]>, x: u32, y: u32) {
+    match bounds {
+        Some(b) => {
+            if x < b[0] {
+                b[0] = x;
+            }
+            if y < b[1] {
+                b[1] = y;
+            }
+            if x > b[2] {
+                b[2] = x;
+            }
+            if y > b[3] {
+                b[3] = y;
+            }
+        }
+        None => *bounds = Some([x, y, x, y]),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaintBrush {
@@ -79,6 +122,9 @@ pub fn falloff(d: f32, r: f32, hardness: f32) -> f32 {
     0.5 + 0.5 * (t * std::f32::consts::PI).cos()
 }
 
+const INV_255: f32 = 1.0 / 255.0;
+
+#[inline]
 fn to_u8(v: f32) -> u8 {
     (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
@@ -90,23 +136,38 @@ pub fn encode_srgb(c: f32) -> f32 {
 }
 
 /// Blend `src` (straight alpha, weight `w`) over the straight-alpha `dst`.
+#[inline]
 fn over(dst: [u8; 4], src: [f32; 3], w: f32) -> [u8; 4] {
     let w = w.clamp(0.0, 1.0);
     if w <= 0.0 {
         return dst;
     }
-    let da = dst[3] as f32 / 255.0;
-    let oa = w + da * (1.0 - w);
+    let da = dst[3] as f32 * INV_255;
+    let one_m_w = 1.0 - w;
+    let oa = w + da * one_m_w;
     if oa <= 1e-6 {
         return [dst[0], dst[1], dst[2], 0];
     }
-    let mut out = [0u8; 4];
-    for i in 0..3 {
-        let d = dst[i] as f32 / 255.0;
-        out[i] = to_u8((src[i] * w + d * da * (1.0 - w)) / oa);
+    let inv_oa = 1.0 / oa;
+    let d_k = da * one_m_w * INV_255;
+    [
+        to_u8((src[0] * w + dst[0] as f32 * d_k) * inv_oa),
+        to_u8((src[1] * w + dst[1] as f32 * d_k) * inv_oa),
+        to_u8((src[2] * w + dst[2] as f32 * d_k) * inv_oa),
+        to_u8(oa),
+    ]
+}
+
+#[inline]
+fn falloff_d2(d2: f32, r_sq: f32, hard_r: f32, hard_r_sq: f32, inv_fade: f32) -> f32 {
+    if d2 >= r_sq {
+        return 0.0;
     }
-    out[3] = to_u8(oa);
-    out
+    if d2 <= hard_r_sq {
+        return 1.0;
+    }
+    let t = (d2.sqrt() - hard_r) * inv_fade;
+    0.5 + 0.5 * (t * std::f32::consts::PI).cos()
 }
 
 /// An editable RGBA8 image, rows top-first. UV (0,0) is the bottom-left.
@@ -127,9 +188,9 @@ impl Canvas {
         let w = width.clamp(Self::MIN_SIDE, Self::MAX_SIDE);
         let h = height.clamp(Self::MIN_SIDE, Self::MAX_SIDE);
         let px = [to_u8(color[0]), to_u8(color[1]), to_u8(color[2]), to_u8(color[3])];
-        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        for _ in 0..w * h {
-            rgba.extend_from_slice(&px);
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for chunk in rgba.as_chunks_mut::<4>().0 {
+            *chunk = px;
         }
         Self { width: w, height: h, rgba }
     }
@@ -155,24 +216,64 @@ impl Canvas {
         (x, y)
     }
 
-    /// Apply per-texel weights with the brush. `clone_off` is the (dx, dy)
-    /// from the clone source to the destination, in texels.
-    fn apply(&mut self, weights: &HashMap<u32, f32>, p: &PaintParams, clone_off: Option<(i32, i32)>) -> bool {
-        if weights.is_empty() {
-            return false;
+    /// Apply deduplicated `(texel_index, weight)` pairs with the brush.
+    /// Returns the inclusive dirty pixel bounds `[min_x, min_y, max_x, max_y]`
+    /// of modified texels, or `None` when nothing changed.
+    fn apply_sorted(
+        &mut self,
+        touched: &[(u32, f32)],
+        out: &mut Vec<(usize, [u8; 4])>,
+        p: &PaintParams,
+        clone_off: Option<(i32, i32)>,
+    ) -> Option<[u32; 4]> {
+        if touched.is_empty() {
+            return None;
         }
+        let width = self.width;
         let (w, h) = (self.width as i32, self.height as i32);
-        let mut out: Vec<(usize, [u8; 4])> = Vec::with_capacity(weights.len());
-        for (&i, &wt) in weights {
-            let (x, y) = ((i % self.width) as i32, (i / self.width) as i32);
+        let mut dirty: Option<[u32; 4]> = None;
+
+        // Direct in-place fast path for Draw and Erase (zero staging buffer).
+        match p.brush {
+            PaintBrush::Draw | PaintBrush::Fill => {
+                let src = [p.color[0], p.color[1], p.color[2]];
+                let k = p.strength * p.color[3];
+                for &(idx, wt) in touched {
+                    let x = idx % width;
+                    let y = idx / width;
+                    let i = (idx as usize) * 4;
+                    let dst = [self.rgba[i], self.rgba[i + 1], self.rgba[i + 2], self.rgba[i + 3]];
+                    let new = over(dst, src, wt * k);
+                    if new != dst {
+                        self.rgba[i..i + 4].copy_from_slice(&new);
+                        expand_dirty(&mut dirty, x, y);
+                    }
+                }
+                return dirty;
+            }
+            PaintBrush::Erase => {
+                for &(idx, wt) in touched {
+                    let x = idx % width;
+                    let y = idx / width;
+                    let i = (idx as usize) * 4;
+                    let k = 1.0 - (wt * p.strength).clamp(0.0, 1.0);
+                    let na = to_u8(self.rgba[i + 3] as f32 * INV_255 * k);
+                    if na != self.rgba[i + 3] {
+                        self.rgba[i + 3] = na;
+                        expand_dirty(&mut dirty, x, y);
+                    }
+                }
+                return dirty;
+            }
+            _ => {}
+        }
+
+        out.clear();
+        for &(idx, wt) in touched {
+            let (x, y) = ((idx % width) as i32, (idx / width) as i32);
             let a = wt * p.strength;
             let dst = self.pixel(x as u32, y as u32);
             let new = match p.brush {
-                PaintBrush::Draw | PaintBrush::Fill => over(dst, [p.color[0], p.color[1], p.color[2]], a * p.color[3]),
-                PaintBrush::Erase => {
-                    let k = 1.0 - a.clamp(0.0, 1.0);
-                    [dst[0], dst[1], dst[2], to_u8(dst[3] as f32 / 255.0 * k)]
-                }
                 PaintBrush::Blur => {
                     // 5x5 box average (alpha-weighted) of the pre-stroke pixels.
                     let (mut acc, mut aw) = ([0.0f32; 3], 0.0f32);
@@ -181,9 +282,9 @@ impl Canvas {
                     for dy in -2..=2 {
                         for dx in -2..=2 {
                             let q = self.pixel((x + dx).clamp(0, w - 1) as u32, (y + dy).clamp(0, h - 1) as u32);
-                            let qa = q[3] as f32 / 255.0;
+                            let qa = q[3] as f32 * INV_255;
                             for c in 0..3 {
-                                acc[c] += q[c] as f32 / 255.0 * qa;
+                                acc[c] += q[c] as f32 * INV_255 * qa;
                             }
                             aw += qa;
                             asum += qa;
@@ -195,60 +296,233 @@ impl Canvas {
                     } else {
                         let avg = [acc[0] / aw, acc[1] / aw, acc[2] / aw];
                         let aa = asum / n;
-                        // Move color toward the average, alpha toward its mean.
                         let mix = over(dst, avg, a);
-                        let da = dst[3] as f32 / 255.0;
+                        let da = dst[3] as f32 * INV_255;
                         [mix[0], mix[1], mix[2], to_u8(da + (aa - da) * a.clamp(0.0, 1.0))]
                     }
                 }
                 PaintBrush::Clone => match clone_off {
                     Some((dx, dy)) => {
                         let s = self.pixel((x - dx).clamp(0, w - 1) as u32, (y - dy).clamp(0, h - 1) as u32);
-                        let sa = s[3] as f32 / 255.0;
-                        let c = [s[0] as f32 / 255.0, s[1] as f32 / 255.0, s[2] as f32 / 255.0];
+                        let sa = s[3] as f32 * INV_255;
+                        let c = [s[0] as f32 * INV_255, s[1] as f32 * INV_255, s[2] as f32 * INV_255];
                         over(dst, c, a * sa)
                     }
                     None => dst,
                 },
+                PaintBrush::Draw | PaintBrush::Fill | PaintBrush::Erase => unreachable!(),
             };
-            out.push((self.idx(x as u32, y as u32), new));
-        }
-        let mut changed = false;
-        for (i, px) in out {
-            if self.rgba[i..i + 4] != px {
-                self.rgba[i..i + 4].copy_from_slice(&px);
-                changed = true;
+            if new != dst {
+                out.push((idx as usize, new));
             }
         }
-        changed
+        for &(idx, px) in out.iter() {
+            let i = idx * 4;
+            self.rgba[i..i + 4].copy_from_slice(&px);
+            let u = idx as u32;
+            expand_dirty(&mut dirty, u % width, u / width);
+        }
+        dirty
     }
 
     /// One round dab straight on the image (UV editor). `radius_uv` is a
     /// fraction of the image width. Fill ignores the radius.
     pub fn dab_uv(&mut self, uv: Vec2, radius_uv: f32, p: &PaintParams, clone_off: Option<(i32, i32)>) -> bool {
+        self.dab_uv_rect(uv, radius_uv, p, clone_off).is_some()
+    }
+
+    /// Same as [`Self::dab_uv`], returning the exact inclusive dirty pixel
+    /// rectangle `[min_x, min_y, max_x, max_y]` touched by this dab.
+    pub fn dab_uv_rect(&mut self, uv: Vec2, radius_uv: f32, p: &PaintParams, clone_off: Option<(i32, i32)>) -> Option<[u32; 4]> {
         if p.brush == PaintBrush::Fill {
             let (x, y) = self.texel_of_uv(uv);
-            return self.flood_fill(x, y, p.color, FILL_TOLERANCE);
+            return self.flood_fill_rect(x, y, p.color, FILL_TOLERANCE);
         }
         let r = radius_uv * self.width as f32;
-        if r <= 0.0 {
-            return false;
+        if r <= 0.0 || p.strength <= 0.0 {
+            return None;
         }
         let cx = uv.x * self.width as f32;
         let cy = (1.0 - uv.y) * self.height as f32;
-        let (x0, x1) = (((cx - r).floor() as i32).max(0), ((cx + r).ceil() as i32).min(self.width as i32 - 1));
-        let (y0, y1) = (((cy - r).floor() as i32).max(0), ((cy + r).ceil() as i32).min(self.height as i32 - 1));
-        let mut wts = HashMap::new();
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let d = Vec2::new(x as f32 + 0.5 - cx, y as f32 + 0.5 - cy).length();
-                let f = falloff(d, r, p.hardness);
-                if f > 0.0 {
-                    wts.insert(y as u32 * self.width + x as u32, f);
-                }
-            }
+        let w = self.width as i32;
+        let h = self.height as i32;
+        let (x0, x1) = (((cx - r).floor() as i32).max(0), ((cx + r).ceil() as i32).min(w - 1));
+        let (y0, y1) = (((cy - r).floor() as i32).max(0), ((cy + r).ceil() as i32).min(h - 1));
+        if x0 > x1 || y0 > y1 {
+            return None;
         }
-        self.apply(&wts, p, clone_off)
+        let r_sq = r * r;
+        let hard_r = p.hardness.clamp(0.0, 0.99) * r;
+        let hard_r_sq = hard_r * hard_r;
+        let inv_fade = 1.0 / (r - hard_r);
+        let width = self.width as usize;
+
+        match p.brush {
+            PaintBrush::Draw => {
+                let src = [p.color[0], p.color[1], p.color[2]];
+                let k = p.strength * p.color[3];
+                let mut dirty = None;
+                for y in y0..=y1 {
+                    let dy = y as f32 + 0.5 - cy;
+                    let dy2 = dy * dy;
+                    let row = y as usize * width;
+                    for x in x0..=x1 {
+                        let dx = x as f32 + 0.5 - cx;
+                        let f = falloff_d2(dx * dx + dy2, r_sq, hard_r, hard_r_sq, inv_fade);
+                        if f > 0.0 {
+                            let i = (row + x as usize) * 4;
+                            let dst = [self.rgba[i], self.rgba[i + 1], self.rgba[i + 2], self.rgba[i + 3]];
+                            let new = over(dst, src, f * k);
+                            if new != dst {
+                                self.rgba[i..i + 4].copy_from_slice(&new);
+                                expand_dirty(&mut dirty, x as u32, y as u32);
+                            }
+                        }
+                    }
+                }
+                dirty
+            }
+            PaintBrush::Erase => {
+                let mut dirty = None;
+                for y in y0..=y1 {
+                    let dy = y as f32 + 0.5 - cy;
+                    let dy2 = dy * dy;
+                    let row = y as usize * width;
+                    for x in x0..=x1 {
+                        let dx = x as f32 + 0.5 - cx;
+                        let f = falloff_d2(dx * dx + dy2, r_sq, hard_r, hard_r_sq, inv_fade);
+                        if f > 0.0 {
+                            let i = (row + x as usize) * 4;
+                            let k = 1.0 - (f * p.strength).clamp(0.0, 1.0);
+                            let na = to_u8(self.rgba[i + 3] as f32 * INV_255 * k);
+                            if na != self.rgba[i + 3] {
+                                self.rgba[i + 3] = na;
+                                expand_dirty(&mut dirty, x as u32, y as u32);
+                            }
+                        }
+                    }
+                }
+                dirty
+            }
+            PaintBrush::Blur => {
+                // Separable 5x5 premultiplied box filter over the brush bounding box.
+                let bw = (x1 - x0 + 1) as usize;
+                let bh = (y1 - y0 + 1) as usize;
+                let pw = bw + 4;
+                let ph = bh + 4;
+                let mut hsum = vec![[0.0f32; 4]; ph * bw];
+                let mut premul_row = vec![[0.0f32; 4]; pw];
+                for py in 0..ph {
+                    let sy = (y0 - 2 + py as i32).clamp(0, h - 1) as usize * width;
+                    for (px, slot) in premul_row.iter_mut().enumerate() {
+                        let sx = (x0 - 2 + px as i32).clamp(0, w - 1) as usize;
+                        let i = (sy + sx) * 4;
+                        let qa = self.rgba[i + 3] as f32 * INV_255;
+                        let k = qa * INV_255;
+                        *slot = [
+                            self.rgba[i] as f32 * k,
+                            self.rgba[i + 1] as f32 * k,
+                            self.rgba[i + 2] as f32 * k,
+                            qa,
+                        ];
+                    }
+                    let mut sum = [0.0f32; 4];
+                    for p0 in &premul_row[..5] {
+                        for c in 0..4 {
+                            sum[c] += p0[c];
+                        }
+                    }
+                    let hrow = &mut hsum[py * bw..(py + 1) * bw];
+                    hrow[0] = sum;
+                    for bx in 1..bw {
+                        let add = premul_row[bx + 4];
+                        let sub = premul_row[bx - 1];
+                        for c in 0..4 {
+                            sum[c] += add[c] - sub[c];
+                        }
+                        hrow[bx] = sum;
+                    }
+                }
+                let mut dirty = None;
+                for by in 0..bh {
+                    let y = y0 + by as i32;
+                    let dy = y as f32 + 0.5 - cy;
+                    let dy2 = dy * dy;
+                    let row = y as usize * width;
+                    let r0 = &hsum[by * bw..(by + 1) * bw];
+                    let r1 = &hsum[(by + 1) * bw..(by + 2) * bw];
+                    let r2 = &hsum[(by + 2) * bw..(by + 3) * bw];
+                    let r3 = &hsum[(by + 3) * bw..(by + 4) * bw];
+                    let r4 = &hsum[(by + 4) * bw..(by + 5) * bw];
+                    for bx in 0..bw {
+                        let x = x0 + bx as i32;
+                        let dx = x as f32 + 0.5 - cx;
+                        let f = falloff_d2(dx * dx + dy2, r_sq, hard_r, hard_r_sq, inv_fade);
+                        if f > 0.0 {
+                            let aw = r0[bx][3] + r1[bx][3] + r2[bx][3] + r3[bx][3] + r4[bx][3];
+                            if aw <= 1e-6 {
+                                continue;
+                            }
+                            let inv_aw = 1.0 / aw;
+                            let avg = [
+                                (r0[bx][0] + r1[bx][0] + r2[bx][0] + r3[bx][0] + r4[bx][0]) * inv_aw,
+                                (r0[bx][1] + r1[bx][1] + r2[bx][1] + r3[bx][1] + r4[bx][1]) * inv_aw,
+                                (r0[bx][2] + r1[bx][2] + r2[bx][2] + r3[bx][2] + r4[bx][2]) * inv_aw,
+                            ];
+                            let aa = aw * (1.0 / 25.0);
+                            let a = f * p.strength;
+                            let i = (row + x as usize) * 4;
+                            let dst = [self.rgba[i], self.rgba[i + 1], self.rgba[i + 2], self.rgba[i + 3]];
+                            let mix = over(dst, avg, a);
+                            let da = dst[3] as f32 * INV_255;
+                            let new = [mix[0], mix[1], mix[2], to_u8(da + (aa - da) * a.clamp(0.0, 1.0))];
+                            if new != dst {
+                                self.rgba[i..i + 4].copy_from_slice(&new);
+                                expand_dirty(&mut dirty, x as u32, y as u32);
+                            }
+                        }
+                    }
+                }
+                dirty
+            }
+            PaintBrush::Clone => {
+                let (dx_off, dy_off) = clone_off?;
+                let mut out: Vec<(u32, u32, usize, [u8; 4])> = Vec::new();
+                for y in y0..=y1 {
+                    let dy = y as f32 + 0.5 - cy;
+                    let dy2 = dy * dy;
+                    let row = y as usize * width;
+                    let sy = (y - dy_off).clamp(0, h - 1) as usize * width;
+                    for x in x0..=x1 {
+                        let dx = x as f32 + 0.5 - cx;
+                        let f = falloff_d2(dx * dx + dy2, r_sq, hard_r, hard_r_sq, inv_fade);
+                        if f > 0.0 {
+                            let sx = (x - dx_off).clamp(0, w - 1) as usize;
+                            let si = (sy + sx) * 4;
+                            let sa = self.rgba[si + 3] as f32 * INV_255;
+                            let c = [
+                                self.rgba[si] as f32 * INV_255,
+                                self.rgba[si + 1] as f32 * INV_255,
+                                self.rgba[si + 2] as f32 * INV_255,
+                            ];
+                            let di = (row + x as usize) * 4;
+                            let dst = [self.rgba[di], self.rgba[di + 1], self.rgba[di + 2], self.rgba[di + 3]];
+                            let new = over(dst, c, f * p.strength * sa);
+                            if new != dst {
+                                out.push((x as u32, y as u32, di, new));
+                            }
+                        }
+                    }
+                }
+                let mut dirty = None;
+                for (x, y, i, px) in out {
+                    self.rgba[i..i + 4].copy_from_slice(&px);
+                    expand_dirty(&mut dirty, x, y);
+                }
+                dirty
+            }
+            PaintBrush::Fill => unreachable!(),
+        }
     }
 
     /// One dab on a mesh surface (mesh-local `center`/`normal`/`radius`).
@@ -256,36 +530,72 @@ impl Canvas {
     /// distance to `center`. Fill floods from the texel under the hit.
     /// Returns true when pixels changed.
     pub fn dab_mesh(&mut self, mesh: &Mesh, center: Vec3, normal: Vec3, radius: f32, p: &PaintParams, clone_off: Option<(i32, i32)>) -> bool {
+        let mut scratch = PaintScratch::default();
+        self.dab_mesh_bvh(mesh, None, &mut scratch, center, normal, radius, p, clone_off).is_some()
+    }
+
+    /// BVH-accelerated, zero-per-dab-allocation mesh surface dab.
+    /// Returns the exact inclusive dirty pixel bounds `[min_x, min_y, max_x, max_y]`
+    /// of modified texels, or `None` when nothing changed.
+    #[allow(clippy::too_many_arguments)]
+    pub fn dab_mesh_bvh(
+        &mut self,
+        mesh: &Mesh,
+        bvh: Option<&MeshBvh>,
+        scratch: &mut PaintScratch,
+        center: Vec3,
+        normal: Vec3,
+        radius: f32,
+        p: &PaintParams,
+        clone_off: Option<(i32, i32)>,
+    ) -> Option<[u32; 4]> {
         if !mesh.has_uvs() || radius <= 0.0 {
-            return false;
+            return None;
         }
         if p.brush == PaintBrush::Fill {
-            return match mesh.uv_at_point(center, normal, radius) {
+            return match mesh.uv_at_point_bvh(bvh, &mut scratch.faces, center, normal, radius) {
                 Some(uv) => {
                     let (x, y) = self.texel_of_uv(uv);
-                    self.flood_fill(x, y, p.color, FILL_TOLERANCE)
+                    self.flood_fill_rect(x, y, p.color, FILL_TOLERANCE)
                 }
-                None => false,
+                None => None,
             };
         }
         let n = normal.normalize_or(Vec3::Z);
-        let mut wts: HashMap<u32, f32> = HashMap::new();
         let (w, h) = (self.width as f32, self.height as f32);
-        for (fi, f) in mesh.faces.iter().enumerate() {
-            if f.len() < 3 {
+        let r_sq = radius * radius;
+        let hard_r = p.hardness.clamp(0.0, 0.99) * radius;
+        let hard_r_sq = hard_r * hard_r;
+        let inv_fade = 1.0 / (radius - hard_r);
+
+        scratch.faces.clear();
+        if let Some(tree) = bvh.filter(|t| !t.is_empty()) {
+            tree.query_sphere_faces(center, radius, &mut scratch.faces);
+        } else {
+            for (fi, f) in mesh.faces.iter().enumerate() {
+                if f.len() < 3 {
+                    continue;
+                }
+                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for &v in f {
+                    let q = mesh.verts[v as usize];
+                    lo = lo.min(q);
+                    hi = hi.max(q);
+                }
+                if (center.clamp(lo, hi) - center).length_squared() <= r_sq {
+                    scratch.faces.push(fi);
+                }
+            }
+        }
+
+        scratch.touched.clear();
+        let canvas_w = self.width;
+        let canvas_h = self.height;
+        for &fi in &scratch.faces {
+            let Some(f) = mesh.faces.get(fi) else {
                 continue;
-            }
-            // Cheap rejection: face bounds against the brush sphere.
-            let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
-            for &v in f {
-                let q = mesh.verts[v as usize];
-                lo = lo.min(q);
-                hi = hi.max(q);
-            }
-            if (center.clamp(lo, hi) - center).length_squared() > radius * radius {
-                continue;
-            }
-            if mesh.face_normal(f).dot(n) < 0.05 {
+            };
+            if f.len() < 3 || mesh.face_normal(f).dot(n) < 0.05 {
                 continue;
             }
             for k in 1..f.len() - 1 {
@@ -296,22 +606,45 @@ impl Canvas {
                     let uv = mesh.uv_corner(fi, c);
                     Vec2::new(uv.x * w, (1.0 - uv.y) * h)
                 });
-                raster_tri(t, self.width, self.height, |x, y, bary| {
+                raster_tri(t, canvas_w, canvas_h, |x, y, bary| {
                     let q = pos[0] * bary[0] + pos[1] * bary[1] + pos[2] * bary[2];
-                    let fo = falloff(q.distance(center), radius, p.hardness);
+                    let fo = falloff_d2(q.distance_squared(center), r_sq, hard_r, hard_r_sq, inv_fade);
                     if fo > 0.0 {
-                        let e = wts.entry(y * self.width + x).or_insert(0.0);
-                        *e = e.max(fo);
+                        scratch.touched.push((y * canvas_w + x, fo));
                     }
                 });
             }
         }
-        self.apply(&wts, p, clone_off)
+
+        if scratch.touched.is_empty() {
+            return None;
+        }
+        // Coalesce duplicate texels across shared triangle edges, keeping max falloff.
+        scratch.touched.sort_unstable_by_key(|&(idx, _)| idx);
+        let mut write = 0usize;
+        for read in 1..scratch.touched.len() {
+            let (idx, fo) = scratch.touched[read];
+            if idx == scratch.touched[write].0 {
+                if fo > scratch.touched[write].1 {
+                    scratch.touched[write].1 = fo;
+                }
+            } else {
+                write += 1;
+                scratch.touched[write] = (idx, fo);
+            }
+        }
+        scratch.touched.truncate(write + 1);
+        self.apply_sorted(&scratch.touched, &mut scratch.out, p, clone_off)
     }
 
     /// Bucket fill: repaint the connected texels whose color is within
     /// `tol` (per channel, 0..255) of the start texel.
     pub fn flood_fill(&mut self, x: u32, y: u32, color: [f32; 4], tol: u8) -> bool {
+        self.flood_fill_rect(x, y, color, tol).is_some()
+    }
+
+    /// Same as [`Self::flood_fill`], returning inclusive dirty pixel bounds.
+    pub fn flood_fill_rect(&mut self, x: u32, y: u32, color: [f32; 4], tol: u8) -> Option<[u32; 4]> {
         let (w, h) = (self.width as usize, self.height as usize);
         let start = self.pixel(x, y);
         let new = [to_u8(color[0]), to_u8(color[1]), to_u8(color[2]), to_u8(color[3])];
@@ -319,12 +652,12 @@ impl Canvas {
         let mut seen = vec![false; w * h];
         let mut stack = vec![(x as usize, y as usize)];
         seen[y as usize * w + x as usize] = true;
-        let mut changed = false;
+        let mut dirty = None;
         while let Some((cx, cy)) = stack.pop() {
             let i = (cy * w + cx) * 4;
             if self.rgba[i..i + 4] != new {
                 self.rgba[i..i + 4].copy_from_slice(&new);
-                changed = true;
+                expand_dirty(&mut dirty, cx as u32, cy as u32);
             }
             for (nx, ny) in [(cx.wrapping_sub(1), cy), (cx + 1, cy), (cx, cy.wrapping_sub(1)), (cx, cy + 1)] {
                 if nx < w && ny < h && !seen[ny * w + nx] {
@@ -338,7 +671,7 @@ impl Canvas {
                 }
             }
         }
-        changed
+        dirty
     }
 }
 
@@ -354,27 +687,31 @@ fn raster_tri(t: [Vec2; 3], width: u32, height: u32, mut visit: impl FnMut(u32, 
     if area.abs() < 1e-9 {
         return;
     }
+    let inv_area = 1.0 / area;
+    let abs_area = area.abs();
     let lo = t[0].min(t[1]).min(t[2]) - Vec2::ONE;
     let hi = t[0].max(t[1]).max(t[2]) + Vec2::ONE;
     let (x0, x1) = (lo.x.floor().max(0.0) as i64, (hi.x.ceil() as i64).min(width as i64 - 1));
     let (y0, y1) = (lo.y.floor().max(0.0) as i64, (hi.y.ceil() as i64).min(height as i64 - 1));
     let lens = [(t[1] - t[0]).length(), (t[2] - t[1]).length(), (t[0] - t[2]).length()];
+    let k0 = abs_area / lens[1].max(1e-9);
+    let k1 = abs_area / lens[2].max(1e-9);
+    let k2 = abs_area / lens[0].max(1e-9);
     for y in y0..=y1 {
+        let py = y as f32 + 0.5;
         for x in x0..=x1 {
-            let p = Vec2::new(x as f32 + 0.5, y as f32 + 0.5);
-            let b0 = (t[1] - p).perp_dot(t[2] - p) / area;
-            let b1 = (t[2] - p).perp_dot(t[0] - p) / area;
+            let p = Vec2::new(x as f32 + 0.5, py);
+            let b0 = (t[1] - p).perp_dot(t[2] - p) * inv_area;
+            let b1 = (t[2] - p).perp_dot(t[0] - p) * inv_area;
             let b2 = 1.0 - b0 - b1;
             // Signed distance (texels) to each edge: b_i * area / edge length.
-            let d0 = b0 * area.abs() / lens[1].max(1e-9);
-            let d1 = b1 * area.abs() / lens[2].max(1e-9);
-            let d2 = b2 * area.abs() / lens[0].max(1e-9);
-            if d0 < -1.0 || d1 < -1.0 || d2 < -1.0 {
+            if b0 * k0 < -1.0 || b1 * k1 < -1.0 || b2 * k2 < -1.0 {
                 continue;
             }
             let (c0, c1, c2) = (b0.max(0.0), b1.max(0.0), b2.max(0.0));
             let s = (c0 + c1 + c2).max(1e-9);
-            visit(x as u32, y as u32, [c0 / s, c1 / s, c2 / s]);
+            let inv_s = 1.0 / s;
+            visit(x as u32, y as u32, [c0 * inv_s, c1 * inv_s, c2 * inv_s]);
         }
     }
 }
@@ -383,11 +720,19 @@ impl Mesh {
     /// UV under a mesh-local point near the surface: the closest front-facing
     /// face within `radius`, using barycentric interpolation.
     pub fn uv_at_point(&self, point: Vec3, normal: Vec3, radius: f32) -> Option<Vec2> {
+        let mut scratch = Vec::new();
+        self.uv_at_point_bvh(None, &mut scratch, point, normal, radius)
+    }
+
+    fn uv_at_point_bvh(&self, bvh: Option<&MeshBvh>, faces_buf: &mut Vec<usize>, point: Vec3, normal: Vec3, radius: f32) -> Option<Vec2> {
         let n = normal.normalize_or(Vec3::Z);
         let mut best: Option<(f32, Vec2)> = None;
-        for (fi, f) in self.faces.iter().enumerate() {
+        let mut check_face = |fi: usize| {
+            let Some(f) = self.faces.get(fi) else {
+                return;
+            };
             if f.len() < 3 || self.face_normal(f).dot(n) < 0.05 {
-                continue;
+                return;
             }
             for k in 1..f.len() - 1 {
                 let ids = [0, k, k + 1];
@@ -397,6 +742,16 @@ impl Mesh {
                     let uv = ids.iter().enumerate().fold(Vec2::ZERO, |a, (j, &c)| a + self.uv_corner(fi, c) * b[j]);
                     best = Some((d, uv));
                 }
+            }
+        };
+        if let Some(tree) = bvh.filter(|t| !t.is_empty()) {
+            tree.query_sphere_faces(point, radius, faces_buf);
+            for &fi in faces_buf.iter() {
+                check_face(fi);
+            }
+        } else {
+            for fi in 0..self.faces.len() {
+                check_face(fi);
             }
         }
         best.map(|b| b.1)
@@ -462,97 +817,327 @@ impl Mesh {
     /// One dab of vertex paint, optionally mirrored on local X.
     /// `clone_off` is the local offset from the clone source to the target.
     pub fn paint_vertices(&mut self, center: Vec3, radius: f32, p: &PaintParams, mirror_x: bool, clone_off: Option<Vec3>) -> bool {
-        let mut changed = self.paint_dab(center, radius, p, clone_off);
+        let mut scratch = PaintScratch::default();
+        self.paint_vertices_bvh(None, &mut scratch, center, radius, p, mirror_x, clone_off)
+    }
+
+    /// BVH-accelerated vertex paint dab, optionally mirrored on local X.
+    /// Uses `bvh.query_sphere_faces` to cull vertices and incident faces
+    /// locally instead of scanning every vertex on every dab.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_vertices_bvh(
+        &mut self,
+        bvh: Option<&MeshBvh>,
+        scratch: &mut PaintScratch,
+        center: Vec3,
+        radius: f32,
+        p: &PaintParams,
+        mirror_x: bool,
+        clone_off: Option<Vec3>,
+    ) -> bool {
+        let mut changed = self.paint_dab_bvh(bvh, scratch, center, radius, p, clone_off);
         if mirror_x {
             let mut m = center;
             m.x = -m.x;
             let off = clone_off.map(|o| Vec3::new(-o.x, o.y, o.z));
-            changed |= self.paint_dab(m, radius, p, off);
+            changed |= self.paint_dab_bvh(bvh, scratch, m, radius, p, off);
         }
         changed
     }
 
-    fn paint_dab(&mut self, center: Vec3, radius: f32, p: &PaintParams, clone_off: Option<Vec3>) -> bool {
+    fn collect_sphere_verts(&self, bvh: Option<&MeshBvh>, faces_buf: &mut Vec<usize>, verts_buf: &mut Vec<usize>, center: Vec3, radius: f32) -> bool {
+        let Some(tree) = bvh.filter(|t| !t.is_empty()) else {
+            return false;
+        };
+        tree.query_sphere_faces(center, radius, faces_buf);
+        verts_buf.clear();
+        for &fi in faces_buf.iter() {
+            if let Some(f) = self.faces.get(fi) {
+                for &vi in f {
+                    verts_buf.push(vi as usize);
+                }
+            }
+        }
+        verts_buf.sort_unstable();
+        verts_buf.dedup();
+        true
+    }
+
+    fn paint_dab_bvh(
+        &mut self,
+        bvh: Option<&MeshBvh>,
+        scratch: &mut PaintScratch,
+        center: Vec3,
+        radius: f32,
+        p: &PaintParams,
+        clone_off: Option<Vec3>,
+    ) -> bool {
         if radius <= 0.0 || self.verts.is_empty() {
             return false;
         }
+        let use_bvh = self.collect_sphere_verts(bvh, &mut scratch.faces, &mut scratch.verts, center, radius);
         if p.brush == PaintBrush::Fill {
-            return match self.nearest_vertex(center, radius) {
+            let nearest = if use_bvh {
+                let max_d2 = radius * radius;
+                scratch
+                    .verts
+                    .iter()
+                    .copied()
+                    .filter_map(|i| {
+                        let d2 = self.verts[i].distance_squared(center);
+                        (d2 <= max_d2).then_some((i, d2))
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(i, _)| i)
+            } else {
+                self.nearest_vertex(center, radius)
+            };
+            return match nearest {
                 Some(v) => self.fill_vertices(v, p.color, FILL_TOLERANCE as f32 / 255.0),
                 None => false,
             };
         }
-        let hits: Vec<(usize, f32)> = self
-            .verts
-            .iter()
-            .enumerate()
-            .filter_map(|(i, v)| {
-                let w = falloff(v.distance(center), radius, p.hardness) * p.strength;
-                (w > 0.0).then_some((i, w))
-            })
-            .collect();
-        if hits.is_empty() {
+        if p.strength <= 0.0 {
             return false;
         }
-        self.ensure_vcolors();
-        let prev = self.vcolors.clone();
+        let r_sq = radius * radius;
+        let hard_r = p.hardness.clamp(0.0, 0.99) * radius;
+        let hard_r_sq = hard_r * hard_r;
+        let inv_fade = 1.0 / (radius - hard_r);
         let mix = |a: [f32; 4], b: [f32; 4], t: f32| -> [f32; 4] {
             let t = t.clamp(0.0, 1.0);
             [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t, a[3] + (b[3] - a[3]) * t]
         };
+
+        // In-place fast path for Draw and Erase: avoids allocating `hits` and cloning `vcolors`.
         match p.brush {
             PaintBrush::Draw => {
-                for (i, w) in hits {
-                    self.vcolors[i] = mix(prev[i], [p.color[0], p.color[1], p.color[2], 1.0], w * p.color[3]);
+                let target = [p.color[0], p.color[1], p.color[2], 1.0];
+                let k = p.strength * p.color[3];
+                let mut ensured = self.vcolors.len() == self.verts.len();
+                let mut changed = false;
+                if use_bvh {
+                    for &i in &scratch.verts {
+                        let f = falloff_d2(self.verts[i].distance_squared(center), r_sq, hard_r, hard_r_sq, inv_fade);
+                        if f > 0.0 {
+                            if !ensured {
+                                self.ensure_vcolors();
+                                ensured = true;
+                            }
+                            let old = self.vcolors[i];
+                            let nv = mix(old, target, f * k);
+                            if nv != old {
+                                self.vcolors[i] = nv;
+                                changed = true;
+                            }
+                        }
+                    }
+                } else {
+                    for i in 0..self.verts.len() {
+                        let f = falloff_d2(self.verts[i].distance_squared(center), r_sq, hard_r, hard_r_sq, inv_fade);
+                        if f > 0.0 {
+                            if !ensured {
+                                self.ensure_vcolors();
+                                ensured = true;
+                            }
+                            let old = self.vcolors[i];
+                            let nv = mix(old, target, f * k);
+                            if nv != old {
+                                self.vcolors[i] = nv;
+                                changed = true;
+                            }
+                        }
+                    }
                 }
+                return changed;
             }
             PaintBrush::Erase => {
-                for (i, w) in hits {
-                    self.vcolors[i] = mix(prev[i], [1.0; 4], w);
+                let mut ensured = self.vcolors.len() == self.verts.len();
+                let mut changed = false;
+                if use_bvh {
+                    for &i in &scratch.verts {
+                        let f = falloff_d2(self.verts[i].distance_squared(center), r_sq, hard_r, hard_r_sq, inv_fade);
+                        if f > 0.0 {
+                            if !ensured {
+                                self.ensure_vcolors();
+                                ensured = true;
+                            }
+                            let old = self.vcolors[i];
+                            let nv = mix(old, [1.0; 4], f * p.strength);
+                            if nv != old {
+                                self.vcolors[i] = nv;
+                                changed = true;
+                            }
+                        }
+                    }
+                } else {
+                    for i in 0..self.verts.len() {
+                        let f = falloff_d2(self.verts[i].distance_squared(center), r_sq, hard_r, hard_r_sq, inv_fade);
+                        if f > 0.0 {
+                            if !ensured {
+                                self.ensure_vcolors();
+                                ensured = true;
+                            }
+                            let old = self.vcolors[i];
+                            let nv = mix(old, [1.0; 4], f * p.strength);
+                            if nv != old {
+                                self.vcolors[i] = nv;
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+                return changed;
+            }
+            _ => {}
+        }
+
+        let mut hits: Vec<(usize, f32)> = Vec::new();
+        if use_bvh {
+            for &i in &scratch.verts {
+                let f = falloff_d2(self.verts[i].distance_squared(center), r_sq, hard_r, hard_r_sq, inv_fade);
+                if f > 0.0 {
+                    hits.push((i, f * p.strength));
                 }
             }
-            PaintBrush::Blur => {
-                let mut nb: Vec<Vec<u32>> = vec![Vec::new(); self.verts.len()];
-                for [a, b] in self.edges() {
-                    nb[a as usize].push(b);
-                    nb[b as usize].push(a);
+        } else {
+            for (i, v) in self.verts.iter().enumerate() {
+                let f = falloff_d2(v.distance_squared(center), r_sq, hard_r, hard_r_sq, inv_fade);
+                if f > 0.0 {
+                    hits.push((i, f * p.strength));
                 }
-                for (i, w) in hits {
-                    if nb[i].is_empty() {
+            }
+        }
+        if hits.is_empty() {
+            return false;
+        }
+        self.ensure_vcolors();
+        match p.brush {
+            PaintBrush::Blur => {
+                // Build adjacency only for vertices hit by the brush (uses local BVH faces when available).
+                let mut slot = vec![u32::MAX; self.verts.len()];
+                for (k, &(v, _)) in hits.iter().enumerate() {
+                    slot[v] = k as u32;
+                }
+                let mut nb: Vec<Vec<u32>> = vec![Vec::new(); hits.len()];
+                let mut visit_face = |f: &[u32]| {
+                    let fl = f.len();
+                    for k in 0..fl {
+                        let a = f[k];
+                        let b = f[(k + 1) % fl];
+                        let sa = slot[a as usize];
+                        if sa != u32::MAX {
+                            let list = &mut nb[sa as usize];
+                            if !list.contains(&b) {
+                                list.push(b);
+                            }
+                        }
+                        let sb = slot[b as usize];
+                        if sb != u32::MAX {
+                            let list = &mut nb[sb as usize];
+                            if !list.contains(&a) {
+                                list.push(a);
+                            }
+                        }
+                    }
+                };
+                if use_bvh {
+                    for &fi in &scratch.faces {
+                        if let Some(f) = self.faces.get(fi) {
+                            visit_face(f);
+                        }
+                    }
+                } else {
+                    for f in &self.faces {
+                        visit_face(f);
+                    }
+                }
+                let mut updates: Vec<(usize, [f32; 4])> = Vec::with_capacity(hits.len());
+                for (k, &(i, w)) in hits.iter().enumerate() {
+                    if nb[k].is_empty() {
                         continue;
                     }
-                    let mut avg = prev[i];
-                    for c in 0..4 {
-                        avg[c] = (prev[i][c] + nb[i].iter().map(|&j| prev[j as usize][c]).sum::<f32>()) / (nb[i].len() + 1) as f32;
+                    let old = self.vcolors[i];
+                    let inv_cnt = 1.0 / (nb[k].len() + 1) as f32;
+                    let mut sum = old;
+                    for &j in &nb[k] {
+                        let c = self.vcolors[j as usize];
+                        sum[0] += c[0];
+                        sum[1] += c[1];
+                        sum[2] += c[2];
+                        sum[3] += c[3];
                     }
-                    self.vcolors[i] = mix(prev[i], avg, w);
+                    let avg = [sum[0] * inv_cnt, sum[1] * inv_cnt, sum[2] * inv_cnt, sum[3] * inv_cnt];
+                    let nv = mix(old, avg, w);
+                    if nv != old {
+                        updates.push((i, nv));
+                    }
                 }
+                let changed = !updates.is_empty();
+                for (i, nv) in updates {
+                    self.vcolors[i] = nv;
+                }
+                changed
             }
             PaintBrush::Clone => {
                 let Some(off) = clone_off else { return false };
                 // Source vertices around (center - off), nearest one per hit.
                 let src_c = center - off;
-                let srcs: Vec<usize> = self.verts.iter().enumerate().filter(|(_, v)| v.distance(src_c) <= radius * 1.5).map(|(i, _)| i).collect();
+                let src_r = radius * 1.5;
+                let src_r_sq = src_r * src_r;
+                let use_src_bvh = self.collect_sphere_verts(bvh, &mut scratch.src_faces, &mut scratch.src_verts, src_c, src_r);
+                let srcs: Vec<usize> = if use_src_bvh {
+                    scratch
+                        .src_verts
+                        .iter()
+                        .copied()
+                        .filter(|&i| self.verts[i].distance_squared(src_c) <= src_r_sq)
+                        .collect()
+                } else {
+                    self.verts
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, v)| v.distance_squared(src_c) <= src_r_sq)
+                        .map(|(i, _)| i)
+                        .collect()
+                };
                 if srcs.is_empty() {
                     return false;
                 }
+                let mut updates: Vec<(usize, [f32; 4])> = Vec::with_capacity(hits.len());
                 for (i, w) in hits {
                     let want = self.verts[i] - off;
-                    let j = *srcs.iter().min_by(|&&a, &&b| self.verts[a].distance_squared(want).total_cmp(&self.verts[b].distance_squared(want))).unwrap();
-                    self.vcolors[i] = mix(prev[i], prev[j], w);
+                    let j = *srcs
+                        .iter()
+                        .min_by(|&&a, &&b| {
+                            self.verts[a]
+                                .distance_squared(want)
+                                .total_cmp(&self.verts[b].distance_squared(want))
+                        })
+                        .unwrap();
+                    let old = self.vcolors[i];
+                    let nv = mix(old, self.vcolors[j], w);
+                    if nv != old {
+                        updates.push((i, nv));
+                    }
                 }
+                let changed = !updates.is_empty();
+                for (i, nv) in updates {
+                    self.vcolors[i] = nv;
+                }
+                changed
             }
-            PaintBrush::Fill => unreachable!(),
+            PaintBrush::Draw | PaintBrush::Erase | PaintBrush::Fill => unreachable!(),
         }
-        self.vcolors != prev
     }
 
     fn nearest_vertex(&self, point: Vec3, max_dist: f32) -> Option<usize> {
+        let max_d2 = max_dist * max_dist;
         self.verts
             .iter()
             .enumerate()
-            .map(|(i, v)| (i, v.distance(point)))
-            .filter(|(_, d)| *d <= max_dist)
+            .map(|(i, v)| (i, v.distance_squared(point)))
+            .filter(|(_, d2)| *d2 <= max_d2)
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(i, _)| i)
     }
@@ -822,6 +1407,95 @@ mod tests {
         assert!(!s.contains("vcolors"), "empty layer must not be saved");
         let back = crate::scene::Scene::from_json(&s).unwrap();
         assert!(back.objects[0].mesh().unwrap().vcolors.is_empty());
+    }
+
+    #[test]
+    fn dab_uv_rect_returns_exact_dirty_bounds() {
+        let mut c = Canvas::new(64, 64, [1.0, 1.0, 1.0, 1.0]);
+        let before = c.rgba.clone();
+        let rect = c
+            .dab_uv_rect(Vec2::new(0.25, 0.75), 0.1, &draw([1.0, 0.0, 0.0, 1.0]), None)
+            .expect("dab must modify pixels");
+        let [x0, y0, x1, y1] = rect;
+        assert!(x0 <= x1 && y0 <= y1);
+        assert!(x1 < 64 && y1 < 64);
+
+        let mut actual: Option<[u32; 4]> = None;
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let i = c.idx(x, y);
+                if c.rgba[i..i + 4] != before[i..i + 4] {
+                    expand_dirty(&mut actual, x, y);
+                }
+            }
+        }
+        assert_eq!(Some(rect), actual, "dirty rect must tightly bound every changed texel");
+    }
+
+    #[test]
+    fn dab_mesh_bvh_matches_brute_force_and_returns_exact_dirty_bounds() {
+        let m = unwrapped_grid();
+        let bvh = MeshBvh::build(&m);
+        let p = PaintParams { brush: PaintBrush::Draw, color: [0.1, 0.8, 0.2, 1.0], strength: 0.75, hardness: 0.5 };
+
+        // Verify BVH raycast matches brute-force raycast across multiple rays.
+        for ox in [-0.7, -0.2, 0.0, 0.35, 0.8] {
+            for oy in [-0.6, 0.1, 0.55] {
+                let ro = Vec3::new(ox, oy, 3.0);
+                let rd = -Vec3::Z;
+                let brute = m.raycast(ro, rd);
+                let fast = bvh.raycast(ro, rd);
+                assert!(brute.is_some() && fast.is_some());
+                let (tb, fb) = brute.unwrap();
+                let (tf, ff) = fast.unwrap();
+                assert!((tb - tf).abs() < 1e-4, "ray t mismatch at ({ox}, {oy}): {tb} vs {tf}");
+                assert_eq!(fb, ff, "ray face mismatch at ({ox}, {oy})");
+            }
+        }
+
+        let mut c_brute = Canvas::new(128, 128, [1.0, 1.0, 1.0, 1.0]);
+        let mut c_bvh = c_brute.clone();
+        let before = c_bvh.rgba.clone();
+
+        assert!(c_brute.dab_mesh(&m, Vec3::new(0.2, -0.3, 0.0), Vec3::Z, 0.35, &p, None));
+        let mut scratch = PaintScratch::default();
+        let rect = c_bvh
+            .dab_mesh_bvh(&m, Some(&bvh), &mut scratch, Vec3::new(0.2, -0.3, 0.0), Vec3::Z, 0.35, &p, None)
+            .expect("bvh dab must modify pixels");
+        assert_eq!(c_brute.rgba, c_bvh.rgba, "BVH dab pixels must match brute-force dab");
+
+        let mut actual: Option<[u32; 4]> = None;
+        for y in 0..128u32 {
+            for x in 0..128u32 {
+                let i = c_bvh.idx(x, y);
+                if c_bvh.rgba[i..i + 4] != before[i..i + 4] {
+                    expand_dirty(&mut actual, x, y);
+                }
+            }
+        }
+        assert_eq!(Some(rect), actual, "dab_mesh_bvh dirty rect must match exact changed pixels");
+    }
+
+    #[test]
+    fn paint_vertices_bvh_matches_brute_force() {
+        let mut m_brute = primitives::grid(10, 4.0);
+        let mut m_bvh = m_brute.clone();
+        let bvh = MeshBvh::build(&m_bvh);
+        let mut scratch = PaintScratch::default();
+        let p = PaintParams { brush: PaintBrush::Draw, color: [0.9, 0.2, 0.1, 1.0], strength: 0.8, hardness: 0.4 };
+
+        assert!(m_brute.paint_vertices(Vec3::new(0.8, 0.2, 0.0), 0.7, &p, true, None));
+        assert!(m_bvh.paint_vertices_bvh(Some(&bvh), &mut scratch, Vec3::new(0.8, 0.2, 0.0), 0.7, &p, true, None));
+        assert_eq!(m_brute.vcolors, m_bvh.vcolors);
+
+        let blur = PaintParams { brush: PaintBrush::Blur, strength: 0.6, hardness: 0.5, ..p };
+        assert!(m_brute.paint_vertices(Vec3::new(0.8, 0.2, 0.0), 0.7, &blur, false, None));
+        assert!(m_bvh.paint_vertices_bvh(Some(&bvh), &mut scratch, Vec3::new(0.8, 0.2, 0.0), 0.7, &blur, false, None));
+        for (a, b) in m_brute.vcolors.iter().zip(m_bvh.vcolors.iter()) {
+            for c in 0..4 {
+                assert!((a[c] - b[c]).abs() < 1e-5, "blur vcolor mismatch: {a:?} vs {b:?}");
+            }
+        }
     }
 }
 

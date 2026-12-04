@@ -24,11 +24,13 @@ pub struct SculptState {
     pub dynamic: bool,
     pub adjust: Option<(bool, f32, f32)>,
     pub show_mask: bool,
+    /// Tactile carve/invert toggle (combined with Shift via XOR).
+    pub invert: bool,
 }
 
 impl Default for SculptState {
     fn default() -> Self {
-        Self { brush: Brush::Draw, radius: 0.5, strength: 0.5, mirror_x: false, mirror_y: false, mirror_z: false, falloff: Falloff::Smooth, voxel: 0.15, dynamic: false, adjust: None, show_mask: true }
+        Self { brush: Brush::Draw, radius: 0.5, strength: 0.5, mirror_x: false, mirror_y: false, mirror_z: false, falloff: Falloff::Smooth, voxel: 0.15, dynamic: false, adjust: None, show_mask: true, invert: false }
     }
 }
 
@@ -151,14 +153,19 @@ pub fn viewport_input(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, rec
         let d = resp.drag_delta();
         app.view.orbit(Vec2::new(d.x, d.y));
     }
-    // --- strokes (not on the navigation gizmo, top-right)
-    let nav_zone = Rect::from_min_max(Pos2::new(rect.max.x - 150.0, rect.min.y), Pos2::new(rect.max.x, rect.min.y + 340.0));
+    // --- strokes (not on the real navigation gizmo screen rect)
+    let _ = rect;
+    let nav_zone = ctx
+        .data(|d| d.get_temp::<Rect>(egui::Id::unique("atlas_nav_gizmo_rect")))
+        .map(|r| r.expand(8.0))
+        .unwrap_or(Rect::NOTHING);
+    let invert = mods.shift ^ app.sculpt.invert;
     if resp.drag_started_by(egui::PointerButton::Primary) && !mods.alt {
         if let Some(p) = ctx.input(|i| i.pointer.press_origin()) {
             if !nav_zone.contains(p) {
                 if let Some((id, hit, n)) = raycast_active(app, eye, v2(p)) {
                     app.sculpt_stroke = Some(SculptStroke { id, last_world: hit, last_screen: v2(p), normal_world: n });
-                    dab_at(app, id, hit, n, Vec3::ZERO, mods.shift);
+                    dab_at(app, id, hit, n, Vec3::ZERO, invert);
                     app.label("Sculpt");
                     ctx.request_repaint();
                 }
@@ -172,13 +179,13 @@ pub fn viewport_input(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, rec
                 let m = v2(p);
                 if matches!(app.sculpt.brush, Brush::Grab | Brush::SnakeHook) {
                     let delta = eye.screen_delta_to_world(st.last_world, m - st.last_screen);
-                    dab_at(app, st.id, st.last_world, st.normal_world, delta, mods.shift);
+                    dab_at(app, st.id, st.last_world, st.normal_world, delta, invert);
                     if let Some(s) = app.sculpt_stroke.as_mut() {
                         s.last_world += delta;
                         s.last_screen = m;
                     }
                 } else if let Some((_, hit, n)) = raycast_active(app, eye, m) {
-                    dab_at(app, st.id, hit, n, Vec3::ZERO, mods.shift);
+                    dab_at(app, st.id, hit, n, Vec3::ZERO, invert);
                     if let Some(s) = app.sculpt_stroke.as_mut() {
                         s.last_world = hit;
                         s.last_screen = m;
@@ -215,59 +222,126 @@ pub fn overlay(app: &App, painter: &egui::Painter) {
     }
 }
 
-/// Toolbar contents in sculpt mode (brushes, settings, mask tools).
-pub fn toolbar(app: &mut App, ui: &mut egui::Ui) {
-    let labels = app.prefs.toolbar_labels;
-    let big = egui::vec2(ui.available_width(), if app.prefs.touch { 40.0 } else { 30.0 });
-    if labels {
-        ui.label(egui::RichText::new(tr("Sculpt")).weak());
-    }
-    for b in Brush::ALL {
-        let text = if labels { format!("✎  {}", tr(b.name())) } else { "✎".to_string() };
-        if ui.add_sized(big, egui::Button::selectable(app.sculpt.brush == b, text)).on_hover_text(tr(b.tip())).clicked() {
-            brush_action(b).run(app, ui.ctx());
-        }
-    }
-    ui.separator();
+/// Clean vector-icon sculpt settings popover (used by Desktop and Mobile sculpt popovers).
+pub fn toolbar_settings(app: &mut App, ui: &mut egui::Ui) {
+    use crate::ui::icons::Icon;
+    use crate::ui::primitives::{hairline_sep, menu_row, secondary_button, toggle_row};
+    use crate::ui::scrub::elastic_scrub;
+    use crate::ui::tokens::{self, space, type_scale};
+
+    let t = tokens::of(ui);
+    let row_h = tokens::row_height(ui);
+    let full = egui::vec2(ui.available_width().max(120.0), row_h);
+
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-    ui.spacing_mut().slider_width = if labels { 50.0 } else { 30.0 };
-    ui.add(egui::Slider::new(&mut app.sculpt.radius, 0.05..=5.0).logarithmic(true).text(tr("Radius")));
-    ui.add(egui::Slider::new(&mut app.sculpt.strength, 0.0..=1.0).text(tr("Strength")));
-    ui.checkbox(&mut app.sculpt.mirror_x, tr("Mirror X")).on_hover_text(tr("Mirror every stroke on the local X axis"));
-    ui.checkbox(&mut app.sculpt.mirror_y, tr("Mirror Y"));
-    ui.checkbox(&mut app.sculpt.mirror_z, tr("Mirror Z"));
-    ui.label(tr("Falloff"));
-    egui::ComboBox::from_id_salt("falloff").selected_text(tr(curve_name(app.sculpt.falloff))).show_ui(ui, |ui| {
-        for curve in [Falloff::Smooth, Falloff::Linear, Falloff::Sharp, Falloff::Constant] {
-            ui.selectable_value(&mut app.sculpt.falloff, curve, tr(curve_name(curve)));
-        }
+    elastic_scrub(ui, "sculpt_radius", tr("Radius"), &mut app.sculpt.radius, 0.05, 5.0, 0.05, " m", false);
+    elastic_scrub(ui, "sculpt_strength", tr("Strength"), &mut app.sculpt.strength, 0.0, 1.0, 0.02, "", false);
+    let carve_row = toggle_row(ui, tr("Carve"), &mut app.sculpt.invert);
+    if !crate::ui::shell::is_touch_ui(ui.ctx()) {
+        carve_row.on_hover_text(tr("Invert brush stroke to carve inward (same as holding Shift)"));
+    }
+    toggle_row(ui, tr("Mirror X"), &mut app.sculpt.mirror_x)
+        .on_hover_text(tr("Mirror every stroke on the local X axis"));
+    toggle_row(ui, tr("Mirror Y"), &mut app.sculpt.mirror_y);
+    toggle_row(ui, tr("Mirror Z"), &mut app.sculpt.mirror_z);
+
+    ui.add_space(space::XS);
+    ui.horizontal(|ui| {
+        ui.label(egui::RichText::new(tr("Falloff")).color(t.ink_secondary));
+        let w = (ui.available_width() - space::XS).max(100.0);
+        egui::ComboBox::from_id_salt("falloff")
+            .width(w)
+            .selected_text(tr(curve_name(app.sculpt.falloff)))
+            .show_ui(ui, |ui| {
+                for curve in [Falloff::Smooth, Falloff::Linear, Falloff::Sharp, Falloff::Constant] {
+                    ui.selectable_value(&mut app.sculpt.falloff, curve, tr(curve_name(curve)));
+                }
+            });
     });
-    ui.checkbox(&mut app.sculpt.show_mask, tr("Show mask"));
-    ui.separator();
-    ui.label(tr("Voxel size"));
-    ui.add(egui::Slider::new(&mut app.sculpt.voxel, 0.02..=1.0).logarithmic(true));
-    for a in [Act::SculptRemesh, Act::SculptDynamic, Act::MultiresAdd, Act::MultiresLower, Act::MultiresHigher, Act::SculptRadius, Act::SculptStrength] {
-        if ui.add_enabled(a.enabled(app), egui::Button::new(tr(a.label())).wrap().min_size(big)).clicked() { a.run(app, ui.ctx()); }
-    }
-    if let Some(o) = app.active_object() {
-        ui.label(format!("{}: {} / {}", tr("Multires level"), o.multires.level, o.multires.levels.len().saturating_sub(1)));
-    }
-    ui.label(if app.sculpt.dynamic { tr("Dynamic topology enabled") } else { tr("Dynamic topology disabled") });
-    ui.separator();
-    for a in [Act::MaskClear, Act::MaskInvert, Act::MaskSmooth] {
+    toggle_row(ui, tr("Show mask"), &mut app.sculpt.show_mask);
+
+    hairline_sep(ui);
+    elastic_scrub(ui, "sculpt_voxel", tr("Voxel size"), &mut app.sculpt.voxel, 0.02, 1.0, 0.01, " m", false);
+    for a in [
+        Act::SculptRemesh,
+        Act::SculptDynamic,
+        Act::MultiresAdd,
+        Act::MultiresLower,
+        Act::MultiresHigher,
+        Act::SculptRadius,
+        Act::SculptStrength,
+    ] {
         let en = a.enabled(app);
-        let text = if labels { format!("{}  {}", a.icon(), tr(a.label())) } else { a.icon().to_string() };
-        if ui.add_enabled(en, egui::Button::new(text).min_size(big)).on_hover_text(tr(a.label())).clicked() {
+        let r = ui.add_enabled_ui(en, |ui| secondary_button(ui, None, tr(a.label()), full));
+        if en && r.inner.clicked() {
             a.run(app, ui.ctx());
         }
     }
-    ui.add_space(6.0);
-    ui.label(egui::RichText::new(tr("Remesh closed meshes. Remeshing and dynamic topology discard UVs; multires protects topology.")).weak().small());
-    ui.add_space(8.0);
-    let t = if labels { "«" } else { "»" };
-    if ui.small_button(t).on_hover_text(tr("Show or hide button names")).clicked() {
-        app.prefs.toolbar_labels = !labels;
+    if let Some(o) = app.active_object() {
+        ui.label(
+            egui::RichText::new(format!(
+                "{}: {} / {}",
+                tr("Multires level"),
+                o.multires.level,
+                o.multires.levels.len().saturating_sub(1)
+            ))
+            .size(type_scale::META)
+            .color(t.ink_muted),
+        );
     }
+    ui.label(
+        egui::RichText::new(if app.sculpt.dynamic {
+            tr("Dynamic topology enabled")
+        } else {
+            tr("Dynamic topology disabled")
+        })
+        .size(type_scale::META)
+        .color(t.ink_muted),
+    );
+
+    hairline_sep(ui);
+    for (a, ic) in [
+        (Act::MaskClear, Icon::Close),
+        (Act::MaskInvert, Icon::BrushMask),
+        (Act::MaskSmooth, Icon::BrushSmooth),
+    ] {
+        let en = a.enabled(app);
+        if menu_row(ui, Some(ic), tr(a.label()), &a.shortcut_text(), false, en).clicked() && en {
+            a.run(app, ui.ctx());
+        }
+    }
+    ui.add_space(space::XS);
+    ui.label(
+        egui::RichText::new(tr("Remesh closed meshes. Remeshing and dynamic topology discard UVs; multires protects topology."))
+            .size(type_scale::META)
+            .color(t.ink_muted),
+    );
+}
+
+/// Toolbar contents in sculpt mode (clean vector brush list + settings, zero emojis).
+pub fn toolbar(app: &mut App, ui: &mut egui::Ui) {
+    use crate::ui::mode_strip::sculpt_brush_icon;
+    use crate::ui::primitives::{hairline_sep, menu_row};
+    use crate::ui::tokens::{self, type_scale};
+
+    let t = tokens::of(ui);
+    ui.label(egui::RichText::new(tr("Brushes")).size(type_scale::META).color(t.ink_muted));
+    for b in Brush::ALL {
+        let resp = menu_row(
+            ui,
+            Some(sculpt_brush_icon(b)),
+            tr(b.name()),
+            "",
+            app.sculpt.brush == b,
+            true,
+        )
+        .on_hover_text(tr(b.tip()));
+        if resp.clicked() {
+            brush_action(b).run(app, ui.ctx());
+        }
+    }
+    hairline_sep(ui);
+    toolbar_settings(app, ui);
 }
 
 fn curve_name(curve: Falloff) -> &'static str {

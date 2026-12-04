@@ -366,6 +366,109 @@ fn build_engine(ctx: &Shared) -> Engine {
         Ok(())
     });
 
+    // ---- host-vectorized batch mesh helpers ------------------------------
+    let c = ctx.clone();
+    e.register_fn("mesh_noise_3d", move |id: i64, strength: Dynamic, scale: Dynamic, seed: Dynamic| -> R<()> {
+        let strength = num(&strength)?;
+        let scale = num(&scale)?.max(1e-4);
+        let seed_off = num(&seed)? * 17.31;
+        let mut c = c.borrow_mut();
+        let m = c.mesh_mut(id)?;
+        let normals = m.vertex_normals();
+        for (v, nrm) in m.verts.iter_mut().zip(normals) {
+            let p = [v.x * scale + seed_off, v.y * scale - seed_off * 0.7, v.z * scale + seed_off * 1.3];
+            let n = (crate::nodes::fbm(p, 2.0) - 0.5) * 2.0;
+            *v += nrm * (n * strength);
+        }
+        Ok(())
+    });
+    let c = ctx.clone();
+    e.register_fn("mesh_laplacian_smooth", move |id: i64, factor: Dynamic, iterations: Dynamic| -> R<()> {
+        let factor = num(&factor)?.clamp(0.0, 1.0);
+        let iters = (num(&iterations)?.round().clamp(1.0, 64.0)) as usize;
+        let mut c = c.borrow_mut();
+        let m = c.mesh_mut(id)?;
+        let all: std::collections::HashSet<u32> = (0..m.verts.len() as u32).collect();
+        crate::mesh_ops::smooth_vertices(m, &all, factor, iters);
+        Ok(())
+    });
+    let c = ctx.clone();
+    e.register_fn("mesh_bevel_edges", move |id: i64, width: Dynamic, segments: Dynamic, profile: Dynamic| -> R<()> {
+        const MAX_BEVEL_FACES: usize = 25_000;
+        const MAX_BEVEL_VERTS: usize = 25_000;
+        const MAX_BEVEL_WORK: usize = 30_000;
+        let width = num(&width)?.clamp(0.0, 2.0);
+        let segments = (num(&segments)?.round().clamp(1.0, 6.0)) as u32;
+        let profile = num(&profile)?.clamp(0.0, 1.0);
+        let mut c = c.borrow_mut();
+        let m = c.mesh_mut(id)?;
+        if m.faces.len() > MAX_BEVEL_FACES
+            || m.verts.len() > MAX_BEVEL_VERTS
+            || m.faces.len().saturating_mul(segments as usize) > MAX_BEVEL_WORK
+        {
+            return err(format!(
+                "mesh_bevel_edges limit exceeded ({} verts, {} faces, {} segments)",
+                m.verts.len(),
+                m.faces.len(),
+                segments
+            ));
+        }
+        let params = crate::mesh_tools::BevelParams { width, segments, profile, clamp_overlap: true };
+        *m = crate::deform::bevel_ex(m, params);
+        Ok(())
+    });
+    let c = ctx.clone();
+    e.register_fn("mesh_decimate_quadric", move |id: i64, ratio: Dynamic| -> R<()> {
+        let ratio = num(&ratio)?.clamp(0.05, 1.0);
+        let mut c = c.borrow_mut();
+        let m = c.mesh_mut(id)?;
+        *m = crate::decimate::decimate(m, ratio);
+        Ok(())
+    });
+    let c = ctx.clone();
+    e.register_fn("mesh_dual_contour", move |id: i64, voxel: Dynamic| -> R<()> {
+        const MAX_DC_FACES: usize = 50_000;
+        const MAX_DC_GRID_DIM: f32 = 128.0;
+        let mut voxel = num(&voxel)?.clamp(0.02, 5.0);
+        let mut c = c.borrow_mut();
+        let m = c.mesh_mut(id)?;
+        if m.faces.len() > MAX_DC_FACES {
+            return err(format!(
+                "mesh_dual_contour limit exceeded ({} faces; max {MAX_DC_FACES})",
+                m.faces.len()
+            ));
+        }
+        if let Some((lo, hi)) = m.bounds() {
+            let max_extent = (hi - lo).max_element().max(1e-4);
+            let min_safe_voxel = (max_extent / MAX_DC_GRID_DIM).max(0.02);
+            voxel = voxel.max(min_safe_voxel);
+        }
+        match crate::remesh::remesh_dual_contour(m, voxel) {
+            Ok(out) => {
+                *m = out;
+                Ok(())
+            }
+            Err(msg) => err(msg),
+        }
+    });
+    let c = ctx.clone();
+    e.register_fn("mesh_recalc_normals", move |id: i64| -> R<()> {
+        let mut c = c.borrow_mut();
+        let m = c.mesh_mut(id)?;
+        // Orient closed shells consistently outward via signed tetrahedral volume.
+        let mut vol6 = 0.0f64;
+        for [a, b, d] in m.triangles() {
+            let va = m.verts[a as usize];
+            let vb = m.verts[b as usize];
+            let vd = m.verts[d as usize];
+            vol6 += va.dot(vb.cross(vd)) as f64;
+        }
+        if vol6 < -1e-6 {
+            m.flip_all();
+        }
+        Ok(())
+    });
+
     // ---- materials -------------------------------------------------------
     let c = ctx.clone();
     e.register_fn("color", move |id: i64| -> R<Array> {
@@ -524,6 +627,23 @@ fn push_line(ctx: &Shared, s: String) {
     }
 }
 
+/// Run `source` against a copy of `scene` with pre-populated float variables
+/// (used by `.atlas-fx` `RhaiGenerator` packages to inject knob values).
+pub fn run_with_vars(
+    source: &str,
+    vars: &[(String, f32)],
+    scene: &Scene,
+    selection: &[ObjId],
+    frame: f32,
+    opts: &Options,
+) -> Outcome {
+    let mut session = Session::default();
+    for (k, v) in vars {
+        session.scope.push(k.clone(), *v as f64);
+    }
+    run(source, scene, selection, frame, opts, &mut session, false)
+}
+
 /// Run `source` against a copy of `scene`. With `show_result` (the console)
 /// the value of the last expression is printed like a calculator would.
 pub fn run(source: &str, scene: &Scene, selection: &[ObjId], frame: f32, opts: &Options, session: &mut Session, show_result: bool) -> Outcome {
@@ -654,5 +774,113 @@ mod tests {
         assert_eq!(o.error, None);
         assert_eq!(o.output, vec!["false"]);
         assert!(o.selection.iter().all(|i| o.scene.get(*i).is_some()));
+    }
+
+    #[test]
+    fn host_vectorized_batch_mesh_helpers_run_safely() {
+        let o = go(
+            r#"
+            let id = add_primitive("cube");
+            let v0 = vert_count(id);
+            mesh_bevel_edges(id, 0.12, 2, 0.5);
+            let v_bev = vert_count(id);
+            mesh_noise_3d(id, 0.05, 1.5, 3);
+            mesh_laplacian_smooth(id, 0.25, 2);
+            mesh_recalc_normals(id);
+            mesh_decimate_quadric(id, 0.8);
+            let f_dec = face_count(id);
+            let d = add_primitive("cube");
+            mesh_dual_contour(d, 0.45);
+            let f_dc = face_count(d);
+            print(v0);
+            print(v_bev);
+            print(f_dec);
+            print(f_dc);
+            "#,
+        );
+        assert_eq!(o.error, None, "script failed: {:?}", o.error);
+        assert_eq!(o.output.len(), 4);
+        let v0: usize = o.output[0].parse().unwrap();
+        let v_bev: usize = o.output[1].parse().unwrap();
+        let f_dec: usize = o.output[2].parse().unwrap();
+        let f_dc: usize = o.output[3].parse().unwrap();
+        assert!(v_bev > v0, "bevel should increase vertices ({v_bev} > {v0})");
+        assert!(f_dec > 0, "decimated mesh should keep faces");
+        assert!(f_dc > 0, "dual contour should output faces");
+
+        // Verify run_with_vars injects knob parameters cleanly.
+        let vars = vec![("count".to_string(), 3.0), ("spacing".to_string(), 2.5)];
+        let g = run_with_vars(
+            r#"
+            let n = count.to_int();
+            for i in 0..n {
+                let c = add_cube();
+                set_location(c, i * spacing, 0, 0);
+            }
+            "#,
+            &vars,
+            &Scene::default(),
+            &[],
+            1.0,
+            &Options::default(),
+        );
+        assert_eq!(g.error, None, "run_with_vars failed: {:?}", g.error);
+        assert_eq!(g.scene.objects.len(), 3);
+    }
+
+    #[test]
+    fn fx_generator_sandbox_and_mesh_oom_caps_hold() {
+        // Without a project_dir, write_text and read_text are blocked.
+        let blocked = run_with_vars(
+            r#"write_text("scene.atlas", "pwned");"#,
+            &[],
+            &Scene::default(),
+            &[],
+            1.0,
+            &Options { project_dir: None, files_anywhere: false },
+        );
+        assert!(blocked.error.is_some(), "write_text must fail without project_dir");
+
+        // Repeated beveling hits the hard face/vertex cap instead of OOMing.
+        let bevel_bomb = run_with_vars(
+            r#"
+            let id = add_primitive("cube");
+            for i in 0..8 {
+                mesh_bevel_edges(id, 0.08, 6, 0.5);
+            }
+            "#,
+            &[],
+            &Scene::default(),
+            &[],
+            1.0,
+            &Options::default(),
+        );
+        assert!(
+            bevel_bomb.error.as_deref().is_some_and(|e| e.contains("mesh_bevel_edges limit exceeded")),
+            "expected bevel OOM cap error, got {:?}",
+            bevel_bomb.error
+        );
+
+        // Dual contour clamps extreme voxel resolution on large meshes safely.
+        let dc_clamped = run_with_vars(
+            r#"
+            let id = add_primitive("cube");
+            let vs = verts(id);
+            for v in 0..vs.len() {
+                let p = vs[v];
+                set_vert(id, v, p[0] * 100.0, p[1] * 100.0, p[2] * 100.0);
+            }
+            mesh_dual_contour(id, 0.001);
+            print(face_count(id));
+            "#,
+            &[],
+            &Scene::default(),
+            &[],
+            1.0,
+            &Options::default(),
+        );
+        assert_eq!(dc_clamped.error, None, "clamped dual contour should succeed: {:?}", dc_clamped.error);
+        let faces: usize = dc_clamped.output[0].parse().unwrap();
+        assert!(faces > 0 && faces < 200_000, "unexpected clamped face count: {faces}");
     }
 }

@@ -163,7 +163,7 @@ fn arm_chain() -> Armature {
 fn ik_reaches_a_reachable_target() {
     for target in [Vec3::new(1.0, 0.0, 1.0), Vec3::new(0.0, 1.2, 0.8), Vec3::new(-0.5, -0.5, 1.5)] {
         let mut a = arm_chain();
-        a.ik.push(IkChain { tip: 1, target, chain_len: 2, enabled: true });
+        a.ik.push(IkChain { tip: 1, target, chain_len: 2, enabled: true, ..Default::default() });
         let (_, tail) = a.solved_endpoints()[1];
         assert!(tail.distance(target) < 0.02, "tip {tail:?} vs target {target:?}");
         // Bone lengths are preserved by a rotation-only solver.
@@ -177,19 +177,19 @@ fn ik_reaches_a_reachable_target() {
 fn ik_with_an_unreachable_or_degenerate_target_stays_finite_and_points_at_it() {
     for target in [Vec3::new(0.0, 0.0, 50.0), Vec3::ZERO, Vec3::new(f32::NAN, 0.0, 0.0), Vec3::splat(1.0e9)] {
         let mut a = arm_chain();
-        a.ik.push(IkChain { tip: 1, target, chain_len: 2, enabled: true });
+        a.ik.push(IkChain { tip: 1, target, chain_len: 2, enabled: true, ..Default::default() });
         let ends = a.solved_endpoints();
         if target.is_finite() {
             assert!(ends.iter().all(|(h, t)| h.is_finite() && t.is_finite()), "target {target:?}");
         }
     }
     let mut a = arm_chain();
-    a.ik.push(IkChain { tip: 1, target: Vec3::new(5.0, 0.0, 0.0), chain_len: 2, enabled: true });
+    a.ik.push(IkChain { tip: 1, target: Vec3::new(5.0, 0.0, 0.0), chain_len: 2, enabled: true, ..Default::default() });
     assert!(a.solved_endpoints()[1].1.x > 1.5, "stretches toward the target");
     // Disabled chains do nothing; out-of-range tips are ignored.
     let mut b = arm_chain();
-    b.ik.push(IkChain { tip: 7, target: Vec3::X, chain_len: 2, enabled: true });
-    b.ik.push(IkChain { tip: 1, target: Vec3::X, chain_len: 2, enabled: false });
+    b.ik.push(IkChain { tip: 7, target: Vec3::X, chain_len: 2, enabled: true, ..Default::default() });
+    b.ik.push(IkChain { tip: 1, target: Vec3::X, chain_len: 2, enabled: false, ..Default::default() });
     assert_eq!(b.solved_endpoints(), arm_chain().solved_endpoints());
 }
 
@@ -205,7 +205,7 @@ fn bone_parent_loops_are_refused() {
 fn armature_survives_save_reopen_with_its_pose_and_ik() {
     let mut a = arm_chain();
     a.bones[0].rot = Vec3::new(10.0, 20.0, 30.0);
-    a.ik.push(IkChain { tip: 1, target: Vec3::new(1.0, 0.0, 1.0), chain_len: 2, enabled: true });
+    a.ik.push(IkChain { tip: 1, target: Vec3::new(1.0, 0.0, 1.0), chain_len: 2, enabled: true, ..Default::default() });
     let mut s = Scene::default();
     s.add(Object::new(0, "Rig", ObjKind::Armature(a.clone())));
     let back = Scene::from_json(&s.to_json()).unwrap();
@@ -294,4 +294,135 @@ fn geometry_nodes_scatter_and_instance_are_valid_meshes() {
     let _ = atlas_core::nodes::distribute_points(&Mesh::default(), 3.0, 1);
     let _ = atlas_core::nodes::distribute_points(&ground, -1.0, 1);
     let _ = atlas_core::nodes::instance_on_points(&Mesh::default(), &primitives::cube(1.0), 1.0);
+}
+
+// ------------------------------------------------------------ multi-material IO & scene
+
+fn multi_material_cube_scene() -> (Scene, u64) {
+    let mut scene = Scene::default();
+    let mut cube = primitives::cube(2.0);
+    // Assign slot 1 to faces whose normal points along +Z or -Z, slot 2 to +X or -X, slot 0 to +Y or -Y.
+    let mut z_faces = Vec::new();
+    let mut x_faces = Vec::new();
+    for (fi, f) in cube.faces.iter().enumerate() {
+        let n = cube.face_normal(f);
+        if n.z.abs() > 0.5 {
+            z_faces.push(fi);
+        } else if n.x.abs() > 0.5 {
+            x_faces.push(fi);
+        }
+    }
+    cube.assign_material_to_faces(&z_faces, 1);
+    cube.assign_material_to_faces(&x_faces, 2);
+
+    let mut obj = Object::new(0, "MultiCube", ObjKind::Mesh(MeshRef::new(cube)));
+    obj.material = Material { base_color: [0.9, 0.1, 0.1, 1.0], metallic: 0.1, roughness: 0.8, ..Default::default() };
+    let s1 = obj.add_material_slot(Material { base_color: [0.1, 0.9, 0.2, 1.0], metallic: 0.5, roughness: 0.4, ..Default::default() });
+    let s2 = obj.add_material_slot(Material { base_color: [0.1, 0.2, 0.95, 1.0], metallic: 0.9, roughness: 0.15, ..Default::default() });
+    assert_eq!((s1, s2), (1, 2));
+    let id = scene.add(obj);
+    (scene, id)
+}
+
+#[test]
+fn multi_material_glb_export_and_reimport_preserves_materials_and_face_slots() {
+    let (scene, id) = multi_material_cube_scene();
+    let opts = gltf::GlbOptions::for_scene(&scene);
+    let glb = gltf::export_scene(&scene, &[id], 1.0, &opts, &|_| None);
+
+    let tm = atlas_core::io::AnimTiming::of(&scene);
+    let nodes = gltf::read_nodes(&glb, None, tm).unwrap();
+    assert_eq!(nodes.len(), 1);
+    let mut reimported = Scene::default();
+    let ids = atlas_core::io::add_to_scene(&mut reimported, nodes, Vec3::ZERO);
+    let got = reimported.get(ids[0]).unwrap();
+    assert_eq!(got.material_slot_count(), 3);
+    assert!((got.material_at(0).base_color[0] - 0.9).abs() < 1e-4);
+    assert!((got.material_at(1).base_color[1] - 0.9).abs() < 1e-4);
+    assert!((got.material_at(2).base_color[2] - 0.95).abs() < 1e-4);
+    assert!((got.material_at(2).metallic - 0.9).abs() < 1e-4);
+    assert!((got.material_at(2).roughness - 0.15).abs() < 1e-4);
+
+    // Verify exact per-face material assignment by geometric face normal.
+    let m = got.mesh().unwrap();
+    assert_eq!(m.faces.len(), 12);
+    assert_eq!(m.face_materials.len(), 12);
+    for (fi, f) in m.faces.iter().enumerate() {
+        let n = m.face_normal(f);
+        let expected_slot = if n.z.abs() > 0.5 {
+            1
+        } else if n.x.abs() > 0.5 {
+            2
+        } else {
+            0
+        };
+        assert_eq!(m.face_material(fi), expected_slot, "triangle {fi} with normal {n:?} got wrong material slot");
+    }
+
+    // `read_exchange` path also preserves all 3 slots and exact face assignments.
+    let ex = gltf::read_exchange(&glb, None, tm).unwrap();
+    let mut ex_scene = Scene::default();
+    let ex_ids = ex.append(&mut ex_scene, Vec3::ZERO);
+    let ex_obj = ex_scene.get(ex_ids[0]).unwrap();
+    assert_eq!(ex_obj.material_slot_count(), 3);
+    assert_eq!(ex_obj.mesh().unwrap().face_materials, m.face_materials);
+}
+
+#[test]
+fn multi_material_usd_and_fbx_export_emit_distinct_materials_and_per_face_bindings() {
+    use atlas_core::io::{fbx_export, scene_export, usd};
+
+    let (scene, id) = multi_material_cube_scene();
+    let orig_mesh = scene.get(id).unwrap().mesh().unwrap().clone();
+    let ex = scene_export::build(&scene, &[], &scene_export::ExportOptions { up: scene_export::UpAxis::Z, ..Default::default() }, 1.0, &|_| None);
+    assert_eq!(ex.materials.len(), 3);
+
+    // USD / USDA + USDZ
+    let pkg = usd::build(&ex, "multicube");
+    assert!(pkg.usda.contains("def Material \"MultiCube_mat\""));
+    assert!(pkg.usda.contains("def Material \"MultiCube_mat_1\""));
+    assert!(pkg.usda.contains("def Material \"MultiCube_mat_2\""));
+    assert!(pkg.usda.contains("def GeomSubset \"mat_slot_0\""));
+    assert!(pkg.usda.contains("def GeomSubset \"mat_slot_1\""));
+    assert!(pkg.usda.contains("def GeomSubset \"mat_slot_2\""));
+    assert!(pkg.usda.contains("rel material:binding = </Root/Materials/MultiCube_mat_1>"));
+    assert!(pkg.usda.contains("rel material:binding = </Root/Materials/MultiCube_mat_2>"));
+    assert_eq!(pkg.usda.matches('{').count(), pkg.usda.matches('}').count());
+    let usdz = usd::write_usdz(&ex, "multicube");
+    assert!(!usdz.is_empty());
+
+    // FBX binary export -> re-import via `fbx::read_nodes` & `fbx::read_exchange`
+    let fbx_bytes = fbx_export::write(&ex);
+    assert!(fbx_bytes.windows(b"ByPolygon".len()).any(|w| w == b"ByPolygon"));
+    let nodes = fbx::read_nodes(&fbx_bytes, None, "multicube").unwrap();
+    assert_eq!(nodes.len(), 1);
+    let mut back = Scene::default();
+    let ids = atlas_core::io::add_to_scene(&mut back, nodes, Vec3::ZERO);
+    let got = back.get(ids[0]).unwrap();
+    assert_eq!(got.material_slot_count(), 3);
+    assert!((got.material_at(0).base_color[0] - 0.9).abs() < 1e-4);
+    assert!((got.material_at(1).base_color[1] - 0.9).abs() < 1e-4);
+    assert!((got.material_at(2).base_color[2] - 0.95).abs() < 1e-4);
+    assert_eq!(got.mesh().unwrap().face_materials, orig_mesh.face_materials);
+}
+
+#[test]
+fn multi_material_atlas_scene_save_and_reopen_is_lossless() {
+    let (mut scene, id) = multi_material_cube_scene();
+    // Also join a second distinct-material object and verify it survives save/reopen.
+    let mut sphere = Object::new(0, "GoldSphere", ObjKind::Mesh(MeshRef::new(primitives::uv_sphere(8, 6, 0.5))));
+    sphere.location = Vec3::new(4.0, 0.0, 0.0);
+    sphere.material = Material { base_color: [1.0, 0.85, 0.2, 1.0], metallic: 1.0, roughness: 0.1, ..Default::default() };
+    let sid = scene.add(sphere);
+    assert_eq!(scene.join(id, &[sid], 1.0), 1);
+
+    let json = scene.to_json();
+    let reopened = Scene::from_json(&json).unwrap();
+    assert_eq!(reopened, scene);
+    assert_eq!(reopened.to_json(), json);
+    let obj = reopened.get(id).unwrap();
+    assert_eq!(obj.material_slot_count(), 4);
+    assert!((obj.material_at(3).metallic - 1.0).abs() < 1e-6);
+    assert_eq!(obj.mesh().unwrap().face_materials.len(), obj.mesh().unwrap().faces.len());
+    assert!(obj.mesh().unwrap().face_materials.contains(&3));
 }

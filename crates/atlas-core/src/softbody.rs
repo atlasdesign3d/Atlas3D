@@ -1,17 +1,21 @@
-//! Soft bodies: a mesh that squashes and bounces back.
+//! Soft bodies: substepped XPBD elastic meshes that squash, bulge, and bounce back.
 //!
-//! Every vertex is a particle. Edges keep their length and a shape-matching
-//! goal (the vertices' best rigid fit) pulls them back toward the original
-//! shape; `stiffness` scales both, so 1 is almost a rigid body and low values
-//! are jelly. Position-based, so it never explodes, and deterministic.
+//! Every vertex is a particle governed by timestep-independent XPBD constraints
+//! (Macklin et al. MIG 2016):
+//! - Compliant edge distance constraints (stretch resistance).
+//! - Closed-mesh global volume conservation (hydrostatic overpressure preventing
+//!   flattening or inversion while creating natural sideways bulge).
+//! - Compliant rigid shape matching (restoring the mesh's rest shape without exploding).
 
 use crate::forces::{self, FieldSrc};
 use crate::mesh::ekey;
 use crate::physics::Collider;
 use crate::sim::Obstacle;
-use glam::{Mat3, Quat, Vec3};
+use crate::xpbd::{
+    mesh_signed_volume, solve_distance_xpbd, solve_mesh_volume_xpbd, solve_shape_matching_xpbd,
+};
+use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
 
 /// More vertices than this make baking too slow for a phone.
 pub const MAX_VERTS: usize = 4000;
@@ -44,139 +48,292 @@ pub struct Env<'a> {
 pub struct SoftSim {
     pub x: Vec<Vec3>,
     v: Vec<Vec3>,
+    inv_mass: Vec<f32>,
     /// Rest offsets from the rest center of mass.
     q: Vec<Vec3>,
     edges: Vec<(u32, u32, f32)>,
+    tris: Vec<[u32; 3]>,
+    rest_volume: f32,
+    preserve_volume: bool,
     rot: Quat,
+    // Reusable scratch buffers to avoid per-step heap allocations.
+    pred: Vec<Vec3>,
+    hit_ground: Vec<bool>,
+    edge_lambdas: Vec<f32>,
+    shape_lambdas: Vec<Vec3>,
+    vol_grad: Vec<Vec3>,
 }
 
-const ITERS: usize = 4;
+const SUBSTEPS: usize = 4;
+const ITERS_PER_SUBSTEP: usize = 1;
+
+fn is_closed_surface(tris: &[[u32; 3]]) -> bool {
+    if tris.len() < 4 {
+        return false;
+    }
+    let mut directed: Vec<(u32, u32)> = Vec::with_capacity(tris.len() * 3);
+    for &[a, b, c] in tris {
+        directed.push((a, b));
+        directed.push((b, c));
+        directed.push((c, a));
+    }
+    directed.sort_unstable();
+    for &(a, b) in &directed {
+        if directed.binary_search(&(b, a)).is_err() {
+            return false;
+        }
+    }
+    true
+}
 
 impl SoftSim {
     /// `world` are the vertex positions at the start.
     pub fn new(world: Vec<Vec3>, faces: &[Vec<u32>]) -> Self {
-        let n = world.len().max(1) as f32;
+        let len = world.len();
+        let n = len.max(1) as f32;
         let cm = world.iter().copied().sum::<Vec3>() / n;
-        let mut set = BTreeSet::new();
+        let mut raw_edges = Vec::with_capacity(faces.len() * 4);
+        let mut tris = Vec::with_capacity(faces.len() * 2);
         for f in faces {
-            for i in 0..f.len() {
-                let (a, b) = ekey(f[i], f[(i + 1) % f.len()]);
-                if a != b {
-                    set.insert((a, b));
+            let fl = f.len();
+            for i in 0..fl {
+                let (a, b) = ekey(f[i], f[(i + 1) % fl]);
+                if a != b && (b as usize) < len {
+                    raw_edges.push((a, b));
+                }
+            }
+            if fl >= 3 {
+                for k in 1..fl - 1 {
+                    let (a, b, c) = (f[0], f[k], f[k + 1]);
+                    if (a as usize) < len && (b as usize) < len && (c as usize) < len {
+                        tris.push([a, b, c]);
+                    }
                 }
             }
         }
-        let edges = set.into_iter().map(|(a, b)| (a, b, (world[a as usize] - world[b as usize]).length())).collect();
-        Self { v: vec![Vec3::ZERO; world.len()], q: world.iter().map(|p| *p - cm).collect(), x: world, edges, rot: Quat::IDENTITY }
+        raw_edges.sort_unstable();
+        raw_edges.dedup();
+        let edges: Vec<(u32, u32, f32)> = raw_edges
+            .into_iter()
+            .map(|(a, b)| (a, b, (world[a as usize] - world[b as usize]).length()))
+            .collect();
+        let mut rest_volume = mesh_signed_volume(&world, &tris);
+        // If triangles have inward winding, flip them so signed volume is positive.
+        if rest_volume < 0.0 {
+            for t in &mut tris {
+                t.swap(1, 2);
+            }
+            rest_volume = -rest_volume;
+        }
+        let preserve_volume = rest_volume > 1e-5 && is_closed_surface(&tris);
+        let q = world.iter().map(|p| *p - cm).collect();
+        let edge_count = edges.len();
+        Self {
+            v: vec![Vec3::ZERO; len],
+            inv_mass: vec![1.0; len],
+            q,
+            x: world,
+            edges,
+            tris,
+            rest_volume,
+            preserve_volume,
+            rot: Quat::IDENTITY,
+            pred: vec![Vec3::ZERO; len],
+            hit_ground: vec![false; len],
+            edge_lambdas: vec![0.0; edge_count],
+            shape_lambdas: vec![Vec3::ZERO; len],
+            vol_grad: vec![Vec3::ZERO; len],
+        }
     }
 
     pub fn center(&self) -> Vec3 {
         self.x.iter().copied().sum::<Vec3>() / self.x.len().max(1) as f32
     }
 
+    /// Current enclosed signed volume of the mesh (useful for monitoring compression/inversion).
+    pub fn volume(&self) -> f32 {
+        mesh_signed_volume(&self.x, &self.tris)
+    }
+
+    /// Rest signed volume recorded at initialization.
+    pub fn rest_volume(&self) -> f32 {
+        self.rest_volume
+    }
+
     pub fn step(&mut self, p: &SoftBody, env: &Env, dt: f32) {
         let n = self.x.len();
-        if n == 0 {
+        if n == 0 || dt <= 0.0 {
             return;
         }
-        let stiff = p.stiffness.powi(3).clamp(0.001, 1.0);
-        let mut pred: Vec<Vec3> = Vec::with_capacity(n);
-        for i in 0..n {
-            let mut a = env.gravity;
-            if !env.fields.is_empty() {
-                a += forces::accel(env.fields, self.x[i], env.time);
-            }
-            self.v[i] += a * dt;
-            pred.push(self.x[i] + self.v[i] * dt);
+        if self.pred.len() != n {
+            self.pred.resize(n, Vec3::ZERO);
+            self.hit_ground.resize(n, false);
+            self.inv_mass.resize(n, 1.0);
+            self.shape_lambdas.resize(n, Vec3::ZERO);
+            self.vol_grad.resize(n, Vec3::ZERO);
         }
-        let mut hit_ground = vec![false; n];
-        for _ in 0..ITERS {
-            // Edges keep their length.
-            for &(a, b, l) in &self.edges {
-                let d = pred[b as usize] - pred[a as usize];
-                let len = d.length();
-                if len > 1e-9 {
-                    let c = d * ((len - l) / len * 0.5 * stiff);
-                    pred[a as usize] += c;
-                    pred[b as usize] -= c;
-                }
-            }
-            // Shape matching: pull toward the best rigid fit.
-            let cm = pred.iter().copied().sum::<Vec3>() / n as f32;
-            let mut a = Mat3::ZERO;
-            for (p, q) in pred.iter().zip(&self.q) {
-                let r = *p - cm;
-                a += Mat3::from_cols(r * q.x, r * q.y, r * q.z);
-            }
-            self.rot = extract_rotation(a, self.rot);
-            for (p, q) in pred.iter_mut().zip(&self.q) {
-                let goal = cm + self.rot * *q;
-                *p += (goal - *p) * stiff;
-            }
-            // Collisions.
-            for (i, p) in pred.iter_mut().enumerate() {
-                if env.ground && p.z < 0.0 {
-                    p.z = 0.0;
-                    let k = 1.0 - env.friction.clamp(0.0, 1.0);
-                    p.x = self.x[i].x + (p.x - self.x[i].x) * k;
-                    p.y = self.x[i].y + (p.y - self.x[i].y) * k;
-                    hit_ground[i] = true;
-                }
-                for o in env.obstacles {
-                    push_out(p, o);
-                }
-            }
+        if self.edge_lambdas.len() != self.edges.len() {
+            self.edge_lambdas.resize(self.edges.len(), 0.0);
         }
-        // Velocities from the motion; damp the wobble but keep the overall
-        // movement (so a falling blob keeps falling).
-        let inv = 1.0 / dt;
-        let mut vcm = Vec3::ZERO;
-        for i in 0..n {
-            let pre = self.v[i];
-            self.v[i] = (pred[i] - self.x[i]) * inv;
-            if hit_ground[i] && pre.z < -1.0 && env.bounce > 0.0 {
-                self.v[i].z = self.v[i].z.max(-pre.z * env.bounce * 0.5);
-            }
-            vcm += self.v[i];
-        }
-        vcm /= n as f32;
-        let keep = 1.0 - p.damping.clamp(0.0, 1.0) * 0.5;
-        for ((v, x), p) in self.v.iter_mut().zip(self.x.iter_mut()).zip(&pred) {
-            *v = vcm + (*v - vcm) * keep;
-            *x = *p;
-        }
-    }
-}
 
-/// Rotation part of `a` (Müller's iterative extraction, warm-started).
-fn extract_rotation(a: Mat3, start: Quat) -> Quat {
-    let mut q = start;
-    for _ in 0..12 {
-        let r = Mat3::from_quat(q);
-        let omega = r.x_axis.cross(a.x_axis) + r.y_axis.cross(a.y_axis) + r.z_axis.cross(a.z_axis);
-        let denom = (r.x_axis.dot(a.x_axis) + r.y_axis.dot(a.y_axis) + r.z_axis.dot(a.z_axis)).abs() + 1e-9;
-        let omega = omega / denom;
-        let w = omega.length();
-        if w < 1e-9 {
-            break;
+        let s = p.stiffness.clamp(0.05, 1.0);
+        let t = 1.0 - s;
+        // Timestep-independent XPBD compliances: stiff=1 -> near-rigid, stiff=0.1 -> soft jelly.
+        let edge_compliance = 0.0001 + 0.035 * t * t * t;
+        let shape_compliance = 0.00015 + 0.055 * t * t * t;
+        let vol_compliance = 0.00005 + 0.0015 * t * t;
+
+        let sub_dt = dt / SUBSTEPS as f32;
+        let inv_sub_dt = 1.0 / sub_dt.max(1e-8);
+        let inv_n = 1.0 / n as f32;
+        let mu = env.friction.clamp(0.0, 2.0);
+        let has_obs = !env.obstacles.is_empty();
+        let has_fields = !env.fields.is_empty();
+        let g_dt = env.gravity * sub_dt;
+        let bounce_k = env.bounce.clamp(0.0, 1.0);
+        // Timestep-independent internal vibration damping (preserves center-of-mass motion).
+        let damp_rate = p.damping.clamp(0.0, 1.0) * 6.0;
+        let keep = (-damp_rate * sub_dt).exp();
+
+        for sub in 0..SUBSTEPS {
+            let sub_time = env.time + sub as f32 * sub_dt;
+            for i in 0..n {
+                if has_fields {
+                    self.v[i] +=
+                        (env.gravity + forces::accel(env.fields, self.x[i], sub_time)) * sub_dt;
+                } else {
+                    self.v[i] += g_dt;
+                }
+                self.pred[i] = self.x[i] + self.v[i] * sub_dt;
+                self.hit_ground[i] = false;
+            }
+
+            // Reset XPBD Lagrange multipliers for this substep.
+            self.edge_lambdas.fill(0.0);
+            self.shape_lambdas.fill(Vec3::ZERO);
+            let mut vol_lambda = 0.0f32;
+
+            if env.ground {
+                for (i, pos) in self.pred.iter_mut().enumerate() {
+                    if pos.z < 0.0 {
+                        pos.z = 0.0;
+                        self.hit_ground[i] = true;
+                    }
+                }
+            }
+
+            for _ in 0..ITERS_PER_SUBSTEP {
+                // 1. XPBD edge stretch constraints.
+                for (&(a, b, rest_len), lam) in self.edges.iter().zip(&mut self.edge_lambdas) {
+                    let (ia, ib) = (a as usize, b as usize);
+                    let (mut pa, mut pb) = (self.pred[ia], self.pred[ib]);
+                    solve_distance_xpbd(
+                        &mut pa,
+                        &mut pb,
+                        self.inv_mass[ia],
+                        self.inv_mass[ib],
+                        rest_len,
+                        edge_compliance,
+                        sub_dt,
+                        lam,
+                    );
+                    self.pred[ia] = pa;
+                    self.pred[ib] = pb;
+                }
+
+                // 2. XPBD global volume preservation (prevents collapse/inversion).
+                if self.preserve_volume {
+                    solve_mesh_volume_xpbd(
+                        &mut self.pred,
+                        &self.inv_mass,
+                        &self.tris,
+                        self.rest_volume,
+                        vol_compliance,
+                        sub_dt,
+                        &mut vol_lambda,
+                        &mut self.vol_grad,
+                    );
+                }
+
+                // 3. XPBD compliant shape matching.
+                solve_shape_matching_xpbd(
+                    &mut self.pred,
+                    &self.inv_mass,
+                    &self.q,
+                    &mut self.rot,
+                    shape_compliance,
+                    sub_dt,
+                    &mut self.shape_lambdas,
+                );
+
+                // 4. Collisions with ground (Coulomb friction) & obstacles.
+                if env.ground || has_obs {
+                    for (i, pos) in self.pred.iter_mut().enumerate() {
+                        if env.ground && pos.z < 0.0 {
+                            let pen = -pos.z;
+                            pos.z = 0.0;
+                            if mu > 0.0 {
+                                let xi = self.x[i];
+                                let dx = pos.x - xi.x;
+                                let dy = pos.y - xi.y;
+                                let slide = (dx * dx + dy * dy).sqrt();
+                                if slide > 1e-12 {
+                                    let max_fric = mu * pen;
+                                    if slide <= max_fric {
+                                        pos.x = xi.x;
+                                        pos.y = xi.y;
+                                    } else {
+                                        let scale = (slide - max_fric) / slide;
+                                        pos.x = xi.x + dx * scale;
+                                        pos.y = xi.y + dy * scale;
+                                    }
+                                }
+                            }
+                            self.hit_ground[i] = true;
+                        }
+                        if has_obs {
+                            for o in env.obstacles {
+                                push_out(pos, o);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Derive velocities from XPBD position deltas; apply bounce & internal damping.
+            let mut vcm = Vec3::ZERO;
+            for i in 0..n {
+                let pre = self.v[i];
+                let mut nv = (self.pred[i] - self.x[i]) * inv_sub_dt;
+                if self.hit_ground[i] && pre.z < -0.75 && bounce_k > 0.0 {
+                    nv.z = nv.z.max(-pre.z * bounce_k);
+                }
+                self.v[i] = nv;
+                vcm += nv;
+            }
+            vcm *= inv_n;
+            for ((v, x), &pos) in self.v.iter_mut().zip(self.x.iter_mut()).zip(&self.pred) {
+                *v = vcm + (*v - vcm) * keep;
+                *x = pos;
+            }
         }
-        q = (Quat::from_axis_angle(omega / w, w) * q).normalize();
     }
-    q
 }
 
 /// Move `p` out of the obstacle (the surface it was pushed to).
+#[inline]
 pub fn push_out(p: &mut Vec3, o: &Obstacle) {
     match o.collider {
         Collider::Sphere { r } => {
             let d = *p - o.pos;
-            let dist = d.length();
-            if dist < r {
-                *p = o.pos + if dist > 1e-6 { d / dist } else { Vec3::Z } * r;
+            let d2 = d.length_squared();
+            if d2 < r * r {
+                let dir = if d2 > 1e-12 { d * d2.sqrt().recip() } else { Vec3::Z };
+                *p = o.pos + dir * r;
             }
         }
         Collider::Box { half } => {
-            let local = o.quat.inverse() * (*p - o.pos);
+            let local = o.quat.conjugate() * (*p - o.pos);
             let depth = half - local.abs();
             if depth.x < 0.0 || depth.y < 0.0 || depth.z < 0.0 {
                 return;
@@ -269,5 +426,45 @@ mod tests {
         }
         let low = sim.x.iter().map(|p| p.z).fold(f32::MAX, f32::min);
         assert!(low > 1.35, "sank into the platform: {low}");
+    }
+
+    #[test]
+    fn xpbd_softbody_preserves_volume_on_floor_bounce() {
+        let mut sim = cube_at(4.0);
+        let v0 = sim.rest_volume();
+        assert!((v0 - 8.0).abs() < 1e-4, "rest volume = {v0}");
+        let p = SoftBody { stiffness: 0.3, damping: 0.08 };
+        let dt = 1.0 / 96.0;
+        let mut min_vol = f32::MAX;
+        let mut min_cz = f32::MAX;
+        let mut touched = false;
+        let mut bounce_apex = 0.0f32;
+        for i in 0..(3.0 / dt) as usize {
+            let env = Env {
+                gravity: Vec3::new(0.0, 0.0, -9.81),
+                ground: true,
+                obstacles: &[],
+                fields: &[],
+                time: i as f32 * dt,
+                bounce: 0.7,
+                friction: 0.4,
+            };
+            sim.step(&p, &env, dt);
+            let v = sim.volume();
+            assert!(v.is_finite() && v > 0.0, "softbody inverted or blew up: vol={v}");
+            min_vol = min_vol.min(v);
+            let cz = sim.center().z;
+            min_cz = min_cz.min(cz);
+            if cz < 0.95 {
+                touched = true;
+            }
+            if touched {
+                bounce_apex = bounce_apex.max(cz);
+            }
+        }
+        assert!(touched && min_cz < 0.95, "softbody never squashed: min_cz={min_cz}");
+        assert!(bounce_apex > 1.2, "softbody failed to bounce above rest height 1.0: apex={bounce_apex}");
+        assert!(min_vol > v0 * 0.85, "excessive volume collapse during impact: {min_vol} vs {v0}");
+        assert!((sim.volume() - v0).abs() / v0 < 0.05, "volume did not recover: {} vs {v0}", sim.volume());
     }
 }

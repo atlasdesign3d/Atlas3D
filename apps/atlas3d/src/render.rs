@@ -12,28 +12,211 @@ use std::sync::Arc;
 pub struct RenderMesh {
     pub bounds: Option<(Vec3,Vec3)>,
     pub tris: Vec<f32>,
-    pub edges: Vec<f32>,
+    pub edges: Arc<Vec<f32>>,
     /// Floats per vertex in `tris`: 11, or 15 with colors.
     pub stride: usize,
+    /// Stable GPU buffer identity for in-place `glBufferSubData` updates during
+    /// interactive vertex painting (0 = immutable pointer-keyed mesh).
+    pub stable_id: u64,
+    /// Monotonic revision bumped when `tris` updates in place for `stable_id`.
+    pub data_rev: u64,
+}
+
+/// Fast sRGB-ish (`c^2.2`) conversion using a 256-entry LUT with linear
+/// interpolation (avoids 3x `powf(2.2)` per triangle corner during vertex paint).
+#[inline]
+fn srgb_to_linear_fast(c: f32) -> f32 {
+    static LUT: std::sync::OnceLock<[f32; 257]> = std::sync::OnceLock::new();
+    let lut = LUT.get_or_init(|| {
+        let mut t = [0.0f32; 257];
+        for (i, slot) in t.iter_mut().enumerate() {
+            *slot = (i as f32 / 256.0).powf(2.2);
+        }
+        t
+    });
+    let x = c.clamp(0.0, 1.0) * 256.0;
+    let i = (x as usize).min(255);
+    let frac = x - i as f32;
+    lut[i] + (lut[i + 1] - lut[i]) * frac
+}
+
+struct BaseMeshEntry {
+    id: atlas_core::scene::ObjId,
+    source: std::sync::Weak<Mesh>,
+    rev: u64,
+    topo: (usize, usize, usize, u64),
+    /// Active weight-heatmap state `(bone_name, weight_rev)` when caching heatmap colors.
+    weight_key: Option<(String, u64)>,
+    render: Arc<RenderMesh>,
+}
+
+fn mesh_geom_sig(m: &Mesh) -> (usize, usize, usize, u64) {
+    let sample = |v: Vec3| -> u64 {
+        (v.x.to_bits() as u64)
+            ^ ((v.y.to_bits() as u64).rotate_left(21))
+            ^ ((v.z.to_bits() as u64).rotate_left(42))
+    };
+    let n = m.verts.len();
+    let mut sig = u64::from(m.smooth);
+    if n > 0 {
+        sig ^= sample(m.verts[0]).rotate_left(3);
+        sig ^= sample(m.verts[n / 2]).rotate_left(13);
+        sig ^= sample(m.verts[n - 1]).rotate_left(29);
+    }
+    (n, m.faces.len(), m.tri_count(), sig)
 }
 
 /// One active sculpt/vertex-paint mesh. A weak source identity avoids retaining
 /// scene data or forcing an extra copy on write while still detecting edits.
 #[derive(Default)]
 pub struct BaseMeshCache {
-    entry: Option<(atlas_core::scene::ObjId, std::sync::Weak<Mesh>, Arc<RenderMesh>)>,
+    entry: Option<BaseMeshEntry>,
+    next_stable_id: u64,
 }
 
 impl BaseMeshCache {
     pub fn get(&mut self, id: atlas_core::scene::ObjId, source: &atlas_core::mesh::MeshRef) -> Arc<RenderMesh> {
+        self.get_inner(id, source, false)
+    }
+
+    /// Fast path for interactive Vertex Paint: when geometry & topology are
+    /// unchanged and vertex colors are present, updates only the 4 color floats
+    /// without rebuilding normals, bounds, or edge HashSets, and preserves
+    /// `stable_id` so the GPU updates via `glBufferSubData` even across `Arc::make_mut` clones.
+    pub fn get_for_vpaint(&mut self, id: atlas_core::scene::ObjId, source: &atlas_core::mesh::MeshRef) -> Arc<RenderMesh> {
+        self.get_inner(id, source, true)
+    }
+
+    /// Fast path for interactive Weight Painting: builds a stride-15 heatmap
+    /// RenderMesh once and updates ONLY the 4 per-vertex color floats in-place
+    /// via `stable_id` / `glBufferSubData` whenever weights or active bone change.
+    pub fn get_for_weight_heatmap(
+        &mut self,
+        id: atlas_core::scene::ObjId,
+        source: &atlas_core::mesh::MeshRef,
+        skin: &atlas_core::rig::Skin,
+        bone: &str,
+        weight_rev: u64,
+    ) -> Arc<RenderMesh> {
         let identity = Arc::downgrade(&source.0);
-        if let Some((old_id, old_source, render)) = &self.entry {
-            if *old_id == id && old_source.ptr_eq(&identity) {
-                return render.clone();
+        let rev = source.rev();
+        let m = source.get();
+        let topo = mesh_geom_sig(m);
+        if let Some(old) = &self.entry {
+            if old.id == id && old.weight_key.is_some() {
+                let same_weights = old
+                    .weight_key
+                    .as_ref()
+                    .is_some_and(|(b, wr)| b == bone && *wr == weight_rev);
+                if old.source.ptr_eq(&identity) && old.rev == rev && same_weights {
+                    return old.render.clone();
+                }
+                if old.topo == topo && old.render.stride == 15 {
+                    let mut tris = old.render.tris.clone();
+                    let mut off = 0usize;
+                    for f in &m.faces {
+                        if f.len() < 3 {
+                            continue;
+                        }
+                        for k in 1..f.len() - 1 {
+                            for &ci in &[0, k, k + 1] {
+                                let vi = f[ci] as usize;
+                                let c = atlas_core::weights::heatmap_color(skin.weight(bone, vi));
+                                tris[off + 11] = srgb_to_linear_fast(c[0]);
+                                tris[off + 12] = srgb_to_linear_fast(c[1]);
+                                tris[off + 13] = srgb_to_linear_fast(c[2]);
+                                tris[off + 14] = c[3];
+                                off += 15;
+                            }
+                        }
+                    }
+                    let updated = Arc::new(RenderMesh {
+                        bounds: old.render.bounds,
+                        tris,
+                        edges: old.render.edges.clone(),
+                        stride: 15,
+                        stable_id: old.render.stable_id,
+                        data_rev: old.render.data_rev.wrapping_add(1),
+                    });
+                    self.entry = Some(BaseMeshEntry {
+                        id,
+                        source: identity,
+                        rev,
+                        topo,
+                        weight_key: Some((bone.to_string(), weight_rev)),
+                        render: updated.clone(),
+                    });
+                    return updated;
+                }
             }
         }
-        let render = Arc::new(RenderMesh::build(source.get()));
-        self.entry = Some((id, identity, render.clone()));
+        self.next_stable_id = self.next_stable_id.wrapping_add(1).max(1);
+        let mut built = RenderMesh::build_weight_heatmap(m, skin, bone);
+        built.stable_id = self.next_stable_id;
+        let render = Arc::new(built);
+        self.entry = Some(BaseMeshEntry {
+            id,
+            source: identity,
+            rev,
+            topo,
+            weight_key: Some((bone.to_string(), weight_rev)),
+            render: render.clone(),
+        });
+        render
+    }
+
+    fn get_inner(&mut self, id: atlas_core::scene::ObjId, source: &atlas_core::mesh::MeshRef, vcolor_fast: bool) -> Arc<RenderMesh> {
+        let identity = Arc::downgrade(&source.0);
+        let rev = source.rev();
+        let m = source.get();
+        let topo = mesh_geom_sig(m);
+        if let Some(old) = &self.entry {
+            if old.id == id && old.weight_key.is_none() {
+                if old.source.ptr_eq(&identity) && old.rev == rev {
+                    return old.render.clone();
+                }
+                if vcolor_fast && old.topo == topo && old.render.stride == 15 && m.has_vcolors() {
+                    let mut tris = old.render.tris.clone();
+                    let mut off = 0usize;
+                    for f in &m.faces {
+                        if f.len() < 3 {
+                            continue;
+                        }
+                        for k in 1..f.len() - 1 {
+                            for &ci in &[0, k, k + 1] {
+                                let vi = f[ci] as usize;
+                                let c = m.vcolor_at(vi);
+                                tris[off + 11] = srgb_to_linear_fast(c[0]);
+                                tris[off + 12] = srgb_to_linear_fast(c[1]);
+                                tris[off + 13] = srgb_to_linear_fast(c[2]);
+                                tris[off + 14] = c[3];
+                                off += 15;
+                            }
+                        }
+                    }
+                    let updated = Arc::new(RenderMesh {
+                        bounds: old.render.bounds,
+                        tris,
+                        edges: old.render.edges.clone(),
+                        stride: 15,
+                        stable_id: old.render.stable_id,
+                        data_rev: old.render.data_rev.wrapping_add(1),
+                    });
+                    self.entry = Some(BaseMeshEntry { id, source: identity, rev, topo, weight_key: None, render: updated.clone() });
+                    return updated;
+                }
+            }
+        }
+        let stable_id = if vcolor_fast {
+            self.next_stable_id = self.next_stable_id.wrapping_add(1).max(1);
+            self.next_stable_id
+        } else {
+            0
+        };
+        let mut built = RenderMesh::build(m);
+        built.stable_id = stable_id;
+        let render = Arc::new(built);
+        self.entry = Some(BaseMeshEntry { id, source: identity, rev, topo, weight_key: None, render: render.clone() });
         render
     }
 
@@ -43,6 +226,111 @@ impl BaseMeshCache {
 }
 
 impl RenderMesh {
+    /// Build a smooth shaded weight-heatmap RenderMesh (stride 15) where each
+    /// vertex carries the active bone's linear RGB heatmap color.
+    pub fn build_weight_heatmap(m: &Mesh, skin: &atlas_core::rig::Skin, bone: &str) -> RenderMesh {
+        let vn = m.vertex_normals();
+        let stride = 15;
+        let mut tris = Vec::with_capacity(m.tri_count() * 3 * stride);
+        for (fi, f) in m.faces.iter().enumerate() {
+            if f.len() < 3 {
+                continue;
+            }
+            let fnrm = m.face_normal(f);
+            for k in 1..f.len() - 1 {
+                for &ci in &[0, k, k + 1] {
+                    let i = f[ci];
+                    let p = m.verts[i as usize];
+                    let sn = vn[i as usize];
+                    let n = if m.smooth { sn } else { fnrm };
+                    let u = m.uv_corner(fi, ci);
+                    let c = atlas_core::weights::heatmap_color(skin.weight(bone, i as usize));
+                    tris.extend_from_slice(&[
+                        p.x, p.y, p.z,
+                        n.x, n.y, n.z,
+                        sn.x, sn.y, sn.z,
+                        u.x, u.y,
+                        srgb_to_linear_fast(c[0]),
+                        srgb_to_linear_fast(c[1]),
+                        srgb_to_linear_fast(c[2]),
+                        c[3],
+                    ]);
+                }
+            }
+        }
+        let mut edges = Vec::new();
+        for [a, b] in m.edges() {
+            let (p, q) = (m.verts[a as usize], m.verts[b as usize]);
+            edges.extend_from_slice(&[p.x, p.y, p.z, q.x, q.y, q.z]);
+        }
+        RenderMesh { bounds: m.bounds(), tris, edges: Arc::new(edges), stride, stable_id: 0, data_rev: 0 }
+    }
+
+    /// Split a mesh into one `RenderMesh` per active material slot (`face_materials`),
+    /// sharing computed vertex normals and bounds so each face group draws with its
+    /// own PBR material (color, metallic/roughness, textures).
+    pub fn build_by_material_slot(m: &Mesh, slot_count: usize) -> Vec<(u16, RenderMesh)> {
+        let slots = slot_count.max(1);
+        let vn = m.vertex_normals();
+        let colored = m.has_vcolors();
+        let stride = if colored { 15 } else { 11 };
+        let mut buckets: Vec<Vec<f32>> = vec![Vec::new(); slots];
+        for (fi, f) in m.faces.iter().enumerate() {
+            if f.len() < 3 {
+                continue;
+            }
+            let raw_slot = m.face_material(fi) as usize;
+            let slot = if raw_slot < slots { raw_slot } else { 0 };
+            let tris = &mut buckets[slot];
+            let fnrm = m.face_normal(f);
+            for k in 1..f.len() - 1 {
+                for &ci in &[0, k, k + 1] {
+                    let i = f[ci];
+                    let p = m.verts[i as usize];
+                    let sn = vn[i as usize];
+                    let n = if m.smooth { sn } else { fnrm };
+                    let u = m.uv_corner(fi, ci);
+                    tris.extend_from_slice(&[p.x, p.y, p.z, n.x, n.y, n.z, sn.x, sn.y, sn.z, u.x, u.y]);
+                    if colored {
+                        let c = m.vcolor_at(i as usize);
+                        tris.extend_from_slice(&[
+                            srgb_to_linear_fast(c[0]),
+                            srgb_to_linear_fast(c[1]),
+                            srgb_to_linear_fast(c[2]),
+                            c[3],
+                        ]);
+                    }
+                }
+            }
+        }
+        let mut edges_vec = Vec::new();
+        for [a, b] in m.edges() {
+            let (p, q) = (m.verts[a as usize], m.verts[b as usize]);
+            edges_vec.extend_from_slice(&[p.x, p.y, p.z, q.x, q.y, q.z]);
+        }
+        let shared_edges = Arc::new(edges_vec);
+        let empty_edges = Arc::new(Vec::new());
+        let bounds = m.bounds();
+        let mut out = Vec::new();
+        let mut attached_edges = false;
+        for (slot_idx, tris) in buckets.into_iter().enumerate() {
+            if tris.is_empty() {
+                continue;
+            }
+            let edges = if !attached_edges {
+                attached_edges = true;
+                shared_edges.clone()
+            } else {
+                empty_edges.clone()
+            };
+            out.push((
+                slot_idx as u16,
+                RenderMesh { bounds, tris, edges, stride, stable_id: 0, data_rev: 0 },
+            ));
+        }
+        out
+    }
+
     pub fn build(m: &Mesh) -> RenderMesh {
         let vn = m.vertex_normals();
         let colored = m.has_vcolors();
@@ -65,7 +353,12 @@ impl RenderMesh {
                         // Painted colors are display values, like texture
                         // bytes (which the GPU decodes from sRGB).
                         let c = m.vcolor_at(i as usize);
-                        tris.extend_from_slice(&[c[0].powf(2.2), c[1].powf(2.2), c[2].powf(2.2), c[3]]);
+                        tris.extend_from_slice(&[
+                            srgb_to_linear_fast(c[0]),
+                            srgb_to_linear_fast(c[1]),
+                            srgb_to_linear_fast(c[2]),
+                            c[3],
+                        ]);
                     }
                 }
             }
@@ -75,7 +368,7 @@ impl RenderMesh {
             let (p, q) = (m.verts[a as usize], m.verts[b as usize]);
             edges.extend_from_slice(&[p.x, p.y, p.z, q.x, q.y, q.z]);
         }
-        RenderMesh { bounds: m.bounds(), tris, edges, stride }
+        RenderMesh { bounds: m.bounds(), tris, edges: Arc::new(edges), stride, stable_id: 0, data_rev: 0 }
     }
 }
 
@@ -122,6 +415,10 @@ pub struct SurfaceDraw {
     pub metal_tex: Option<Arc<crate::textures::TexImage>>,
     pub ao_tex: Option<Arc<crate::textures::TexImage>>,
     pub height_tex: Option<Arc<crate::textures::TexImage>>,
+    /// Optional live `.atlas-fx` GLSL PBR shader program source & hash.
+    pub glsl_mat: Option<atlas_core::nodes::GlslMaterial>,
+    /// Packed `u_fx_knobs[4]` uniform values uploaded when `glsl_mat.uses_fx_knobs`.
+    pub fx_knobs: [[f32; 4]; 4],
 }
 
 impl SurfaceDraw {
@@ -134,6 +431,8 @@ impl SurfaceDraw {
             metal_tex: get(&m.metal_tex),
             ao_tex: get(&m.ao_tex),
             height_tex: get(&m.height_tex),
+            glsl_mat: None,
+            fx_knobs: [[0.0; 4]; 4],
         }
     }
 
@@ -247,6 +546,8 @@ struct GpuMesh {
     vao: glow::VertexArray,
     vbo: glow::Buffer,
     count: i32,
+    stride: usize,
+    data_rev: u64,
     evao: glow::VertexArray,
     evbo: glow::Buffer,
     ecount: i32,
@@ -261,6 +562,9 @@ struct VideoGpuTex {
 struct GpuTex {
     keep: Arc<crate::textures::TexImage>,
     tex: glow::Texture,
+    width: u32,
+    height: u32,
+    linear_filter: bool,
     last_used: u64,
 }
 
@@ -338,7 +642,13 @@ pub struct Renderer {
     /// How many shadow maps were drawn (shown by the benchmark).
     pub shadow_draws: u64,
     /// Some item left surface maps bound (they are cleared by the next item).
-    surf_maps_on: bool,}
+    surf_maps_on: bool,
+    /// Compiled `.atlas-fx` live GLSL PBR programs keyed by `GlslMaterial.hash`,
+    /// with last-used frame for bounded LRU eviction (prevents GPU program leaks).
+    fx_progs: HashMap<u64, (Option<glow::Program>, u64)>,
+    /// True when the GL/GLES3 context supports linear `RGBA16F` half-float sky textures.
+    rgba16f_sky_supported: bool,
+}
 
 struct ShadowTarget {
     fb: glow::Framebuffer,
@@ -407,12 +717,14 @@ uniform mat4 u_proj;
 uniform float u_outline;
 uniform vec2 u_vp;
 out vec3 v_wpos;
+out vec3 v_lpos;
 out vec3 v_nrm;
 out vec2 v_uv;
 out vec4 v_col;
 void main() {
     vec4 w = u_model * vec4(a_pos, 1.0);
     v_wpos = w.xyz;
+    v_lpos = a_pos;
     v_uv = a_uv;
     v_col = a_col;
     v_nrm = normalize(mat3(u_nmat) * a_nrm);
@@ -431,6 +743,7 @@ void main() {
 const MESH_FS: &str = r#"
 precision highp float;
 in vec3 v_wpos;
+in vec3 v_lpos;
 in vec3 v_nrm;
 in vec2 v_uv;
 in vec4 v_col;
@@ -617,6 +930,8 @@ vec3 aces(vec3 x) {
     return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
 }
 
+// ATLAS_FX_DECLS
+
 void main() {
     if (u_mode == 2) {
         if (u_art_outline == 1 && u_has_tex == 1 && texture(u_tex, v_uv*u_uv.xy+u_uv.zw).a < 0.5) discard;
@@ -628,6 +943,7 @@ void main() {
     vec3 base = u_color.rgb * v_col.rgb;
     float alpha = u_color.a;
     vec3 emit_map = vec3(1.0);
+    vec3 fx_emit_add = vec3(0.0);
     vec2 uv = v_uv * u_uv.xy + u_uv.zw;
     float metal = u_metal;
     float roughv = u_rough;
@@ -635,6 +951,13 @@ void main() {
     vec3 n0 = n;
     float fa = alpha;   // alpha written out
     float fm = 1.0;     // color multiplier (glass is written premultiplied)
+    int fx_flags = u_fx;
+    float trans = (u_fx & 1) != 0 ? u_sf0.x : 0.0;
+    float iorv = u_sf0.y;
+    float specv = u_sf0.z;
+    float sss = (u_fx & 2) != 0 ? u_sf1.x : 0.0;
+    float cc = (u_fx & 4) != 0 ? u_sf2.x : 0.0;
+    float sh = (u_fx & 8) != 0 ? u_sf1.z : 0.0;
     if (u_mode == 1) {
         if (u_has_height == 1 && u_fxq == 1 && u_sf3.x > 0.0) {
             // Simple parallax: slide the UVs along the view direction by the height.
@@ -672,6 +995,7 @@ void main() {
                 n = normalize(S * (mapN.x / lS) + T * (mapN.y / lT) + n * mapN.z);
             }
         }
+        // ATLAS_FX_HOOK
     }
     if (alpha <= 0.0) discard;
     if (u_pure_emission == 1 && u_mode == 1) {
@@ -700,13 +1024,9 @@ void main() {
     } else {
         float rough = clamp(roughv, 0.03, 1.0);
         float shin = 2.0 / (rough * rough * rough * rough) - 2.0;
-        float trans = (u_fx & 1) != 0 ? u_sf0.x : 0.0;
-        float sss = (u_fx & 2) != 0 ? u_sf1.x : 0.0;
-        float cc = (u_fx & 4) != 0 ? u_sf2.x : 0.0;
         float ccr = max(u_sf2.y, 0.05);
-        float sh = (u_fx & 8) != 0 ? u_sf1.z : 0.0;
-        float aniso = ((u_fx & 16) != 0 && u_fxq == 1) ? u_sf2.z : 0.0;
-        float f0d = pow((u_sf0.y - 1.0) / (u_sf0.y + 1.0), 2.0) * 2.0 * u_sf0.z;
+        float aniso = ((fx_flags & 16) != 0 && u_fxq == 1) ? u_sf2.z : 0.0;
+        float f0d = pow((iorv - 1.0) / (iorv + 1.0), 2.0) * 2.0 * specv;
         vec3 hue = base / max(dot(base, vec3(0.3333)), 1e-3);
         vec3 f0 = mix(vec3(f0d) * mix(vec3(1.0), hue, u_sf0.w), base, metal);
         vec3 diff = base * (1.0 - metal) * (1.0 - trans);
@@ -735,7 +1055,7 @@ void main() {
         }
         vec3 coat = vec3(0.0);
         col = u_ambient * base * (1.0 - trans) * ao;
-        if (u_environment == 1 || u_fx != 0) {
+        if (u_environment == 1 || fx_flags != 0) {
             vec3 F = f0 + (1.0 - f0) * pow(1.0 - ndv, 5.0);
             if (u_environment == 1) col += environment_lod(n, 1.0) * diff * ao;
             col += fx_env(reflect(-V, n), rough) * F * (1.0 - 0.5 * rough) * mix(1.0, ao, 0.7);
@@ -813,7 +1133,7 @@ void main() {
             // Glass: the sky seen through it (refracted), tinted and frosted by roughness.
             float Fv = f0d + (1.0 - f0d) * pow(1.0 - ndv, 5.0);
             float seen = trans * (1.0 - metal) * (1.0 - Fv);
-            vec3 Rr = refract(-V, n, 1.0 / u_sf0.y);
+            vec3 Rr = refract(-V, n, 1.0 / max(iorv, 1.01));
             if (dot(Rr, Rr) < 1e-4) Rr = reflect(-V, n);
             float absorb = 1.0 - dot(u_glass, vec3(0.3333));
             float clear = seen * (1.0 - 0.75 * absorb) * (1.0 - 0.7 * roughv);
@@ -826,7 +1146,7 @@ void main() {
             float bands = max(u_bands.x, 2.0);
             col = floor(base*bands+0.5)/bands * clamp(floor(length(col)*bands+0.5)/bands,0.25,1.0);
         }
-        col += base * u_emit * emit_map;
+        col += base * u_emit * emit_map + fx_emit_add;
         if (u_hdr == 1) { o_color = vec4(max(col, vec3(0.0)) * fm, fa); return; }
         if (u_hdr == 2) { col = max(col, vec3(0.0)); o_color = vec4(pow(col / (vec3(1.0) + col), vec3(1.0 / 2.2)) * fm, fa); return; }
         col = aces(col);
@@ -1224,7 +1544,10 @@ impl Renderer {
                 box_vao,
                 box_vbo,
                 shadow_draws: 0,
-                surf_maps_on: false,            })
+                surf_maps_on: false,
+                fx_progs: HashMap::new(),
+                rgba16f_sky_supported: !embedded || gl.version().major >= 3,
+            })
         }
     }
 
@@ -1249,6 +1572,11 @@ impl Renderer {
             gl.delete_program(self.stretch_prog);
             gl.delete_vertex_array(self.stretch_vao);
             gl.delete_program(self.mesh_prog);
+            for (_, (prog, _)) in self.fx_progs.drain() {
+                if let Some(p) = prog {
+                    gl.delete_program(p);
+                }
+            }
             gl.delete_program(self.line_prog);
             gl.delete_program(self.tex_prog);
             gl.delete_program(self.part_prog);
@@ -1372,7 +1700,12 @@ impl Renderer {
                 it.mesh.tris.len().hash(&mut h);
                 it.model.to_cols_array().iter().for_each(|f| f.to_bits().hash(&mut h));
                 it.uv_transform.iter().for_each(|f| f.to_bits().hash(&mut h));
-                it.base_tex.as_ref().map(|t| Arc::as_ptr(t) as usize).hash(&mut h);
+                // Live paint updates refresh albedo pixels only and must not invalidate
+                // the shadow-map FBO every stroke frame.
+                it.base_tex
+                    .as_ref()
+                    .map(|t| if t.live { usize::MAX } else { Arc::as_ptr(t) as usize })
+                    .hash(&mut h);
             }
             h.finish()
         };
@@ -1425,10 +1758,29 @@ impl Renderer {
     }
 
     fn gpu(&mut self, gl: &glow::Context, mesh: &Arc<RenderMesh>) -> Option<(glow::VertexArray, i32, glow::VertexArray, i32)> {
-        let key = Arc::as_ptr(mesh) as usize;
+        // Stable IDs use bit 0 = 1 so they never collide with aligned Arc pointers.
+        let key = if mesh.stable_id != 0 {
+            ((mesh.stable_id as usize) << 1) | 1
+        } else {
+            Arc::as_ptr(mesh) as usize
+        };
         let frame = self.frame;
+        let new_count = (mesh.tris.len() / mesh.stride) as i32;
+        let new_ecount = (mesh.edges.len() / 3) as i32;
         if let Some(g) = self.cache.get_mut(&key) {
             if Arc::ptr_eq(&g.keep, mesh) {
+                g.last_used = frame;
+                return Some((g.vao, g.count, g.evao, g.ecount));
+            }
+            if mesh.stable_id != 0 && g.count == new_count && g.stride == mesh.stride && g.ecount == new_ecount {
+                if g.data_rev != mesh.data_rev {
+                    unsafe {
+                        gl.bind_buffer(glow::ARRAY_BUFFER, Some(g.vbo));
+                        gl.buffer_sub_data_u8_slice(glow::ARRAY_BUFFER, 0, bytes(&mesh.tris));
+                    }
+                    g.data_rev = mesh.data_rev;
+                }
+                g.keep = mesh.clone();
                 g.last_used = frame;
                 return Some((g.vao, g.count, g.evao, g.ecount));
             }
@@ -1449,10 +1801,12 @@ impl Renderer {
                 keep: mesh.clone(),
                 vao,
                 vbo,
-                count: (mesh.tris.len() / mesh.stride) as i32,
+                count: new_count,
+                stride: mesh.stride,
+                data_rev: mesh.data_rev,
                 evao,
                 evbo,
-                ecount: (mesh.edges.len() / 3) as i32,
+                ecount: new_ecount,
                 last_used: frame,
             };
             let out = (g.vao, g.count, g.evao, g.ecount);
@@ -1481,6 +1835,17 @@ impl Renderer {
         for k in stale_tex {
             if let Some(t) = self.tex_cache.remove(&k) {
                 unsafe { gl.delete_texture(t.tex) };
+            }
+        }
+        let stale_fx: Vec<u64> = self
+            .fx_progs
+            .iter()
+            .filter(|(_, (_, last))| frame.saturating_sub(*last) > 300)
+            .map(|(k, _)| *k)
+            .collect();
+        for k in stale_fx {
+            if let Some((Some(prog), _)) = self.fx_progs.remove(&k) {
+                unsafe { gl.delete_program(prog) };
             }
         }
     }
@@ -1526,7 +1891,64 @@ impl Renderer {
                 return Some(g.tex);
             }
         }
-        if img.width == 0 || img.height == 0 || img.rgba.len() != (img.width * img.height * 4) as usize {
+        if img.width == 0 || img.height == 0 {
+            return None;
+        }
+        // Incremental dirty-rectangle upload for active paint strokes (zero full-buffer flip/upload).
+        if img.live {
+            if let Some(patch) = img.patch.as_ref() {
+                if let Some(g) = self.tex_cache.get_mut(&key) {
+                    if g.width == img.width && g.height == img.height {
+                        unsafe {
+                            gl.bind_texture(glow::TEXTURE_2D, Some(g.tex));
+                            let [rx, ry, rw, rh] = patch.rect;
+                            if rw > 0 && rh > 0 && rx + rw <= img.width && ry + rh <= img.height && patch.rgba.len() == (rw * rh * 4) as usize {
+                                let row_bytes = (rw as usize) * 4;
+                                let mut flipped_patch = vec![0u8; patch.rgba.len()];
+                                for y in 0..rh as usize {
+                                    let dst = y * row_bytes;
+                                    let src = (rh as usize - 1 - y) * row_bytes;
+                                    flipped_patch[dst..dst + row_bytes].copy_from_slice(&patch.rgba[src..src + row_bytes]);
+                                }
+                                let gl_y = (img.height - (ry + rh)) as i32;
+                                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+                                gl.tex_sub_image_2d(
+                                    glow::TEXTURE_2D,
+                                    0,
+                                    rx as i32,
+                                    gl_y,
+                                    rw as i32,
+                                    rh as i32,
+                                    glow::RGBA,
+                                    glow::UNSIGNED_BYTE,
+                                    glow::PixelUnpackData::Slice(Some(&flipped_patch)),
+                                );
+                                gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 4);
+                            }
+                            if patch.in_stroke {
+                                if !g.linear_filter {
+                                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR as i32);
+                                    g.linear_filter = true;
+                                }
+                            } else {
+                                if g.linear_filter {
+                                    gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+                                    g.linear_filter = false;
+                                }
+                                gl.generate_mipmap(glow::TEXTURE_2D);
+                            }
+                        }
+                        g.keep = img.clone();
+                        g.last_used = self.frame;
+                        return Some(g.tex);
+                    }
+                }
+                if img.rgba.is_empty() {
+                    return self.tex_cache.get(&key).map(|g| g.tex);
+                }
+            }
+        }
+        if img.rgba.len() != (img.width * img.height * 4) as usize {
             return None;
         }
         // Pixels arrive rows top-first; GL row 0 is the bottom (V = 0).
@@ -1539,8 +1961,12 @@ impl Renderer {
         unsafe {
             if img.live {
                 if let Some(g) = self.tex_cache.get_mut(&key) {
-                    if g.keep.width == img.width && g.keep.height == img.height {
+                    if g.width == img.width && g.height == img.height {
                         gl.bind_texture(glow::TEXTURE_2D, Some(g.tex));
+                        if g.linear_filter {
+                            gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MIN_FILTER, glow::LINEAR_MIPMAP_LINEAR as i32);
+                            g.linear_filter = false;
+                        }
                         gl.tex_sub_image_2d(
                             glow::TEXTURE_2D,
                             0,
@@ -1565,20 +1991,72 @@ impl Renderer {
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_MAG_FILTER, glow::LINEAR as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_S, glow::REPEAT as i32);
             gl.tex_parameter_i32(glow::TEXTURE_2D, glow::TEXTURE_WRAP_T, glow::REPEAT as i32);
-            let internal = if srgb { glow::SRGB8_ALPHA8 } else { glow::RGBA8 };
-            gl.tex_image_2d(
-                glow::TEXTURE_2D,
-                0,
-                internal as i32,
-                img.width as i32,
-                img.height as i32,
-                0,
-                glow::RGBA,
-                glow::UNSIGNED_BYTE,
-                glow::PixelUnpackData::Slice(Some(&flipped)),
-            );
-            gl.generate_mipmap(glow::TEXTURE_2D);
-            if let Some(old) = self.tex_cache.insert(key, GpuTex { keep: img.clone(), tex: t, last_used: self.frame }) {
+
+            let mut linear_filter = false;
+            let mut uploaded_hdr = false;
+            if img.upload_kind(self.rgba16f_sky_supported) == crate::textures::TexUploadKind::Rgba16f {
+                if let Some(f16_pixels) = img.hdr_f16.as_ref() {
+                    let row_u16 = w * 4;
+                    let mut flipped_f16 = vec![0u16; f16_pixels.len()];
+                    for y in 0..h {
+                        flipped_f16[y * row_u16..(y + 1) * row_u16]
+                            .copy_from_slice(&f16_pixels[(h - 1 - y) * row_u16..(h - y) * row_u16]);
+                    }
+                    let mut flipped_bytes = Vec::with_capacity(flipped_f16.len() * 2);
+                    for half in flipped_f16 {
+                        flipped_bytes.extend_from_slice(&half.to_ne_bytes());
+                    }
+                    // Drain any prior unrelated GL error before probing RGBA16F upload.
+                    while gl.get_error() != glow::NO_ERROR {}
+                    gl.tex_image_2d(
+                        glow::TEXTURE_2D,
+                        0,
+                        glow::RGBA16F as i32,
+                        img.width as i32,
+                        img.height as i32,
+                        0,
+                        glow::RGBA,
+                        glow::HALF_FLOAT,
+                        glow::PixelUnpackData::Slice(Some(&flipped_bytes)),
+                    );
+                    if gl.get_error() == glow::NO_ERROR {
+                        gl.generate_mipmap(glow::TEXTURE_2D);
+                        if gl.get_error() != glow::NO_ERROR {
+                            // Some GLES drivers allow RGBA16F sampling but disallow mipmap gen
+                            // without EXT_color_buffer_float: keep linear HDR sampling safely.
+                            gl.tex_parameter_i32(
+                                glow::TEXTURE_2D,
+                                glow::TEXTURE_MIN_FILTER,
+                                glow::LINEAR as i32,
+                            );
+                            linear_filter = true;
+                        }
+                        uploaded_hdr = true;
+                    } else {
+                        self.rgba16f_sky_supported = false;
+                    }
+                }
+            }
+
+            if !uploaded_hdr {
+                let internal = if srgb { glow::SRGB8_ALPHA8 } else { glow::RGBA8 };
+                gl.tex_image_2d(
+                    glow::TEXTURE_2D,
+                    0,
+                    internal as i32,
+                    img.width as i32,
+                    img.height as i32,
+                    0,
+                    glow::RGBA,
+                    glow::UNSIGNED_BYTE,
+                    glow::PixelUnpackData::Slice(Some(&flipped)),
+                );
+                gl.generate_mipmap(glow::TEXTURE_2D);
+            }
+            if let Some(old) = self.tex_cache.insert(
+                key,
+                GpuTex { keep: img.clone(), tex: t, width: img.width, height: img.height, linear_filter, last_used: self.frame },
+            ) {
                 gl.delete_texture(old.tex);
             }
             Some(t)
@@ -1952,9 +2430,129 @@ impl Renderer {
         (items, gpu)
     }
 
-    /// Draw the scene (`scene`: meshes, video planes, particles) and/or the
-    /// viewport helpers (`overlays`: grid, edit tint, outline, wires, gizmo
-    /// lines). The post pipeline draws them in two passes.
+    /// Compile or fetch a cached `.atlas-fx` live GLSL PBR program, evicting
+    /// the least-recently-used stale program when the cache exceeds its cap.
+    unsafe fn fx_program(&mut self, gl: &glow::Context, glsl: &atlas_core::nodes::GlslMaterial) -> Option<glow::Program> {
+        const MAX_FX_PROGS: usize = 32;
+        let frame = self.frame;
+        if let Some((cached, last_used)) = self.fx_progs.get_mut(&glsl.hash) {
+            *last_used = frame;
+            return *cached;
+        }
+        if self.fx_progs.len() >= MAX_FX_PROGS {
+            if let Some(oldest_key) = self
+                .fx_progs
+                .iter()
+                .filter(|(_, (_, last))| *last < frame)
+                .min_by_key(|(_, (_, last))| *last)
+                .map(|(k, _)| *k)
+            {
+                if let Some((Some(old_prog), _)) = self.fx_progs.remove(&oldest_key) {
+                    gl.delete_program(old_prog);
+                }
+            }
+        }
+        let fs = build_fx_mesh_fs(glsl);
+        let prog = compile(gl, self.embedded, MESH_VS, &fs).ok();
+        self.fx_progs.insert(glsl.hash, (prog, frame));
+        prog
+    }
+
+    unsafe fn bind_mesh_frame_uniforms(
+        &mut self,
+        gl: &glow::Context,
+        p: glow::Program,
+        d: &FrameDesc,
+        shadow: Option<(usize, Mat4)>,
+        vp_px: [f32; 2],
+        mode: i32,
+    ) {
+        self.environment_uniforms(gl, p, d);
+        let u = |n: &str| gl.get_uniform_location(p, n);
+        gl.uniform_matrix_4_f32_slice(u("u_view").as_ref(), false, &d.view.to_cols_array());
+        gl.uniform_matrix_4_f32_slice(u("u_proj").as_ref(), false, &d.proj.to_cols_array());
+        gl.uniform_3_f32_slice(u("u_campos").as_ref(), &d.cam_pos.to_array());
+        gl.uniform_3_f32_slice(u("u_ambient").as_ref(), &d.ambient);
+        gl.uniform_1_i32(u("u_shadow_light").as_ref(), shadow.map_or(-1, |s| s.0 as i32));
+        if let Some((_, matrix)) = shadow {
+            gl.active_texture(glow::TEXTURE3);
+            gl.bind_texture(glow::TEXTURE_2D, self.shadow.as_ref().map(|s| s.tex));
+            gl.uniform_1_i32(u("u_shadow").as_ref(), 3);
+            gl.uniform_matrix_4_f32_slice(u("u_shadow_vp").as_ref(), false, &matrix.to_cols_array());
+        }
+        gl.uniform_1_f32(u("u_shadow_bias").as_ref(), d.lighting.shadow_bias.clamp(0.00001, 0.05));
+        gl.uniform_1_f32(u("u_soft_k").as_ref(), crate::postfx::soft_shadow_k(d.lighting.shadow_softness));
+        gl.uniform_1_i32(u("u_soft_n").as_ref(), d.lighting.lighting_quality.soft_shadow_samples());
+        gl.uniform_1_i32(u("u_environment").as_ref(), d.lighting.environment as i32);
+        gl.uniform_3_f32_slice(u("u_horizon").as_ref(), &d.lighting.horizon);
+        gl.uniform_3_f32_slice(u("u_zenith").as_ref(), &d.lighting.zenith);
+        gl.uniform_1_f32(u("u_env_strength").as_ref(), d.lighting.environment_strength.clamp(0.0, 10.0));
+        gl.uniform_2_f32(u("u_vp").as_ref(), vp_px[0], vp_px[1]);
+        gl.uniform_1_f32(u("u_outline").as_ref(), 0.0);
+        gl.uniform_1_i32(u("u_hdr").as_ref(), self.hdr.0);
+        gl.uniform_1_i32(u("u_matcap").as_ref(), if d.shading == Shading::Solid { d.matcap as i32 } else { 0 });
+        gl.uniform_1_i32(u("u_face").as_ref(), d.face_orient as i32);
+        let n = d.lights.len().min(8);
+        gl.uniform_1_i32(u("u_nlights").as_ref(), n as i32);
+        for (i, l) in d.lights.iter().take(8).enumerate() {
+            gl.uniform_4_f32_slice(u(&format!("u_lpos[{i}]")).as_ref(), &l.pos);
+            gl.uniform_4_f32_slice(u(&format!("u_lcol[{i}]")).as_ref(), &l.color);
+            gl.uniform_3_f32_slice(u(&format!("u_ldir[{i}]")).as_ref(), &l.dir);
+            gl.uniform_3_f32_slice(u(&format!("u_lgobo[{i}]")).as_ref(), &l.gobo);
+            gl.uniform_3_f32_slice(u(&format!("u_lgobo_u[{i}]")).as_ref(), &l.gobo_u);
+        }
+        gl.uniform_1_i32(u("u_mode").as_ref(), mode);
+    }
+
+    unsafe fn bind_fx_item_uniforms(
+        gl: &glow::Context,
+        p: glow::Program,
+        d: &FrameDesc,
+        it: &DrawItem,
+        alpha: f32,
+        uses_fx_knobs: bool,
+    ) {
+        let u = |n: &str| gl.get_uniform_location(p, n);
+        gl.uniform_matrix_4_f32_slice(u("u_model").as_ref(), false, &it.model.to_cols_array());
+        gl.uniform_matrix_4_f32_slice(u("u_nmat").as_ref(), false, &it.model.inverse().transpose().to_cols_array());
+        let c = it.color;
+        gl.uniform_4_f32(u("u_color").as_ref(), c[0], c[1], c[2], c[3] * alpha);
+        gl.uniform_1_f32(u("u_metal").as_ref(), it.metallic);
+        gl.uniform_1_f32(u("u_rough").as_ref(), it.roughness);
+        gl.uniform_1_f32(u("u_emit").as_ref(), it.emission);
+        gl.uniform_4_f32_slice(u("u_uv").as_ref(), &it.uv_transform);
+        gl.uniform_1_f32(u("u_bump").as_ref(), it.bump);
+        gl.uniform_1_i32(u("u_pure_emission").as_ref(), it.pure_emission as i32);
+        gl.uniform_1_i32(u("u_receive_shadow").as_ref(), it.receive_shadow as i32);
+        gl.uniform_1_i32(u("u_toon").as_ref(), it.toon as i32);
+        let t = &it.toon_style;
+        gl.uniform_1_i32(u("u_style").as_ref(), t.style.min(3) as i32);
+        gl.uniform_4_f32(u("u_bands").as_ref(), t.bands.clamp(2, 8) as f32, t.threshold.clamp(0.0, 1.0), t.softness.clamp(0.0, 0.5), 0.0);
+        gl.uniform_3_f32_slice(u("u_shade").as_ref(), &t.shadow);
+        gl.uniform_2_f32(u("u_anime").as_ref(), t.rim.clamp(0.0, 2.0), t.specular.clamp(0.0, 1.0));
+        let s = &it.surface.s;
+        gl.uniform_1_i32(u("u_fx").as_ref(), s.fx_mask() as i32);
+        gl.uniform_1_i32(u("u_fxq").as_ref(), (d.lighting.lighting_quality != atlas_core::look::Quality::Low) as i32);
+        gl.uniform_4_f32(u("u_sf0").as_ref(), s.transmission, s.ior, s.specular, s.specular_tint);
+        gl.uniform_4_f32(u("u_sf1").as_ref(), s.subsurface, s.subsurface_radius, s.sheen, s.sheen_tint);
+        gl.uniform_4_f32(u("u_sf2").as_ref(), s.clearcoat, s.clearcoat_roughness, s.anisotropy, s.aniso_rotation);
+        gl.uniform_3_f32_slice(u("u_glass").as_ref(), &s.glass_tint);
+        gl.uniform_3_f32_slice(u("u_sss_col").as_ref(), &s.subsurface_color);
+        gl.uniform_2_f32(u("u_sf3").as_ref(), s.height_scale, s.ao_strength);
+        if uses_fx_knobs {
+            if let Some(loc) = gl.get_uniform_location(p, "u_fx_knobs") {
+                let k = &it.surface.fx_knobs;
+                let flat: [f32; 16] = [
+                    k[0][0], k[0][1], k[0][2], k[0][3],
+                    k[1][0], k[1][1], k[1][2], k[1][3],
+                    k[2][0], k[2][1], k[2][2], k[2][3],
+                    k[3][0], k[3][1], k[3][2], k[3][3],
+                ];
+                gl.uniform_4_f32_slice(Some(&loc), &flat);
+            }
+        }
+    }
+
     pub(crate) unsafe fn draw_scene(&mut self, gl: &glow::Context, d: &FrameDesc, vp_px: [f32; 2], scene: bool, overlays: bool) {
         let shadow = if scene && d.shading == Shading::Material { self.draw_shadow(gl, d) } else { None };
         if scene { self.shadow_matrix = shadow.map(|s| s.1); }
@@ -1988,47 +2586,15 @@ impl Renderer {
 
         // --- meshes
         let p = self.mesh_prog;
-        gl.use_program(Some(p));
-        self.environment_uniforms(gl,p,d);
-        // Meshes without vertex colors leave attribute 4 disabled: white.
-        gl.vertex_attrib_4_f32(4, 1.0, 1.0, 1.0, 1.0);
-        let u = |n: &str| gl.get_uniform_location(p, n);
-        gl.uniform_matrix_4_f32_slice(u("u_view").as_ref(), false, &d.view.to_cols_array());
-        gl.uniform_matrix_4_f32_slice(u("u_proj").as_ref(), false, &d.proj.to_cols_array());
-        gl.uniform_3_f32_slice(u("u_campos").as_ref(), &d.cam_pos.to_array());
-        gl.uniform_3_f32_slice(u("u_ambient").as_ref(), &d.ambient);
-        gl.uniform_1_i32(u("u_shadow_light").as_ref(), shadow.map_or(-1, |s| s.0 as i32));
-        if let Some((_, matrix)) = shadow {
-            gl.active_texture(glow::TEXTURE3);
-            gl.bind_texture(glow::TEXTURE_2D, self.shadow.as_ref().map(|s| s.tex));
-            gl.uniform_1_i32(u("u_shadow").as_ref(), 3);
-            gl.uniform_matrix_4_f32_slice(u("u_shadow_vp").as_ref(), false, &matrix.to_cols_array());
-        }
-        gl.uniform_1_f32(u("u_shadow_bias").as_ref(), d.lighting.shadow_bias.clamp(0.00001,0.05));
-        gl.uniform_1_f32(u("u_soft_k").as_ref(), crate::postfx::soft_shadow_k(d.lighting.shadow_softness));
-        gl.uniform_1_i32(u("u_soft_n").as_ref(), d.lighting.lighting_quality.soft_shadow_samples());
-        gl.uniform_1_i32(u("u_environment").as_ref(), d.lighting.environment as i32);
-        gl.uniform_3_f32_slice(u("u_horizon").as_ref(), &d.lighting.horizon);
-        gl.uniform_3_f32_slice(u("u_zenith").as_ref(), &d.lighting.zenith);
-        gl.uniform_1_f32(u("u_env_strength").as_ref(), d.lighting.environment_strength.clamp(0.0,10.0));
-        gl.uniform_2_f32(u("u_vp").as_ref(), vp_px[0], vp_px[1]);
-        gl.uniform_1_f32(u("u_outline").as_ref(), 0.0);
-        gl.uniform_1_i32(u("u_hdr").as_ref(), self.hdr.0);
-        gl.uniform_1_i32(u("u_matcap").as_ref(), if d.shading == Shading::Solid { d.matcap as i32 } else { 0 });
-        gl.uniform_1_i32(u("u_face").as_ref(), d.face_orient as i32);
-        let n = d.lights.len().min(8);
-        gl.uniform_1_i32(u("u_nlights").as_ref(), n as i32);
-        for (i, l) in d.lights.iter().take(8).enumerate() {
-            gl.uniform_4_f32_slice(u(&format!("u_lpos[{i}]")).as_ref(), &l.pos);
-            gl.uniform_4_f32_slice(u(&format!("u_lcol[{i}]")).as_ref(), &l.color);
-            gl.uniform_3_f32_slice(u(&format!("u_ldir[{i}]")).as_ref(), &l.dir);
-            gl.uniform_3_f32_slice(u(&format!("u_lgobo[{i}]")).as_ref(), &l.gobo);
-            gl.uniform_3_f32_slice(u(&format!("u_lgobo_u[{i}]")).as_ref(), &l.gobo_u);
-        }
         let mode = match d.shading {
             Shading::Material => 1,
             _ => 0,
         };
+        gl.use_program(Some(p));
+        self.bind_mesh_frame_uniforms(gl, p, d, shadow, vp_px, mode);
+        // Meshes without vertex colors leave attribute 4 disabled: white.
+        gl.vertex_attrib_4_f32(4, 1.0, 1.0, 1.0, 1.0);
+        let u = |n: &str| gl.get_uniform_location(p, n);
         let (u_model, u_nmat, u_color, u_metal, u_rough, u_emit, u_mode, u_toon, u_outline) = (
             u("u_model"),
             u("u_nmat"),
@@ -2128,6 +2694,37 @@ impl Renderer {
                         gl.stencil_func(glow::ALWAYS, if it.selected > 0 { 1 } else { 0 }, 0xff);
                         gl.stencil_mask(if it.selected > 0 { 0xff } else { 0x00 });
                         last_state = Some(state);
+                    }
+                    let custom_fx = if mode == 1 {
+                        it.surface.glsl_mat.as_ref().and_then(|glsl| {
+                            self.fx_program(gl, glsl).map(|fp| (fp, glsl.uses_fx_knobs))
+                        })
+                    } else {
+                        None
+                    };
+                    if let Some((fx_prog, uses_fx_knobs)) = custom_fx {
+                        gl.use_program(Some(fx_prog));
+                        self.bind_mesh_frame_uniforms(gl, fx_prog, d, shadow, vp_px, mode);
+                        Self::bind_fx_item_uniforms(gl, fx_prog, d, it, xray_a, uses_fx_knobs);
+                        let fu = |n: &str| gl.get_uniform_location(fx_prog, n);
+                        let fx_tex_locs: TexLocs = (
+                            fu("u_tex"),
+                            fu("u_has_tex"),
+                            fu("u_norm"),
+                            fu("u_has_norm"),
+                            fu("u_emit_tex"),
+                            fu("u_has_emit"),
+                        );
+                        self.bind_item_tex(gl, &fx_tex_locs, it);
+                        self.bind_surface_tex(gl, fx_prog, it);
+                        if last_vao != Some(vao) {
+                            gl.bind_vertex_array(Some(vao));
+                            last_vao = Some(vao);
+                        }
+                        gl.draw_arrays(glow::TRIANGLES, 0, count);
+                        gl.use_program(Some(p));
+                        no_textures = false;
+                        continue;
                     }
                     set_item(it, xray_a);
                     if it.base_tex.is_none() && it.norm_tex.is_none() && it.emit_tex.is_none() {
@@ -2487,10 +3084,102 @@ impl Renderer {
     }
 }
 
+/// Splice a compiled `.atlas-fx` [`atlas_core::nodes::GlslMaterial`] into
+/// `MESH_FS` so `atlas_material_pbr(...)` drives full PBR shading, procedural
+/// `fx_bump` normal perturbation, object-space fallback coordinates on UV-less
+/// meshes, and live `u_fx_knobs[4]` uniforms on the GPU without per-frame CPU baking.
+fn build_fx_mesh_fs(glsl: &atlas_core::nodes::GlslMaterial) -> String {
+    const HOOK: &str = r#"{
+            vec4 fx_base;
+            float fx_metal;
+            float fx_rough;
+            vec3 fx_emit;
+            float fx_trans;
+            float fx_ior;
+            float fx_sss;
+            float fx_cc;
+            float fx_sheen;
+            float fx_spec;
+            float fx_bump;
+            vec2 fx_uv = uv;
+            if (dot(dFdx(v_uv), dFdx(v_uv)) + dot(dFdy(v_uv), dFdy(v_uv)) < 1e-10) {
+                vec3 an = abs(n);
+                fx_uv = an.z >= an.x && an.z >= an.y ? v_lpos.xy
+                      : (an.x >= an.y ? v_lpos.yz : v_lpos.xz);
+            }
+            atlas_material_pbr(fx_uv, v_wpos, n, V, fx_base, fx_metal, fx_rough, fx_emit, fx_trans, fx_ior, fx_sss, fx_cc, fx_sheen, fx_spec, fx_bump);
+            base = fx_base.rgb * v_col.rgb;
+            alpha = clamp(fx_base.a, 0.0, 1.0) * u_color.a;
+            metal = clamp(fx_metal, 0.0, 1.0);
+            roughv = clamp(fx_rough, 0.0, 1.0);
+            fx_emit_add = max(fx_emit, vec3(0.0));
+            trans = clamp(max(trans, fx_trans), 0.0, 1.0);
+            iorv = fx_ior > 1.001 ? fx_ior : iorv;
+            specv = clamp(fx_spec, 0.0, 1.0);
+            sss = clamp(max(sss, fx_sss), 0.0, 1.0);
+            cc = clamp(max(cc, fx_cc), 0.0, 1.0);
+            sh = clamp(max(sh, fx_sheen), 0.0, 1.0);
+            if (trans > 0.001) fx_flags |= 1;
+            if (sss > 0.001) fx_flags |= 2;
+            if (cc > 0.001) fx_flags |= 4;
+            if (sh > 0.001) fx_flags |= 8;
+            vec3 dp_dx = dFdx(v_wpos);
+            vec3 dp_dy = dFdy(v_wpos);
+            float dh_dx = dFdx(fx_bump);
+            float dh_dy = dFdy(fx_bump);
+            vec3 r1 = cross(dp_dy, n);
+            vec3 r2 = cross(n, dp_dx);
+            float det = dot(dp_dx, r1);
+            if (abs(det) > 1e-10 && (abs(dh_dx) + abs(dh_dy)) > 1e-7) {
+                vec3 surf_grad = sign(det) * (dh_dx * r1 + dh_dy * r2);
+                n = normalize(abs(det) * n - surf_grad * 2.5);
+            }
+        }"#;
+    MESH_FS
+        .replace("// ATLAS_FX_DECLS", &glsl.source)
+        .replace("// ATLAS_FX_HOOK", HOOK)
+}
+
 #[cfg(test)]
 mod base_mesh_cache_tests {
     use super::*;
     use atlas_core::{mesh::MeshRef, primitives};
+
+    #[test]
+    fn fx_mesh_fs_splices_glsl_pbr_and_u_fx_knobs() {
+        let pkg = atlas_core::fx_macro::builtin_by_id("atlas.surface.worn_titanium").unwrap();
+        let fx = atlas_core::fx_macro::FxInstance::from_package(pkg);
+        let g = fx.apply_fx_to_material_graph().unwrap();
+        let glsl = g.to_glsl_pbr().unwrap();
+        let fs = build_fx_mesh_fs(&glsl);
+        assert!(fs.contains("void atlas_material_pbr("));
+        assert!(fs.contains("atlas_material_pbr(fx_uv, v_wpos, n, V,"));
+        assert!(fs.contains("dFdx(fx_bump)"));
+        assert!(fs.contains("v_lpos"));
+        if glsl.uses_fx_knobs {
+            assert!(fs.contains("uniform vec4 u_fx_knobs[4];"));
+        }
+        assert!(!fs.contains("// ATLAS_FX_DECLS"));
+        assert!(!fs.contains("// ATLAS_FX_HOOK"));
+    }
+
+    #[test]
+    fn base_mesh_cache_invalidates_on_in_place_vertex_edit() {
+        let mut source = MeshRef::new(primitives::cube(2.0));
+        let mut cache = BaseMeshCache::default();
+        let first = cache.get(1, &source);
+        let orig_x = source.get().verts[0].x;
+        // Move vertex 0 in place twice (simulating multi-frame Edit Mode drags).
+        source.make_mut().verts[0].x = orig_x + 2.5;
+        let frame1 = cache.get(1, &source);
+        assert!(!Arc::ptr_eq(&first, &frame1));
+        assert!(frame1.tris.chunks_exact(frame1.stride).any(|v| (v[0] - (orig_x + 2.5)).abs() < 1e-5));
+
+        source.make_mut().verts[0].x = orig_x + 5.0;
+        let frame2 = cache.get(1, &source);
+        assert!(!Arc::ptr_eq(&frame1, &frame2));
+        assert!(frame2.tris.chunks_exact(frame2.stride).any(|v| (v[0] - (orig_x + 5.0)).abs() < 1e-5));
+    }
 
     #[test]
     fn reuses_idle_mesh_and_rebuilds_after_in_place_edit() {
@@ -2547,5 +3236,48 @@ mod base_mesh_cache_tests {
         let bytes = (mesh.tris.capacity() + mesh.edges.capacity()) * std::mem::size_of::<f32>();
         let unique = retained.iter().map(|m| Arc::as_ptr(m) as usize).collect::<std::collections::HashSet<_>>().len();
         println!("baseline={baseline}, triangles={}, samples=24, mean_ms={:.4}, p95_ms={:.4}, p99_ms={:.4}, render_bytes={bytes}, retained_unique={unique}, rss_kb={:?}", mesh.tris.len()/mesh.stride/3, samples.iter().sum::<f64>()/samples.len() as f64, samples[22], samples[23], atlas_core::stability::process_memory_kb());
+    }
+
+    #[test]
+    fn vpaint_base_mesh_cache_reuses_edges_and_stable_id() {
+        let mut mesh = primitives::cube(2.0);
+        mesh.ensure_vcolors();
+        let mut source = MeshRef::new(mesh);
+        let mut cache = BaseMeshCache::default();
+
+        let first = cache.get_for_vpaint(7, &source);
+        assert_ne!(first.stable_id, 0);
+        assert_eq!(first.stride, 15);
+        assert_eq!(first.data_rev, 0);
+
+        source.make_mut().vcolors[0] = [1.0, 0.0, 0.0, 1.0];
+        let second = cache.get_for_vpaint(7, &source);
+        assert_eq!(second.stable_id, first.stable_id, "vpaint must keep stable GPU buffer id");
+        assert_eq!(second.data_rev, 1);
+        assert!(Arc::ptr_eq(&first.edges, &second.edges), "vpaint must reuse edge buffer without HashSet rebuild");
+        assert_ne!(first.tris, second.tris);
+    }
+
+    #[test]
+    fn fx_mesh_fs_wires_bump_pbr_outputs_and_uv_fallback() {
+        let pkg = atlas_core::fx_macro::builtin_by_id("atlas.surface.weathered_rust").unwrap();
+        let fx = atlas_core::fx_macro::FxInstance::from_package(pkg);
+        let g = fx.apply_fx_to_material_graph().unwrap();
+        let glsl = g.to_glsl_pbr().unwrap();
+        let fs = build_fx_mesh_fs(&glsl);
+        for needle in [
+            "dFdx(fx_bump)",
+            "dFdy(fx_bump)",
+            "v_lpos",
+            "fx_trans",
+            "fx_ior",
+            "fx_sss",
+            "fx_cc",
+            "fx_sheen",
+            "fx_spec",
+            "fx_emit_add",
+        ] {
+            assert!(fs.contains(needle), "missing {needle} in compiled fx fragment shader");
+        }
     }
 }

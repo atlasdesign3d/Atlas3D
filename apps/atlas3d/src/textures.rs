@@ -6,15 +6,61 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+/// Incremental dirty-rectangle update for a live painted texture so the GPU
+/// uploads only the modified sub-region instead of cloning and flipping the
+/// entire 4-16 MB canvas every frame.
+#[derive(Clone)]
+pub struct LivePatch {
+    /// Dirty region in canvas top-left pixel coordinates: `[x, y, width, height]`.
+    pub rect: [u32; 4],
+    /// Tightly packed RGBA8 rows for `rect` (top-first; `width * height * 4` bytes).
+    pub rgba: Vec<u8>,
+    /// True while a paint stroke is active (defers mipmap regeneration until release).
+    pub in_stroke: bool,
+}
+
 /// Decoded image, rows top-first (like egui; the GL upload flips them).
 #[derive(Clone)]
 pub struct TexImage {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// Linear float HDR pixels packed as RGBA16F (`u16` IEEE binary16) when
+    /// decoded from a Radiance `.hdr` panorama, preserving values > 1.0 for
+    /// true HDR IBL reflections and bloom. `rgba` still holds the tone-mapped
+    /// 8-bit fallback for previews and GL contexts lacking `RGBA16F`.
+    pub hdr_f16: Option<Vec<u16>>,
     /// Being painted right now: the renderer updates one GPU texture in
     /// place instead of uploading a new one per frame.
     pub live: bool,
+    /// Optional dirty-rectangle sub-upload for active live paint strokes.
+    pub patch: Option<LivePatch>,
+}
+
+/// GPU upload format chosen for a [`TexImage`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TexUploadKind {
+    Rgba16f,
+    Rgba8,
+}
+
+impl TexImage {
+    /// True when this image carries linear float HDR (`RGBA16F`) pixels.
+    pub fn is_hdr_float(&self) -> bool {
+        self.hdr_f16
+            .as_ref()
+            .is_some_and(|v| v.len() == (self.width as usize) * (self.height as usize) * 4)
+    }
+
+    /// Choose `Rgba16f` when float HDR pixels are present and the GL context
+    /// supports `RGBA16F`, otherwise fall back cleanly to 8-bit `Rgba8`.
+    pub fn upload_kind(&self, supports_rgba16f: bool) -> TexUploadKind {
+        if supports_rgba16f && self.is_hdr_float() {
+            TexUploadKind::Rgba16f
+        } else {
+            TexUploadKind::Rgba8
+        }
+    }
 }
 
 pub struct TextureCache {
@@ -131,18 +177,26 @@ impl TextureCache {
     }
 }
 
-/// PNG / JPEG, or a Radiance `.hdr` panorama squeezed to 8 bits.
-fn decode_bytes(bytes: &[u8]) -> Option<TexImage> {
+/// PNG / JPEG, or a Radiance `.hdr` panorama (preserving true `RGBA16F` linear
+/// HDR pixels alongside a tone-mapped 8-bit fallback).
+pub(crate) fn decode_bytes(bytes: &[u8]) -> Option<TexImage> {
     if atlas_core::io::hdr::is_hdr(bytes) {
         let h = atlas_core::io::hdr::decode(bytes).ok()?;
-        return Some(TexImage { width: h.width, height: h.height, rgba: h.to_sky_rgba8(), live: false });
+        return Some(TexImage {
+            width: h.width,
+            height: h.height,
+            rgba: h.to_sky_rgba8(),
+            hdr_f16: Some(h.to_sky_rgba16f()),
+            live: false,
+            patch: None,
+        });
     }
     image::load_from_memory(bytes).ok().map(decode)
 }
 
 fn decode(img: image::DynamicImage) -> TexImage {
     let r = img.to_rgba8();
-    TexImage { width: r.width(), height: r.height(), rgba: r.into_raw(), live: false }
+    TexImage { width: r.width(), height: r.height(), rgba: r.into_raw(), hdr_f16: None, live: false, patch: None }
 }
 
 #[cfg(test)]
@@ -168,10 +222,36 @@ mod material_map_tests {
     #[test]
     fn hdr_panoramas_load_as_sky_images() {
         let mut bytes = b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n".to_vec();
-        bytes.extend_from_slice(&[128, 128, 128, 130, 40, 20, 10, 128]);
+        // Pixel 0: bright HDR > 1.0 (128 * 2^(132-136) -> wait: exp 132 => 2^(132-128)=16, 0.5*16 = 8.0)
+        // Pixel 1: dim pixel < 1.0
+        bytes.extend_from_slice(&[128, 128, 128, 132, 40, 20, 10, 128]);
         let img = decode_bytes(&bytes).expect("hdr decodes");
         assert_eq!((img.width, img.height, img.rgba.len()), (2, 1, 8));
         assert!(img.rgba[0] > img.rgba[4], "the brighter pixel stays brighter");
+        assert!(img.is_hdr_float(), "HDR decode preserves linear RGBA16F pixels");
+        let f16_px = img.hdr_f16.as_ref().expect("hdr_f16 present");
+        assert_eq!(f16_px.len(), 8);
+        // 1.0 in IEEE binary16 is 0x3C00; bright HDR pixel (8.0) must exceed 0x3C00.
+        assert!(f16_px[0] > 0x3C00, "HDR radiance > 1.0 preserved in RGBA16F (got 0x{:04X})", f16_px[0]);
+        assert_eq!(f16_px[3], 0x3C00, "alpha is 1.0 in binary16");
+        assert_eq!(img.upload_kind(true), TexUploadKind::Rgba16f, "uses RGBA16F when GL supports it");
+        assert_eq!(img.upload_kind(false), TexUploadKind::Rgba8, "falls back cleanly to RGBA8 when unsupported");
         assert!(decode_bytes(b"not an image").is_none());
+    }
+
+    #[test]
+    fn png_images_use_rgba8_upload_path() {
+        let (_, rgba) = atlas_core::pattern::generate_pattern(
+            atlas_core::pattern::PatternKind::Bricks,
+            2.0,
+            [0.0, 0.0, 0.0, 1.0],
+            [1.0; 4],
+            8,
+            8,
+        );
+        let png = atlas_core::pattern::encode_png_rgba(8, 8, &rgba);
+        let img = decode_bytes(&png).expect("png decodes");
+        assert!(!img.is_hdr_float());
+        assert_eq!(img.upload_kind(true), TexUploadKind::Rgba8);
     }
 }

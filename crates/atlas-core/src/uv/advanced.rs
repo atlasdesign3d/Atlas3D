@@ -1,6 +1,6 @@
-//! Seam topology and bounded, matrix-free conformal least squares.
+//! Seam topology, SLIM/LSCM parameterization wiring, and Skyline UV packing.
 use super::*;
-use crate::mesh::ekey;
+use crate::mesh::{ekey, fast_map_with_capacity, FastHashMap};
 
 fn root(p: &mut [usize], mut i: usize) -> usize {
     while p[i] != i {
@@ -13,7 +13,7 @@ fn root(p: &mut [usize], mut i: usize) -> usize {
 impl Mesh {
     // Union corners only through manifold edges. Vertex identity alone would
     // weld the two sides of a slit back together.
-    fn uv_topology(
+    pub(crate) fn uv_topology(
         &self,
         faces: Option<&[usize]>,
         seams: bool,
@@ -21,50 +21,58 @@ impl Mesh {
         let list = self.target_faces(faces);
         let mut nodes = vec![Vec::new(); self.faces.len()];
         let mut count = 0;
-        let mut edges = HashMap::<_, Vec<(usize, usize)>>::new();
+        let mut edges: FastHashMap<(u32, u32), Vec<(usize, usize)>> =
+            fast_map_with_capacity(list.len().saturating_mul(2));
+        let face_normals = if seams {
+            let mut nrms = vec![Vec3::ZERO; self.faces.len()];
+            for &fi in &list {
+                nrms[fi] = self.face_normal(&self.faces[fi]);
+            }
+            Some(nrms)
+        } else {
+            None
+        };
         for &fi in &list {
-            nodes[fi] = (count..count + self.faces[fi].len()).collect();
-            count += self.faces[fi].len();
-            for k in 0..self.faces[fi].len() {
-                let f = &self.faces[fi];
-                edges
-                    .entry(ekey(f[k], f[(k + 1) % f.len()]))
-                    .or_default()
-                    .push((fi, k));
+            let f = &self.faces[fi];
+            let flen = f.len();
+            nodes[fi] = (count..count + flen).collect();
+            count += flen;
+            for k in 0..flen {
+                let next = if k + 1 < flen { f[k + 1] } else { f[0] };
+                edges.entry(ekey(f[k], next)).or_default().push((fi, k));
             }
         }
         let mut parent: Vec<_> = (0..count).collect();
         let mut fp: Vec<_> = (0..self.faces.len()).collect();
+        let seam_cos = 88f32.to_radians().cos();
         for (edge, owners) in edges {
             if owners.len() != 2 || (seams && self.seams.contains(&edge)) {
                 continue;
             }
             let (a, k) = owners[0];
             let (b, l) = owners[1];
-            if seams
-                && self
-                    .face_normal(&self.faces[a])
-                    .dot(self.face_normal(&self.faces[b]))
-                    < 88f32.to_radians().cos()
-            {
-                continue;
+            if let Some(ref nrms) = face_normals {
+                if nrms[a].dot(nrms[b]) < seam_cos {
+                    continue;
+                }
             }
-            let pairs: Vec<_> = [k, (k + 1) % self.faces[a].len()]
-                .iter()
-                .filter_map(|&ka| {
-                    [l, (l + 1) % self.faces[b].len()]
-                        .iter()
-                        .find(|&&kb| self.faces[a][ka] == self.faces[b][kb])
-                        .map(|&kb| (ka, kb))
+            let fa = &self.faces[a];
+            let fb = &self.faces[b];
+            let k1 = if k + 1 < fa.len() { k + 1 } else { 0 };
+            let l1 = if l + 1 < fb.len() { l + 1 } else { 0 };
+            let pairs = if fa[k] == fb[l] && fa[k1] == fb[l1] {
+                [(k, l), (k1, l1)]
+            } else if fa[k] == fb[l1] && fa[k1] == fb[l] {
+                [(k, l1), (k1, l)]
+            } else {
+                continue;
+            };
+            if !seams
+                && pairs.iter().any(|&(ka, kb)| {
+                    self.uv_corner(a, ka)
+                        .distance_squared(self.uv_corner(b, kb))
+                        > 1e-10
                 })
-                .collect();
-            if pairs.len() != 2
-                || (!seams
-                    && pairs.iter().any(|&(ka, kb)| {
-                        self.uv_corner(a, ka)
-                            .distance_squared(self.uv_corner(b, kb))
-                            > 1e-10
-                    }))
             {
                 continue;
             }
@@ -78,7 +86,7 @@ impl Mesh {
             fp[ra] = rb;
         }
         let mut groups = std::collections::BTreeMap::<_, Vec<usize>>::new();
-        let mut labels = HashMap::new();
+        let mut labels: FastHashMap<usize, usize> = fast_map_with_capacity(count);
         for fi in list {
             groups.entry(root(&mut fp, fi)).or_default().push(fi);
             for n in &mut nodes[fi] {
@@ -94,16 +102,17 @@ impl Mesh {
     /// singular pieces are deliberately split rather than silently collapsed.
     pub fn unwrap_seams(&mut self, faces: Option<&[usize]>, margin: f32) -> usize {
         let (islands, nodes) = self.uv_topology(faces, true);
-        let mut packed = Vec::new();
+        let cfg = slim::SlimConfig::default();
+        let mut packed = Vec::with_capacity(islands.len());
         let mut fallback = 0;
         for isl in islands {
-            if self.solve_lscm(&isl, &nodes) {
+            if self.solve_slim_island(&isl, &nodes, false, cfg).is_some() {
                 packed.push(isl);
             } else {
                 fallback += 1;
                 for fi in isl {
                     let uv = self.planar_face_uv(&self.faces[fi]);
-                    self.set_face_uvs(fi, &uv);
+                    self.set_face_uvs_owned(fi, uv);
                     packed.push(vec![fi]);
                 }
             }
@@ -112,264 +121,182 @@ impl Mesh {
         fallback
     }
 
-    fn solve_lscm(&mut self, isl: &[usize], nodes: &[Vec<usize>]) -> bool {
-        let mut local = HashMap::new();
-        for &fi in isl {
-            for &n in &nodes[fi] {
-                let next = local.len();
-                local.entry(n).or_insert(next);
-            }
-        }
-        let n = local.len();
-        if !(3..=100_000).contains(&n) {
-            return false;
-        }
-        let mut pos = vec![Vec3::ZERO; n];
-        let mut tris = Vec::new();
-        let mut edges = HashMap::<_, usize>::new();
-        for &fi in isl {
-            let f = &self.faces[fi];
-            for (k, &v) in f.iter().enumerate() {
-                let Some(&p) = self.verts.get(v as usize) else {
-                    return false;
-                };
-                if !p.is_finite() {
-                    return false;
-                }
-                pos[local[&nodes[fi][k]]] = p;
-                let a = local[&nodes[fi][k]];
-                let b = local[&nodes[fi][(k + 1) % f.len()]];
-                *edges.entry((a.min(b), a.max(b))).or_default() += 1;
-            }
-            for k in 1..f.len().saturating_sub(1) {
-                let ids = [
-                    local[&nodes[fi][0]],
-                    local[&nodes[fi][k]],
-                    local[&nodes[fi][k + 1]],
-                ];
-                let e = pos[ids[1]] - pos[ids[0]];
-                let d = pos[ids[2]] - pos[ids[0]];
-                let area = e.cross(d).length();
-                if area < 1e-12 {
-                    return false;
-                }
-                let q1 = Vec2::new(e.length(), 0.);
-                let q2 = Vec2::new(d.dot(e.normalize()), area / e.length());
-                let w = [q2 - q1, -q2, q1].map(|v| v / area.sqrt());
-                tris.push((ids, w));
-            }
-        }
-        let boundary: Vec<_> = edges
-            .iter()
-            .filter(|(_, c)| **c == 1)
-            .flat_map(|(&(a, b), _)| [a, b])
-            .collect();
-        if boundary.len() < 2 || tris.is_empty() {
-            return false;
-        }
-        let mut a = boundary[0];
-        let mut b = a;
-        for pass in 0..2 {
-            let from = if pass == 0 { a } else { b };
-            let far = *boundary
-                .iter()
-                .max_by(|&&i, &&j| {
-                    pos[i]
-                        .distance_squared(pos[from])
-                        .total_cmp(&pos[j].distance_squared(pos[from]))
-                })
-                .unwrap();
-            if pass == 0 {
-                b = far;
-            } else {
-                a = far;
-            }
-        }
-        let dist = pos[a].distance(pos[b]) as f64;
-        if dist < 1e-9 {
-            return false;
-        }
-        let fixed = |i: usize| i / 2 == a || i / 2 == b;
-        let normal = |x: &[f64]| {
-            let mut out = vec![0.; 2 * n];
-            for (ids, w) in &tris {
-                let (mut re, mut im) = (0., 0.);
-                for j in 0..3 {
-                    let i = 2 * ids[j];
-                    let (c, d) = (w[j].x as f64, w[j].y as f64);
-                    re += c * x[i] - d * x[i + 1];
-                    im += d * x[i] + c * x[i + 1];
-                }
-                for j in 0..3 {
-                    let i = 2 * ids[j];
-                    let (c, d) = (w[j].x as f64, w[j].y as f64);
-                    out[i] += c * re + d * im;
-                    out[i + 1] += -d * re + c * im;
-                }
-            }
-            for (i, v) in out.iter_mut().enumerate() {
-                if fixed(i) {
-                    *v = 0.;
-                }
-            }
-            out
-        };
-        let dot = |x: &[f64], y: &[f64]| x.iter().zip(y).map(|(a, b)| a * b).sum::<f64>();
-        let mut x = vec![0.; 2 * n];
-        x[2 * b] = dist;
-        let mut r: Vec<_> = normal(&x).iter().map(|v| -v).collect();
-        let mut p = r.clone();
-        let mut rr = dot(&r, &r);
-        let initial = rr;
-        for _ in 0..(n * 4).clamp(64, 2000) {
-            if rr <= initial * 1e-16 + 1e-24 {
-                break;
-            }
-            let ap = normal(&p);
-            let denom = dot(&p, &ap);
-            if denom <= 1e-30 {
-                break;
-            }
-            let alpha = rr / denom;
-            for i in 0..x.len() {
-                x[i] += alpha * p[i];
-                r[i] -= alpha * ap[i];
-            }
-            let next = dot(&r, &r);
-            let beta = next / rr;
-            for i in 0..p.len() {
-                p[i] = r[i] + beta * p[i];
-            }
-            rr = next;
-        }
-        if rr > initial * 1e-8 + 1e-18 || x.iter().any(|v| !v.is_finite() || v.abs() > 1e15) {
-            return false;
-        }
-        let mut orientation = 0f32;
-        for (ids, _) in &tris {
-            let uv = ids.map(|i| Vec2::new(x[2 * i] as f32, x[2 * i + 1] as f32));
-            let cross = (uv[1] - uv[0]).perp_dot(uv[2] - uv[0]);
-            if cross.abs() < 1e-12 || orientation * cross < 0.0 {
-                return false;
-            }
-            orientation = cross.signum();
-        }
-        for &fi in isl {
-            let uv = nodes[fi]
-                .iter()
-                .map(|n| {
-                    let i = local[n];
-                    Vec2::new(x[2 * i] as f32, -x[2 * i + 1] as f32)
-                })
-                .collect::<Vec<_>>();
-            self.set_face_uvs(fi, &uv);
-        }
-        true
-    }
-
     fn uv_areas(&self, fi: usize) -> (f32, f32) {
         let f = &self.faces[fi];
-        let (mut a, mut b) = (0., 0.);
-        for k in 1..f.len().saturating_sub(1) {
-            a += (self.verts[f[k] as usize] - self.verts[f[0] as usize])
-                .cross(self.verts[f[k + 1] as usize] - self.verts[f[0] as usize])
+        let (mut a, mut b) = (0.0f32, 0.0f32);
+        if f.len() < 3 {
+            return (0.0, 0.0);
+        }
+        self.for_each_face_tri(f, |[i0, i1, i2]| {
+            let v0 = self.verts[f[i0] as usize];
+            a += (self.verts[f[i1] as usize] - v0)
+                .cross(self.verts[f[i2] as usize] - v0)
                 .length()
                 * 0.5;
-            b += (self.uv_corner(fi, k) - self.uv_corner(fi, 0))
-                .perp_dot(self.uv_corner(fi, k + 1) - self.uv_corner(fi, 0))
+            let u0 = self.uv_corner(fi, i0);
+            b += (self.uv_corner(fi, i1) - u0)
+                .perp_dot(self.uv_corner(fi, i2) - u0)
                 .abs()
                 * 0.5;
-        }
+        });
         (a, b)
+    }
+
+    fn island_bbox(&self, isl: &[usize]) -> (Vec2, Vec2) {
+        let mut lo = Vec2::splat(f32::MAX);
+        let mut hi = Vec2::splat(f32::MIN);
+        let mut any = false;
+        for &fi in isl {
+            let n = self.faces[fi].len();
+            if n == 0 {
+                continue;
+            }
+            any = true;
+            if let Some(u) = self.uvs.get(fi).filter(|u| u.len() == n) {
+                for &q in u {
+                    lo = lo.min(q);
+                    hi = hi.max(q);
+                }
+            } else {
+                for k in 0..n {
+                    let q = self.uv_corner(fi, k);
+                    lo = lo.min(q);
+                    hi = hi.max(q);
+                }
+            }
+        }
+        if !any {
+            (Vec2::ZERO, Vec2::splat(1e-6))
+        } else {
+            (lo, (hi - lo).max(Vec2::splat(1e-6)))
+        }
     }
 
     pub fn relax_uv(&mut self, faces: Option<&[usize]>) -> usize {
         let (islands, nodes) = self.uv_topology(faces, false);
+        let cfg = slim::SlimConfig::default();
         let mut failed = 0;
         for isl in islands {
-            let before: Vec<_> = isl.iter().flat_map(|&fi| self.face_uvs(fi)).collect();
-            let (lo, size) = bbox(&before);
+            let (lo, size) = self.island_bbox(&isl);
             let area: f32 = isl.iter().map(|&fi| self.uv_areas(fi).1).sum();
-            if !self.solve_lscm(&isl, &nodes) {
+            if self.solve_slim_island(&isl, &nodes, true, cfg).is_none() {
                 failed += 1;
                 continue;
             }
-            let after: Vec<_> = isl.iter().flat_map(|&fi| self.face_uvs(fi)).collect();
-            let (al, az) = bbox(&after);
+            let (al, az) = self.island_bbox(&isl);
             let aa: f32 = isl.iter().map(|&fi| self.uv_areas(fi).1).sum();
-            let scale = (area / aa.max(1e-20)).sqrt();
+            let scale = if area > 1e-12 {
+                (area / aa.max(1e-20)).sqrt()
+            } else {
+                1.0
+            };
+            let target_center = lo + size * 0.5;
+            let src_center = al + az * 0.5;
+            if self.uvs.len() != self.faces.len() {
+                self.uvs.resize(self.faces.len(), Vec::new());
+            }
             for fi in isl {
-                let u = self
-                    .face_uvs(fi)
-                    .iter()
-                    .map(|p| lo + size * 0.5 + (*p - al - az * 0.5) * scale)
-                    .collect::<Vec<_>>();
-                self.set_face_uvs(fi, &u);
+                let flen = self.faces[fi].len();
+                let u = &mut self.uvs[fi];
+                u.resize(flen, Vec2::ZERO);
+                for p in u.iter_mut() {
+                    *p = target_center + (*p - src_center) * scale;
+                }
             }
         }
         failed
     }
 
     pub fn pack_uv(&mut self, faces: Option<&[usize]>, margin: f32) {
+        let _ = self.pack_uv_metrics(faces, margin);
+    }
+
+    /// Pack UV islands with Skyline + Rotating Calipers and return packing metrics
+    /// (including `bbox_utilization` and `island_count`).
+    pub fn pack_uv_metrics(&mut self, faces: Option<&[usize]>, margin: f32) -> pack::PackMetrics {
         let (groups, _) = self.uv_topology(faces, false);
-        self.pack_uv_groups(&groups, margin);
+        pack::pack_mesh_islands(self, &groups, margin)
     }
 
     fn pack_uv_groups(&mut self, groups: &[Vec<usize>], margin: f32) {
-        if groups.is_empty() {
-            return;
-        }
-        let margin = if margin.is_finite() {
-            margin.clamp(0., 0.1)
-        } else {
-            0.02
-        };
-        let mut boxes = Vec::new();
-        for isl in groups {
-            let (a, b) = isl
-                .iter()
-                .map(|&fi| self.uv_areas(fi))
-                .fold((0., 0.), |(a, b), (c, d)| (a + c, b + d));
-            let sc = if b > 1e-12 { (a / b).sqrt() } else { 1. };
-            for &fi in isl {
-                let u = self
-                    .face_uvs(fi)
-                    .iter()
-                    .map(|p| if p.is_finite() { *p * sc } else { Vec2::ZERO })
-                    .collect::<Vec<_>>();
-                self.set_face_uvs(fi, &u);
+        pack::pack_mesh_islands(self, groups, margin);
+    }
+
+    /// Automatically mark UV seams on edges sharper than `angle_deg` (dihedral angle
+    /// between adjacent face normals). If no sharp edges exist on a closed mesh
+    /// (e.g. a smooth sphere), adds a clean split seam along the X=center meridian
+    /// so SLIM unwrap can open the surface into a distortion-free chart.
+    pub fn auto_mark_seams(&mut self, angle_deg: f32) -> usize {
+        let cos_limit = angle_deg.clamp(5.0, 179.0).to_radians().cos();
+        let mut edge_faces: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+        for (fi, f) in self.faces.iter().enumerate() {
+            let n = f.len();
+            for k in 0..n {
+                let a = f[k];
+                let b = f[(k + 1) % n];
+                let key = (a.min(b), a.max(b));
+                edge_faces.entry(key).or_default().push(fi);
             }
-            let pts: Vec<_> = isl.iter().flat_map(|&fi| self.face_uvs(fi)).collect();
-            boxes.push(if pts.is_empty() {
-                (Vec2::ZERO, Vec2::splat(1e-6))
-            } else {
-                bbox(&pts)
+        }
+        let normals: Vec<Vec3> = self.faces.iter().map(|f| self.face_normal(f)).collect();
+        let mut added = 0usize;
+        let mut has_boundary = false;
+        for (&edge, fs) in &edge_faces {
+            if fs.len() == 1 {
+                has_boundary = true;
+            } else if fs.len() >= 2 {
+                let d = normals[fs[0]].dot(normals[fs[1]]);
+                if d < cos_limit && self.seams.insert(edge) {
+                    added += 1;
+                }
+            }
+        }
+        // If the mesh is closed and smooth (no seams and no boundary), cut along the
+        // plane passing through its centroid so SLIM has an open chart boundary.
+        if self.seams.is_empty() && !has_boundary && !self.verts.is_empty() {
+            let center = self
+                .bounds()
+                .map(|(lo, hi)| (lo + hi) * 0.5)
+                .unwrap_or(Vec3::ZERO);
+            for (&edge, fs) in &edge_faces {
+                if fs.len() >= 2 {
+                    let c0 = self.face_center(&self.faces[fs[0]]);
+                    let c1 = self.face_center(&self.faces[fs[1]]);
+                    if (c0.x < center.x) != (c1.x < center.x) && self.seams.insert(edge) {
+                        added += 1;
+                    }
+                }
+            }
+        }
+        added
+    }
+
+    /// Compute current UV space utilization (`0.0..=1.0` total triangle area inside
+    /// the unit `[0, 1]^2` tile) and number of negatively oriented (flipped) UV tris.
+    pub fn uv_efficiency(&self) -> (f32, usize) {
+        if !self.has_uvs() || self.faces.is_empty() {
+            return (0.0, 0);
+        }
+        let mut total_area = 0.0f64;
+        let mut flipped = 0usize;
+        for (fi, f) in self.faces.iter().enumerate() {
+            if f.len() < 3 {
+                continue;
+            }
+            self.for_each_face_tri(f, |[i0, i1, i2]| {
+                let u0 = self.uv_corner(fi, i0);
+                let u1 = self.uv_corner(fi, i1);
+                let u2 = self.uv_corner(fi, i2);
+                if u0.is_finite() && u1.is_finite() && u2.is_finite() {
+                    let signed = (u1 - u0).perp_dot(u2 - u0) as f64 * 0.5;
+                    if signed < -1e-9 {
+                        flipped += 1;
+                    }
+                    total_area += signed.abs();
+                }
             });
         }
-        // A square grid guarantees a normalized margin even for zero-area
-        // pieces; one shared scale retains equal density across all cells.
-        let cols = (groups.len() as f32).sqrt().ceil() as usize;
-        let cell = 1. / cols as f32;
-        let gap = margin.min(cell * 0.25);
-        let max = boxes
-            .iter()
-            .map(|(_, s)| s.max_element())
-            .fold(1e-6, f32::max);
-        let scale = (cell - 2. * gap) / max;
-        for (i, isl) in groups.iter().enumerate() {
-            let origin = Vec2::new(
-                (i % cols) as f32 * cell + gap,
-                (i / cols) as f32 * cell + gap,
-            );
-            for &fi in isl {
-                let u = self
-                    .face_uvs(fi)
-                    .iter()
-                    .map(|p| origin + (*p - boxes[i].0) * scale)
-                    .collect::<Vec<_>>();
-                self.set_face_uvs(fi, &u);
-            }
-        }
+        ((total_area as f32).clamp(0.0, 1.0), flipped)
     }
 
     /// Relative UV/model area; Unity's inspection metric (one is average).
@@ -444,10 +371,11 @@ mod tests {
         let (a, b) = m.uv_areas(0);
         let (c, d) = m.uv_areas(1);
         assert!((b / a - d / c).abs() < 1e-5);
-        let (_, s) = bbox(&m.uvs[0]);
-        let (l, _) = bbox(&m.uvs[0]);
-        let (r, _) = bbox(&m.uvs[1]);
-        assert!(r.x - (l.x + s.x) >= 0.0399);
+        let (l0, s0) = bbox(&m.uvs[0]);
+        let (l1, s1) = bbox(&m.uvs[1]);
+        let sep_x = (l1.x - (l0.x + s0.x)).max(l0.x - (l1.x + s1.x));
+        let sep_y = (l1.y - (l0.y + s0.y)).max(l0.y - (l1.y + s1.y));
+        assert!(sep_x.max(sep_y) >= 0.0399, "sep_x={sep_x}, sep_y={sep_y}");
         for u in m.uvs.iter().flatten() {
             assert!(u.min_element() >= 0.0199 && u.max_element() <= 0.9801);
         }

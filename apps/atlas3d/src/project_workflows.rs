@@ -19,6 +19,31 @@ impl App {
         self.project_dir()?.file_name()?.to_str().map(str::to_owned)
     }
 
+    pub fn active_scene_file(&self) -> String {
+        if let Some(bundle) = &self.project_bundle {
+            return bundle.active().file.clone();
+        }
+        self.file
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("scene.atlas")
+            .to_string()
+    }
+
+    pub fn active_scene_title(&self) -> String {
+        let proj = self.project_name();
+        if let Some(bundle) = &self.project_bundle {
+            let scene_name = &bundle.active().name;
+            if bundle.scenes.len() > 1 {
+                if let Some(p) = proj {
+                    return format!("{p} / {scene_name}");
+                }
+            }
+        }
+        proj.unwrap_or_else(|| tr("Scene").to_string())
+    }
+
     pub fn open_project(&mut self, name: &str) {
         if self.is_dirty() {
             self.ui_state.confirm = Some(Confirm::Project(name.to_owned()));
@@ -28,28 +53,42 @@ impl App {
         }
         let root = crate::platform::projects_dir();
         let dir = root.join(projects::clean_project_name(name));
-        let result = if dir.exists() {
-            projects::load_project_scene(&dir).and_then(|(json, recovered)| {
-                let scene = Scene::from_json(&json)?;
-                if recovered.is_some() {
-                    projects::save_project_scene(&dir, &json)?;
-                    self.toast(tr("Project recovered from backup"));
-                }
-                Ok(scene)
-            })
+        let (result, active_file, bundle) = if dir.exists() {
+            let bundle = projects::load_project_bundle(&dir);
+            let scene_file = bundle.active().file.clone();
+            let res = projects::load_bundle_scene_bytes(&dir, &scene_file).map(
+                |(mut scene, recovered)| {
+                    scene.relink_textures_in_dir(&dir);
+                    if recovered.is_some() {
+                        if let Ok(bytes) = scene.to_bytes_v2() {
+                            let _ = projects::save_bundle_scene_bytes(&dir, &scene_file, &bytes);
+                        }
+                        self.toast(tr("Project recovered from backup"));
+                    }
+                    scene
+                },
+            );
+            (res, scene_file, Some(bundle))
         } else {
-            projects::create_project(&root, name).and_then(|dir| {
-                let scene = Self::initial_scene();
-                projects::save_project_scene(&dir, &scene.to_json())?;
+            let res = projects::create_project(&root, name).and_then(|dir| {
+                let mut scene = Self::initial_scene();
+                scene.saved_by_version = crate::app::VERSION.to_string();
+                let bytes = scene.to_bytes_v2()?;
+                projects::save_project_bytes(&dir, &bytes)?;
                 Ok(scene)
-            })
+            });
+            let bundle = projects::ProjectBundle::default();
+            let file = bundle.active().file.clone();
+            (res, file, Some(bundle))
         };
         match result {
             Ok(scene) => {
-                self.reset_to(scene, Some(dir.join("scene.atlas")));
+                self.reset_to(scene, Some(dir.join(&active_file)));
+                self.project_bundle = bundle;
                 self.last_version_at = self.time;
                 self.ui_state.home_open = false;
                 self.ui_state.welcome = false;
+                self.projects_cache.invalidate();
                 self.frame_all();
                 self.save_project_thumbnail();
             }
@@ -57,29 +96,276 @@ impl App {
         }
     }
 
-    pub fn keep_version_now(&mut self) {
+    /// Switches to scene `index` inside the open project's `ProjectBundle`,
+    /// saving the current scene first if it has unsaved edits.
+    pub fn switch_bundle_scene(&mut self, index: usize) {
         let Some(dir) = self.project_dir() else {
             return;
         };
-        self.embed_small_textures();
-        let result = projects::save_project_scene(&dir, &self.scene.to_json())
-            .and_then(|_| projects::keep_version(&dir, self.prefs.version_keep));
-        match result {
-            Ok(_) => self.toast(tr("Version saved")),
+        let mut bundle = self
+            .project_bundle
+            .clone()
+            .unwrap_or_else(|| projects::load_project_bundle(&dir));
+        if index >= bundle.scenes.len() || index == bundle.active_scene {
+            return;
+        }
+        if self.is_dirty() {
+            let cur_file = bundle.active().file.clone();
+            if !self.save_to(dir.join(cur_file)) {
+                return;
+            }
+        }
+        bundle.active_scene = index;
+        let target_file = bundle.active().file.clone();
+        let target_name = bundle.active().name.clone();
+        if let Err(e) = projects::save_project_bundle(&dir, &bundle) {
+            self.toast(format!("{}: {e}", tr("Could not save")));
+            return;
+        }
+        match projects::load_bundle_scene_bytes(&dir, &target_file) {
+            Ok((mut scene, _)) => {
+                scene.relink_textures_in_dir(&dir);
+                self.reset_to(scene, Some(dir.join(&target_file)));
+                self.project_bundle = Some(bundle);
+                self.frame_all();
+                self.toast(format!("{}: {target_name}", tr("Scene")));
+            }
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not open the file"))),
+        }
+    }
+
+    /// Adds a fresh scene to the open project's `ProjectBundle` and switches to it.
+    pub fn new_bundle_scene(&mut self) {
+        let Some(dir) = self.project_dir() else {
+            self.toast(tr("Open a project to add more scenes"));
+            return;
+        };
+        let mut bundle = self
+            .project_bundle
+            .clone()
+            .unwrap_or_else(|| projects::load_project_bundle(&dir));
+        if self.is_dirty() {
+            let cur_file = bundle.active().file.clone();
+            if !self.save_to(dir.join(cur_file)) {
+                return;
+            }
+        }
+        let mut fresh = Self::initial_scene();
+        fresh.saved_by_version = crate::app::VERSION.to_string();
+        let name = format!("{} {}", tr("Scene"), bundle.scenes.len() + 1);
+        match fresh
+            .to_bytes_v2()
+            .and_then(|bytes| projects::add_bundle_scene(&dir, &mut bundle, &name, &bytes))
+        {
+            Ok(_) => {
+                let target_file = bundle.active().file.clone();
+                self.reset_to(fresh, Some(dir.join(target_file)));
+                self.project_bundle = Some(bundle);
+                self.frame_all();
+                self.toast(tr("New scene"));
+            }
             Err(e) => self.toast(format!("{}: {e}", tr("Could not save"))),
         }
     }
 
-    pub fn restore_version_file(&mut self, path: &Path, _label: &str) {
-        let result = std::fs::read_to_string(path)
+    /// Duplicates scene `index` inside the active project bundle and switches to the copy.
+    pub fn duplicate_bundle_scene_at(&mut self, index: usize) {
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
+        let mut bundle = self
+            .project_bundle
+            .clone()
+            .unwrap_or_else(|| projects::load_project_bundle(&dir));
+        if self.is_dirty() {
+            let cur_file = bundle.active().file.clone();
+            if !self.save_to(dir.join(cur_file)) {
+                return;
+            }
+        }
+        match projects::duplicate_bundle_scene(&dir, &mut bundle, index) {
+            Ok(_) => {
+                let target_file = bundle.active().file.clone();
+                if let Ok((scene, _)) = projects::load_bundle_scene_bytes(&dir, &target_file) {
+                    self.reset_to(scene, Some(dir.join(target_file)));
+                    self.project_bundle = Some(bundle);
+                    self.frame_all();
+                    self.toast(tr("Scene duplicated"));
+                }
+            }
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not duplicate"))),
+        }
+    }
+
+    /// Renames scene `index` inside the active project bundle.
+    pub fn rename_bundle_scene_at(&mut self, index: usize, new_name: &str) {
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
+        let mut bundle = self
+            .project_bundle
+            .clone()
+            .unwrap_or_else(|| projects::load_project_bundle(&dir));
+        match projects::rename_bundle_scene(&dir, &mut bundle, index, new_name) {
+            Ok(()) => {
+                self.project_bundle = Some(bundle);
+                self.toast(tr("Scene renamed"));
+            }
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not rename"))),
+        }
+    }
+
+    /// Deletes scene `index` from the active project bundle (if more than one exists).
+    pub fn delete_bundle_scene_at(&mut self, index: usize) {
+        let Some(dir) = self.project_dir() else {
+            return;
+        };
+        let mut bundle = self
+            .project_bundle
+            .clone()
+            .unwrap_or_else(|| projects::load_project_bundle(&dir));
+        let was_active = index == bundle.active_scene;
+        match projects::delete_bundle_scene(&dir, &mut bundle, index) {
+            Ok(()) => {
+                if was_active {
+                    let target_file = bundle.active().file.clone();
+                    if let Ok((scene, _)) = projects::load_bundle_scene_bytes(&dir, &target_file) {
+                        self.reset_to(scene, Some(dir.join(target_file)));
+                    }
+                }
+                self.project_bundle = Some(bundle);
+                self.toast(tr("Scene deleted"));
+            }
+            Err(e) => self.toast(e),
+        }
+    }
+
+    /// Recovers the pending A/B dripfeed session found at startup.
+    pub fn recover_pending_session(&mut self) {
+        let Some((meta, slot_path)) = self.pending_recovery.take() else {
+            return;
+        };
+        match std::fs::read(&slot_path)
             .map_err(|e| e.to_string())
-            .and_then(|s| Scene::from_json(&s));
+            .and_then(|bytes| Scene::from_bytes(&bytes))
+        {
+            Ok(mut scene) => {
+                if let Some(ref pdir) = meta.project_dir {
+                    scene.relink_textures_in_dir(pdir);
+                }
+                let disk_scene = meta.project_dir.as_ref().and_then(|d| {
+                    let b = projects::load_project_bundle(d);
+                    projects::load_bundle_scene_bytes(d, &b.active().file)
+                        .ok()
+                        .map(|(s, _)| s)
+                });
+                let file = meta.project_dir.as_ref().map(|d| {
+                    let b = projects::load_project_bundle(d);
+                    d.join(b.active().file.clone())
+                });
+                self.reset_to(scene, file);
+                // Keep the recovered scene dirty and leave recovery active on
+                // disk until the user actually saves or explicitly dismisses.
+                self.saved_scene = match disk_scene {
+                    Some(ds) if ds != self.scene => ds,
+                    _ => {
+                        let mut marker = Scene::default();
+                        if marker == self.scene {
+                            marker.frame_end = self.scene.frame_end.wrapping_add(1);
+                        }
+                        marker
+                    }
+                };
+                self.edit_generation = self
+                    .edit_generation
+                    .max(meta.edit_generation)
+                    .saturating_add(1);
+                self.ui_state.welcome = false;
+                self.ui_state.home_open = false;
+                self.frame_all();
+                self.toast(tr("Session recovered"));
+            }
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not open the file"))),
+        }
+    }
+
+    /// Dismisses the startup recovery banner without deleting existing slots.
+    pub fn dismiss_pending_recovery(&mut self) {
+        self.pending_recovery = None;
+        if let Some(rec_dir) = Self::recovery_root() {
+            projects::mark_recovery_clean_exit(&rec_dir);
+        }
+    }
+
+    /// Opens the last saved version of the project referenced by `pending_recovery`.
+    pub fn open_last_saved_from_recovery(&mut self) {
+        let proj_name = self
+            .pending_recovery
+            .as_ref()
+            .map(|(m, _)| m.project_name.clone())
+            .unwrap_or_default();
+        self.dismiss_pending_recovery();
+        if !proj_name.is_empty() {
+            self.open_project(&proj_name);
+        }
+    }
+
+    pub fn keep_version_now(&mut self) {
+        let Some(dir) = self.project_dir() else {
+            self.toast(tr("Open a project to save a version"));
+            return;
+        };
+        self.commit();
+        self.embed_small_textures();
+        self.scene.saved_by_version = crate::app::VERSION.to_string();
+        let scene_file = self.active_scene_file();
+        self.save_worker.clear_project_error();
+        self.save_worker.submit(crate::save_worker::SaveJob::ProjectSave {
+            scene: self.scene.clone(),
+            project_dir: dir,
+            scene_file,
+            version_label: Some(String::new()),
+            version_keep: self.prefs.version_keep,
+        });
+        let flushed = self
+            .save_worker
+            .flush_blocking(std::time::Duration::from_secs(5));
+        let st = self.save_worker.poll_status();
+        if !flushed {
+            self.toast(format!("{}: {}", tr("Could not save"), tr("Save timed out")));
+        } else if let Some(e) = st.last_project_error {
+            self.toast(format!("{}: {e}", tr("Could not save")));
+        } else {
+            self.saved_marker();
+            self.accept_scene_state();
+            if let Some(rec_dir) = Self::recovery_root() {
+                projects::mark_recovery_clean_exit(&rec_dir);
+            }
+            self.toast(tr("Version saved"));
+        }
+    }
+
+    pub fn restore_version_file(&mut self, path: &Path, _label: &str) {
+        let result = std::fs::read(path)
+            .map_err(|e| e.to_string())
+            .and_then(|bytes| Scene::from_bytes(&bytes));
         match result {
             Ok(scene) => {
                 if let Some(dir) = self.project_dir() {
                     self.embed_small_textures();
-                    let snapshot = projects::save_project_scene(&dir, &self.scene.to_json())
-                        .and_then(|_| projects::keep_version(&dir, self.prefs.version_keep));
+                    let scene_file = self.active_scene_file();
+                    let snapshot = self
+                        .scene
+                        .to_bytes_v2()
+                        .and_then(|b| {
+                            projects::save_bundle_scene_bytes(&dir, &scene_file, &b)?;
+                            projects::save_named_version_bytes(
+                                &dir,
+                                &b,
+                                Some("before_restore"),
+                                self.prefs.version_keep,
+                            )
+                        });
                     if let Err(e) = snapshot {
                         self.toast(e);
                         return;
@@ -140,8 +426,12 @@ impl App {
             let root = crate::platform::projects_dir();
             let name = projects::unique_project_name(&root, name);
             let dir = projects::create_project(&root, &name)?;
-            let scene = Scene::default();
-            projects::save_project_scene(&dir, &scene.to_json())?;
+            let scene = Scene {
+                saved_by_version: crate::app::VERSION.to_string(),
+                ..Default::default()
+            };
+            let bytes = scene.to_bytes_v2()?;
+            projects::save_project_bytes(&dir, &bytes)?;
             self.reset_to(scene, Some(dir.join("scene.atlas")));
             self.last_version_at = self.time;
         }
@@ -215,7 +505,13 @@ impl App {
         }
         if let Some(dir) = self.project_dir() {
             self.embed_small_textures();
-            if let Err(e) = projects::save_project_scene(&dir, &self.scene.to_json()) {
+            self.scene.saved_by_version = crate::app::VERSION.to_string();
+            let scene_file = self.active_scene_file();
+            if let Err(e) = self
+                .scene
+                .to_bytes_v2()
+                .and_then(|b| projects::save_bundle_scene_bytes(&dir, &scene_file, &b))
+            {
                 self.toast(e);
                 return;
             }
@@ -282,6 +578,7 @@ impl App {
             );
             self.thumbnail_request = Some((dir.join("thumb.png"), self.build_desc(&eye, false)));
             self.project_thumbnails.clear();
+            self.projects_cache.invalidate();
         }
     }
 

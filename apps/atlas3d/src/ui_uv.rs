@@ -65,18 +65,48 @@ pub fn advanced(app: &mut App, action: Act) {
     } else { None };
     let margin = app.uv_margin;
     let mut fallback = 0;
+    let mut auto_seams_added: Option<usize> = None;
+    let mut efficiency: Option<(f32, usize)> = None;
     if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
         match action {
-            Act::UnwrapSeams => fallback = m.unwrap_seams(faces.as_deref(), margin),
-            Act::UvRelax => fallback = m.relax_uv(faces.as_deref()),
-            Act::UvPack => m.pack_uv(faces.as_deref(), margin),
+            Act::UnwrapSeams => {
+                fallback = m.unwrap_seams(faces.as_deref(), margin);
+                efficiency = Some(m.uv_efficiency());
+            }
+            Act::UnwrapSlim => {
+                if !m.unwrap_slim(faces.as_deref(), margin) {
+                    fallback = 1;
+                }
+                efficiency = Some(m.uv_efficiency());
+            }
+            Act::UvAutoSeam => {
+                let added = m.auto_mark_seams(60.0);
+                auto_seams_added = Some(added);
+            }
+            Act::UvRelax => {
+                fallback = m.relax_uv(faces.as_deref());
+                efficiency = Some(m.uv_efficiency());
+            }
+            Act::UvPack => {
+                let metrics = m.pack_uv_metrics(faces.as_deref(), margin);
+                let (area_eff, flipped) = m.uv_efficiency();
+                let eff = metrics.bbox_utilization.max(area_eff).clamp(0.0, 1.0);
+                efficiency = Some((eff, flipped));
+            }
             _ => return,
         }
+    }
+    if let Some(eff) = efficiency {
+        app.ui_state.uv_last_efficiency = Some(eff);
     }
     app.label(action.label());
     app.uv_open = true;
     app.uv_sel.clear();
-    if fallback > 0 { app.toast(format!("{}: {fallback}", tr("UV fallback islands (closed, degenerate or solver limit); relax keeps failed islands"))); }
+    if let Some(n) = auto_seams_added {
+        app.toast(format!("{}: {n}", tr("Auto-seam edges marked")));
+    } else if fallback > 0 {
+        app.toast(format!("{}: {fallback}", tr("UV fallback islands (closed, degenerate or solver limit); relax keeps failed islands")));
+    }
 }
 
 pub fn request_template_save(app: &mut App, path: std::path::PathBuf) {
@@ -133,34 +163,91 @@ pub fn uv_window(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
-    egui::Window::new(format!("◩ {}", tr("UV Editor"))).open(&mut open).default_size([620.0, 700.0]).show(ctx, |ui| uv_body(app, ui));
+    let win = egui::Window::new(tr("UV Editor")).open(&mut open).default_size([620.0, 700.0]);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| uv_body(app, ui));
     app.uv_open = open;
 }
 
 fn uv_body(app: &mut App, ui: &mut egui::Ui) {
+    use crate::ui::icons::Icon;
+    use crate::ui::primitives::{pill_toggle_button, secondary_button};
+    use crate::ui::scrub::elastic_scrub_w;
+    use crate::ui::tokens;
+
     let Some(id) = active_mesh(app) else {
         ui.label(egui::RichText::new(tr("Select a mesh object to edit its UVs.")).weak());
         return;
     };
+    let row_h = tokens::row_height(ui);
     ui.horizontal_wrapped(|ui| {
-        for a in [Act::UnwrapSmart, Act::UnwrapBox, Act::UnwrapPlanar, Act::UnwrapCylindrical, Act::UnwrapSpherical, Act::UvClear] {
-            let tip = match a {
-                Act::UvClear => tr("Remove all UVs from this mesh"),
-                _ => tr("Unwrap the selected faces (Edit Mode) or the whole mesh"),
-            };
-            if ui.small_button(format!("{} {}", a.icon(), tr(a.label()))).on_hover_text(tip).clicked() {
-                a.run(app, ui.ctx());
+        ui.menu_button(tr("Unwrap"), |ui| {
+            ui.set_min_width(180.0);
+            for a in [
+                Act::UnwrapSlim,
+                Act::UvAutoSeam,
+                Act::UnwrapSmart,
+                Act::UnwrapSeams,
+                Act::UnwrapBox,
+                Act::UnwrapPlanar,
+                Act::UnwrapCylindrical,
+                Act::UnwrapSpherical,
+                Act::UvClear,
+            ] {
+                let tip = match a {
+                    Act::UvClear => tr("Remove all UVs from this mesh"),
+                    Act::UvAutoSeam => tr("Automatically mark seams on sharp edges"),
+                    Act::UnwrapSlim => tr("Bijective low-distortion SLIM unwrap with Skyline packing"),
+                    _ => tr("Unwrap the selected faces (Edit Mode) or the whole mesh"),
+                };
+                if ui.button(tr(a.label())).on_hover_text(tip).clicked() {
+                    a.run(app, ui.ctx());
+                    ui.close();
+                }
             }
+        });
+        if secondary_button(ui, None, tr("SLIM Unwrap"), egui::Vec2::new(0.0, row_h))
+            .on_hover_text(tr("Bijective low-distortion SLIM unwrap with Skyline packing"))
+            .clicked()
+        {
+            Act::UnwrapSlim.run(app, ui.ctx());
         }
-    });
-    ui.horizontal_wrapped(|ui| {
-        for a in [Act::UnwrapSeams, Act::UvRelax, Act::UvPack, Act::UvStretch, Act::UvTemplate] {
-            if ui.button(tr(a.label())).clicked() { a.run(app, ui.ctx()); }
+        if secondary_button(ui, None, tr("Auto-Seam"), egui::Vec2::new(0.0, row_h))
+            .on_hover_text(tr("Automatically mark seams on sharp edges"))
+            .clicked()
+        {
+            Act::UvAutoSeam.run(app, ui.ctx());
         }
-        ui.label(tr("Island margin"));
-        ui.add(egui::Slider::new(&mut app.uv_margin, 0.0..=0.1));
+        if secondary_button(ui, None, tr("Relax"), egui::Vec2::new(0.0, row_h)).clicked() {
+            Act::UvRelax.run(app, ui.ctx());
+        }
+        if secondary_button(ui, None, tr("Skyline Pack"), egui::Vec2::new(0.0, row_h)).clicked() {
+            Act::UvPack.run(app, ui.ctx());
+        }
+        if pill_toggle_button(ui, None, tr("Stretch"), app.uv_stretch, egui::Vec2::new(0.0, row_h)).clicked() {
+            Act::UvStretch.run(app, ui.ctx());
+        }
+        if secondary_button(ui, Some(Icon::Save), tr("Export PNG"), egui::Vec2::new(0.0, row_h))
+            .on_hover_text(tr(Act::UvTemplate.label()))
+            .clicked()
+        {
+            Act::UvTemplate.run(app, ui.ctx());
+        }
+        elastic_scrub_w(
+            ui,
+            "uv_margin_scrub",
+            tr("Margin"),
+            &mut app.uv_margin,
+            0.0,
+            0.1,
+            0.002,
+            "",
+            false,
+            Some(128.0),
+        );
     });
-    if app.uv_stretch { ui.label(tr("Stretch: blue shrunk · green average · red enlarged")); }
+    if app.uv_stretch {
+        ui.label(tr("Stretch: blue shrunk | green average | red enlarged"));
+    }
     let paint_uv = crate::paint_tool::painting_texture(app);
     if paint_uv {
         crate::paint_tool::uv_bar(app, ui);
@@ -364,9 +451,9 @@ fn uv_body(app: &mut App, ui: &mut egui::Ui) {
     if paint_uv {
         let ctx = ui.ctx().clone();
         crate::paint_tool::uv_input(app, &ctx, &painter, id, &resp, to_uv, span);
-        resp.on_hover_text(tr("Drag to paint on the texture · Ctrl+click sets the clone source"));
+        resp.on_hover_text(tr("Drag to paint on the texture | Ctrl+click sets the clone source"));
     } else {
-        resp.on_hover_text(tr("Click a corner or face to select · drag to move · right-drag to scale · drag empty space to box-select · Shift adds"));
+        resp.on_hover_text(tr("Click a corner or face to select | drag to move | right-drag to scale | drag empty space to box-select | Shift adds"));
     }
 
     // ------------------------------------------------------------ adjusters
@@ -380,7 +467,7 @@ fn uv_body(app: &mut App, ui: &mut egui::Ui) {
         }
         ui.label(tr("Rotate"));
         let mut r = app.uv_adjust.1;
-        if ui.add(egui::Slider::new(&mut r, -180.0..=180.0).suffix("°")).changed() {
+        if ui.add(egui::Slider::new(&mut r, -180.0..=180.0).suffix(" deg")).changed() {
             transform_selection(app, id, 1.0, (r - app.uv_adjust.1).to_radians());
             app.uv_adjust.1 = r;
         }
@@ -389,7 +476,24 @@ fn uv_body(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     let n = mesh.uvs.iter().map(|u| u.len()).sum::<usize>();
-    ui.label(egui::RichText::new(format!("{}: {n} · {}: {}", tr("UV corners"), tr("selected"), app.uv_sel.len())).weak().small());
+    let (eff, flipped) = app.ui_state.uv_last_efficiency.unwrap_or_else(|| mesh.uv_efficiency());
+    let eff_pct = (eff * 100.0).round().clamp(0.0, 100.0);
+    let flipped_str = if flipped > 0 {
+        format!(" | {}: {flipped}", tr("Flipped"))
+    } else {
+        String::new()
+    };
+    ui.label(
+        egui::RichText::new(format!(
+            "{}: {n} | {}: {} | {}: {eff_pct:.0}%{flipped_str}",
+            tr("UV corners"),
+            tr("selected"),
+            app.uv_sel.len(),
+            tr("UV Efficiency"),
+        ))
+        .weak()
+        .small(),
+    );
 }
 
 /// Capture the selection at the start of a move/scale drag.
@@ -466,9 +570,15 @@ fn point_in_poly(p: Pos2, poly: &[Pos2]) -> bool {
 /// Texture rows for the Material tab (works on the edited copy; the caller
 /// commits it like the other material fields).
 pub fn material_textures_ui(app: &mut App, ui: &mut egui::Ui, m: &mut Material) {
-    ui.separator();
-    ui.label(egui::RichText::new(tr("Textures")).strong());
-    ui.label(egui::RichText::new(tr("Textures show in Material Preview and renders. Small images are embedded in the file.")).weak().small());
+    use crate::ui::icons::Icon;
+    use crate::ui::primitives::{hairline_sep, icon_button, secondary_button};
+    use crate::ui::tokens::{self, space};
+    let t = tokens::of(ui);
+    let row_h = tokens::row_height(ui);
+    hairline_sep(ui);
+    ui.label(egui::RichText::new(tr("Textures")).color(t.ink_primary));
+    ui.label(egui::RichText::new(tr("Textures show in Material Preview and renders. Small images are embedded in the file.")).color(t.ink_muted).small());
+    ui.add_space(space::XS);
     let base_dir = app.file.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
     for (slot, tag) in [(&mut m.base_tex, "base"), (&mut m.normal_tex, "normal"), (&mut m.emit_tex, "emit")] {
         // Literals stay inside tr() so the translation test sees them.
@@ -478,7 +588,13 @@ pub fn material_textures_ui(app: &mut App, ui: &mut egui::Ui, m: &mut Material) 
             _ => (tr("Emission"), tr("Image multiplied with the emission")),
         };
         ui.horizontal(|ui| {
-            ui.label(name);
+            ui.allocate_ui_with_layout(
+                egui::Vec2::new(72.0, row_h),
+                egui::Layout::left_to_right(egui::Align::Center),
+                |ui| {
+                    ui.add(egui::Label::new(egui::RichText::new(name).color(t.ink_secondary)).truncate());
+                },
+            );
             let img = app.tex_cache.get(slot, base_dir.as_deref());
             if let Some(im) = &img {
                 if app.tex_handles.len() > 64 {
@@ -492,7 +608,7 @@ pub fn material_textures_ui(app: &mut App, ui: &mut egui::Ui, m: &mut Material) 
                 ui.image((handle.id(), egui::vec2(28.0, 28.0))).on_hover_text(tip);
             }
             if slot.empty() {
-                if ui.button(tr("Choose image…")).on_hover_text(tip).clicked() {
+                if secondary_button(ui, None, tr("Choose image..."), egui::Vec2::ZERO).on_hover_text(tip).clicked() {
                     #[cfg(not(target_os = "android"))]
                     crate::textures::TextureCache::pick_file(slot);
                     #[cfg(target_os = "android")]
@@ -502,16 +618,25 @@ pub fn material_textures_ui(app: &mut App, ui: &mut egui::Ui, m: &mut Material) 
                 }
             } else {
                 ui.label(slot.display_name()).on_hover_text(slot.path.clone());
-                if ui.small_button("🗑").on_hover_text(tr("Remove texture")).clicked() {
+                if icon_button(ui, Some(Icon::Trash), "", false, egui::Vec2::splat(row_h))
+                    .on_hover_text(tr("Remove texture"))
+                    .clicked()
+                {
                     slot.clear();
                 }
             }
         });
     }
-    if ui.button(format!("◩ {}", tr("Open UV Editor"))).on_hover_text("U").clicked() {
-        app.uv_open = true;
-    }
-    if ui.button(format!("🔥 {}", tr("Bake Textures…"))).on_hover_text(tr("Bake occlusion, normals or lighting into an image")).clicked() {
-        crate::ui_bake::open(app);
-    }
+    ui.add_space(space::XS);
+    ui.horizontal_wrapped(|ui| {
+        if secondary_button(ui, Some(Icon::Uv), tr("Open UV Editor"), egui::Vec2::ZERO).on_hover_text("U").clicked() {
+            app.uv_open = true;
+        }
+        if secondary_button(ui, Some(Icon::Sun), tr("Bake Textures..."), egui::Vec2::ZERO)
+            .on_hover_text(tr("Bake occlusion, normals or lighting into an image"))
+            .clicked()
+        {
+            crate::ui_bake::open(app);
+        }
+    });
 }

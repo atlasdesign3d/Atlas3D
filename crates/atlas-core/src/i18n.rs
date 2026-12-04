@@ -9,6 +9,7 @@
 //! system-locale detection and the tests all read `LANGS`).
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::OnceLock;
 
@@ -71,9 +72,8 @@ impl Lang {
     }
     /// Parse `es`, `es_ES.UTF-8`, `pt-BR`, `zh_CN`… (case-insensitive).
     pub fn from_code(s: &str) -> Option<Lang> {
-        let p = s.trim().to_lowercase();
-        let p = p.split(['_', '-', '.', '@']).next()?;
-        LANGS.iter().find(|i| i.code == p).map(|i| i.lang)
+        let p = s.trim().split(['_', '-', '.', '@']).next()?;
+        LANGS.iter().find(|i| i.code.eq_ignore_ascii_case(p)).map(|i| i.lang)
     }
     /// Guess from the system locale (LC_ALL / LC_MESSAGES / LANG).
     pub fn from_system() -> Lang {
@@ -96,35 +96,110 @@ impl Lang {
 
 static CURRENT: AtomicU8 = AtomicU8::new(0);
 
-type Table = HashMap<&'static str, &'static str>;
+/// Fast non-cryptographic hasher for read-only compile-time UI translation keys.
+/// Replaces SipHash-1-3 while keeping `HashMap`'s SIMD SwissTable probing and
+/// direct `&'static str` storage (no UTF-8 re-slicing on lookup).
+#[derive(Default)]
+struct I18nHasher(u64);
 
+impl Hasher for I18nHasher {
+    #[inline(always)]
+    fn finish(&self) -> u64 {
+        self.0 ^ (self.0 >> 32)
+    }
+
+    #[inline(always)]
+    fn write(&mut self, bytes: &[u8]) {
+        const K: u64 = 0x517c_c1b7_2722_0a95;
+        let mut h = (self.0 ^ bytes.len() as u64).wrapping_mul(K);
+        let (chunks, mut rest) = bytes.as_chunks::<8>();
+        for c in chunks {
+            h = (h.rotate_left(5) ^ u64::from_ne_bytes(*c)).wrapping_mul(K);
+        }
+        if rest.len() >= 4 {
+            let w = u32::from_ne_bytes([rest[0], rest[1], rest[2], rest[3]]) as u64;
+            h = (h.rotate_left(5) ^ w).wrapping_mul(K);
+            rest = &rest[4..];
+        }
+        if rest.len() >= 2 {
+            let w = u16::from_ne_bytes([rest[0], rest[1]]) as u64;
+            h = (h.rotate_left(5) ^ w).wrapping_mul(K);
+            rest = &rest[2..];
+        }
+        if !rest.is_empty() {
+            h = (h.rotate_left(5) ^ (rest[0] as u64)).wrapping_mul(K);
+        }
+        self.0 = h;
+    }
+
+    #[inline(always)]
+    fn write_u8(&mut self, i: u8) {
+        self.0 ^= (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
+type Table = HashMap<&'static str, &'static str, BuildHasherDefault<I18nHasher>>;
+
+#[cold]
 fn parse(text: &'static str) -> Table {
-    text.lines()
-        .filter(|l| !l.starts_with('#') && !l.trim().is_empty())
-        .filter_map(|l| l.split_once('§'))
-        .collect()
+    let mut map = Table::with_capacity_and_hasher(text.len() / 48 + 16, Default::default());
+    for l in text.lines() {
+        if l.starts_with('#') || l.trim().is_empty() {
+            continue;
+        }
+        if let Some((k, v)) = l.split_once('§') {
+            map.insert(k, v);
+        }
+    }
+    map
+}
+
+#[cold]
+fn init_table(cell: &'static OnceLock<Table>, idx: usize) -> Option<&'static Table> {
+    let text = LANGS.get(idx)?.table?;
+    Some(cell.get_or_init(|| parse(text)))
+}
+
+#[inline]
+fn table_by_idx(idx: usize) -> Option<&'static Table> {
+    static T: [OnceLock<Table>; 11] = [const { OnceLock::new() }; 11];
+    if idx == 0 || idx >= LANGS.len() {
+        return None;
+    }
+    if let Some(t) = T[idx].get() {
+        return Some(t);
+    }
+    init_table(&T[idx], idx)
 }
 
 fn table_of(l: Lang) -> Option<&'static Table> {
-    static T: [OnceLock<Table>; 11] = [const { OnceLock::new() }; 11];
-    let text = l.info().table?;
-    Some(T[l as usize].get_or_init(|| parse(text)))
+    table_by_idx(l as usize)
 }
 
 pub fn set_lang(l: Lang) {
     CURRENT.store(l as u8, Ordering::Relaxed);
 }
 
+#[inline]
 pub fn lang() -> Lang {
     Lang::ALL.get(CURRENT.load(Ordering::Relaxed) as usize).copied().unwrap_or_default()
 }
 
-/// Translate an English UI text into the current language.
-pub fn tr(s: &str) -> &str {
-    match table_of(lang()) {
+fn tr_lookup(idx: usize, s: &str) -> &str {
+    match table_by_idx(idx) {
         None => s,
         Some(t) => t.get(s).copied().unwrap_or(s),
     }
+}
+
+/// Translate an English UI text into the current language.
+#[inline]
+pub fn tr(s: &str) -> &str {
+    let idx = CURRENT.load(Ordering::Relaxed) as usize;
+    if idx == 0 {
+        return s;
+    }
+    tr_lookup(idx, s)
 }
 
 /// Texts used by the app that have no Spanish entry (for tests/tools).
@@ -230,5 +305,28 @@ mod tests {
         assert_eq!(tr("Close"), "Cerrar");
         set_lang(Lang::En);
         assert_eq!(tr("Delete"), "Delete");
+    }
+
+    #[test]
+    fn table_matches_every_entry_in_all_languages() {
+        for info in &LANGS {
+            let Some(text) = info.table else { continue };
+            let table = table_of(info.lang).expect("table present");
+            let mut expected = std::collections::HashMap::new();
+            for line in text.lines() {
+                if line.starts_with('#') || line.trim().is_empty() {
+                    continue;
+                }
+                if let Some((k, v)) = line.split_once('§') {
+                    expected.insert(k, v);
+                }
+            }
+            assert_eq!(table.len(), expected.len(), "lang {}", info.code);
+            for (k, v) in expected {
+                assert_eq!(table.get(k).copied(), Some(v), "lang {} key `{k}`", info.code);
+            }
+            assert_eq!(table.get(""), None);
+            assert_eq!(table.get("__never_a_real_ui_key_12345__"), None);
+        }
     }
 }

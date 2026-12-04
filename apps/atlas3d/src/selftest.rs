@@ -395,6 +395,17 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                 }
                 "realistic" | "realistic-before" => crate::ui_surface::demo_scene(app, part == "realistic"),
                 "material" => app.shading = crate::render::Shading::Material,
+                "mat_tab" => {
+                    app.shading = crate::render::Shading::Material;
+                    app.ui_state.props_tab = crate::app::PropsTab::Material;
+                    app.prefs.show_sidebar = true;
+                    app.prefs.adaptive_side = 2;
+                    app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Properties);
+                }
+                "light" => {
+                    app.prefs.dark = false;
+                    crate::theme::apply(ctx, &app.prefs);
+                }
                 "export" => app.ui_state.export_for = Some("fbx"),
                 "mods" => {
                     app.add_primitive(atlas_core::primitives::Primitive::Cube);
@@ -578,6 +589,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                         app.prefs.onion.step = 5;
                     } else if part == "dope" {
                         app.prefs.show_timeline = true;
+                        app.prefs.adaptive_timeline = true;
                         app.dope.open = true;
                         app.dope.paths = true;
                         app.dope.all = true;
@@ -595,6 +607,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     } else {
                         app.graph.open = true;
                         app.prefs.show_timeline = true;
+                        app.prefs.adaptive_timeline = true;
                         if let Some(id) = id {
                             app.graph.selected.insert(crate::graph_editor::KeyRef { obj: id, path: "location.0".into(), idx: 1 });
                         }
@@ -614,6 +627,14 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                         app.scene.add(o);
                     }
                     app.ui_state.props_tab = crate::app::PropsTab::Object;
+                    app.prefs.show_sidebar = true;
+                    app.prefs.adaptive_side = 1;
+                    app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Outliner);
+                }
+                "outliner" => {
+                    app.prefs.show_sidebar = true;
+                    app.prefs.adaptive_side = 1;
+                    app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Outliner);
                 }
                 "collections" => {
                     // Props collection with a linked pair, an instance and a hidden collection.
@@ -818,26 +839,38 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.playing = true;
                 }
                 "mobile" | "mobileport" => {
-                    app.prefs.ui_style = crate::ui_mobile::UiStyle::Mobile;
+                    app.prefs.ui_style = crate::ui::shell::UiStyle::Mobile;
                     let size = if part == "mobile" { egui::vec2(1000.0, 520.0) } else { egui::vec2(460.0, 900.0) };
                     ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
                 }
                 "adaptive-properties" => {
+                    app.prefs.show_sidebar = true;
+                    app.prefs.adaptive_side = 2;
                     app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Properties);
                 }
                 "adaptive-timeline" => {
+                    app.prefs.show_timeline = true;
+                    app.prefs.adaptive_timeline = true;
                     app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Timeline);
                 }
                 "phone" => {
-                    app.prefs.ui_style = crate::ui_mobile::UiStyle::Mobile;
+                    app.prefs.ui_style = crate::ui::shell::UiStyle::Mobile;
                     app.prefs.touch = true;
                 }
                 "placing" => {
                     app.add_primitive(atlas_core::primitives::Primitive::Cube);
                     app.place_on_tap = true;
                 }
-                "mobileprops" => app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Properties),
-                "mobiletl" => app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Timeline),
+                "mobileprops" => {
+                    app.prefs.show_sidebar = true;
+                    app.prefs.adaptive_side = 2;
+                    app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Properties);
+                }
+                "mobiletl" => {
+                    app.prefs.show_timeline = true;
+                    app.prefs.adaptive_timeline = true;
+                    app.ui_state.ux.panel_hint = Some(crate::ux::PanelHint::Timeline);
+                }
                 "desktop" => app.prefs.touch = false,
                 "touch" => {
                     app.prefs.touch = true;
@@ -1292,7 +1325,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
     if frame == 12 && setup.contains("reportsave") {
         crate::stability::save_report_file(app, ctx);
     }
-    if frame == 10 && setup.contains("ops") {
+    if frame == 10 && setup.split(',').any(|p| p == "ops") {
         // Drive real operations and report the results on stderr.
         let id = app.active().unwrap();
         let eye = app.last_eye.unwrap();
@@ -1343,7 +1376,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
             app.history.can_undo()
         );
     }
-    if frame == 10 && setup.contains("opsuv") {
+    if frame == 10 && setup.split(',').any(|p| p == "opsuv") {
         // Drive the UV/sculpt/texture operations headlessly and report on stderr.
         let id = app.active().unwrap();
         if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
@@ -1404,6 +1437,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         app.ui_state.props_tab = crate::app::PropsTab::Render;
         app.prefs.show_sidebar = true;
         app.prefs.show_timeline = false;
+        app.prefs.adaptive_timeline = false;
     }
     if frame == 10 && setup.contains("helpdoc") {
         app.ui_state.help_open = true;

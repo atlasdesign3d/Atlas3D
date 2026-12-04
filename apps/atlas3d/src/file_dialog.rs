@@ -212,7 +212,9 @@ impl BrowserKind {
                     }
                 }
             }
-            BrowserKind::SaveScene { .. } => app.save_to(path),
+            BrowserKind::SaveScene { .. } => {
+                app.save_to(path);
+            }
             BrowserKind::Import => app.import_path(&path),
             BrowserKind::ImportPcf => app.import_pcf(&path),
             BrowserKind::Media { file, .. } => match file {
@@ -417,7 +419,8 @@ impl FileBrowser {
         let mut open = true;
         let mut done = None;
         let title = self.kind.title();
-        egui::Window::new(title).collapsible(false).resizable(true).default_size([430.0, 500.0]).open(&mut open).show(ctx, |ui| {
+        let win = egui::Window::new(title).collapsible(false).resizable(true).default_size([430.0, 500.0]).open(&mut open);
+        crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
             // Storage roots.
             if self.roots.len() > 1 {
                 ui.horizontal(|ui| {

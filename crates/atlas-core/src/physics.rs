@@ -15,7 +15,7 @@ use crate::forces::{self, FieldSrc};
 use crate::joints::{self, JointC};
 use crate::mesh::Mesh;
 use crate::scene::{ObjId, Scene};
-use glam::{Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// What the physics simulation does with an object.
@@ -142,14 +142,28 @@ fn mean_radius(mesh: &Mesh, center: Vec3) -> f32 {
 /// center (a ball, not a box: a cube's corners are 73% further out than its
 /// face centers, while a real ball is even all over).
 fn is_ball(mesh: &Mesh, center: Vec3) -> bool {
-    if mesh.verts.len() < 8 {
+    let n = mesh.verts.len() + mesh.faces.len();
+    if mesh.verts.len() < 8 || n == 0 {
         return false;
     }
-    let radii: Vec<f32> =
-        mesh.verts.iter().map(|v| (*v - center).length()).chain(mesh.faces.iter().map(|f| (mesh.face_center(f) - center).length())).collect();
-    let mean = (radii.iter().sum::<f32>() / radii.len() as f32).max(1e-6);
-    let var = radii.iter().map(|r| (r - mean).powi(2)).sum::<f32>() / radii.len() as f32;
-    var.sqrt() / mean < 0.12
+    let mut sum = 0.0f32;
+    for v in &mesh.verts {
+        sum += (*v - center).length();
+    }
+    for f in &mesh.faces {
+        sum += (mesh.face_center(f) - center).length();
+    }
+    let mean = (sum / n as f32).max(1e-6);
+    let mut var_sum = 0.0f32;
+    for v in &mesh.verts {
+        let d = (*v - center).length() - mean;
+        var_sum += d * d;
+    }
+    for f in &mesh.faces {
+        let d = (mesh.face_center(f) - center).length() - mean;
+        var_sum += d * d;
+    }
+    (var_sum / n as f32).sqrt() / mean < 0.12
 }
 
 /// Diagonal inertia tensor of a body with the given world-space size.
@@ -169,19 +183,44 @@ struct Contact {
     a: usize,
     /// None = the ground plane.
     b: Option<usize>,
-    point: Vec3,
+    ra: Vec3,
+    rb: Vec3,
+    local_a: Vec3,
+    local_b: Vec3,
     /// From B toward A; A is pushed along it.
     normal: Vec3,
     pen: f32,
+    pre_vn: f32,
     bounce: f32,
     friction: f32,
+    denom_n: f32,
     acc_n: f32,
     acc_t: Vec3,
+    lambda_n: f32,
+    lambda_t: f32,
 }
 
-fn body_point_velocity(b: &Body, p: Vec3) -> Vec3 {
-    b.vel + b.angvel.cross(p - b.pos)
+#[derive(Clone, Copy)]
+struct BodyCache {
+    rot: Mat3,
+    inv_i_world: Mat3,
+    aabb_min: Vec3,
+    aabb_max: Vec3,
 }
+
+#[derive(Default)]
+struct StepScratch {
+    caches: Vec<BodyCache>,
+    contacts: Vec<Contact>,
+    order: Vec<usize>,
+    pairs: Vec<(usize, usize)>,
+    prev_pos: Vec<Vec3>,
+    prev_quat: Vec<Quat>,
+    manifold: Vec<crate::xpbd::Contact>,
+}
+
+const XPBD_SUBSTEPS: usize = 2;
+const XPBD_POS_ITERS: usize = 2;
 
 /// Extra things that act on the bodies during a step.
 #[derive(Clone, Copy, Default)]
@@ -199,116 +238,625 @@ pub fn step(bodies: &mut [Body], gravity: Vec3, ground: bool, dt: f32) {
 
 /// A step with joints and force fields.
 pub fn step_with(bodies: &mut [Body], gravity: Vec3, ground: bool, dt: f32, extras: &Extras) {
-    for b in bodies.iter_mut().filter(|b| b.active) {
-        b.vel += gravity * dt;
-        if !extras.fields.is_empty() {
-            b.vel += forces::accel(extras.fields, b.pos, extras.time) * dt;
+    let mut scratch = StepScratch::default();
+    step_with_scratch(bodies, gravity, ground, dt, extras, &mut scratch);
+}
+
+fn build_caches(bodies: &[Body], caches: &mut Vec<BodyCache>) {
+    caches.clear();
+    caches.reserve(bodies.len());
+    for b in bodies.iter() {
+        let rot = Mat3::from_quat(b.quat);
+        let inv_i_world = if b.active {
+            let scaled = Mat3::from_cols(
+                rot.x_axis * b.inv_inertia.x,
+                rot.y_axis * b.inv_inertia.y,
+                rot.z_axis * b.inv_inertia.z,
+            );
+            scaled * rot.transpose()
+        } else {
+            Mat3::ZERO
+        };
+        let ext = match b.collider {
+            Collider::Sphere { r } => Vec3::splat(r),
+            Collider::Box { half } => {
+                rot.x_axis.abs() * half.x + rot.y_axis.abs() * half.y + rot.z_axis.abs() * half.z
+            }
+        };
+        caches.push(BodyCache {
+            rot,
+            inv_i_world,
+            aabb_min: b.pos - ext,
+            aabb_max: b.pos + ext,
+        });
+    }
+}
+
+fn integrate_predict(bodies: &mut [Body], gravity: Vec3, dt: f32, fields: &[FieldSrc], time: f32) {
+    let g_dt = gravity * dt;
+    let lin_damp = 1.0 / (1.0 + 0.02 * dt);
+    let ang_damp = 1.0 / (1.0 + 0.1 * dt);
+    let half_dt = 0.5 * dt;
+    let has_fields = !fields.is_empty();
+    for b in bodies.iter_mut() {
+        if !b.active {
+            continue;
+        }
+        b.vel += g_dt;
+        if has_fields {
+            b.vel += forces::accel(fields, b.pos, time) * dt;
         }
         // Mild damping so stacks settle; balls still roll for a long while.
-        b.vel *= 1.0 / (1.0 + 0.02 * dt);
-        b.angvel *= 1.0 / (1.0 + 0.1 * dt);
+        b.vel *= lin_damp;
+        b.angvel *= ang_damp;
         // Gyroscopic term: w += I^-1 * (-w x (I w)) * dt.
         let inertia = Vec3::new(1.0 / b.inv_inertia.x, 1.0 / b.inv_inertia.y, 1.0 / b.inv_inertia.z);
-        let w = b.quat.inverse() * b.angvel;
+        let w = b.quat.conjugate() * b.angvel;
         let gyro = -w.cross(inertia * w) * b.inv_inertia;
         b.angvel += (b.quat * gyro) * dt;
         b.pos += b.vel * dt;
         // Quaternion integration: q += 0.5 * dt * (w, 0) * q.
         let wq = Quat::from_xyzw(b.angvel.x, b.angvel.y, b.angvel.z, 0.0);
         let dq = wq * b.quat;
-        let k = 0.5 * dt;
-        b.quat = Quat::from_xyzw(b.quat.x + k * dq.x, b.quat.y + k * dq.y, b.quat.z + k * dq.z, b.quat.w + k * dq.w).normalize();
-    }
-    let mut contacts = collide(bodies, ground);
-    joints::apply_springs(bodies, extras.joints, dt);
-    for _ in 0..SOLVER_ITERS {
-        for c in contacts.iter_mut() {
-            solve_contact(bodies, c);
-        }
-        joints::solve(bodies, extras.joints, dt);
-    }
-    // Positional correction (split from the impulses, like most small solvers).
-    for c in contacts.iter() {
-        let corr = (c.pen - SLOP).max(0.0) * 0.35 * c.normal;
-        let (ia, ib) = (bodies[c.a].inv_mass, c.b.map(|b| bodies[b].inv_mass).unwrap_or(0.0));
-        let sum = ia + ib;
-        if sum <= 0.0 {
-            continue;
-        }
-        bodies[c.a].pos += corr * (ia / sum);
-        if let Some(b) = c.b {
-            bodies[b].pos -= corr * (ib / sum);
-        }
+        b.quat = Quat::from_xyzw(
+            b.quat.x + half_dt * dq.x,
+            b.quat.y + half_dt * dq.y,
+            b.quat.z + half_dt * dq.z,
+            b.quat.w + half_dt * dq.w,
+        )
+        .normalize();
     }
 }
 
-/// Relative surface velocity at a contact (A minus B), plus the effective
-/// mass along `dir` for an impulse applied there.
-fn contact_velocity(bodies: &[Body], a: usize, b: Option<usize>, point: Vec3, dir: Vec3) -> (f32, f32) {
-    let dv = body_point_velocity(&bodies[a], point) - b.map(|b| body_point_velocity(&bodies[b], point)).unwrap_or(Vec3::ZERO);
-    let eff = |i: usize| {
-        let r = point - bodies[i].pos;
-        let rn = r.cross(dir);
-        // (r x n) . I^-1 (r x n): always >= 0.
-        bodies[i].inv_mass + rn.dot(bodies[i].inv_inertia_world(rn))
+#[inline]
+fn split_body_pair(bodies: &mut [Body], a: usize, b: usize) -> (&mut Body, &mut Body) {
+    assert_ne!(a, b);
+    if a < b {
+        let (lo, hi) = bodies.split_at_mut(b);
+        (&mut lo[a], &mut hi[0])
+    } else {
+        let (lo, hi) = bodies.split_at_mut(a);
+        (&mut hi[0], &mut lo[b])
+    }
+}
+
+fn solve_xpbd_contact_pos(
+    bodies: &mut [Body],
+    prev_pos: &[Vec3],
+    prev_quat: &[Quat],
+    c: &mut Contact,
+    h: f32,
+) {
+    let ra = bodies[c.a].quat * c.local_a;
+    let pa = bodies[c.a].pos + ra;
+    let (pb, rb) = match c.b {
+        Some(bi) => {
+            let r = bodies[bi].quat * c.local_b;
+            (bodies[bi].pos + r, r)
+        }
+        None => (c.local_b, Vec3::ZERO),
     };
-    let denom = eff(a) + b.map(eff).unwrap_or(0.0);
-    (dv.dot(dir), denom)
-}
-
-fn solve_contact(bodies: &mut [Body], c: &mut Contact) {
-    // Normal impulse, but only while the surfaces approach: later solver
-    // iterations must never pull a separating contact back (that would eat
-    // every bounce). Friction refines every iteration instead.
-    let (vn, denom_n) = contact_velocity(bodies, c.a, c.b, c.point, c.normal);
-    if vn < 0.0 && denom_n > 1e-9 {
-        // Restitution only for real impacts.
-        let e = if vn < -REST_THRESHOLD { c.bounce } else { 0.0 };
-        let d_jn = (-(1.0 + e) * vn / denom_n).max(0.0);
-        c.acc_n += d_jn;
-        apply(bodies, c.a, c.b, c.point, c.normal * d_jn);
+    let pen = (pb - pa).dot(c.normal);
+    if pen <= 0.0 {
+        return;
     }
-    // Friction, clamped to mu * accumulated normal impulse (Coulomb).
-    let (vt_n, _) = contact_velocity(bodies, c.a, c.b, c.point, c.normal);
-    let dv = body_point_velocity(&bodies[c.a], c.point) - c.b.map(|b| body_point_velocity(&bodies[b], c.point)).unwrap_or(Vec3::ZERO);
-    let vt = dv - c.normal * vt_n;
-    let speed = vt.length();
-    if speed > 1e-6 {
-        let t = vt / speed;
-        let (_, denom_t) = contact_velocity(bodies, c.a, c.b, c.point, t);
-        if denom_t > 1e-9 {
-            let max_f = c.friction * c.acc_n;
-            let d_jt = (-speed / denom_t).clamp(-max_f - c.acc_t.dot(t), max_f - c.acc_t.dot(t));
-            c.acc_t += t * d_jt;
-            apply(bodies, c.a, c.b, c.point, t * d_jt);
+    let ii_a = if bodies[c.a].active {
+        crate::xpbd::inv_inertia_world_mat(bodies[c.a].quat, bodies[c.a].inv_inertia)
+    } else {
+        Mat3::ZERO
+    };
+    let dl = if let Some(bi) = c.b {
+        let (ba, bb) = split_body_pair(bodies, c.a, bi);
+        let ii_b = if bb.active {
+            crate::xpbd::inv_inertia_world_mat(bb.quat, bb.inv_inertia)
+        } else {
+            Mat3::ZERO
+        };
+        crate::xpbd::solve_rigid_positional_constraint(
+            &mut ba.pos,
+            &mut ba.quat,
+            ba.inv_mass,
+            ii_a,
+            ra,
+            Some((&mut bb.pos, &mut bb.quat, bb.inv_mass, ii_b, rb)),
+            c.normal,
+            -pen,
+            0.0,
+            h,
+            &mut c.lambda_n,
+            true,
+        )
+    } else {
+        let ba = &mut bodies[c.a];
+        crate::xpbd::solve_rigid_positional_constraint(
+            &mut ba.pos,
+            &mut ba.quat,
+            ba.inv_mass,
+            ii_a,
+            ra,
+            None,
+            c.normal,
+            -pen,
+            0.0,
+            h,
+            &mut c.lambda_n,
+            true,
+        )
+    };
+
+    if dl <= 0.0 || c.friction <= 0.0 {
+        return;
+    }
+
+    // Static friction positional resistance (Müller 2020 §3.5).
+    let ra_now = bodies[c.a].quat * c.local_a;
+    let pa_now = bodies[c.a].pos + ra_now;
+    let pa_prev = prev_pos[c.a] + prev_quat[c.a] * c.local_a;
+    let (pb_now, pb_prev, rb_now) = match c.b {
+        Some(bi) => {
+            let r = bodies[bi].quat * c.local_b;
+            (bodies[bi].pos + r, prev_pos[bi] + prev_quat[bi] * c.local_b, r)
+        }
+        None => (c.local_b, c.local_b, Vec3::ZERO),
+    };
+    let dp = (pa_now - pa_prev) - (pb_now - pb_prev);
+    let dp_t = dp - c.normal * dp.dot(c.normal);
+    let dp_t_len = dp_t.length();
+    if dp_t_len <= 1e-8 {
+        return;
+    }
+    let t_dir = dp_t / dp_t_len;
+    let ii_a2 = if bodies[c.a].active {
+        crate::xpbd::inv_inertia_world_mat(bodies[c.a].quat, bodies[c.a].inv_inertia)
+    } else {
+        Mat3::ZERO
+    };
+    let w_a = crate::xpbd::generalized_inv_mass(bodies[c.a].inv_mass, ii_a2, ra_now, t_dir);
+    let (ii_b2, w_b) = match c.b {
+        Some(bi) if bodies[bi].active => {
+            let ii = crate::xpbd::inv_inertia_world_mat(bodies[bi].quat, bodies[bi].inv_inertia);
+            (ii, crate::xpbd::generalized_inv_mass(bodies[bi].inv_mass, ii, rb_now, t_dir))
+        }
+        _ => (Mat3::ZERO, 0.0),
+    };
+    let w_sum = w_a + w_b;
+    if w_sum <= 1e-12 {
+        return;
+    }
+    let d_lt = dp_t_len / w_sum;
+    if c.lambda_t + d_lt <= c.friction * c.lambda_n {
+        c.lambda_t += d_lt;
+        let p = -t_dir * d_lt;
+        crate::xpbd::apply_positional_impulse(
+            &mut bodies[c.a].pos,
+            &mut bodies[c.a].quat,
+            bodies[c.a].inv_mass,
+            ii_a2,
+            ra_now,
+            p,
+        );
+        if let Some(bi) = c.b {
+            crate::xpbd::apply_positional_impulse(
+                &mut bodies[bi].pos,
+                &mut bodies[bi].quat,
+                bodies[bi].inv_mass,
+                ii_b2,
+                rb_now,
+                -p,
+            );
         }
     }
 }
 
-fn apply(bodies: &mut [Body], a: usize, b: Option<usize>, point: Vec3, j: Vec3) {
-    bodies[a].vel += j * bodies[a].inv_mass;
-    bodies[a].angvel += bodies[a].inv_inertia_world((point - bodies[a].pos).cross(j));
-    if let Some(b) = b {
-        bodies[b].vel -= j * bodies[b].inv_mass;
-        bodies[b].angvel -= bodies[b].inv_inertia_world((point - bodies[b].pos).cross(j));
+fn solve_xpbd_contact_vel(bodies: &mut [Body], c: &Contact, h: f32) {
+    if c.lambda_n <= 0.0 {
+        return;
     }
-}
-
-fn collide(bodies: &[Body], ground: bool) -> Vec<Contact> {
-    let mut out = Vec::new();
-    for (i, a) in bodies.iter().enumerate() {
-        if a.active && ground {
-            push_ground(a, i, &mut out);
+    let ra = bodies[c.a].quat * c.local_a;
+    let rb = c.b.map_or(Vec3::ZERO, |bi| bodies[bi].quat * c.local_b);
+    let ii_a = if bodies[c.a].active {
+        crate::xpbd::inv_inertia_world_mat(bodies[c.a].quat, bodies[c.a].inv_inertia)
+    } else {
+        Mat3::ZERO
+    };
+    let ii_b = match c.b {
+        Some(bi) if bodies[bi].active => {
+            crate::xpbd::inv_inertia_world_mat(bodies[bi].quat, bodies[bi].inv_inertia)
         }
-        // Every pair with at least one active body collides, whatever the
-        // scene order (a passive floor usually comes before what falls).
-        for (j, b) in bodies.iter().enumerate().skip(i + 1) {
-            if a.active || b.active {
-                push_pair(a, b, i, j, &mut out);
+        _ => Mat3::ZERO,
+    };
+
+    let va = bodies[c.a].vel + bodies[c.a].angvel.cross(ra);
+    let vb = c.b.map_or(Vec3::ZERO, |bi| bodies[bi].vel + bodies[bi].angvel.cross(rb));
+    let v_rel = va - vb;
+    let vn = v_rel.dot(c.normal);
+
+    // Dynamic Coulomb friction.
+    let vt = v_rel - c.normal * vn;
+    let vt_len = vt.length();
+    if vt_len > 1e-8 && c.friction > 0.0 {
+        let t = vt / vt_len;
+        let w_t = crate::xpbd::generalized_inv_mass(bodies[c.a].inv_mass, ii_a, ra, t)
+            + c.b.map_or(0.0, |bi| {
+                crate::xpbd::generalized_inv_mass(bodies[bi].inv_mass, ii_b, rb, t)
+            });
+        if w_t > 1e-12 {
+            let max_j_t = c.friction * (c.lambda_n / h.max(1e-6));
+            let j_t = (vt_len / w_t).min(max_j_t);
+            let imp = -t * j_t;
+            crate::xpbd::apply_velocity_impulse(
+                &mut bodies[c.a].vel,
+                &mut bodies[c.a].angvel,
+                bodies[c.a].inv_mass,
+                ii_a,
+                ra,
+                imp,
+            );
+            if let Some(bi) = c.b {
+                crate::xpbd::apply_velocity_impulse(
+                    &mut bodies[bi].vel,
+                    &mut bodies[bi].angvel,
+                    bodies[bi].inv_mass,
+                    ii_b,
+                    rb,
+                    -imp,
+                );
             }
         }
     }
-    out
+
+    // Normal restitution (disabled below REST_THRESHOLD to avoid resting jitter).
+    let e = if c.pre_vn < -REST_THRESHOLD { c.bounce } else { 0.0 };
+    let target_vn = if e > 0.0 { (-e * c.pre_vn).max(0.0) } else { 0.0 };
+    let dv_n = target_vn - vn;
+    if dv_n > 0.0 {
+        let w_n = crate::xpbd::generalized_inv_mass(bodies[c.a].inv_mass, ii_a, ra, c.normal)
+            + c.b.map_or(0.0, |bi| {
+                crate::xpbd::generalized_inv_mass(bodies[bi].inv_mass, ii_b, rb, c.normal)
+            });
+        if w_n > 1e-12 {
+            let imp = c.normal * (dv_n / w_n);
+            crate::xpbd::apply_velocity_impulse(
+                &mut bodies[c.a].vel,
+                &mut bodies[c.a].angvel,
+                bodies[c.a].inv_mass,
+                ii_a,
+                ra,
+                imp,
+            );
+            if let Some(bi) = c.b {
+                crate::xpbd::apply_velocity_impulse(
+                    &mut bodies[bi].vel,
+                    &mut bodies[bi].angvel,
+                    bodies[bi].inv_mass,
+                    ii_b,
+                    rb,
+                    -imp,
+                );
+            }
+        }
+    }
+}
+
+fn step_with_scratch(
+    bodies: &mut [Body],
+    gravity: Vec3,
+    ground: bool,
+    dt: f32,
+    extras: &Extras,
+    scratch: &mut StepScratch,
+) {
+    let has_joints = !extras.joints.is_empty();
+    if !has_joints {
+        // Substepped XPBD rigid-body solver (Müller et al. 2020) with GJK/EPA contacts.
+        let h = dt / XPBD_SUBSTEPS as f32;
+        let inv_h = 1.0 / h.max(1e-8);
+        let n = bodies.len();
+        if scratch.prev_pos.len() != n {
+            scratch.prev_pos.resize(n, Vec3::ZERO);
+            scratch.prev_quat.resize(n, Quat::IDENTITY);
+        }
+        for sub in 0..XPBD_SUBSTEPS {
+            for (i, b) in bodies.iter().enumerate() {
+                scratch.prev_pos[i] = b.pos;
+                scratch.prev_quat[i] = b.quat;
+            }
+            integrate_predict(bodies, gravity, h, extras.fields, extras.time + sub as f32 * h);
+            build_caches(bodies, &mut scratch.caches);
+            collide_into(
+                bodies,
+                &scratch.caches,
+                ground,
+                &mut scratch.order,
+                &mut scratch.pairs,
+                &mut scratch.manifold,
+                &mut scratch.contacts,
+            );
+            for _ in 0..XPBD_POS_ITERS {
+                for c in scratch.contacts.iter_mut() {
+                    solve_xpbd_contact_pos(bodies, &scratch.prev_pos, &scratch.prev_quat, c, h);
+                }
+            }
+            // Derive linear and angular velocities from XPBD position deltas.
+            for (i, b) in bodies.iter_mut().enumerate() {
+                if !b.active {
+                    continue;
+                }
+                b.vel = (b.pos - scratch.prev_pos[i]) * inv_h;
+                let mut dq = b.quat * scratch.prev_quat[i].conjugate();
+                if dq.w < 0.0 {
+                    dq = -dq;
+                }
+                b.angvel = Vec3::new(dq.x, dq.y, dq.z) * (2.0 * inv_h);
+            }
+            // Velocity pass for restitution & dynamic Coulomb friction.
+            for c in scratch.contacts.iter() {
+                solve_xpbd_contact_vel(bodies, c, h);
+            }
+        }
+        return;
+    }
+
+    // Joint-coupled path: preserves full compatibility with velocity-level `joints::solve`
+    // while using GJK/EPA narrowphase and XPBD rotational+positional contact projection.
+    integrate_predict(bodies, gravity, dt, extras.fields, extras.time);
+    build_caches(bodies, &mut scratch.caches);
+    collide_into(
+        bodies,
+        &scratch.caches,
+        ground,
+        &mut scratch.order,
+        &mut scratch.pairs,
+        &mut scratch.manifold,
+        &mut scratch.contacts,
+    );
+    joints::apply_springs(bodies, extras.joints, dt);
+    for _ in 0..SOLVER_ITERS {
+        for c in scratch.contacts.iter_mut() {
+            solve_contact(bodies, &scratch.caches, c);
+        }
+        joints::solve(bodies, extras.joints, dt);
+    }
+    for c in scratch.contacts.iter_mut() {
+        let excess = c.pen - SLOP;
+        if excess <= 0.0 {
+            continue;
+        }
+        let ii_a = if bodies[c.a].active {
+            crate::xpbd::inv_inertia_world_mat(bodies[c.a].quat, bodies[c.a].inv_inertia)
+        } else {
+            Mat3::ZERO
+        };
+        let mut lam = 0.0;
+        if let Some(bi) = c.b {
+            let (ba, bb) = split_body_pair(bodies, c.a, bi);
+            let ii_b = if bb.active {
+                crate::xpbd::inv_inertia_world_mat(bb.quat, bb.inv_inertia)
+            } else {
+                Mat3::ZERO
+            };
+            crate::xpbd::solve_rigid_positional_constraint(
+                &mut ba.pos,
+                &mut ba.quat,
+                ba.inv_mass,
+                ii_a,
+                c.ra,
+                Some((&mut bb.pos, &mut bb.quat, bb.inv_mass, ii_b, c.rb)),
+                c.normal,
+                -excess * 0.5,
+                0.0,
+                dt,
+                &mut lam,
+                true,
+            );
+        } else {
+            let ba = &mut bodies[c.a];
+            crate::xpbd::solve_rigid_positional_constraint(
+                &mut ba.pos,
+                &mut ba.quat,
+                ba.inv_mass,
+                ii_a,
+                c.ra,
+                None,
+                c.normal,
+                -excess * 0.5,
+                0.0,
+                dt,
+                &mut lam,
+                true,
+            );
+        }
+    }
+}
+
+#[inline]
+fn contact_eff_mass(bodies: &[Body], caches: &[BodyCache], a: usize, b: Option<usize>, ra: Vec3, rb: Vec3, dir: Vec3) -> f32 {
+    let rna = ra.cross(dir);
+    let mut denom = bodies[a].inv_mass + rna.dot(caches[a].inv_i_world * rna);
+    if let Some(bi) = b {
+        let rnb = rb.cross(dir);
+        denom += bodies[bi].inv_mass + rnb.dot(caches[bi].inv_i_world * rnb);
+    }
+    denom
+}
+
+#[inline]
+fn contact_dv(bodies: &[Body], a: usize, b: Option<usize>, ra: Vec3, rb: Vec3) -> Vec3 {
+    let ba = &bodies[a];
+    let va = ba.vel + ba.angvel.cross(ra);
+    match b {
+        Some(bi) => {
+            let bb = &bodies[bi];
+            va - (bb.vel + bb.angvel.cross(rb))
+        }
+        None => va,
+    }
+}
+
+#[inline]
+fn apply_cached(bodies: &mut [Body], caches: &[BodyCache], a: usize, b: Option<usize>, ra: Vec3, rb: Vec3, j: Vec3) {
+    let ba = &mut bodies[a];
+    ba.vel += j * ba.inv_mass;
+    ba.angvel += caches[a].inv_i_world * ra.cross(j);
+    if let Some(bi) = b {
+        let bb = &mut bodies[bi];
+        bb.vel -= j * bb.inv_mass;
+        bb.angvel -= caches[bi].inv_i_world * rb.cross(j);
+    }
+}
+
+#[inline]
+fn solve_contact(bodies: &mut [Body], caches: &[BodyCache], c: &mut Contact) {
+    // Normal impulse, but only while the surfaces approach: later solver
+    // iterations must never pull a separating contact back (that would eat
+    // every bounce). Friction refines every iteration instead.
+    let mut dv = contact_dv(bodies, c.a, c.b, c.ra, c.rb);
+    let mut vn = dv.dot(c.normal);
+    if vn < 0.0 && c.denom_n > 1e-9 {
+        // Restitution only for real impacts.
+        let e = if vn < -REST_THRESHOLD { c.bounce } else { 0.0 };
+        let d_jn = (-(1.0 + e) * vn / c.denom_n).max(0.0);
+        c.acc_n += d_jn;
+        apply_cached(bodies, caches, c.a, c.b, c.ra, c.rb, c.normal * d_jn);
+        dv = contact_dv(bodies, c.a, c.b, c.ra, c.rb);
+        vn = dv.dot(c.normal);
+    }
+    // Friction, clamped to mu * accumulated normal impulse (Coulomb).
+    let vt = dv - c.normal * vn;
+    let speed_sq = vt.length_squared();
+    if speed_sq > 1e-12 {
+        let speed = speed_sq.sqrt();
+        let t = vt / speed;
+        let denom_t = contact_eff_mass(bodies, caches, c.a, c.b, c.ra, c.rb, t);
+        if denom_t > 1e-9 {
+            let max_f = c.friction * c.acc_n;
+            let acc_proj = c.acc_t.dot(t);
+            let d_jt = (-speed / denom_t).clamp(-max_f - acc_proj, max_f - acc_proj);
+            c.acc_t += t * d_jt;
+            apply_cached(bodies, caches, c.a, c.b, c.ra, c.rb, t * d_jt);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_contact(
+    bodies: &[Body],
+    caches: &[BodyCache],
+    a: usize,
+    b: Option<usize>,
+    point_a: Vec3,
+    point_b: Vec3,
+    normal: Vec3,
+    pen: f32,
+    bounce: f32,
+    friction: f32,
+) -> Contact {
+    let mid = (point_a + point_b) * 0.5;
+    let ra = mid - bodies[a].pos;
+    let rb = b.map_or(Vec3::ZERO, |bi| mid - bodies[bi].pos);
+    let local_a = bodies[a].quat.conjugate() * (point_a - bodies[a].pos);
+    let local_b = match b {
+        Some(bi) => bodies[bi].quat.conjugate() * (point_b - bodies[bi].pos),
+        None => point_b,
+    };
+    let pre_vn = contact_dv(bodies, a, b, point_a - bodies[a].pos, b.map_or(Vec3::ZERO, |bi| point_b - bodies[bi].pos)).dot(normal);
+    let denom_n = contact_eff_mass(bodies, caches, a, b, ra, rb, normal);
+    Contact {
+        a,
+        b,
+        ra,
+        rb,
+        local_a,
+        local_b,
+        normal,
+        pen,
+        pre_vn,
+        bounce,
+        friction,
+        denom_n,
+        acc_n: 0.0,
+        acc_t: Vec3::ZERO,
+        lambda_n: 0.0,
+        lambda_t: 0.0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collide_into(
+    bodies: &[Body],
+    caches: &[BodyCache],
+    ground: bool,
+    order: &mut Vec<usize>,
+    pairs: &mut Vec<(usize, usize)>,
+    manifold: &mut Vec<crate::xpbd::Contact>,
+    out: &mut Vec<Contact>,
+) {
+    out.clear();
+    let n = bodies.len();
+    if n <= 24 {
+        for (i, a) in bodies.iter().enumerate() {
+            let ca = &caches[i];
+            if a.active && ground && ca.aabb_min.z < 0.0 {
+                push_ground(bodies, caches, a, ca, i, out);
+            }
+            // Every pair with at least one active body collides, whatever the
+            // scene order (a passive floor usually comes before what falls).
+            for (j, b) in bodies.iter().enumerate().skip(i + 1) {
+                if !a.active && !b.active {
+                    continue;
+                }
+                let cb = &caches[j];
+                if ca.aabb_max.cmplt(cb.aabb_min).any() || cb.aabb_max.cmplt(ca.aabb_min).any() {
+                    continue;
+                }
+                push_pair(bodies, caches, a, b, ca, cb, i, j, manifold, out);
+            }
+        }
+        return;
+    }
+
+    // X-axis Sweep-and-Prune broadphase for larger scenes, sorted back into
+    // exact `(i, j)` scene order so contacts stay bit-for-bit deterministic.
+    order.clear();
+    order.extend(0..n);
+    order.sort_unstable_by(|&a, &b| caches[a].aabb_min.x.total_cmp(&caches[b].aabb_min.x));
+    pairs.clear();
+    for p in 0..n {
+        let i = order[p];
+        let ci = &caches[i];
+        let max_x = ci.aabb_max.x;
+        let act_i = bodies[i].active;
+        for &j in &order[p + 1..] {
+            let cj = &caches[j];
+            if cj.aabb_min.x > max_x {
+                break;
+            }
+            if (!act_i && !bodies[j].active)
+                || ci.aabb_max.y < cj.aabb_min.y
+                || cj.aabb_max.y < ci.aabb_min.y
+                || ci.aabb_max.z < cj.aabb_min.z
+                || cj.aabb_max.z < ci.aabb_min.z
+            {
+                continue;
+            }
+            pairs.push(if i < j { (i, j) } else { (j, i) });
+        }
+    }
+    pairs.sort_unstable();
+
+    let mut pc = 0usize;
+    let plen = pairs.len();
+    for (i, a) in bodies.iter().enumerate() {
+        let ca = &caches[i];
+        if a.active && ground && ca.aabb_min.z < 0.0 {
+            push_ground(bodies, caches, a, ca, i, out);
+        }
+        while pc < plen && pairs[pc].0 == i {
+            let j = pairs[pc].1;
+            push_pair(bodies, caches, a, &bodies[j], ca, &caches[j], i, j, manifold, out);
+            pc += 1;
+        }
+    }
 }
 
 fn mix(a: &Body, b: Option<&Body>) -> (f32, f32) {
@@ -318,134 +866,135 @@ fn mix(a: &Body, b: Option<&Body>) -> (f32, f32) {
     }
 }
 
-fn push_ground(a: &Body, i: usize, out: &mut Vec<Contact>) {
+fn push_ground(bodies: &[Body], caches: &[BodyCache], a: &Body, ca: &BodyCache, i: usize, out: &mut Vec<Contact>) {
     let (bounce, friction) = mix(a, None);
-    let mut contact = |point: Vec3, pen: f32| {
+    let mut contact = |point_a: Vec3, point_b: Vec3, pen: f32| {
         if pen > 0.0 {
-            out.push(Contact { a: i, b: None, point, normal: Vec3::Z, pen, bounce, friction, acc_n: 0.0, acc_t: Vec3::ZERO });
+            out.push(make_contact(bodies, caches, i, None, point_a, point_b, Vec3::Z, pen, bounce, friction));
         }
     };
     match a.collider {
-        Collider::Sphere { r } => contact(Vec3::new(a.pos.x, a.pos.y, 0.0), r - a.pos.z),
+        Collider::Sphere { r } => {
+            contact(a.pos - Vec3::Z * r, Vec3::new(a.pos.x, a.pos.y, 0.0), r - a.pos.z);
+        }
         Collider::Box { half } => {
-            for corner in box_corners(a.pos, a.quat, half) {
-                contact(Vec3::new(corner.x, corner.y, 0.0), -corner.z);
-            }
-        }
-    }
-}
-
-fn push_pair(a: &Body, b: &Body, i: usize, j: usize, out: &mut Vec<Contact>) {
-    let (bounce, friction) = mix(a, Some(b));
-    let mut contact = |point: Vec3, normal: Vec3, pen: f32| {
-        if pen > 0.0 && normal.is_finite() {
-            out.push(Contact { a: i, b: Some(j), point, normal, pen, bounce, friction, acc_n: 0.0, acc_t: Vec3::ZERO });
-        }
-    };
-    match (a.collider, b.collider) {
-        (Collider::Sphere { r: ra }, Collider::Sphere { r: rb }) => {
-            let d = a.pos - b.pos;
-            let dist = d.length();
-            let n = if dist > 1e-6 { d / dist } else { Vec3::X };
-            contact((a.pos + b.pos) * 0.5, n, ra + rb - dist);
-        }
-        (Collider::Sphere { r }, Collider::Box { half }) => {
-            sphere_box(a.pos, r, b, half, false, &mut contact);
-        }
-        (Collider::Box { half }, Collider::Sphere { r }) => {
-            // Note the flipped normal: it must point from B toward A.
-            sphere_box(b.pos, r, a, half, true, &mut contact);
-        }
-        (Collider::Box { half: ha }, Collider::Box { half: hb }) => {
-            // Corner sampling both ways: good enough for stacking, and cheap.
-            let mut added = 0;
-            for p in box_corners(a.pos, a.quat, ha).into_iter().map(|p| (p, false)).chain(box_corners(b.pos, b.quat, hb).map(|p| (p, true))) {
-                if added >= 8 {
-                    break;
-                }
-                let hit = if p.1 { inside_box(p.0, a.pos, a.quat, ha).map(|(n, pen)| (-n, pen)) } else { inside_box(p.0, b.pos, b.quat, hb) };
-                if let Some((n, pen)) = hit {
-                    contact(p.0, n, pen);
-                    added += 1;
+            for corner in box_corners_mat(a.pos, ca.rot, half) {
+                if corner.z < 0.0 {
+                    contact(corner, Vec3::new(corner.x, corner.y, 0.0), -corner.z);
                 }
             }
         }
     }
 }
 
-/// Sphere (A) against box (B). When `flip`, A and B are swapped and the
-/// normal is negated so it still points from B toward A.
-fn sphere_box(
-    center: Vec3,
-    r: f32,
-    bx: &Body,
-    half: Vec3,
-    flip: bool,
-    contact: &mut impl FnMut(Vec3, Vec3, f32),
+#[allow(clippy::too_many_arguments)]
+fn push_pair(
+    bodies: &[Body],
+    caches: &[BodyCache],
+    a: &Body,
+    b: &Body,
+    ca: &BodyCache,
+    cb: &BodyCache,
+    i: usize,
+    j: usize,
+    manifold: &mut Vec<crate::xpbd::Contact>,
+    out: &mut Vec<Contact>,
 ) {
-    let local = bx.quat.inverse() * (center - bx.pos);
-    let clamped = local.clamp(-half, half);
-    let d = local - clamped;
-    let (n_local, pen) = if d.length_squared() > 1e-12 {
-        let dist = d.length();
-        (d / dist, r - dist)
-    } else {
-        // Center inside the box: push out along the least-penetration axis.
-        let depths = half - clamped.abs();
-        if depths.x < depths.y && depths.x < depths.z {
-            (Vec3::X * sgn(clamped.x), depths.x + r)
-        } else if depths.y < depths.z {
-            (Vec3::Y * sgn(clamped.y), depths.y + r)
-        } else {
-            (Vec3::Z * sgn(clamped.z), depths.z + r)
+    if let (Collider::Sphere { r: ra }, Collider::Sphere { r: rb }) = (a.collider, b.collider) {
+        let d = a.pos - b.pos;
+        let rsum = ra + rb;
+        let dist_sq = d.length_squared();
+        if dist_sq >= rsum * rsum {
+            return;
         }
+        let dist = dist_sq.sqrt();
+        let pen = rsum - dist;
+        if pen > 0.0 {
+            let n = if dist > 1e-6 { d / dist } else { Vec3::X };
+            if n.is_finite() {
+                let (bounce, friction) = mix(a, Some(b));
+                let pa = a.pos - n * ra;
+                let pb = b.pos + n * rb;
+                out.push(make_contact(bodies, caches, i, Some(j), pa, pb, n, pen, bounce, friction));
+            }
+        }
+        return;
+    }
+
+    // GJK + EPA narrowphase for oriented boxes & sphere-box pairs (captures edge-edge & arbitrary orientations).
+    let shape_a = crate::xpbd::ConvexShape::from_physics_collider(a.collider);
+    let shape_b = crate::xpbd::ConvexShape::from_physics_collider(b.collider);
+    let xa = crate::xpbd::Transform::new(a.pos, a.quat);
+    let xb = crate::xpbd::Transform::new(b.pos, b.quat);
+    let Some(epa) = crate::xpbd::gjk_epa(&shape_a, &xa, &shape_b, &xb) else {
+        return;
     };
-    let mut n = (bx.quat * n_local).normalize_or(Vec3::Z);
-    if flip {
-        n = -n;
+    if epa.depth <= 0.0 || !epa.normal.is_finite() {
+        return;
     }
-    contact(center - n * r * if flip { -1.0 } else { 1.0 }, n, pen);
-}
 
-/// If `p` is inside the box, the world-space push-out normal (pointing out
-/// of the box) and penetration depth.
-fn inside_box(p: Vec3, center: Vec3, quat: Quat, half: Vec3) -> Option<(Vec3, f32)> {
-    let local = quat.inverse() * (p - center);
-    let depths = half - local.abs();
-    if depths.x < 0.0 || depths.y < 0.0 || depths.z < 0.0 {
-        return None;
-    }
-    let n_local = if depths.x < depths.y && depths.x < depths.z {
-        Vec3::X * sgn(local.x)
-    } else if depths.y < depths.z {
-        Vec3::Y * sgn(local.y)
+    let (bounce, friction) = mix(a, Some(b));
+    if let (Collider::Box { half: ha }, Collider::Box { half: hb }) = (a.collider, b.collider) {
+        manifold.clear();
+        crate::xpbd::box_face_manifold(a.pos, ca.rot, ha, b.pos, cb.rot, hb, &epa, manifold);
+        for c in manifold.iter() {
+            if c.depth > 0.0 && c.normal.is_finite() {
+                out.push(make_contact(
+                    bodies,
+                    caches,
+                    i,
+                    Some(j),
+                    c.point_a,
+                    c.point_b,
+                    c.normal,
+                    c.depth,
+                    bounce,
+                    friction,
+                ));
+            }
+        }
     } else {
-        Vec3::Z * sgn(local.z)
-    };
-    let pen = depths.x.min(depths.y).min(depths.z);
-    Some(((quat * n_local).normalize_or(Vec3::Z), pen))
-}
-
-/// Sign that never returns 0 (for push-out axes).
-fn sgn(v: f32) -> f32 {
-    if v < 0.0 {
-        -1.0
-    } else {
-        1.0
+        out.push(make_contact(
+            bodies,
+            caches,
+            i,
+            Some(j),
+            epa.point_a,
+            epa.point_b,
+            epa.normal,
+            epa.depth,
+            bounce,
+            friction,
+        ));
     }
 }
 
+#[inline]
+fn box_corners_mat(center: Vec3, rot: Mat3, half: Vec3) -> [Vec3; 8] {
+    let rx = rot.x_axis * half.x;
+    let ry = rot.y_axis * half.y;
+    let rz = rot.z_axis * half.z;
+    let cm_z = center - rz;
+    let cp_z = center + rz;
+    let mm = cm_z - ry;
+    let mp = cm_z + ry;
+    let pm = cp_z - ry;
+    let pp = cp_z + ry;
+    [
+        mm - rx,
+        mm + rx,
+        mp - rx,
+        mp + rx,
+        pm - rx,
+        pm + rx,
+        pp - rx,
+        pp + rx,
+    ]
+}
+
+#[cfg(test)]
 fn box_corners(center: Vec3, quat: Quat, half: Vec3) -> [Vec3; 8] {
-    let mut out = [Vec3::ZERO; 8];
-    for (i, slot) in out.iter_mut().enumerate() {
-        let l = Vec3::new(
-            if i & 1 == 0 { -half.x } else { half.x },
-            if i & 2 == 0 { -half.y } else { half.y },
-            if i & 4 == 0 { -half.z } else { half.z },
-        );
-        *slot = center + quat * l;
-    }
-    out
+    box_corners_mat(center, Mat3::from_quat(quat), half)
 }
 
 // ------------------------------------------------------------------ baking
@@ -465,7 +1014,7 @@ pub fn bake_to_keys(scene: &mut Scene, start: i32, end: i32) -> Result<usize, St
         body: Body,
         center: Vec3,
         scale: Vec3,
-        parent_world: glam::Mat4,
+        parent_inv: glam::Mat4,
         handoff: Handoff,
         /// Mass properties while the keys still drive the body.
         inv_mass: f32,
@@ -504,7 +1053,7 @@ pub fn bake_to_keys(scene: &mut Scene, start: i32, end: i32) -> Result<usize, St
             },
             center,
             scale,
-            parent_world: posed.parent_matrix(o.id),
+            parent_inv: posed.parent_matrix(o.id).inverse(),
             handoff: if active { o.handoff } else { Handoff::default() },
             inv_mass: if active { 1.0 / mass } else { 0.0 },
             inv_inertia: if active { Vec3::ONE / inertia(collider, mass) } else { Vec3::ZERO },
@@ -554,19 +1103,23 @@ pub fn bake_to_keys(scene: &mut Scene, start: i32, end: i32) -> Result<usize, St
             }
         }
     }
+    let mut scratch = StepScratch::default();
     for f in start..=end {
-        if has_handoff && f > start {
-            posed.apply_animation(f as f32);
-        }
         if f > start {
-            // Fields may be animated: look at them on every frame.
-            if !has_handoff {
+            if has_handoff || has_fields {
                 posed.apply_animation(f as f32);
             }
             let fields = if has_fields { forces::sources(&posed) } else { Vec::new() };
             for sub in 0..SUBSTEPS {
                 let time = ((f - 1 - start) as f32 + sub as f32 / SUBSTEPS as f32) / fps;
-                step_with(&mut bodies, gravity, ground, dt, &Extras { joints: &joints, fields: &fields, time });
+                step_with_scratch(
+                    &mut bodies,
+                    gravity,
+                    ground,
+                    dt,
+                    &Extras { joints: &joints, fields: &fields, time },
+                    &mut scratch,
+                );
             }
         }
         if has_handoff {
@@ -605,7 +1158,7 @@ pub fn bake_to_keys(scene: &mut Scene, start: i32, end: i32) -> Result<usize, St
             }
             let origin = body.pos - body.quat * (b.scale * b.center);
             let world = glam::Mat4::from_scale_rotation_translation(b.scale, body.quat, origin);
-            let local = b.parent_world.inverse() * world;
+            let local = b.parent_inv * world;
             // `set_local_matrix` keeps the euler angles near the previous
             // frame's, so the baked curve has no 360° jumps.
             if let Some(o) = scene.get_mut(body.id) {
@@ -904,5 +1457,63 @@ mod tests {
         assert_eq!(s.objects[0].physics, BodyKind::None);
         assert_eq!(s.gravity, Vec3::new(0.0, 0.0, -9.81));
         assert!(s.physics_ground);
+    }
+
+    #[test]
+    fn gjk_epa_crossed_beams_collide_edge_to_edge() {
+        // A long active beam falls squarely across a perpendicular passive beam:
+        // zero corners of either box ever enter the other box, so corner-only tests miss this!
+        let beam_collider = Collider::Box { half: Vec3::new(3.0, 0.3, 0.3) };
+        let mass = 2.0;
+        let passive = Body {
+            id: 1,
+            active: false,
+            pos: Vec3::new(0.0, 0.0, 1.0),
+            quat: Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            vel: Vec3::ZERO,
+            angvel: Vec3::ZERO,
+            inv_mass: 0.0,
+            inv_inertia: Vec3::ZERO,
+            collider: beam_collider,
+            bounce: 0.0,
+            friction: 0.7,
+        };
+        let active = Body {
+            id: 2,
+            active: true,
+            pos: Vec3::new(0.0, 0.0, 2.5),
+            quat: Quat::IDENTITY,
+            vel: Vec3::ZERO,
+            angvel: Vec3::ZERO,
+            inv_mass: 1.0 / mass,
+            inv_inertia: Vec3::ONE / inertia(beam_collider, mass),
+            collider: beam_collider,
+            bounce: 0.0,
+            friction: 0.7,
+        };
+        let bodies = run_ground(vec![passive, active], 2.0, true);
+        // Active beam must rest on top of the passive beam at z ~ 1.6 (not fall to ground z = 0.3).
+        assert!(bodies[1].pos.z > 1.45, "beam fell through crossed beam: z = {}", bodies[1].pos.z);
+        assert!(bodies[1].pos.is_finite());
+    }
+
+    #[test]
+    fn xpbd_multi_box_stack_stays_stable() {
+        let mut bodies = Vec::new();
+        for i in 0..4 {
+            let mut b = box_body();
+            b.id = i as u64 + 1;
+            b.pos = Vec3::new(0.0, 0.0, 1.0 + i as f32 * 2.01);
+            b.bounce = 0.0;
+            b.friction = 0.8;
+            bodies.push(b);
+        }
+        let result = run(bodies, 2.5);
+        for (i, b) in result.iter().enumerate() {
+            let want_z = 1.0 + i as f32 * 2.0;
+            assert!(b.pos.is_finite());
+            assert!((b.pos.z - want_z).abs() < 0.15, "stacked box {i} z = {} (want {want_z})", b.pos.z);
+            assert!(b.pos.x.abs() < 0.15 && b.pos.y.abs() < 0.15, "stacked box {i} drifted: {:?}", b.pos);
+        }
     }
 }

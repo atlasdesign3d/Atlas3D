@@ -396,7 +396,8 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
-    egui::Window::new(tr("Render Queue").to_string()).open(&mut open).default_size([460.0, 420.0]).show(ctx, |ui| {
+    let win = egui::Window::new(tr("Render Queue").to_string()).open(&mut open).default_size([460.0, 420.0]);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
         ui.label(RichText::new(tr("Line up several renders and let them run one after another. The list is saved with the project.")).weak());
         ui.add_space(4.0);
 

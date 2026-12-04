@@ -128,8 +128,8 @@ fn read_bbmodel(
         uv_size[1] = num(r.get("height"), 16.0);
     }
     let mut by_uuid: HashMap<String, usize> = HashMap::new();
-    let list = root.get("elements").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    for e0 in &list {
+    let list = root.get("elements").and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or(&[]);
+    for e0 in list {
         let Some(e) = e0.as_object() else { continue };
         if e.get("visibility").and_then(|v| v.as_bool()) == Some(false) {
             continue;
@@ -360,8 +360,8 @@ fn read_bedrock(
         by_name.insert(groups[gi].name.clone(), gi);
         parent_of.push((gi, str_of(b, "parent").to_string()));
         let mirror = b.get("mirror").and_then(|v| v.as_bool()) == Some(true);
-        let cubes = b.get("cubes").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-        for c0 in &cubes {
+        let cubes = b.get("cubes").and_then(|v| v.as_array()).map(Vec::as_slice).unwrap_or(&[]);
+        for c0 in cubes {
             let Some(c) = c0.as_object() else { continue };
             if elements.len() >= MAX_ELEMENTS {
                 return Err("the Minecraft model has too many elements".into());
@@ -642,8 +642,13 @@ fn build(name: &str, groups: &mut Vec<Group>, elements: &[Element], textures: &[
             continue;
         }
         let m = c * groups[gi].world * ci;
-        let minv = m.inverse();
-        let mut mesh = Mesh::default();
+        let to_local = m.inverse() * c;
+        let total_corners: usize = polys.iter().map(|p| p.corners.len()).sum();
+        let mut mesh = Mesh {
+            verts: Vec::with_capacity(total_corners),
+            faces: Vec::with_capacity(polys.len()),
+            ..Default::default()
+        };
         for p in polys {
             // Faces are counter-clockwise seen from outside (the C#
             // FixWinding check, per face instead of per triangle).
@@ -651,11 +656,11 @@ fn build(name: &str, groups: &mut Vec<Group>, elements: &[Element], textures: &[
             let base = mesh.verts.len() as u32;
             if flip {
                 for v in p.corners.iter().rev() {
-                    mesh.verts.push(minv.transform_point3(c.transform_point3(*v)));
+                    mesh.verts.push(to_local.transform_point3(*v));
                 }
             } else {
                 for v in &p.corners {
-                    mesh.verts.push(minv.transform_point3(c.transform_point3(*v)));
+                    mesh.verts.push(to_local.transform_point3(*v));
                 }
             }
             mesh.faces.push((base..base + p.corners.len() as u32).collect());

@@ -253,10 +253,10 @@ impl ProfileSettings {
             look.shafts = false;
             look.rain = false;
             look.lens_dirt = false;
-            look.grain = false;
-            look.chroma = false;
-            // The realistic effects: reflections, contact shadows, bounced
-            // light, light in the air, soft penumbra and the camera lens.
+            // Keep cheap single-pass final-blit effects (`grain`, `chroma`,
+            // `fog`, `bloom`, `vignette`, `screen`) enabled on mobile so Look
+            // recipes like 35mm Grain, VHS Scan, and Fog Rim visibly work.
+            // Gate expensive multi-pass realistic effects:
             look.ssr = false;
             look.contact_shadows = false;
             look.ssgi = false;
@@ -512,7 +512,7 @@ mod tests {
 
     #[test]
     fn the_lightest_profile_turns_the_expensive_effects_off() {
-        let mut look = Look { shadows: true, ao: true, shafts: true, rain: true, grain: true, bloom: true, ssr: true, ssgi: true, volumetric: true, contact_shadows: true, lighting_quality: Quality::High, shadow_distance: 100.0, ..Look::default() };
+        let mut look = Look { shadows: true, ao: true, shafts: true, rain: true, grain: true, chroma: true, bloom: true, fog: true, ssr: true, ssgi: true, volumetric: true, contact_shadows: true, lighting_quality: Quality::High, shadow_distance: 100.0, ..Look::default() };
         look.lens.motion_blur = true;
         look.lens.bokeh = true;
         look.bg_blur.enabled = true;
@@ -520,10 +520,10 @@ mod tests {
         Profile::Toaster.settings().limit_look(&mut look);
         assert!(!look.bg_blur.enabled, "background blur is a heavy blur pass");
         assert!(look.screen.is_on(), "a color filter costs nothing and stays");
-        assert!(!look.shadows && !look.ao && !look.shafts && !look.rain && !look.grain);
+        assert!(!look.shadows && !look.ao && !look.shafts && !look.rain);
         assert!(!look.ssr && !look.ssgi && !look.volumetric && !look.contact_shadows);
         assert!(!look.lens.motion_blur && !look.lens.bokeh);
-        assert!(look.bloom, "cheap effects stay");
+        assert!(look.bloom && look.grain && look.chroma && look.fog, "cheap single-pass effects stay");
         assert_eq!(look.lighting_quality, Quality::Low);
         assert_eq!(look.shadow_distance, 10.0);
     }

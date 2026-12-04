@@ -332,26 +332,21 @@ pub fn prop_label(prop: &str) -> &'static str {
 
 pub fn canonical_prop(prop: &str) -> &'static str {
     match prop {
-        "posX" => "location.0",
-        "posY" => "location.1",
-        "posZ" => "location.2",
-        "rotX" => "rotation.0",
-        "rotY" => "rotation.1",
-        "rotZ" => "rotation.2",
-        "scaleX" => "scale.0",
-        "scaleY" => "scale.1",
-        "scaleZ" => "scale.2",
-        "opacity" => "color.3",
-        "glow" => "emission",
-        "light" => "power",
-        _ => {
-            for p in DRIVER_PROPS {
-                if p == prop {
-                    return p;
-                }
-            }
-            "rotation.1"
-        }
+        "location.0" | "posX" => "location.0",
+        "location.1" | "posY" => "location.1",
+        "location.2" | "posZ" => "location.2",
+        "rotation.0" | "rotX" => "rotation.0",
+        "rotation.1" | "rotY" => "rotation.1",
+        "rotation.2" | "rotZ" => "rotation.2",
+        "scale" => "scale",
+        "scale.0" | "scaleX" => "scale.0",
+        "scale.1" | "scaleY" => "scale.1",
+        "scale.2" | "scaleZ" => "scale.2",
+        "color.3" | "opacity" => "color.3",
+        "emission" | "glow" => "emission",
+        "power" | "light" => "power",
+        "fov" => "fov",
+        _ => "rotation.1",
     }
 }
 
@@ -437,28 +432,47 @@ pub fn evaluate_scene(scene: &mut Scene, frame: f32) {
 
 /// Applies constraints to all objects in the scene.
 pub fn evaluate_constraints(scene: &mut Scene) {
-    fn visit(scene: &Scene, id: ObjId, seen: &mut std::collections::BTreeSet<ObjId>, ids: &mut Vec<ObjId>) {
-        if !seen.insert(id) { return; }
-        if let Some(o) = scene.get(id) {
-            for target in o.parent.into_iter().chain(targets(o)).chain(o.constraints.iter().filter_map(|c| c.kind.target())).chain(o.attachments.iter().filter_map(|e| e.target)) {
-                visit(scene,target,seen,ids);
+    if !scene.objects.iter().any(|o| !o.constraints.is_empty() || o.constraint_state.applied) {
+        return;
+    }
+
+    fn visit(scene: &Scene, idx: usize, seen: &mut [bool], order: &mut Vec<usize>) {
+        if seen[idx] {
+            return;
+        }
+        seen[idx] = true;
+        let o = &scene.objects[idx];
+        for target in o
+            .parent
+            .into_iter()
+            .chain(targets(o))
+            .chain(o.constraints.iter().filter_map(|c| c.kind.target()))
+            .chain(o.attachments.iter().filter_map(|e| e.target))
+        {
+            if let Some(ti) = scene.index_of(target) {
+                visit(scene, ti, seen, order);
             }
-            ids.push(id);
+        }
+        if !o.constraints.is_empty() || o.constraint_state.applied {
+            order.push(idx);
         }
     }
-    let mut ids = Vec::new();
-    let mut seen = std::collections::BTreeSet::new();
-    for object in &scene.objects { visit(scene,object.id,&mut seen,&mut ids); }
 
-    for id in ids {
-        let (has_active, constraints) = {
-            let Some(o) = scene.get(id) else { continue };
-            let has = o.constraints.iter().any(|c| c.enabled && c.influence > 0.0);
-            (has, o.constraints.clone())
-        };
+    let n = scene.objects.len();
+    let mut order = Vec::new();
+    let mut seen = vec![false; n];
+    for idx in 0..n {
+        if !seen[idx] {
+            visit(scene, idx, &mut seen, &mut order);
+        }
+    }
 
-        let Some(o) = scene.get_mut(id) else { continue };
+    for idx in order {
+        let id = scene.objects[idx].id;
+        let has_active = scene.objects[idx].constraints.iter().any(|c| c.enabled && c.influence > 0.0);
+
         if !has_active {
+            let o = &mut scene.objects[idx];
             if o.constraint_state.applied {
                 o.location = o.constraint_state.base_location;
                 o.rotation = o.constraint_state.base_rotation;
@@ -468,23 +482,27 @@ pub fn evaluate_constraints(scene: &mut Scene) {
             continue;
         }
 
-        // Restore unconstrained base if not moved externally since last evaluation
-        let loc_diff = (o.location - o.constraint_state.out_location).length_squared();
-        let rot_diff = (o.rotation - o.constraint_state.out_rotation).length_squared();
-        let scale_diff = (o.scale - o.constraint_state.out_scale).length_squared();
-        if o.constraint_state.applied && loc_diff < 1e-6 && rot_diff < 1e-4 && scale_diff < 1e-6 {
-            o.location = o.constraint_state.base_location;
-            o.rotation = o.constraint_state.base_rotation;
-            o.scale = o.constraint_state.base_scale;
-        } else {
-            o.constraint_state.base_location = o.location;
-            o.constraint_state.base_rotation = o.rotation;
-            o.constraint_state.base_scale = o.scale;
-        }
+        let constraints = scene.objects[idx].constraints.clone();
 
-        let mut pos = o.location;
-        let mut quat = o.quat();
-        let mut scale = o.scale;
+        // Restore unconstrained base if not moved externally since last evaluation
+        let (mut pos, mut quat, mut scale) = {
+            let o = &mut scene.objects[idx];
+            let loc_diff = (o.location - o.constraint_state.out_location).length_squared();
+            let rot_diff = (o.rotation - o.constraint_state.out_rotation).length_squared();
+            let scale_diff = (o.scale - o.constraint_state.out_scale).length_squared();
+            if o.constraint_state.applied && loc_diff < 1e-6 && rot_diff < 1e-4 && scale_diff < 1e-6 {
+                o.location = o.constraint_state.base_location;
+                o.rotation = o.constraint_state.base_rotation;
+                o.scale = o.constraint_state.base_scale;
+            } else {
+                o.constraint_state.base_location = o.location;
+                o.constraint_state.base_rotation = o.rotation;
+                o.constraint_state.base_scale = o.scale;
+            }
+            (o.location, o.quat(), o.scale)
+        };
+
+        let mut parent_inv: Option<Mat4> = None;
 
         for c in &constraints {
             if !c.enabled || c.influence <= 0.0 {
@@ -493,8 +511,14 @@ pub fn evaluate_constraints(scene: &mut Scene) {
             let w = c.influence.clamp(0.0, 1.0);
 
             let target_transform = match c.kind.target() {
-                Some(tid) if tid != id => scene.get(tid).map(|_| {
-                    let matrix = scene.parent_matrix(id).inverse() * scene.world_matrix(tid);
+                Some(tid) if tid != id => scene.index_of(tid).map(|_| {
+                    let pinv = *parent_inv.get_or_insert_with(|| {
+                        match scene.objects[idx].parent {
+                            Some(p) => scene.world_matrix(p).inverse(),
+                            None => Mat4::IDENTITY,
+                        }
+                    });
+                    let matrix = pinv * scene.world_matrix(tid);
                     let (scale, rotation, position) = matrix.to_scale_rotation_translation();
                     (position, rotation, scale)
                 }),
@@ -656,7 +680,7 @@ pub fn evaluate_constraints(scene: &mut Scene) {
             }
         }
 
-        let Some(o) = scene.get_mut(id) else { continue };
+        let o = &mut scene.objects[idx];
         o.location = pos;
         o.set_quat(quat);
         o.scale = scale;
@@ -668,40 +692,54 @@ pub fn evaluate_constraints(scene: &mut Scene) {
     }
 }
 
+thread_local! {
+    static DRIVER_EXPR_CACHE: std::cell::RefCell<std::collections::HashMap<String, Option<Expr>>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+fn eval_driver_expr(formula: &str, x: f32, seconds: f32) -> Option<f32> {
+    DRIVER_EXPR_CACHE.with(|cache| {
+        let mut map = cache.borrow_mut();
+        if let Some(compiled) = map.get(formula) {
+            return compiled.as_ref().map(|e| e.eval_f32(x, seconds));
+        }
+        if map.len() >= 512 {
+            map.clear();
+        }
+        let compiled = Expr::parse(formula).ok();
+        let val = compiled.as_ref().map(|e| e.eval_f32(x, seconds));
+        map.insert(formula.to_string(), compiled);
+        val
+    })
+}
+
 /// Applies drivers to all objects in the scene.
 pub fn evaluate_drivers(scene: &mut Scene, frame: f32) {
+    if !scene.objects.iter().any(|o| !o.drivers.is_empty()) {
+        return;
+    }
     let fps = scene.fps.max(1) as f32;
     let seconds = frame / fps;
 
-    let ids: Vec<ObjId> = scene.objects.iter().map(|o| o.id).collect();
-
-    for id in ids {
-        let drivers = {
-            let Some(o) = scene.get(id) else { continue };
-            if o.drivers.is_empty() {
+    for idx in 0..scene.objects.len() {
+        let nd = scene.objects[idx].drivers.len();
+        if nd == 0 {
+            continue;
+        }
+        for di in 0..nd {
+            if !scene.objects[idx].drivers[di].enabled {
                 continue;
             }
-            o.drivers.clone()
-        };
-
-        for d in drivers {
-            if !d.enabled {
-                continue;
-            }
-            let x = match d.source {
-                Some(src_id) => scene.get(src_id).map(|src| read_object_prop(src, &d.source_prop)).unwrap_or(0.0),
+            let src_idx = scene.objects[idx].drivers[di].source.and_then(|sid| scene.index_of(sid));
+            let x = match src_idx {
+                Some(si) => read_object_prop(&scene.objects[si], &scene.objects[idx].drivers[di].source_prop),
                 None => 0.0,
             };
-
-            let Ok(expr) = Expr::parse(&d.expr) else {
+            let Some(val) = eval_driver_expr(&scene.objects[idx].drivers[di].expr, x, seconds) else {
                 continue;
             };
-
-            let val = expr.eval_f32(x, seconds);
-
-            if let Some(o) = scene.get_mut(id) {
-                write_object_prop(o, &d.prop, val);
-            }
+            let prop = canonical_prop(&scene.objects[idx].drivers[di].prop);
+            write_object_prop(&mut scene.objects[idx], prop, val);
         }
     }
 }
@@ -1003,15 +1041,14 @@ pub fn targets(o: &Object) -> impl Iterator<Item = ObjId> {
 /// parents or through other constraints)?
 pub fn would_loop(scene: &Scene, obj: ObjId, target: ObjId) -> bool {
     let mut todo = vec![target];
-    let mut seen = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     while let Some(id) = todo.pop() {
         if id == obj {
             return true;
         }
-        if seen.contains(&id) || seen.len() > 4096 {
+        if seen.len() > 4096 || !seen.insert(id) {
             continue;
         }
-        seen.push(id);
         if let Some(o) = scene.get(id) {
             todo.extend(o.parent);
             todo.extend(targets(o));

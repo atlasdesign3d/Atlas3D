@@ -22,16 +22,16 @@ mod platform;
 mod postfx;
 mod record;
 mod render;
+mod save_worker;
 mod sculpt_tool;
 mod selftest;
 mod stability;
 mod textures;
 mod theme;
+mod ui;
 mod ui_cinema;
 mod render_queue;
 mod ui_constraints;
-mod ui_mobile;
-mod ui_adaptive;
 mod ui_nla;
 mod ui_lens;
 mod ui_nodes;
@@ -170,8 +170,6 @@ mod tests {
             include_str!("app.rs"),
             include_str!("file_dialog.rs"),
             include_str!("panels.rs"),
-            include_str!("ui_mobile.rs"),
-            include_str!("ui_adaptive.rs"),
             include_str!("viewport.rs"),
             include_str!("ui_uv.rs"),
             include_str!("ui_projects.rs"),
@@ -187,6 +185,7 @@ mod tests {
             include_str!("ui_sim.rs"),
             include_str!("sculpt_tool.rs"),
             include_str!("paint_tool.rs"),
+            include_str!("save_worker.rs"),
             include_str!("stability.rs"),
             include_str!("textures.rs"),
             include_str!("ui_curve.rs"),
@@ -200,8 +199,19 @@ mod tests {
             include_str!("ui_autorig.rs"),
             include_str!("ui_select.rs"),
             include_str!("ui_attachments.rs"),
+            include_str!("ui_outliner.rs"),
             include_str!("mesh_tools.rs"),
             include_str!("ux.rs"),
+            include_str!("ui/fx_rack.rs"),
+            include_str!("ui/mobile_deck.rs"),
+            include_str!("ui/mode_strip.rs"),
+            include_str!("ui/shell.rs"),
+            include_str!("ui/status_bar.rs"),
+            include_str!("ui/timeline.rs"),
+            include_str!("ui/toasts.rs"),
+            include_str!("ui/tool_rail.rs"),
+            include_str!("ui/top_bar.rs"),
+            include_str!("ui/viewport_hud.rs"),
         ] {
             keys.extend(literals(src));
         }
@@ -235,6 +245,7 @@ mod tests {
         keys.extend(atlas_core::pattern::PatternKind::ALL.iter().map(|p| p.name().to_string()));
         keys.extend(atlas_core::ux::Workspace::ALL.iter().flat_map(|w| [w.name().to_string(), w.tip().to_string()]));
         keys.extend(atlas_core::nodes::NodeKind::texts().iter().map(|s| s.to_string()));
+        keys.extend(atlas_core::fx_macro::FxCategory::ALL.iter().map(|c| c.name().to_string()));
         keys.extend(["Down", "Up", "Emitter"].iter().map(|s| s.to_string()));
         keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));
         keys.sort();

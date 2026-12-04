@@ -53,6 +53,8 @@ pub struct NodeEditor {
     bake_pending: bool,
     status: Option<&'static str>,
     obj: Option<ObjId>,
+    /// When set, edits the internal `NodeGraph` of `obj.fx_rack[idx]` ("Crack Open").
+    pub fx_target: Option<(ObjId, usize)>,
 }
 
 impl Default for NodeEditor {
@@ -72,6 +74,7 @@ impl Default for NodeEditor {
             bake_pending: false,
             status: None,
             obj: None,
+            fx_target: None,
         }
     }
 }
@@ -83,7 +86,7 @@ fn extra_h(n: &atlas_core::nodes::Node) -> f32 {
 }
 
 fn rows(kind: NodeKind) -> usize {
-    if kind.field_only() { 1 } else { kind.outputs().len() + kind.inputs().len() }
+    if kind.field_only() { kind.outputs().len().max(1) } else { kind.outputs().len() + kind.inputs().len() }
 }
 
 fn node_size(n: &atlas_core::nodes::Node) -> Vec2 {
@@ -244,6 +247,20 @@ fn set_geo_graph(o: &mut atlas_core::scene::Object, g: NodeGraph) {
 pub fn open_geometry(app: &mut App) {
     app.node_editor.open = true;
     app.node_editor.tab = Domain::Geometry;
+    app.node_editor.fx_target = None;
+    app.node_editor.fit = true;
+}
+
+/// Open the Node Editor directly on an `.atlas-fx` instance's internal
+/// `MaterialGraph` or `GeometryGraph` ("Crack Open" -> "Open in Node Editor").
+pub fn open_fx_graph(app: &mut App, id: ObjId, fx_index: usize, domain: Domain) {
+    if let Some(fx) = app.scene.get_mut(id).and_then(|o| o.fx_rack.get_mut(fx_index)) {
+        fx.sync_values_into_payload();
+    }
+    app.node_editor.open = true;
+    app.node_editor.tab = domain;
+    app.node_editor.fx_target = Some((id, fx_index));
+    app.node_editor.obj = Some(id);
     app.node_editor.fit = true;
 }
 
@@ -256,11 +273,11 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     }
     let mut st = std::mem::take(&mut app.node_editor);
     let mut open = true;
-    egui::Window::new(tr("Node Editor"))
+    let win = egui::Window::new(tr("Node Editor"))
         .open(&mut open)
         .default_size([940.0, 560.0])
-        .min_size([420.0, 300.0])
-        .show(ctx, |ui| body(app, &mut st, ui));
+        .min_size([420.0, 300.0]);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| body(app, &mut st, ui));
     st.open = open;
     if !open {
         st.hover = false;
@@ -284,7 +301,8 @@ fn body(app: &mut App, st: &mut NodeEditor, ui: &mut egui::Ui) {
     let mut cmd: Option<&'static str> = None;
     ui.horizontal_wrapped(|ui| {
         for (d, label) in [(Domain::Material, tr("Material Nodes")), (Domain::Geometry, tr("Geometry Nodes"))] {
-            if ui.add(egui::Button::new(label).selected(st.tab == d).min_size(Vec2::new(0.0, 32.0))).clicked() {
+            if ui.add(egui::Button::new(label).selected(st.fx_target.is_none() && st.tab == d).min_size(Vec2::new(0.0, 32.0))).clicked() {
+                st.fx_target = None;
                 st.tab = d;
                 st.selected.clear();
                 st.active = None;
@@ -292,23 +310,42 @@ fn body(app: &mut App, st: &mut NodeEditor, ui: &mut egui::Ui) {
                 st.fit = true;
             }
         }
+        if let Some((fx_obj, fx_idx)) = st.fx_target {
+            if fx_obj == id {
+                if let Some(fx_name) = app.scene.get(id).and_then(|o| o.fx_rack.get(fx_idx)).map(|fx| fx.package.name.clone()) {
+                    ui.label(RichText::new(format!("FX: {fx_name}")).strong());
+                } else {
+                    st.fx_target = None;
+                }
+            } else {
+                st.fx_target = None;
+            }
+        }
         ui.separator();
+        let is_touch = crate::ui::shell::is_touch_ui(ui.ctx());
         let mut b = |ui: &mut egui::Ui, text: &str, tip: &str, c: &'static str| {
-            if ui.add(egui::Button::new(text).min_size(Vec2::new(0.0, 32.0))).on_hover_text(tip).clicked() {
+            let r = ui.add(egui::Button::new(text).min_size(Vec2::new(0.0, 32.0)));
+            let r = if is_touch { r } else { r.on_hover_text(tip) };
+            if r.clicked() {
                 cmd = Some(c);
             }
         };
         b(ui, &format!("+ {}", tr("Add")), tr("Add a node (Shift+A)"), "add");
         b(ui, tr("Node Frame"), tr("Put the selected nodes in a frame (Ctrl+J)"), "frame");
         b(ui, tr("Duplicate"), tr("Duplicate the selected nodes (Shift+D)"), "dup");
-        b(ui, &format!("🗑 {}", tr("Delete")), tr("Delete the selected nodes (X)"), "del");
-        b(ui, &format!("⛶ {}", tr("Fit")), tr("Show all nodes (Home)"), "fit");
+        b(ui, tr("Delete"), tr("Delete the selected nodes (X)"), "del");
+        b(ui, tr("Fit"), tr("Show all nodes (Home)"), "fit");
     });
 
     let o = app.scene.get(id).unwrap();
-    let orig: Option<NodeGraph> = match st.tab {
-        Domain::Material => o.material.nodes.clone(),
-        Domain::Geometry => geo_graph(o).cloned(),
+    let fx_idx = st.fx_target.and_then(|(oid, idx)| (oid == id).then_some(idx));
+    let orig: Option<NodeGraph> = if let Some(idx) = fx_idx {
+        o.fx_rack.get(idx).and_then(|fx| fx.graph_with_live_knobs(st.tab))
+    } else {
+        match st.tab {
+            Domain::Material => o.material.nodes.clone(),
+            Domain::Geometry => geo_graph(o).cloned(),
+        }
     };
     let Some(orig) = orig else {
         ui.add_space(12.0);
@@ -347,23 +384,44 @@ fn body(app: &mut App, st: &mut NodeEditor, ui: &mut egui::Ui) {
     });
 
     if g != orig {
-        let o = app.scene.get_mut(id).unwrap();
-        match st.tab {
-            Domain::Material => {
-                o.material.nodes = Some(g);
-                st.bake_pending = true;
-                app.label("Material Nodes");
+        if let Some(idx) = fx_idx {
+            if let Some(fx) = app.scene.get_mut(id).and_then(|o| o.fx_rack.get_mut(idx)) {
+                fx.sync_from_node_graph(&g);
+                match &mut fx.package.payload {
+                    atlas_core::fx_macro::FxPayload::MaterialGraph(dst) => {
+                        *dst = g;
+                        st.bake_pending = true;
+                        app.label("Edit FX Nodes");
+                    }
+                    atlas_core::fx_macro::FxPayload::GeometryGraph(dst) => {
+                        *dst = g;
+                        app.eval.remove(&id);
+                        app.label("Edit FX Nodes");
+                    }
+                    _ => {}
+                }
             }
-            Domain::Geometry => {
-                set_geo_graph(o, g);
-                app.label("Geometry Nodes");
+        } else {
+            let o = app.scene.get_mut(id).unwrap();
+            match st.tab {
+                Domain::Material => {
+                    o.material.nodes = Some(g);
+                    st.bake_pending = true;
+                    app.label("Material Nodes");
+                }
+                Domain::Geometry => {
+                    set_geo_graph(o, g);
+                    app.label("Geometry Nodes");
+                }
             }
         }
     }
     // Bake the material when the edit is finished (not while dragging).
     if st.bake_pending && !ui.input(|i| i.pointer.any_down()) {
         st.bake_pending = false;
-        if let Some(o) = app.scene.get_mut(id) {
+        if fx_idx.is_some() {
+            app.sync_object_surface_fx(id);
+        } else if let Some(o) = app.scene.get_mut(id) {
             if let Some(g) = o.material.nodes.clone() {
                 apply_material(&g, &mut o.material);
             }
@@ -683,16 +741,26 @@ fn canvas(app: &mut App, st: &mut NodeEditor, ui: &mut egui::Ui, g: &mut NodeGra
         let outs = n.kind.outputs();
         let ins = n.kind.inputs();
         if n.kind.field_only() {
-            // The value lives in the node itself.
-            let v = n.values[0];
-            let row = Rect::from_min_size(r.min + Vec2::new(8.0, HEAD * z + 3.0), Vec2::new(r.width() - 16.0, ROW * z - 6.0));
-            if n.kind == NodeKind::Rgb {
-                painter.rect_filled(row, 3.0, c32(v));
-            } else if readable {
-                painter.text(row.left_center(), egui::Align2::LEFT_CENTER, format!("{:.3}", v[0]), font(12.0), Color32::from_gray(220));
+            if n.kind == NodeKind::MacroInputs {
+                for (i, (name, _)) in outs.iter().enumerate() {
+                    let v = n.values.get(i).copied().unwrap_or([0.5, 0.0, 0.0, 1.0]);
+                    let sp = to_screen(st, sock_pos(n, false, i));
+                    if readable {
+                        let left = Pos2::new(r.min.x + 8.0 * z, sp.y);
+                        painter.text(left, egui::Align2::LEFT_CENTER, format!("{:.2}", v[0]), font(11.0), Color32::from_gray(170));
+                        painter.text(sp - Vec2::new(sr + 4.0, 0.0), egui::Align2::RIGHT_CENTER, tr(name), font(12.0), Color32::from_gray(220));
+                    }
+                }
+            } else {
+                // The value lives in the node itself.
+                let v = n.values[0];
+                let row = Rect::from_min_size(r.min + Vec2::new(8.0, HEAD * z + 3.0), Vec2::new(r.width() - 16.0, ROW * z - 6.0));
+                if n.kind == NodeKind::Rgb {
+                    painter.rect_filled(row, 3.0, c32(v));
+                } else if readable {
+                    painter.text(row.left_center(), egui::Align2::LEFT_CENTER, format!("{:.3}", v[0]), font(12.0), Color32::from_gray(220));
+                }
             }
-            let p = to_screen(st, sock_pos(n, false, 0));
-            let _ = p;
         }
         for (i, (name, ty)) in outs.iter().enumerate() {
             let sp = to_screen(st, sock_pos(n, false, i));
@@ -749,10 +817,15 @@ fn canvas(app: &mut App, st: &mut NodeEditor, ui: &mut egui::Ui, g: &mut NodeGra
     }
     // Hint + status.
     if g.nodes.len() <= 2 && g.links.len() <= 1 && readable {
+        let hint = if crate::ui::shell::is_touch_ui(ui.ctx()) {
+            tr("Tap + Add to add a node. Drag from a socket to connect.")
+        } else {
+            tr("Shift+A or + Add: add a node. Drag from a socket to connect.")
+        };
         painter.text(
             rect.center_bottom() - Vec2::new(0.0, 12.0),
             egui::Align2::CENTER_BOTTOM,
-            tr("Shift+A or + Add: add a node. Drag from a socket to connect."),
+            hint,
             egui::FontId::proportional(13.0),
             Color32::from_gray(140),
         );
@@ -970,6 +1043,9 @@ fn ramp_editor(ui: &mut egui::Ui, n: &mut atlas_core::nodes::Node) {
 }
 
 fn help(ui: &mut egui::Ui) {
+    if crate::ui::shell::is_touch_ui(ui.ctx()) {
+        return;
+    }
     ui.add_space(10.0);
     ui.separator();
     ui.label(

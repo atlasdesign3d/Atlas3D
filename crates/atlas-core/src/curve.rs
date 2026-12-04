@@ -252,61 +252,77 @@ impl CurveData {
             let v = nrm[i - 1] - tang[i] * nrm[i - 1].dot(tang[i]);
             nrm.push(v.normalize_or(nrm[i - 1]));
         }
-        for (i, c) in path.iter().enumerate() {
+        // Precompute unit circle (cos, sin) once for all rings and lids.
+        let inv_sides = 1.0 / sides as f32;
+        let mut ring_cs = Vec::with_capacity(sides);
+        for s in 0..sides {
+            let (sn, cs) = (s as f32 * inv_sides * TAU).sin_cos();
+            ring_cs.push((cs, sn));
+        }
+        let lid_verts = if self.closed { 0 } else { 2 };
+        let lid_faces = if self.closed { 0 } else { 2 * sides };
+        m.verts.reserve(rings * sides + lid_verts);
+        m.faces.reserve((rings - 1) * sides + lid_faces);
+        m.uvs.reserve((rings - 1) * sides + lid_faces);
+
+        for (i, &c) in path.iter().enumerate() {
             let bi = tang[i].cross(nrm[i]);
             let mut r = radius;
             if self.taper && !self.closed {
                 let u = (i as f32 / (rings - 1) as f32 * std::f32::consts::PI).sin() * 0.85 + 0.15;
                 r *= 0.15f32.lerp(1.0, u);
             }
-            for s in 0..sides {
-                let a = s as f32 / sides as f32 * TAU;
-                m.verts.push(*c + (nrm[i] * a.cos() + bi * a.sin()) * r);
+            let nr = nrm[i] * r;
+            let br = bi * r;
+            for &(cs, sn) in &ring_cs {
+                m.verts.push(c + nr * cs + br * sn);
             }
         }
         // UVs: U goes around the tube (0..1), V along it in units of the
         // circumference, so a square texture keeps its proportions.
+        let inv_circ = 1.0 / (TAU * radius);
         let mut along = vec![0.0f32; rings];
         for i in 1..rings {
-            along[i] = along[i - 1] + path[i].distance(path[i - 1]) / (TAU * radius);
+            along[i] = along[i - 1] + path[i].distance(path[i - 1]) * inv_circ;
         }
         for i in 0..rings - 1 {
+            let row0 = (i * sides) as u32;
+            let row1 = ((i + 1) * sides) as u32;
+            let (v0, v1) = (along[i], along[i + 1]);
             for s in 0..sides {
-                let t = (s + 1) % sides;
-                m.faces.push(vec![
-                    (i * sides + s) as u32,
-                    (i * sides + t) as u32,
-                    ((i + 1) * sides + t) as u32,
-                    ((i + 1) * sides + s) as u32,
-                ]);
-                let (u0, u1) = (s as f32 / sides as f32, (s + 1) as f32 / sides as f32);
+                let t = if s + 1 < sides { s + 1 } else { 0 };
+                let su = s as u32;
+                let tu = t as u32;
+                m.faces.push(vec![row0 + su, row0 + tu, row1 + tu, row1 + su]);
+                let (u0, u1) = (s as f32 * inv_sides, (s + 1) as f32 * inv_sides);
                 m.uvs.push(vec![
-                    Vec2::new(u0, along[i]),
-                    Vec2::new(u1, along[i]),
-                    Vec2::new(u1, along[i + 1]),
-                    Vec2::new(u0, along[i + 1]),
+                    Vec2::new(u0, v0),
+                    Vec2::new(u1, v0),
+                    Vec2::new(u1, v1),
+                    Vec2::new(u0, v1),
                 ]);
             }
         }
         if !self.closed {
             // Lids: fans over the shared ring verts.
+            let mid = Vec2::splat(0.5);
             for (ring, flip) in [(0, true), (rings - 1, false)] {
                 let c = path[ring];
                 m.verts.push(c);
                 let ci = m.verts.len() as u32 - 1;
                 let disc = |k: usize| {
-                    let a = k as f32 / sides as f32 * TAU;
-                    Vec2::new(0.5 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin())
+                    let (cs, sn) = ring_cs[k % sides];
+                    Vec2::new(0.5 + 0.5 * cs, 0.5 + 0.5 * sn)
                 };
-                let mid = Vec2::splat(0.5);
                 for s in 0..sides {
-                    let (a, b) = (ring * sides + s, ring * sides + (s + 1) % sides);
+                    let next = if s + 1 < sides { s + 1 } else { 0 };
+                    let (a, b) = ((ring * sides + s) as u32, (ring * sides + next) as u32);
                     if flip {
-                        m.faces.push(vec![ci, b as u32, a as u32]);
-                        m.uvs.push(vec![mid, disc(s + 1), disc(s)]);
+                        m.faces.push(vec![ci, b, a]);
+                        m.uvs.push(vec![mid, disc(next), disc(s)]);
                     } else {
-                        m.faces.push(vec![ci, a as u32, b as u32]);
-                        m.uvs.push(vec![mid, disc(s), disc(s + 1)]);
+                        m.faces.push(vec![ci, a, b]);
+                        m.uvs.push(vec![mid, disc(s), disc(next)]);
                     }
                 }
             }

@@ -66,6 +66,35 @@ pub struct FCurve {
 
 impl FCurve {
     pub fn insert(&mut self, frame: f32, value: f32, interp: Interp) {
+        if frame.is_finite() {
+            let len = self.keys.len();
+            if len == 0 {
+                self.keys.push(Key { frame, value, interp, handles: None });
+                return;
+            }
+            let last_frame = self.keys[len - 1].frame;
+            if frame >= last_frame + 0.5 {
+                self.keys.push(Key { frame, value, interp, handles: None });
+                return;
+            }
+            if (last_frame - frame).abs() < 0.5 && (len < 2 || (self.keys[len - 2].frame - frame).abs() >= 0.5) {
+                let last = &mut self.keys[len - 1];
+                last.value = value;
+                last.interp = interp;
+                return;
+            }
+            let i = self.keys.partition_point(|k| k.frame <= frame - 0.5);
+            if let Some(k) = self.keys.get_mut(i) {
+                if (k.frame - frame).abs() < 0.5 {
+                    k.value = value;
+                    k.interp = interp;
+                    return;
+                }
+            }
+            let pos = self.keys.partition_point(|k| k.frame.total_cmp(&frame) != std::cmp::Ordering::Greater);
+            self.keys.insert(pos, Key { frame, value, interp, handles: None });
+            return;
+        }
         match self.keys.iter_mut().find(|k| (k.frame - frame).abs() < 0.5) {
             Some(k) => {
                 k.value = value;
@@ -84,6 +113,7 @@ impl FCurve {
         n != self.keys.len()
     }
 
+    #[inline]
     pub fn eval(&self, f: f32) -> Option<f32> {
         let ks = &self.keys;
         let first = ks.first()?;
@@ -224,24 +254,40 @@ fn bezier_segment(p0: [f32; 2], r: [f32; 2], l: [f32; 2], p3: [f32; 2], f: f32) 
     let span = (p3[0] - p0[0]).max(1e-6);
     let (rx, lx) = (r[0].max(0.0), (-l[0]).max(0.0));
     let k = if rx + lx > span { span / (rx + lx) } else { 1.0 };
-    let p1 = [p0[0] + rx * k, p0[1] + r[1] * k];
-    let p2 = [p3[0] - lx * k, p3[1] + l[1] * k];
-    let bz = |a: f32, b: f32, c: f32, d: f32, t: f32| {
-        let u = 1.0 - t;
-        u * u * u * a + 3.0 * u * u * t * b + 3.0 * u * t * t * c + t * t * t * d
-    };
-    // x(t) is monotonic with these handles: bisection finds t for frame f.
+    let p1x = p0[0] + rx * k;
+    let p1y = p0[1] + r[1] * k;
+    let p2x = p3[0] - lx * k;
+    let p2y = p3[1] + l[1] * k;
+    let cx = 3.0 * (p1x - p0[0]);
+    let bx = 3.0 * (p2x - p1x) - cx;
+    let ax = p3[0] - p0[0] - cx - bx;
+    // x(t) is monotonic with these handles: safeguarded Newton-Raphson with
+    // bisection fallback finds t to full f32 precision in ~3-4 iterations.
     let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    for _ in 0..30 {
-        let mid = 0.5 * (lo + hi);
-        if bz(p0[0], p1[0], p2[0], p3[0], mid) < f {
-            lo = mid;
-        } else {
-            hi = mid;
+    let mut t = ((f - p0[0]) / span).clamp(0.0, 1.0);
+    let tol = 1e-6 * span;
+    for _ in 0..16 {
+        let err = ((ax * t + bx) * t + cx) * t + p0[0] - f;
+        if err.abs() <= tol {
+            break;
         }
+        if err < 0.0 {
+            lo = t;
+        } else {
+            hi = t;
+        }
+        if hi - lo <= 1e-6 {
+            t = 0.5 * (lo + hi);
+            break;
+        }
+        let deriv = (3.0 * ax * t + 2.0 * bx) * t + cx;
+        let next = if deriv > 1e-12 { t - err / deriv } else { -1.0 };
+        t = if next > lo && next < hi { next } else { 0.5 * (lo + hi) };
     }
-    let t = 0.5 * (lo + hi);
-    bz(p0[1], p1[1], p2[1], p3[1], t)
+    let cy = 3.0 * (p1y - p0[1]);
+    let by = 3.0 * (p2y - p1y) - cy;
+    let ay = p3[1] - p0[1] - cy - by;
+    ((ay * t + by) * t + cy) * t + p0[1]
 }
 
 fn bounce(t: f32) -> f32 {

@@ -282,13 +282,18 @@ fn quads(list: &[ParticleView], right: Vec3, up: Vec3, fwd: Vec3) -> Vec<f32> {
 
 /// Data tab for emitter objects: preset, amount, seed, custom parameters.
 pub fn emitter_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
+    use crate::ui::icons::Icon;
+    use crate::ui::primitives::secondary_button;
+    use crate::ui::scrub::elastic_scrub;
+    use crate::ui::tokens::{self, space};
+    let t = tokens::of(ui);
     let Some(o) = app.scene.get(id).cloned() else { return };
     let ObjKind::Emitter(e) = &o.kind else { return };
     let mut fx = (**e).clone();
-    ui.heading(format!("◎ {}", tr("Effect")));
-    ui.label(egui::RichText::new(tr(particles::preset_name(&fx.preset))).weak());
-    ui.add_space(4.0);
-    ui.label(tr("Style"));
+    ui.label(egui::RichText::new(tr("Effect")).font(tokens::font_semibold(tokens::type_scale::TITLE)).color(t.ink_primary));
+    ui.label(egui::RichText::new(tr(particles::preset_name(&fx.preset))).color(t.ink_muted).small());
+    ui.add_space(space::XS);
+    ui.label(egui::RichText::new(tr("Style")).color(t.ink_secondary));
     ui.horizontal_wrapped(|ui| {
         for p in FxPreset::MENU {
             if ui.selectable_label(fx.preset == p.id(), tr(p.name())).clicked() {
@@ -306,12 +311,15 @@ pub fn emitter_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             fx.preset = PRESET_PCF.to_string();
         }
     });
-    ui.add_space(4.0);
-    ui.add(egui::Slider::new(&mut fx.amount, 0.05..=4.0).text(tr("Amount")));
+    ui.add_space(space::XS);
+    elastic_scrub(ui, ("fx_amount", id), tr("Amount"), &mut fx.amount, 0.05, 4.0, 0.05, "", false);
     ui.horizontal(|ui| {
-        ui.label(tr("Seed"));
+        ui.label(egui::RichText::new(tr("Seed")).color(t.ink_secondary));
         ui.add(egui::DragValue::new(&mut fx.seed).range(1..=99999));
-        if ui.button(format!("⟲ {}", tr("New variation"))).on_hover_text(tr("Another random look")).clicked() {
+        if secondary_button(ui, Some(Icon::Reset), tr("New variation"), egui::Vec2::ZERO)
+            .on_hover_text(tr("Another random look"))
+            .clicked()
+        {
             fx.seed = fresh_seed();
         }
     });
@@ -320,72 +328,79 @@ pub fn emitter_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         || (fx.preset == PRESET_PCF && fx.systems.iter().any(|s| s.params.one_shot));
     if one_shot {
         ui.horizontal(|ui| {
-            ui.label(tr("Start frame"));
+            ui.label(egui::RichText::new(tr("Start frame")).color(t.ink_secondary));
             ui.add(egui::DragValue::new(&mut fx.start_frame));
-            if ui.button(format!("◆ {}", tr("Start here"))).on_hover_text(tr("Start on the current frame")).clicked() {
+            if secondary_button(ui, Some(Icon::Diamond), tr("Start here"), egui::Vec2::ZERO)
+                .on_hover_text(tr("Start on the current frame"))
+                .clicked()
+            {
                 fx.start_frame = app.frame.round() as i32;
             }
         });
     }
     if fx.preset == PRESET_PCF {
-        ui.add_space(4.0);
-        ui.label(tr("SFM systems"));
-        ui.label(egui::RichText::new(fx.systems.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", ")).weak());
+        ui.add_space(space::XS);
+        ui.label(egui::RichText::new(tr("SFM systems")).color(t.ink_secondary));
+        ui.label(egui::RichText::new(fx.systems.iter().map(|s| s.name.clone()).collect::<Vec<_>>().join(", ")).color(t.ink_muted).small());
     }
     if fx.preset == PRESET_CUSTOM {
-        ui.add_space(4.0);
-        custom_params(ui, &mut fx.custom);
-        if ui.button(format!("⟲ {}", tr("Reset"))).clicked() {
+        ui.add_space(space::XS);
+        custom_params(ui, id, &mut fx.custom);
+        if secondary_button(ui, Some(Icon::Reset), tr("Reset"), egui::Vec2::ZERO).clicked() {
             fx.custom = EmitterParams::default();
         }
     }
-    ui.add_space(4.0);
-    ui.label(egui::RichText::new(tr("Move, rotate and scale it like any object; what you see scrubbing is what renders.")).weak());
+    ui.add_space(space::XS);
+    ui.label(egui::RichText::new(tr("Move, rotate and scale it like any object; what you see scrubbing is what renders.")).color(t.ink_muted).small());
     if fx != **e {
-        if let Some(t) = app.scene.get_mut(id) {
-            t.kind = ObjKind::Emitter(Box::new(fx));
+        if let Some(t_obj) = app.scene.get_mut(id) {
+            t_obj.kind = ObjKind::Emitter(Box::new(fx));
         }
         app.label("Effect");
     }
 }
 
 /// The particle creator: every parameter of a custom emitter.
-fn custom_params(ui: &mut egui::Ui, p: &mut EmitterParams) {
-    ui.heading(tr("Custom emitter"));
-    ui.add(egui::Slider::new(&mut p.rate, 0.0..=500.0).text(tr("Rate (per second)")));
-    ui.add(egui::Slider::new(&mut p.max_particles, 50..=8000).text(tr("Max particles")));
+fn custom_params(ui: &mut egui::Ui, id: ObjId, p: &mut EmitterParams) {
+    use crate::ui::primitives::toggle_row;
+    use crate::ui::scrub::{elastic_scrub, elastic_scrub_u32};
+    use crate::ui::tokens;
+    let t = tokens::of(ui);
+    ui.label(egui::RichText::new(tr("Custom emitter")).color(t.ink_primary));
+    elastic_scrub(ui, ("fx_rate", id), tr("Rate (per second)"), &mut p.rate, 0.0, 500.0, 1.0, "", false);
+    elastic_scrub_u32(ui, ("fx_maxp", id), tr("Max particles"), &mut p.max_particles, 50, 8000, "");
     ui.horizontal(|ui| {
-        ui.label(tr("Lifetime"));
+        ui.label(egui::RichText::new(tr("Lifetime")).color(t.ink_secondary));
         ui.add(egui::DragValue::new(&mut p.life_min).speed(0.05).range(0.05..=30.0).suffix(" s"));
-        ui.label("–");
+        ui.label("-");
         ui.add(egui::DragValue::new(&mut p.life_max).speed(0.05).range(0.05..=30.0).suffix(" s"));
     });
     p.life_min = p.life_min.min(p.life_max);
     ui.horizontal(|ui| {
-        ui.label(tr("Speed"));
+        ui.label(egui::RichText::new(tr("Speed")).color(t.ink_secondary));
         ui.add(egui::DragValue::new(&mut p.speed_min).speed(0.05).range(0.0..=60.0).suffix(" m/s"));
-        ui.label("–");
+        ui.label("-");
         ui.add(egui::DragValue::new(&mut p.speed_max).speed(0.05).range(0.0..=60.0).suffix(" m/s"));
     });
     p.speed_min = p.speed_min.min(p.speed_max);
-    ui.add(egui::Slider::new(&mut p.spread_deg, 0.0..=180.0).text(tr("Spread")).suffix("°"));
-    ui.add(egui::Slider::new(&mut p.gravity.z, -30.0..=30.0).text(tr("Gravity")));
-    ui.add(egui::Slider::new(&mut p.drag, 0.0..=5.0).text(tr("Drag")));
+    elastic_scrub(ui, ("fx_spread", id), tr("Spread"), &mut p.spread_deg, 0.0, 180.0, 1.0, " deg", false);
+    elastic_scrub(ui, ("fx_grav", id), tr("Gravity"), &mut p.gravity.z, -30.0, 30.0, 0.1, "", false);
+    elastic_scrub(ui, ("fx_drag", id), tr("Drag"), &mut p.drag, 0.0, 5.0, 0.05, "", false);
     ui.horizontal(|ui| {
-        ui.label(tr("Size"));
+        ui.label(egui::RichText::new(tr("Size")).color(t.ink_secondary));
         ui.add(egui::DragValue::new(&mut p.size_min).speed(0.005).range(0.005..=5.0).suffix(" m"));
-        ui.label("–");
+        ui.label("-");
         ui.add(egui::DragValue::new(&mut p.size_max).speed(0.005).range(0.005..=5.0).suffix(" m"));
     });
     p.size_min = p.size_min.min(p.size_max);
-    ui.add(egui::Slider::new(&mut p.size_end, 0.0..=4.0).text(tr("Grow (end size ×)")));
+    elastic_scrub(ui, ("fx_grow", id), tr("Grow (end size x)"), &mut p.size_end, 0.0, 4.0, 0.05, "", false);
     let mut colors_touched = false;
     ui.horizontal(|ui| {
-        ui.label(tr("Start color"));
+        ui.label(egui::RichText::new(tr("Start color")).color(t.ink_secondary));
         colors_touched |= ui.color_edit_button_rgba_unmultiplied(&mut p.color1).changed();
     });
     ui.horizontal(|ui| {
-        ui.label(tr("End color"));
+        ui.label(egui::RichText::new(tr("End color")).color(t.ink_secondary));
         colors_touched |= ui.color_edit_button_rgba_unmultiplied(&mut p.color2).changed();
     });
     if colors_touched {
@@ -396,7 +411,7 @@ fn custom_params(ui: &mut egui::Ui, p: &mut EmitterParams) {
         p.fade_end = 1.0;
     }
     ui.horizontal(|ui| {
-        ui.label(tr("Fade in/out"));
+        ui.label(egui::RichText::new(tr("Fade in/out")).color(t.ink_secondary));
         ui.add(egui::DragValue::new(&mut p.fade_in).speed(0.01).range(0.0..=1.0));
         ui.add(egui::DragValue::new(&mut p.fade_out).speed(0.01).range(0.0..=1.0));
     });
@@ -409,38 +424,40 @@ fn custom_params(ui: &mut egui::Ui, p: &mut EmitterParams) {
         particles::EmitShape::Sphere { max_r, .. } => max_r,
         _ => 0.0,
     };
-    if ui.add(egui::Slider::new(&mut radius, 0.0..=3.0).text(tr("Spawn radius"))).changed() {
+    if elastic_scrub(ui, ("fx_spawn_r", id), tr("Spawn radius"), &mut radius, 0.0, 3.0, 0.05, " m", false).changed() {
         p.shape = if radius > 0.001 {
             particles::EmitShape::Sphere { min_r: 0.0, max_r: radius }
         } else {
             particles::EmitShape::Point
         };
     }
-    ui.add(egui::Slider::new(&mut p.stretch, 0.0..=6.0).text(tr("Stretch along motion")));
+    elastic_scrub(ui, ("fx_stretch", id), tr("Stretch along motion"), &mut p.stretch, 0.0, 6.0, 0.1, "", false);
     ui.horizontal(|ui| {
-        ui.label(tr("Burst"));
+        ui.label(egui::RichText::new(tr("Burst")).color(t.ink_secondary));
         ui.add(egui::DragValue::new(&mut p.burst).range(0..=2000));
         ui.checkbox(&mut p.one_shot, tr("One shot"));
     });
-    ui.label(tr("Sprite"));
+    ui.label(egui::RichText::new(tr("Sprite")).color(t.ink_secondary));
     ui.horizontal_wrapped(|ui| {
-        for t in ParticleTex::ALL {
-            ui.selectable_value(&mut p.tex, t, tr(t.name()));
+        for tx in ParticleTex::ALL {
+            ui.selectable_value(&mut p.tex, tx, tr(tx.name()));
         }
     });
-    ui.checkbox(&mut p.additive, tr("Glow (additive)"));
+    toggle_row(ui, tr("Glow (additive)"), &mut p.additive);
 }
 
 // ------------------------------------------------------------ physics panels
 
-/// Per-object physics section, shown at the bottom of the Object tab.
+/// Per-object physics section, shown inside the Object Physics & Simulation disclosure.
 pub fn physics_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
+    use crate::ui::scrub::elastic_scrub;
+    use crate::ui::tokens;
+    let t = tokens::of(ui);
     let Some(o) = app.scene.get(id).cloned() else { return };
     if !o.has_surface() {
         return;
     }
-    ui.separator();
-    ui.heading(format!("↓ {}", tr("Physics")));
+    ui.label(egui::RichText::new(tr("Physics")).color(t.ink_primary));
     let mut kind = o.physics;
     ui.horizontal(|ui| {
         for k in BodyKind::ALL {
@@ -458,13 +475,13 @@ pub fn physics_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let mut bounce = o.bounciness;
     let mut friction = o.friction;
     if kind == BodyKind::Active {
-        ui.add(egui::Slider::new(&mut mass, 0.1..=100.0).logarithmic(true).text(tr("Mass")).suffix(" kg"));
+        elastic_scrub(ui, ("phys_mass", id), tr("Mass"), &mut mass, 0.1, 100.0, 0.1, " kg", false);
     }
     if kind != BodyKind::None {
-        ui.add(egui::Slider::new(&mut bounce, 0.0..=1.0).text(tr("Bounciness")));
-        ui.add(egui::Slider::new(&mut friction, 0.0..=2.0).text(tr("Friction")));
+        elastic_scrub(ui, ("phys_bounce", id), tr("Bounciness"), &mut bounce, 0.0, 1.0, 0.02, "", false);
+        elastic_scrub(ui, ("phys_fric", id), tr("Friction"), &mut friction, 0.0, 2.0, 0.05, "", false);
     }
-    ui.menu_button(format!("↓ {}", tr("Physics Presets")), |ui| {
+    ui.menu_button(tr("Physics Presets"), |ui| {
         for p in atlas_core::quick_anim::PhysicsPreset::ALL {
             if ui.button(tr(p.name())).clicked() {
                 Act::PhysicsPreset(p).run(app, ui.ctx());
@@ -475,23 +492,23 @@ pub fn physics_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     if kind == BodyKind::Active {
         handoff_ui(app, ui, id, &o);
     }
-    ui.label(egui::RichText::new(tr("Gravity lives in the Scene tab; baking is under Animation.")).weak());
+    ui.label(egui::RichText::new(tr("Gravity lives in the Scene tab; baking is under Animation.")).color(t.ink_muted).small());
     if kind != o.physics || mass != o.mass || bounce != o.bounciness || friction != o.friction {
-        if let Some(t) = app.scene.get_mut(id) {
-            t.physics = kind;
-            t.mass = mass;
-            t.bounciness = bounce;
-            t.friction = friction;
+        if let Some(t_obj) = app.scene.get_mut(id) {
+            t_obj.physics = kind;
+            t_obj.mass = mass;
+            t_obj.bounciness = bounce;
+            t_obj.friction = friction;
         }
         app.label("Physics");
     }
 }
 
-/// Keys → physics → keys: frames where the body's own keys hand over to
+/// Keys -> physics -> keys: frames where the body's own keys hand over to
 /// the simulation and back.
 fn handoff_ui(app: &mut App, ui: &mut egui::Ui, id: ObjId, o: &atlas_core::scene::Object) {
     let mut h = o.handoff;
-    ui.label(egui::RichText::new(tr("Keys and physics")).strong());
+    ui.label(egui::RichText::new(tr("Keys and physics")).color(crate::ui::tokens::of(ui).ink_secondary));
     for (label, tip, value) in [
         (tr("Physics starts at frame"), tr("Before this frame the object follows its keys; then physics takes over and keeps its speed"), &mut h.release),
         (tr("Keys take over at frame"), tr("Physics stops here and the keys after this frame play again"), &mut h.resume),
@@ -510,8 +527,8 @@ fn handoff_ui(app: &mut App, ui: &mut egui::Ui, id: ObjId, o: &atlas_core::scene
         });
     }
     if h != o.handoff {
-        if let Some(t) = app.scene.get_mut(id) {
-            t.handoff = h;
+        if let Some(t_obj) = app.scene.get_mut(id) {
+            t_obj.handoff = h;
         }
         app.label("Physics");
     }
@@ -519,9 +536,13 @@ fn handoff_ui(app: &mut App, ui: &mut egui::Ui, id: ObjId, o: &atlas_core::scene
 
 /// Scene-level physics: gravity, ground plane and the bake button.
 pub fn gravity_props(app: &mut App, ui: &mut egui::Ui) {
-    ui.separator();
-    ui.heading(format!("↓ {}", tr("Physics and gravity")));
-    ui.label(egui::RichText::new(tr("Mark objects Active or Passive in their Physics section, then bake.")).weak());
+    use crate::ui::primitives::{hairline_sep, secondary_button, toggle_row};
+    use crate::ui::scrub::elastic_scrub;
+    use crate::ui::tokens::{self, space};
+    let t = tokens::of(ui);
+    hairline_sep(ui);
+    ui.label(egui::RichText::new(tr("Physics and gravity")).font(tokens::font_semibold(tokens::type_scale::TITLE)).color(t.ink_primary));
+    ui.label(egui::RichText::new(tr("Mark objects Active or Passive in their Physics section, then bake.")).color(t.ink_muted).small());
     let mut g = app.scene.gravity;
     let strength = g.length();
     ui.horizontal_wrapped(|ui| {
@@ -543,27 +564,25 @@ pub fn gravity_props(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     let mut s = strength;
-    if ui.add(egui::Slider::new(&mut s, 0.0..=30.0).text(tr("Gravity strength"))).changed() && s > 0.001 {
+    if elastic_scrub(ui, "scene_grav_str", tr("Gravity strength"), &mut s, 0.0, 30.0, 0.1, "", false).changed() && s > 0.001 {
         g = if strength > 0.001 { g.normalize() * s } else { Vec3::NEG_Z * s };
     }
     let mut ground = app.scene.physics_ground;
-    ui.checkbox(&mut ground, tr("Ground plane (z = 0)")).on_hover_text(tr("Bodies collide with the floor"));
+    toggle_row(ui, tr("Ground plane (z = 0)"), &mut ground).on_hover_text(tr("Bodies collide with the floor"));
     if g != app.scene.gravity || ground != app.scene.physics_ground {
         app.scene.gravity = g;
         app.scene.physics_ground = ground;
         app.label("Scene Settings");
     }
-    ui.add_space(4.0);
-    if ui
-        .add_enabled(
-            app.scene.has_bakeable(),
-            egui::Button::new(egui::RichText::new(format!("↓ {}", tr("Bake Physics to Keyframes"))).size(15.0)),
-        )
-        .on_hover_text(tr("Simulate from this frame to the end; undo removes it"))
-        .clicked()
-    {
-        app.bake_physics();
-    }
+    ui.add_space(space::XS);
+    ui.add_enabled_ui(app.scene.has_bakeable(), |ui| {
+        if secondary_button(ui, None, tr("Bake Physics to Keyframes"), egui::Vec2::ZERO)
+            .on_hover_text(tr("Simulate from this frame to the end; undo removes it"))
+            .clicked()
+        {
+            app.bake_physics();
+        }
+    });
     if app.scene.objects.iter().any(|o| o.sim.cache.is_some()) {
         crate::panels::act_button(ui, app, Act::ClearSimCache, false);
     }

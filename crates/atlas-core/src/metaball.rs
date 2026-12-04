@@ -1,10 +1,9 @@
 //! Metaballs: spheres whose fields add up, so close balls melt into one
 //! surface. The surface is extracted with marching tetrahedra on a grid.
 
-use crate::mesh::Mesh;
+use crate::mesh::{fast_map_with_capacity, FastHashMap, Mesh};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 /// One metaball object. All metaballs whose names share the same base
 /// (`Ball`, `Ball.001`, ...) fuse together; the first one shows the surface.
@@ -39,19 +38,6 @@ fn threshold() -> f32 {
     (1.0 - x).powi(3)
 }
 
-fn field(balls: &[Ball], p: Vec3) -> f32 {
-    let mut f = 0.0;
-    for b in balls {
-        let big = b.radius * REACH;
-        let d2 = p.distance_squared(b.center);
-        if d2 < big * big {
-            let t = 1.0 - d2 / (big * big);
-            f += b.stiffness * t * t * t;
-        }
-    }
-    f
-}
-
 /// Largest grid per axis, so a phone does not run out of memory.
 const MAX_AXIS: usize = 110;
 
@@ -71,80 +57,171 @@ pub fn polygonize(balls: &[Ball], cell: f32) -> Mesh {
     let mut cell = cell.max(0.01);
     cell = cell.max(size.max_element() / (MAX_AXIS - 2) as f32);
     let n = [0, 1, 2].map(|a| (size[a] / cell).ceil() as usize + 2);
+    let [nx, ny, nz] = n;
+    let sy = nx;
+    let sz = nx * ny;
     let origin = lo - Vec3::splat(cell * 0.5);
-    let pos = |i: usize, j: usize, k: usize| origin + Vec3::new(i as f32, j as f32, k as f32) * cell;
-    let idx = |i: usize, j: usize, k: usize| i + n[0] * (j + n[1] * k);
-    let mut vals = vec![0.0f32; n[0] * n[1] * n[2]];
-    for k in 0..n[2] {
-        for j in 0..n[1] {
-            for i in 0..n[0] {
-                vals[idx(i, j, k)] = field(&balls, pos(i, j, k));
+    let inv_cell = 1.0 / cell;
+
+    // Accumulate each ball only over the voxels inside its support AABB.
+    let mut vals = vec![0.0f32; nx * ny * nz];
+    for b in &balls {
+        let big = b.radius * REACH;
+        let big2 = big * big;
+        let inv_big2 = 1.0 / big2;
+        let rel_lo = (b.center - Vec3::splat(big) - origin) * inv_cell;
+        let rel_hi = (b.center + Vec3::splat(big) - origin) * inv_cell;
+        let i0 = rel_lo.x.floor().max(0.0) as usize;
+        let i1 = (rel_hi.x.ceil().max(0.0) as usize).min(nx - 1);
+        let j0 = rel_lo.y.floor().max(0.0) as usize;
+        let j1 = (rel_hi.y.ceil().max(0.0) as usize).min(ny - 1);
+        let k0 = rel_lo.z.floor().max(0.0) as usize;
+        let k1 = (rel_hi.z.ceil().max(0.0) as usize).min(nz - 1);
+        if i0 > i1 || j0 > j1 || k0 > k1 {
+            continue;
+        }
+        for k in k0..=k1 {
+            let dz = origin.z + k as f32 * cell - b.center.z;
+            let dz2 = dz * dz;
+            if dz2 >= big2 {
+                continue;
+            }
+            let zb = k * sz;
+            for j in j0..=j1 {
+                let dy = origin.y + j as f32 * cell - b.center.y;
+                let dyz2 = dy * dy + dz2;
+                if dyz2 >= big2 {
+                    continue;
+                }
+                let yb = zb + j * sy;
+                for i in i0..=i1 {
+                    let dx = origin.x + i as f32 * cell - b.center.x;
+                    let d2 = dx * dx + dyz2;
+                    if d2 < big2 {
+                        let t = 1.0 - d2 * inv_big2;
+                        vals[yb + i] += b.stiffness * t * t * t;
+                    }
+                }
             }
         }
     }
+
     let thr = threshold();
     let mut out = Mesh { smooth: true, ..Default::default() };
-    let mut cache: HashMap<(usize, usize), u32> = HashMap::new();
-    const CORNER: [[usize; 3]; 8] = [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0], [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1]];
+    let mut cache: FastHashMap<(usize, usize), u32> = fast_map_with_capacity((nx * ny).max(64));
     const TETS: [[usize; 4]; 6] = [[0, 5, 1, 6], [0, 1, 2, 6], [0, 2, 3, 6], [0, 3, 7, 6], [0, 7, 4, 6], [0, 4, 5, 6]];
-    for k in 0..n[2] - 1 {
-        for j in 0..n[1] - 1 {
-            for i in 0..n[0] - 1 {
-                let mut cv = [0.0f32; 8];
-                let mut ci = [0usize; 8];
-                let mut any_in = false;
-                let mut any_out = false;
-                for (c, o) in CORNER.iter().enumerate() {
-                    ci[c] = idx(i + o[0], j + o[1], k + o[2]);
-                    cv[c] = vals[ci[c]];
-                    if cv[c] >= thr {
-                        any_in = true;
-                    } else {
-                        any_out = true;
+    for k in 0..nz - 1 {
+        let zb = k * sz;
+        let pz = origin.z + k as f32 * cell;
+        for j in 0..ny - 1 {
+            let yb = zb + j * sy;
+            let py = origin.y + j as f32 * cell;
+            for i in 0..nx - 1 {
+                let base = yb + i;
+                let ci = [
+                    base,
+                    base + 1,
+                    base + 1 + sy,
+                    base + sy,
+                    base + sz,
+                    base + 1 + sz,
+                    base + 1 + sy + sz,
+                    base + sy + sz,
+                ];
+                let cv = [
+                    vals[ci[0]],
+                    vals[ci[1]],
+                    vals[ci[2]],
+                    vals[ci[3]],
+                    vals[ci[4]],
+                    vals[ci[5]],
+                    vals[ci[6]],
+                    vals[ci[7]],
+                ];
+                let mut mask = 0u8;
+                for (c, &v) in cv.iter().enumerate() {
+                    if v >= thr {
+                        mask |= 1 << c;
                     }
                 }
-                if !(any_in && any_out) {
+                if mask == 0 || mask == 255 {
                     continue;
                 }
+                let px = origin.x + i as f32 * cell;
+                let cp = [
+                    Vec3::new(px, py, pz),
+                    Vec3::new(px + cell, py, pz),
+                    Vec3::new(px + cell, py + cell, pz),
+                    Vec3::new(px, py + cell, pz),
+                    Vec3::new(px, py, pz + cell),
+                    Vec3::new(px + cell, py, pz + cell),
+                    Vec3::new(px + cell, py + cell, pz + cell),
+                    Vec3::new(px, py + cell, pz + cell),
+                ];
                 for t in TETS {
-                    let ins: Vec<usize> = t.iter().copied().filter(|&c| cv[c] >= thr).collect();
-                    let outs: Vec<usize> = t.iter().copied().filter(|&c| cv[c] < thr).collect();
-                    if ins.is_empty() || outs.is_empty() {
+                    let mut ins = [0usize; 4];
+                    let mut outs = [0usize; 4];
+                    let (mut ins_n, mut outs_n) = (0usize, 0usize);
+                    for c in t {
+                        if cv[c] >= thr {
+                            ins[ins_n] = c;
+                            ins_n += 1;
+                        } else {
+                            outs[outs_n] = c;
+                            outs_n += 1;
+                        }
+                    }
+                    if ins_n == 0 || outs_n == 0 {
                         continue;
                     }
-                    let corner_pos = |c: usize| pos(i + CORNER[c][0], j + CORNER[c][1], k + CORNER[c][2]);
                     let mut edge = |a: usize, b: usize, out: &mut Mesh| -> u32 {
                         let key = (ci[a].min(ci[b]), ci[a].max(ci[b]));
                         *cache.entry(key).or_insert_with(|| {
-                            let (pa, pb) = (corner_pos(a), corner_pos(b));
                             let (fa, fb) = (cv[a], cv[b]);
                             let s = if (fb - fa).abs() < 1e-9 { 0.5 } else { ((thr - fa) / (fb - fa)).clamp(0.0, 1.0) };
-                            out.verts.push(pa.lerp(pb, s));
+                            out.verts.push(cp[a].lerp(cp[b], s));
                             (out.verts.len() - 1) as u32
                         })
                     };
-                    let mut tris: Vec<[u32; 3]> = Vec::new();
-                    if ins.len() == 1 || outs.len() == 1 {
-                        let (lone, others) = if ins.len() == 1 { (ins[0], &outs) } else { (outs[0], &ins) };
-                        let v: Vec<u32> = others.iter().map(|&o| edge(lone, o, &mut out)).collect();
-                        tris.push([v[0], v[1], v[2]]);
+                    let mut tris = [[0u32; 3]; 2];
+                    let tris_n = if ins_n == 1 || outs_n == 1 {
+                        let (lone, others) = if ins_n == 1 { (ins[0], &outs[..3]) } else { (outs[0], &ins[..3]) };
+                        tris[0] = [
+                            edge(lone, others[0], &mut out),
+                            edge(lone, others[1], &mut out),
+                            edge(lone, others[2], &mut out),
+                        ];
+                        1
                     } else {
                         let (a, b, c, d) = (ins[0], ins[1], outs[0], outs[1]);
-                        let (ac, ad, bc, bd) = (edge(a, c, &mut out), edge(a, d, &mut out), edge(b, c, &mut out), edge(b, d, &mut out));
-                        tris.push([ac, ad, bd]);
-                        tris.push([ac, bd, bc]);
-                    }
+                        let (ac, ad, bc, bd) = (
+                            edge(a, c, &mut out),
+                            edge(a, d, &mut out),
+                            edge(b, c, &mut out),
+                            edge(b, d, &mut out),
+                        );
+                        tris[0] = [ac, ad, bd];
+                        tris[1] = [ac, bd, bc];
+                        2
+                    };
                     // Face outward: toward the outside corners.
-                    let cen = |s: &[usize]| s.iter().map(|&c| corner_pos(c)).sum::<Vec3>() / s.len() as f32;
-                    let outward = cen(&outs) - cen(&ins);
-                    for tri in tris {
-                        let [a, b, c] = tri.map(|i| out.verts[i as usize]);
+                    let mut out_cen = Vec3::ZERO;
+                    for &c in &outs[..outs_n] {
+                        out_cen += cp[c];
+                    }
+                    let mut in_cen = Vec3::ZERO;
+                    for &c in &ins[..ins_n] {
+                        in_cen += cp[c];
+                    }
+                    let outward = out_cen / outs_n as f32 - in_cen / ins_n as f32;
+                    for &tri in &tris[..tris_n] {
+                        let [a, b, c] = tri.map(|idx| out.verts[idx as usize]);
                         let nrm = (b - a).cross(c - a);
                         if nrm.length_squared() < 1e-14 {
                             continue;
                         }
                         if nrm.dot(outward) >= 0.0 {
-                            out.faces.push(tri.to_vec());
+                            out.faces.push(vec![tri[0], tri[1], tri[2]]);
                         } else {
                             out.faces.push(vec![tri[0], tri[2], tri[1]]);
                         }

@@ -3,8 +3,8 @@
 //! dithering (fast, and the same for every frame so the animation does
 //! not flicker) plus LZW compression. No new dependency.
 
-use std::collections::HashMap;
 use std::io::Write;
+use std::sync::OnceLock;
 
 /// 6x7x6 colour cube (252) + 4 greys.
 fn palette() -> [u8; 256 * 3] {
@@ -29,7 +29,37 @@ fn palette() -> [u8; 256 * 3] {
     p
 }
 
-const BAYER: [[i32; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+const BAYER: [[usize; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+
+/// Precomputed Bayer-dithered quantization LUTs (bit-identical to the float formula).
+struct QuantLuts {
+    r: [[u8; 256]; 16],
+    g: [[u8; 256]; 16],
+    b: [[u8; 256]; 16],
+}
+
+fn quant_luts() -> &'static QuantLuts {
+    static LUTS: OnceLock<QuantLuts> = OnceLock::new();
+    LUTS.get_or_init(|| {
+        let mut r = [[0u8; 256]; 16];
+        let mut g = [[0u8; 256]; 16];
+        let mut b = [[0u8; 256]; 16];
+        for bayer in 0..16 {
+            let d = (bayer as f32 + 0.5) / 16.0 - 0.5;
+            for c in 0..256 {
+                let q5 = ((c as f32 / 255.0 * 5.0 + d).round() as i32).clamp(0, 5) as u8;
+                let q6 = ((c as f32 / 255.0 * 6.0 + d).round() as i32).clamp(0, 6) as u8;
+                r[bayer][c] = q5 * 42;
+                g[bayer][c] = q6 * 6;
+                b[bayer][c] = q5;
+            }
+        }
+        QuantLuts { r, g, b }
+    })
+}
+
+const LZW_TABLE_SIZE: usize = 8192;
+const LZW_TABLE_MASK: usize = LZW_TABLE_SIZE - 1;
 
 pub struct GifWriter<W: Write> {
     w: W,
@@ -37,6 +67,10 @@ pub struct GifWriter<W: Write> {
     height: u16,
     delay_cs: u16,
     alpha: bool,
+    idx: Vec<u8>,
+    lzw_table: Box<[u64]>,
+    lzw_gen: u32,
+    out_buf: Vec<u8>,
 }
 
 /// Palette index reserved for transparent pixels (a spare grey the
@@ -49,16 +83,28 @@ impl<W: Write> GifWriter<W> {
     pub fn new(mut w: W, width: u32, height: u32, fps: u32) -> std::io::Result<Self> {
         let (width, height) = (width.clamp(1, 65535) as u16, height.clamp(1, 65535) as u16);
         let delay_cs = (100.0 / fps.max(1) as f32).round().max(2.0) as u16;
-        w.write_all(b"GIF89a")?;
-        w.write_all(&width.to_le_bytes())?;
-        w.write_all(&height.to_le_bytes())?;
-        w.write_all(&[0xF7, 0, 0])?; // global colour table, 256 colours
-        w.write_all(&palette())?;
+        let mut hdr = Vec::with_capacity(13 + 768 + 19);
+        hdr.extend_from_slice(b"GIF89a");
+        hdr.extend_from_slice(&width.to_le_bytes());
+        hdr.extend_from_slice(&height.to_le_bytes());
+        hdr.extend_from_slice(&[0xF7, 0, 0]); // global colour table, 256 colours
+        hdr.extend_from_slice(&palette());
         // Loop forever (NETSCAPE2.0).
-        w.write_all(&[0x21, 0xFF, 0x0B])?;
-        w.write_all(b"NETSCAPE2.0")?;
-        w.write_all(&[3, 1, 0, 0, 0])?;
-        Ok(Self { w, width, height, delay_cs, alpha: false })
+        hdr.extend_from_slice(&[0x21, 0xFF, 0x0B]);
+        hdr.extend_from_slice(b"NETSCAPE2.0");
+        hdr.extend_from_slice(&[3, 1, 0, 0, 0]);
+        w.write_all(&hdr)?;
+        Ok(Self {
+            w,
+            width,
+            height,
+            delay_cs,
+            alpha: false,
+            idx: vec![0u8; width as usize * height as usize],
+            lzw_table: vec![0u64; LZW_TABLE_SIZE].into_boxed_slice(),
+            lzw_gen: 0,
+            out_buf: Vec::with_capacity(8192),
+        })
     }
 
     /// Keep see-through pixels: alpha below [`ALPHA_CUTOFF`] is written as
@@ -74,32 +120,45 @@ impl<W: Write> GifWriter<W> {
         if rgba.len() < w * h * 4 {
             return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("frame is smaller than {w}x{h}")));
         }
-        let mut idx = vec![0u8; w * h];
+        let luts = quant_luts();
         for y in 0..h {
-            for x in 0..w {
-                let i = (y * w + x) * 4;
-                let d = (BAYER[y & 3][x & 3] as f32 + 0.5) / 16.0 - 0.5;
-                let q = |c: u8, n: f32| ((c as f32 / 255.0 * n + d).round() as i32).clamp(0, n as i32) as usize;
-                if self.alpha && rgba[i + 3] < ALPHA_CUTOFF {
-                    idx[y * w + x] = TRANSPARENT_INDEX;
-                    continue;
+            let br = BAYER[y & 3];
+            let luts_row = [
+                (&luts.r[br[0]], &luts.g[br[0]], &luts.b[br[0]]),
+                (&luts.r[br[1]], &luts.g[br[1]], &luts.b[br[1]]),
+                (&luts.r[br[2]], &luts.g[br[2]], &luts.b[br[2]]),
+                (&luts.r[br[3]], &luts.g[br[3]], &luts.b[br[3]]),
+            ];
+            let row_px = &rgba[y * w * 4..(y + 1) * w * 4];
+            let row_out = &mut self.idx[y * w..(y + 1) * w];
+            if self.alpha {
+                for (x, (px, dst)) in row_px.as_chunks::<4>().0.iter().zip(row_out.iter_mut()).enumerate() {
+                    if px[3] < ALPHA_CUTOFF {
+                        *dst = TRANSPARENT_INDEX;
+                    } else {
+                        let (lr, lg, lb) = luts_row[x & 3];
+                        *dst = lr[px[0] as usize] + lg[px[1] as usize] + lb[px[2] as usize];
+                    }
                 }
-                idx[y * w + x] = (q(rgba[i], 5.0) * 42 + q(rgba[i + 1], 6.0) * 6 + q(rgba[i + 2], 5.0)) as u8;
+            } else {
+                for (x, (px, dst)) in row_px.as_chunks::<4>().0.iter().zip(row_out.iter_mut()).enumerate() {
+                    let (lr, lg, lb) = luts_row[x & 3];
+                    *dst = lr[px[0] as usize] + lg[px[1] as usize] + lb[px[2] as usize];
+                }
             }
         }
-        // Graphic control: delay; with alpha, "restore to background" (so a
-        // frame never shows through to the previous one) + transparent index.
+        // Graphic control + Image descriptor batched into out_buf.
         let packed = if self.alpha { 0b0000_1001 } else { 0 };
-        self.w.write_all(&[0x21, 0xF9, 4, packed])?;
-        self.w.write_all(&self.delay_cs.to_le_bytes())?;
-        self.w.write_all(&[if self.alpha { TRANSPARENT_INDEX } else { 0 }, 0])?;
-        // Image descriptor.
-        self.w.write_all(&[0x2C])?;
-        for v in [0u16, 0, self.width, self.height] {
-            self.w.write_all(&v.to_le_bytes())?;
-        }
-        self.w.write_all(&[0])?;
-        lzw_encode(&mut self.w, &idx)
+        let delay = self.delay_cs.to_le_bytes();
+        let wb = self.width.to_le_bytes();
+        let hb = self.height.to_le_bytes();
+        self.out_buf.clear();
+        self.out_buf.extend_from_slice(&[
+            0x21, 0xF9, 4, packed, delay[0], delay[1],
+            if self.alpha { TRANSPARENT_INDEX } else { 0 }, 0,
+            0x2C, 0, 0, 0, 0, wb[0], wb[1], hb[0], hb[1], 0,
+        ]);
+        lzw_encode(&mut self.w, &self.idx, &mut self.lzw_table, &mut self.lzw_gen, &mut self.out_buf)
     }
 
     /// Write the trailer and flush. The file is not valid before this.
@@ -110,67 +169,109 @@ impl<W: Write> GifWriter<W> {
     }
 }
 
-fn lzw_encode<W: Write>(w: &mut W, data: &[u8]) -> std::io::Result<()> {
+fn bump_gen(table: &mut [u64], gen: &mut u32) -> u64 {
+    *gen = gen.wrapping_add(1);
+    if *gen == 0 {
+        table.fill(0);
+        *gen = 1;
+    }
+    (*gen as u64) << 32
+}
+
+fn lzw_encode<W: Write>(
+    w: &mut W,
+    data: &[u8],
+    table: &mut [u64],
+    gen: &mut u32,
+    out_buf: &mut Vec<u8>,
+) -> std::io::Result<()> {
     const MIN_CODE: u32 = 8;
-    w.write_all(&[MIN_CODE as u8])?;
-    let mut block = Vec::<u8>::with_capacity(255);
+    const TAG_MASK: u64 = !0xFFF;
+    const GEN_MASK: u64 = 0xFFFF_FFFF_0000_0000;
+    out_buf.push(MIN_CODE as u8);
+    let mut block = [0u8; 256];
+    let mut block_len = 0usize;
     let mut bit_buf = 0u32;
     let mut bit_count = 0u32;
-    let mut emit = |code: u32, size: u32, w: &mut W| -> std::io::Result<()> {
+    let mut emit = |code: u32, size: u32, w: &mut W, out_buf: &mut Vec<u8>| -> std::io::Result<()> {
         bit_buf |= code << bit_count;
         bit_count += size;
         while bit_count >= 8 {
-            block.push((bit_buf & 255) as u8);
+            block_len += 1;
+            block[block_len] = (bit_buf & 255) as u8;
             bit_buf >>= 8;
             bit_count -= 8;
-            if block.len() == 255 {
-                w.write_all(&[255])?;
-                w.write_all(&block)?;
-                block.clear();
+            if block_len == 255 {
+                block[0] = 255;
+                out_buf.extend_from_slice(&block);
+                block_len = 0;
+                if out_buf.len() >= 4096 {
+                    w.write_all(out_buf)?;
+                    out_buf.clear();
+                }
             }
         }
         Ok(())
     };
     let (clear, eoi) = (1 << MIN_CODE, (1 << MIN_CODE) + 1);
-    let mut dict = HashMap::new();
+    let mut gen_shift = bump_gen(table, gen);
     let (mut next, mut size) = (eoi + 1, MIN_CODE + 1);
-    emit(clear, size, &mut *w)?;
+    emit(clear, size, w, out_buf)?;
     if data.is_empty() {
-        emit(eoi, size, &mut *w)?;
+        emit(eoi, size, w, out_buf)?;
     } else {
         let mut prefix = data[0] as u32;
         for &b in &data[1..] {
-            let (k, key) = (b as u32, (prefix << 8) | b as u32);
-            if let Some(&code) = dict.get(&key) {
-                prefix = code;
+            let k = b as u32;
+            let key = (prefix << 8) | k;
+            let tag = gen_shift | ((key as u64) << 12);
+            let mut pos = (key.wrapping_mul(0x9E37_79B1) >> 19) as usize & LZW_TABLE_MASK;
+            let mut found = u32::MAX;
+            loop {
+                let slot = table[pos];
+                if (slot & TAG_MASK) == tag {
+                    found = (slot & 0xFFF) as u32;
+                    break;
+                }
+                if (slot & GEN_MASK) != gen_shift {
+                    break;
+                }
+                pos = (pos + 1) & LZW_TABLE_MASK;
+            }
+            if found != u32::MAX {
+                prefix = found;
                 continue;
             }
-            emit(prefix, size, &mut *w)?;
+            emit(prefix, size, w, out_buf)?;
             if next < 4096 {
-                dict.insert(key, next);
+                table[pos] = tag | (next as u64);
                 next += 1;
                 if next > (1 << size) && size < 12 {
                     size += 1;
                 }
             } else {
-                emit(clear, size, &mut *w)?;
-                dict.clear();
+                emit(clear, size, w, out_buf)?;
+                gen_shift = bump_gen(table, gen);
                 next = eoi + 1;
                 size = MIN_CODE + 1;
             }
             prefix = k;
         }
-        emit(prefix, size, &mut *w)?;
-        emit(eoi, size, &mut *w)?;
+        emit(prefix, size, w, out_buf)?;
+        emit(eoi, size, w, out_buf)?;
     }
     if bit_count > 0 {
-        block.push((bit_buf & 255) as u8);
+        block_len += 1;
+        block[block_len] = (bit_buf & 255) as u8;
     }
-    if !block.is_empty() {
-        w.write_all(&[block.len() as u8])?;
-        w.write_all(&block)?;
+    if block_len > 0 {
+        block[0] = block_len as u8;
+        out_buf.extend_from_slice(&block[..=block_len]);
     }
-    w.write_all(&[0])
+    out_buf.push(0);
+    w.write_all(out_buf)?;
+    out_buf.clear();
+    Ok(())
 }
 
 #[cfg(test)]

@@ -219,6 +219,7 @@ pub fn bake_all(scene: &mut Scene, start: i32, end: i32) -> Result<Baked, String
     }
     let mut softs: Vec<SoftJob> = Vec::new();
     let mut fluids: Vec<FluidJob> = Vec::new();
+    let nframes = (end - start + 1).max(0) as usize;
     for o in posed.objects.iter().filter(|o| o.visible) {
         let Some(mesh) = o.mesh() else { continue };
         let world = posed.world_matrix(o.id);
@@ -226,7 +227,8 @@ pub fn bake_all(scene: &mut Scene, start: i32, end: i32) -> Result<Baked, String
             if mesh.verts.len() > softbody::MAX_VERTS {
                 return Err(format!("{} has too many vertices for a soft body (max {})", o.name, softbody::MAX_VERTS));
             }
-            let pts = mesh.verts.iter().map(|v| world.transform_point3(*v)).collect();
+            let pts: Vec<Vec3> = mesh.verts.iter().map(|v| world.transform_point3(*v)).collect();
+            let cap = nframes.saturating_mul(pts.len()).saturating_mul(3);
             softs.push(SoftJob {
                 id: o.id,
                 sim: SoftSim::new(pts, &mesh.faces),
@@ -234,7 +236,7 @@ pub fn bake_all(scene: &mut Scene, start: i32, end: i32) -> Result<Baked, String
                 inv: world.inverse(),
                 bounce: o.bounciness.clamp(0.0, 1.0),
                 friction: o.friction.clamp(0.0, 1.0),
-                frames: Vec::new(),
+                frames: Vec::with_capacity(cap),
             });
         } else if let Some(fl) = &o.sim.fluid {
             let (scale, quat, origin) = world.to_scale_rotation_translation();
@@ -249,7 +251,9 @@ pub fn bake_all(scene: &mut Scene, start: i32, end: i32) -> Result<Baked, String
                         Collider::Box { half } => half.z,
                     }
             };
-            fluids.push(FluidJob { id: o.id, sim: FluidSim::new(fl, pos, quat, collider, floor), frames: Vec::new() });
+            let sim = FluidSim::new(fl, pos, quat, collider, floor);
+            let cap = nframes.saturating_mul(sim.x.len()).saturating_mul(3);
+            fluids.push(FluidJob { id: o.id, sim, frames: Vec::with_capacity(cap) });
         }
     }
     if out.rigid == 0 && softs.is_empty() && fluids.is_empty() {
@@ -257,10 +261,13 @@ pub fn bake_all(scene: &mut Scene, start: i32, end: i32) -> Result<Baked, String
     }
     if !softs.is_empty() || !fluids.is_empty() {
         let has_fields = posed.objects.iter().any(|o| o.sim.field.is_some());
+        let has_obstacles = !obstacles.items.is_empty();
         for f in start..=end {
             if f > start {
-                posed.apply_animation(f as f32);
-                let obs = obstacles.at(&posed);
+                if has_obstacles || has_fields {
+                    posed.apply_animation(f as f32);
+                }
+                let obs = if has_obstacles { obstacles.at(&posed) } else { Vec::new() };
                 let fields = if has_fields { forces::sources(&posed) } else { Vec::new() };
                 let t0 = (f - 1 - start) as f32 / fps;
                 for job in &mut softs {

@@ -115,6 +115,23 @@ pub fn downloads_dir() -> PathBuf {
     d
 }
 
+/// Directory for user-authored `.atlas-fx` packages ("My Effects").
+pub fn fx_library_dir() -> PathBuf {
+    let d = storage_dir().unwrap_or_else(|| PathBuf::from(".")).join("fx");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+/// Directory for quick-saved renders and 1-click turntables.
+pub fn renders_dir() -> PathBuf {
+    let d = user_files_dir()
+        .or_else(storage_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("renders");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
 /// Directory where files shared from other apps are dropped.
 pub fn incoming_dir() -> PathBuf {
     #[cfg(target_os = "android")]

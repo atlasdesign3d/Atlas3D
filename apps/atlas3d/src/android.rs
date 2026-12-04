@@ -14,6 +14,174 @@ static EXTERNAL_DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
 // ndk-context exposes Application, not Activity, in android-activity 0.6.1.
 // Keep the runtime handle instead of passing that Context to Activity-only JNI.
 static ACTIVE_APP: std::sync::Mutex<Option<android_activity::AndroidApp>> = std::sync::Mutex::new(None);
+static INSETS_CACHE: std::sync::Mutex<Option<(std::time::Instant, [f32; 4])>> = std::sync::Mutex::new(None);
+
+/// Safe-area insets `[top, bottom, left, right]` in physical pixels (status bar,
+/// navigation/gesture bar, and display cutout). Cached briefly so frame rendering
+/// never stalls on JNI while still tracking rotations and system bar changes.
+pub fn safe_insets_px() -> [f32; 4] {
+    if let Ok(guard) = INSETS_CACHE.lock() {
+        if let Some((at, cached)) = *guard {
+            if at.elapsed() < std::time::Duration::from_millis(250) {
+                return cached;
+            }
+        }
+    }
+
+    let mut out = [0.0_f32; 4];
+    if let Some(app) = ACTIVE_APP.lock().ok().and_then(|g| g.clone()) {
+        if let Some(win) = app.native_window() {
+            let cr = app.content_rect();
+            let ww = win.width();
+            let wh = win.height();
+            if ww > 0 && wh > 0 && cr.right > cr.left && cr.bottom > cr.top {
+                out[0] = out[0].max(cr.top.max(0) as f32);
+                out[1] = out[1].max((wh - cr.bottom).max(0) as f32);
+                out[2] = out[2].max(cr.left.max(0) as f32);
+                out[3] = out[3].max((ww - cr.right).max(0) as f32);
+            }
+        }
+    }
+
+    if let Ok(jni_insets) = with_activity(|env, activity| {
+        let res = query_window_insets_jni(env, activity);
+        if res.is_err() {
+            env.exception_clear();
+        }
+        res
+    }) {
+        for (dst, src) in out.iter_mut().zip(jni_insets) {
+            *dst = dst.max(src);
+        }
+    }
+
+    if let Ok(mut guard) = INSETS_CACHE.lock() {
+        *guard = Some((std::time::Instant::now(), out));
+    }
+    out
+}
+
+fn query_window_insets_jni(
+    env: &mut jni::Env<'_>,
+    activity: &jni::objects::JObject<'_>,
+) -> jni::errors::Result<[f32; 4]> {
+    use jni::objects::JValue;
+    use jni::{jni_sig, jni_str};
+
+    let window = env
+        .call_method(activity, jni_str!("getWindow"), jni_sig!("()Landroid/view/Window;"), &[])?
+        .l()?;
+    if window.is_null() {
+        return Ok([0.0; 4]);
+    }
+    let decor = env
+        .call_method(&window, jni_str!("getDecorView"), jni_sig!("()Landroid/view/View;"), &[])?
+        .l()?;
+    if decor.is_null() {
+        return Ok([0.0; 4]);
+    }
+    let insets = env
+        .call_method(
+            &decor,
+            jni_str!("getRootWindowInsets"),
+            jni_sig!("()Landroid/view/WindowInsets;"),
+            &[],
+        )?
+        .l()?;
+    if insets.is_null() {
+        return Ok([0.0; 4]);
+    }
+
+    let sdk = env
+        .get_static_field(
+            jni_str!("android/os/Build$VERSION"),
+            jni_str!("SDK_INT"),
+            jni_sig!("I"),
+        )?
+        .i()?;
+
+    if sdk >= 30 {
+        let sys_bars = env
+            .call_static_method(
+                jni_str!("android/view/WindowInsets$Type"),
+                jni_str!("systemBars"),
+                jni_sig!("()I"),
+                &[],
+            )?
+            .i()?;
+        let cutout = env
+            .call_static_method(
+                jni_str!("android/view/WindowInsets$Type"),
+                jni_str!("displayCutout"),
+                jni_sig!("()I"),
+                &[],
+            )?
+            .i()?;
+        let mask = sys_bars | cutout;
+        let gi = env
+            .call_method(
+                &insets,
+                jni_str!("getInsets"),
+                jni_sig!("(I)Landroid/graphics/Insets;"),
+                &[JValue::Int(mask)],
+            )?
+            .l()?;
+        if !gi.is_null() {
+            let top = env.get_field(&gi, jni_str!("top"), jni_sig!("I"))?.i()?.max(0) as f32;
+            let bottom = env.get_field(&gi, jni_str!("bottom"), jni_sig!("I"))?.i()?.max(0) as f32;
+            let left = env.get_field(&gi, jni_str!("left"), jni_sig!("I"))?.i()?.max(0) as f32;
+            let right = env.get_field(&gi, jni_str!("right"), jni_sig!("I"))?.i()?.max(0) as f32;
+            return Ok([top, bottom, left, right]);
+        }
+        return Ok([0.0; 4]);
+    }
+
+    let mut top = env
+        .call_method(&insets, jni_str!("getSystemWindowInsetTop"), jni_sig!("()I"), &[])?
+        .i()?
+        .max(0) as f32;
+    let mut bottom = env
+        .call_method(&insets, jni_str!("getSystemWindowInsetBottom"), jni_sig!("()I"), &[])?
+        .i()?
+        .max(0) as f32;
+    let mut left = env
+        .call_method(&insets, jni_str!("getSystemWindowInsetLeft"), jni_sig!("()I"), &[])?
+        .i()?
+        .max(0) as f32;
+    let mut right = env
+        .call_method(&insets, jni_str!("getSystemWindowInsetRight"), jni_sig!("()I"), &[])?
+        .i()?
+        .max(0) as f32;
+
+    if sdk >= 28 {
+        if let Ok(cutout_val) = env.call_method(
+            &insets,
+            jni_str!("getDisplayCutout"),
+            jni_sig!("()Landroid/view/DisplayCutout;"),
+            &[],
+        ) {
+            if let Ok(cutout) = cutout_val.l() {
+                if !cutout.is_null() {
+                    for (slot, method) in [
+                        (&mut top, jni_str!("getSafeInsetTop")),
+                        (&mut bottom, jni_str!("getSafeInsetBottom")),
+                        (&mut left, jni_str!("getSafeInsetLeft")),
+                        (&mut right, jni_str!("getSafeInsetRight")),
+                    ] {
+                        match env.call_method(&cutout, method, jni_sig!("()I"), &[]).and_then(|v| v.i()) {
+                            Ok(v) => *slot = slot.max(v.max(0) as f32),
+                            Err(_) => env.exception_clear(),
+                        }
+                    }
+                }
+            }
+        } else {
+            env.exception_clear();
+        }
+    }
+
+    Ok([top, bottom, left, right])
+}
 
 pub(crate) fn with_activity<R>(
     f: impl for<'j> FnOnce(&mut jni::Env<'j>, &jni::objects::JObject<'j>) -> jni::errors::Result<R>,

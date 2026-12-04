@@ -12,6 +12,9 @@ use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
 
 mod advanced;
+pub mod ldlt;
+pub mod pack;
+pub mod slim;
 
 impl Mesh {
     /// True when every face has exactly one UV per corner.
@@ -54,12 +57,19 @@ impl Mesh {
         if fi >= self.faces.len() {
             return;
         }
+        self.set_face_uvs_owned(fi, u.to_vec());
+    }
+
+    pub(crate) fn set_face_uvs_owned(&mut self, fi: usize, mut v: Vec<Vec2>) {
+        if fi >= self.faces.len() {
+            return;
+        }
         if self.uvs.len() != self.faces.len() {
             self.uvs.resize(self.faces.len(), Vec::new());
         }
-        let mut v = u.to_vec();
-        v.resize(self.faces[fi].len(), Vec2::ZERO);
-        v.truncate(self.faces[fi].len());
+        let target_len = self.faces[fi].len();
+        v.resize(target_len, Vec2::ZERO);
+        v.truncate(target_len);
         self.uvs[fi] = v;
     }
 
@@ -73,49 +83,80 @@ impl Mesh {
         }
     }
 
-    /// Keep only the faces flagged in `keep` (faces + UVs together).
+    /// Keep only the faces flagged in `keep` (faces + UVs + face materials together).
     pub(crate) fn keep_faces(&mut self, keep: &[bool]) {
-        let uvs = std::mem::take(&mut self.uvs);
-        let mut nf = Vec::with_capacity(self.faces.len());
-        let mut nu = Vec::with_capacity(uvs.len());
-        for (i, f) in self.faces.drain(..).enumerate() {
-            if keep.get(i).copied().unwrap_or(false) {
-                nf.push(f);
-                if !uvs.is_empty() {
-                    nu.push(uvs.get(i).cloned().unwrap_or_default());
-                }
-            }
+        let orig_nf = self.faces.len();
+        if keep.len() >= orig_nf
+            && keep[..orig_nf].iter().all(|&k| k)
+            && (self.uvs.is_empty() || self.uvs.len() == orig_nf)
+            && (self.face_materials.is_empty() || self.face_materials.len() == orig_nf)
+        {
+            return;
         }
-        self.faces = nf;
-        if !uvs.is_empty() {
-            self.uvs = nu;
+        let mut i = 0;
+        self.faces.retain(|_| {
+            let k = keep.get(i).copied().unwrap_or(false);
+            i += 1;
+            k
+        });
+        if !self.uvs.is_empty() {
+            if self.uvs.len() < orig_nf {
+                self.uvs.resize(orig_nf, Vec::new());
+            } else if self.uvs.len() > orig_nf {
+                self.uvs.truncate(orig_nf);
+            }
+            let mut j = 0;
+            self.uvs.retain(|_| {
+                let k = keep.get(j).copied().unwrap_or(false);
+                j += 1;
+                k
+            });
+        }
+        if !self.face_materials.is_empty() {
+            let klen = orig_nf.min(keep.len());
+            self.retain_face_materials(&keep[..klen]);
         }
     }
 
     /// Remove consecutive duplicate corners of one face (face + UVs together).
     pub(crate) fn dedup_face(&mut self, fi: usize) {
-        let Some(f) = self.faces.get(fi).cloned() else { return };
+        let Some(f) = self.faces.get(fi) else { return };
+        let len = f.len();
+        let has_dup = len > 1 && (f[0] == f[len - 1] || f.windows(2).any(|w| w[0] == w[1]));
+        if !has_dup {
+            if !self.uvs.is_empty() && self.uvs.len() < self.faces.len() {
+                self.uvs.resize(self.faces.len(), Vec::new());
+            }
+            return;
+        }
         let has = !self.uvs.is_empty();
-        let u = self.uvs.get(fi).cloned().unwrap_or_default();
-        let mut nf = Vec::with_capacity(f.len());
-        let mut nu = Vec::with_capacity(f.len());
-        for (k, v) in f.iter().enumerate() {
-            if nf.last() == Some(v) {
+        if has {
+            if self.uvs.len() < self.faces.len() {
+                self.uvs.resize(self.faces.len(), Vec::new());
+            }
+            let u = &mut self.uvs[fi];
+            if u.len() < len {
+                u.resize(len, Vec2::ZERO);
+            }
+        }
+        let f = &mut self.faces[fi];
+        let mut w = 0usize;
+        for r in 0..len {
+            if w > 0 && f[w - 1] == f[r] {
                 continue;
             }
-            nf.push(*v);
+            f[w] = f[r];
             if has {
-                nu.push(u.get(k).copied().unwrap_or(Vec2::ZERO));
+                self.uvs[fi][w] = self.uvs[fi][r];
             }
+            w += 1;
         }
-        if nf.len() > 1 && nf.first() == nf.last() {
-            nf.pop();
-            nu.pop();
+        if w > 1 && f[0] == f[w - 1] {
+            w -= 1;
         }
-        self.faces[fi] = nf;
+        f.truncate(w);
         if has {
-            self.uvs.resize(self.faces.len(), Vec::new());
-            self.uvs[fi] = nu;
+            self.uvs[fi].truncate(w);
         }
     }
 
@@ -139,17 +180,32 @@ impl Mesh {
         if self.uvs.is_empty() && other.uvs.is_empty() {
             return;
         }
-        let mut head: Vec<Vec<Vec2>> = (0..prev_faces).map(|i| self.uvs.get(i).cloned().unwrap_or_default()).collect();
-        for (u, f) in head.iter_mut().zip(self.faces.iter().take(prev_faces)) {
-            u.resize(f.len(), Vec2::ZERO);
-            u.truncate(f.len());
+        let was_short = self.uvs.len() < prev_faces;
+        if self.uvs.len() != prev_faces {
+            self.uvs.resize(prev_faces, Vec::new());
         }
-        self.uvs = head;
+        if was_short {
+            for (u, f) in self.uvs.iter_mut().zip(self.faces.iter().take(prev_faces)) {
+                if u.len() != f.len() {
+                    u.resize(f.len(), Vec2::ZERO);
+                    u.truncate(f.len());
+                }
+            }
+        }
+        self.uvs.reserve(other.faces.len());
         for (k, f) in other.faces.iter().enumerate() {
-            let mut u = other.uvs.get(k).cloned().unwrap_or_default();
-            u.resize(f.len(), Vec2::ZERO);
-            u.truncate(f.len());
-            self.uvs.push(u);
+            if let Some(u) = other.uvs.get(k) {
+                if u.len() == f.len() {
+                    self.uvs.push(u.clone());
+                } else {
+                    let mut v = u.clone();
+                    v.resize(f.len(), Vec2::ZERO);
+                    v.truncate(f.len());
+                    self.uvs.push(v);
+                }
+            } else {
+                self.uvs.push(vec![Vec2::ZERO; f.len()]);
+            }
         }
     }
 
@@ -182,11 +238,13 @@ impl Mesh {
         raw.iter().map(|q| (*q - lo) / size).collect()
     }
 
-    /// Duplicate whole faces (verts + UVs). Returns the new verts.
+    /// Duplicate whole faces (verts + UVs + face materials). Returns the new verts.
     pub fn duplicate_faces(&mut self, faces: &[usize]) -> HashSet<u32> {
         let mut map = HashMap::new();
         let mut new_faces = Vec::new();
         let mut new_uvs = Vec::new();
+        let had_fm = self.has_face_materials();
+        let mut new_mats = if had_fm { Vec::with_capacity(faces.len()) } else { Vec::new() };
         for &fi in faces {
             let (Some(f), u) = (self.faces.get(fi).cloned(), self.face_uvs(fi)) else { continue };
             let nf: Vec<u32> = f
@@ -200,7 +258,11 @@ impl Mesh {
                 .collect();
             new_faces.push(nf);
             new_uvs.push(u);
+            if had_fm {
+                new_mats.push(self.face_material(fi));
+            }
         }
+        let old_nf = self.faces.len();
         let had = !self.uvs.is_empty();
         self.faces.extend(new_faces);
         if had {
@@ -209,6 +271,10 @@ impl Mesh {
             }
             self.uvs.truncate(self.faces.len() - new_uvs.len());
             self.uvs.extend(new_uvs);
+        }
+        if had_fm {
+            self.face_materials.resize(old_nf, 0);
+            self.face_materials.extend(new_mats);
         }
         map.values().copied().collect()
     }
@@ -220,14 +286,36 @@ impl Mesh {
         if self.uvs.is_empty() {
             return Vec::new();
         }
-        let mut out = Vec::with_capacity(self.faces.len() * 4);
+        let total: usize = self.faces.iter().map(Vec::len).sum();
+        let mut out = Vec::with_capacity(total);
         for (fi, f) in self.faces.iter().enumerate() {
             let n = f.len();
-            let u = self.face_uvs(fi);
-            let centre = if u.is_empty() { Vec2::ZERO } else { u.iter().sum::<Vec2>() / u.len() as f32 };
-            for i in 0..n {
-                let (c, nx, pv) = (u[i], u[(i + 1) % n], u[(i + n - 1) % n]);
-                out.push(vec![c, (c + nx) * 0.5, centre, (c + pv) * 0.5]);
+            if n == 0 {
+                continue;
+            }
+            if let Some(u) = self.uvs.get(fi).filter(|u| u.len() == n) {
+                let mut centre = Vec2::ZERO;
+                for &q in u {
+                    centre += q;
+                }
+                centre /= n as f32;
+                let mut pv = u[n - 1];
+                for i in 0..n {
+                    let c = u[i];
+                    let nx = u[if i + 1 < n { i + 1 } else { 0 }];
+                    out.push(vec![c, (c + nx) * 0.5, centre, (c + pv) * 0.5]);
+                    pv = c;
+                }
+            } else {
+                let u = self.face_uvs(fi);
+                let centre = u.iter().sum::<Vec2>() / n as f32;
+                let mut pv = u[n - 1];
+                for i in 0..n {
+                    let c = u[i];
+                    let nx = u[if i + 1 < n { i + 1 } else { 0 }];
+                    out.push(vec![c, (c + nx) * 0.5, centre, (c + pv) * 0.5]);
+                    pv = c;
+                }
             }
         }
         out
@@ -268,26 +356,28 @@ impl Mesh {
             1 => (0, 2),
             _ => (0, 1),
         };
-        let mut raw: Vec<(usize, Vec<Vec2>)> = Vec::new();
         let mut lo = Vec2::splat(f32::MAX);
         let mut hi = Vec2::splat(f32::MIN);
         for &fi in &list {
-            let f = &self.faces[fi];
-            let pts: Vec<Vec2> =
-                f.iter().map(|&v| {
-                    let p = self.verts[v as usize];
-                    Vec2::new(p[ai], p[bi])
-                }).collect();
-            for q in &pts {
-                lo = lo.min(*q);
-                hi = hi.max(*q);
+            for &v in &self.faces[fi] {
+                let p = self.verts[v as usize];
+                let q = Vec2::new(p[ai], p[bi]);
+                lo = lo.min(q);
+                hi = hi.max(q);
             }
-            raw.push((fi, pts));
         }
-        let size = (hi - lo).max(Vec2::splat(1e-6));
-        for (fi, pts) in raw {
-            let u: Vec<Vec2> = pts.iter().map(|q| (*q - lo) / size).collect();
-            self.set_face_uvs(fi, &u);
+        let inv_size = Vec2::ONE / (hi - lo).max(Vec2::splat(1e-6));
+        if self.uvs.len() != self.faces.len() {
+            self.uvs.resize(self.faces.len(), Vec::new());
+        }
+        for fi in list {
+            let f = &self.faces[fi];
+            let mut u = Vec::with_capacity(f.len());
+            for &v in f {
+                let p = self.verts[v as usize];
+                u.push((Vec2::new(p[ai], p[bi]) - lo) * inv_size);
+            }
+            self.uvs[fi] = u;
         }
     }
 
@@ -301,11 +391,11 @@ impl Mesh {
         let nrm = self.face_normal(f);
         let n = nrm.abs();
         let (di, ai, bi) = if n.x >= n.y && n.x >= n.z { (0, 1, 2) } else if n.y >= n.z { (1, 0, 2) } else { (2, 0, 1) };
-        let mut pts: Vec<Vec2> =
-            f.iter().map(|&v| {
-                let p = self.verts[v as usize];
-                Vec2::new(p[ai], p[bi])
-            }).collect();
+        let mut pts = Vec::with_capacity(f.len());
+        for &v in f {
+            let p = self.verts[v as usize];
+            pts.push(Vec2::new(p[ai], p[bi]));
+        }
         if nrm[di] < 0.0 {
             let c = pts.iter().sum::<Vec2>() / pts.len() as f32;
             for q in &mut pts {
@@ -319,11 +409,14 @@ impl Mesh {
     /// tiling/grid textures).
     pub fn unwrap_box(&mut self, faces: Option<&[usize]>) {
         let list = self.target_faces(faces);
-        for &fi in &list {
-            let pts = self.box_project(fi);
+        for fi in list {
+            let mut pts = self.box_project(fi);
             let (lo, size) = bbox(&pts);
-            let u: Vec<Vec2> = pts.iter().map(|q| (*q - lo) / size).collect();
-            self.set_face_uvs(fi, &u);
+            let inv_size = Vec2::ONE / size;
+            for q in &mut pts {
+                *q = (*q - lo) * inv_size;
+            }
+            self.set_face_uvs_owned(fi, pts);
         }
     }
 
@@ -331,8 +424,8 @@ impl Mesh {
     /// 0..1 without overlaps (good for painting and baking).
     pub fn unwrap_smart(&mut self, faces: Option<&[usize]>) {
         let list = self.target_faces(faces);
-        let islands: Vec<(usize, Vec<Vec2>)> = list.iter().map(|&fi| (fi, self.box_project(fi))).collect();
-        self.pack_islands(&islands);
+        let islands: Vec<(usize, Vec<Vec2>)> = list.into_iter().map(|fi| (fi, self.box_project(fi))).collect();
+        self.pack_islands(islands);
     }
 
     /// Cylindrical projection around Z, packed into 0..1.
@@ -341,21 +434,30 @@ impl Mesh {
         if list.is_empty() {
             return;
         }
-        let mut islands = Vec::new();
-        for &fi in &list {
+        let mut islands = Vec::with_capacity(list.len());
+        let mut th = Vec::new();
+        for fi in list {
             let f = &self.faces[fi];
             if f.len() < 3 {
                 islands.push((fi, vec![Vec2::ZERO; f.len()]));
                 continue;
             }
-            let pts: Vec<Vec3> = f.iter().map(|&v| self.verts[v as usize]).collect();
-            let r = (pts.iter().map(|p| (p.x * p.x + p.y * p.y).sqrt()).sum::<f32>() / pts.len() as f32).max(1e-6);
-            let mut th: Vec<f32> = pts.iter().map(|p| p.y.atan2(p.x)).collect();
+            let mut r_sum = 0.0f32;
+            th.clear();
+            for &v in f {
+                let p = self.verts[v as usize];
+                r_sum += (p.x * p.x + p.y * p.y).sqrt();
+                th.push(p.y.atan2(p.x));
+            }
+            let r = (r_sum / f.len() as f32).max(1e-6);
             unwrap_angles(&mut th);
-            let raw: Vec<Vec2> = pts.iter().zip(&th).map(|(p, &t)| Vec2::new(t * r, p.z)).collect();
+            let mut raw = Vec::with_capacity(f.len());
+            for (&v, &t) in f.iter().zip(&th) {
+                raw.push(Vec2::new(t * r, self.verts[v as usize].z));
+            }
             islands.push((fi, raw));
         }
-        self.pack_islands(&islands);
+        self.pack_islands(islands);
     }
 
     /// Spherical projection around the selection center, packed into 0..1.
@@ -365,84 +467,55 @@ impl Mesh {
             return;
         }
         let mut c = Vec3::ZERO;
-        let mut n = 0;
+        let mut n = 0usize;
         for &fi in &list {
-            for &v in &self.faces[fi].clone() {
+            for &v in &self.faces[fi] {
                 c += self.verts[v as usize];
                 n += 1;
             }
         }
         c /= n.max(1) as f32;
-        let mut islands = Vec::new();
-        for &fi in &list {
+        let mut islands = Vec::with_capacity(list.len());
+        let mut th = Vec::new();
+        for fi in list {
             let f = &self.faces[fi];
             if f.len() < 3 {
                 islands.push((fi, vec![Vec2::ZERO; f.len()]));
                 continue;
             }
-            let pts: Vec<Vec3> = f.iter().map(|&v| self.verts[v as usize]).collect();
-            let r = (pts.iter().map(|p| (*p - c).length()).sum::<f32>() / pts.len() as f32).max(1e-6);
-            let mut th: Vec<f32> = pts.iter().map(|p| (p.y - c.y).atan2(p.x - c.x)).collect();
+            let mut r_sum = 0.0f32;
+            th.clear();
+            for &v in f {
+                let p = self.verts[v as usize] - c;
+                r_sum += p.length();
+                th.push(p.y.atan2(p.x));
+            }
+            let r = (r_sum / f.len() as f32).max(1e-6);
+            let inv_r = 1.0 / r;
             unwrap_angles(&mut th);
-            let raw: Vec<Vec2> = pts
-                .iter()
-                .zip(&th)
-                .map(|(p, &t)| {
-                    let ph = ((p.z - c.z) / r).clamp(-1.0, 1.0).acos();
-                    Vec2::new(t * r, ph * r)
-                })
-                .collect();
+            let mut raw = Vec::with_capacity(f.len());
+            for (&v, &t) in f.iter().zip(&th) {
+                let ph = ((self.verts[v as usize].z - c.z) * inv_r).clamp(-1.0, 1.0).acos();
+                raw.push(Vec2::new(t * r, ph * r));
+            }
             islands.push((fi, raw));
         }
-        self.pack_islands(&islands);
+        self.pack_islands(islands);
     }
 
-    /// Pack world-scale islands into 0..1 (shelf packing, shared density).
-    fn pack_islands(&mut self, islands: &[(usize, Vec<Vec2>)]) {
+    /// Pack world-scale islands into 0..1 using Skyline + Rotating Calipers
+    /// (shared texel density across islands).
+    fn pack_islands(&mut self, islands: Vec<(usize, Vec<Vec2>)>) {
         if islands.is_empty() {
             return;
         }
-        let margin = 0.015;
-        let mut items: Vec<(usize, Vec<Vec2>, f32, f32)> = Vec::with_capacity(islands.len());
-        let mut max_side = 1e-6f32;
-        for (fi, pts) in islands {
-            let (lo, hi) = (pts.iter().fold(Vec2::splat(f32::MAX), |a, q| a.min(*q)), pts.iter().fold(Vec2::splat(f32::MIN), |a, q| a.max(*q)));
-            let s = (hi - lo).max(Vec2::splat(0.0));
-            max_side = max_side.max(s.x.max(s.y));
-            items.push((*fi, pts.iter().map(|q| *q - lo).collect(), s.x, s.y));
+        let (face_ids, mut charts): (Vec<usize>, Vec<Vec<Vec2>>) = islands.into_iter().unzip();
+        pack::pack_uv_charts(&mut charts, 0.008);
+        if self.uvs.len() != self.faces.len() {
+            self.uvs.resize(self.faces.len(), Vec::new());
         }
-        for (_, pts, w, h) in &mut items {
-            for q in pts.iter_mut() {
-                *q /= max_side;
-            }
-            *w /= max_side;
-            *h /= max_side;
-        }
-        items.sort_by(|a, b| b.3.total_cmp(&a.3));
-        // Shelf width: about a square for the total area, so many equal
-        // islands (a cube's faces) do not end up in one thin column.
-        let area: f32 = items.iter().map(|(_, _, w, h)| (w + margin) * (h + margin)).sum();
-        let shelf = (area.sqrt() * 1.1).max(items.iter().fold(0.0f32, |m, it| m.max(it.2)));
-        let mut placed: Vec<(usize, Vec<Vec2>, f32, f32, f32, f32)> = Vec::with_capacity(items.len());
-        let (mut x, mut y, mut row_h, mut used_w) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-        for (fi, pts, w, h) in items {
-            let (w, h) = (w.max(1e-4), h.max(1e-4));
-            if x + w > shelf && x > 0.0 {
-                used_w = used_w.max(x);
-                x = 0.0;
-                y += row_h + margin;
-                row_h = 0.0;
-            }
-            placed.push((fi, pts, w, h, x, y));
-            x += w + margin;
-            row_h = row_h.max(h);
-        }
-        used_w = used_w.max(x - margin).max(1e-6);
-        let total_h = (y + row_h).max(1e-6);
-        let s = 1.0 / used_w.max(total_h);
-        for (fi, pts, _, _, px, py) in placed {
-            let u: Vec<Vec2> = pts.iter().map(|q| Vec2::new((px + q.x) * s, (py + q.y) * s)).collect();
-            self.set_face_uvs(fi, &u);
+        for (fi, pts) in face_ids.into_iter().zip(charts) {
+            self.set_face_uvs_owned(fi, pts);
         }
     }
 }

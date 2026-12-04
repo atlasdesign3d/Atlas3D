@@ -73,7 +73,7 @@ pub struct Prefs {
     /// Touch-friendly: bigger buttons, one-finger drag orbits the view.
     pub touch: bool,
     /// Mobile or desktop layout (automatic by default).
-    pub ui_style: crate::ui_mobile::UiStyle,
+    pub ui_style: crate::ui::shell::UiStyle,
     pub panel_width: f32,
     pub timeline_height: f32,
     pub panels_left: bool,
@@ -239,6 +239,7 @@ pub struct UiState {
     pub new_project_dialog: Option<String>,
     pub rename_project_dialog: Option<(String, String)>,
     pub delete_project_dialog: Option<String>,
+    pub rename_scene_dialog: Option<(usize, String)>,
     pub versions_open: bool,
     pub restore_version_confirm: Option<(PathBuf, String)>,
     pub library_open: bool,
@@ -256,6 +257,8 @@ pub struct UiState {
     pub rename: Option<(ObjId, String)>,
     pub confirm: Option<Confirm>,
     pub render_view: bool,
+    /// Active sub-tab in Render properties: 0 = Output, 1 = Look & Sky, 2 = Advanced.
+    pub render_subtab: u8,
     pub help_filter: String,
     /// 0 = manual, 1 = shortcut list.
     pub help_tab: u8,
@@ -269,6 +272,16 @@ pub struct UiState {
     pub glb_opts: Option<atlas_core::io::gltf::GlbOptions>,
     /// Floating "Geometry" panel of the active shape, water or terrain.
     pub geo_open: bool,
+    /// Timeline bottom panel shows the NLA track view.
+    pub nla_open: bool,
+    /// Active material slot edited in Material tab (0 = base `material`, i >= 1 = `extra_materials[i - 1]`).
+    pub active_mat_slot: usize,
+    /// Dual-Contouring Remesh voxel size in Object / Edit mode.
+    pub remesh_voxel: f32,
+    /// Preserve sharp creases/corners during Dual-Contouring Remesh.
+    pub remesh_preserve_sharp: bool,
+    /// Last computed `(area_utilization_0_to_1, flipped_tris)` for UV editor readout.
+    pub uv_last_efficiency: Option<(f32, usize)>,
     pub ux: crate::ux::UxState,
 }
 
@@ -279,6 +292,63 @@ pub enum RenderKind {
     PngSeq,
     Gif,
     Mp4,
+}
+
+/// Non-destructive 360-degree turntable orbit state for a `RenderJob`.
+#[derive(Clone, Debug)]
+pub struct TurntableJob {
+    pub step: u32,
+    pub total: u32,
+    pub target: Vec3,
+    pub radius: f32,
+    pub height: f32,
+    pub base_yaw: f32,
+    pub fov_deg: f32,
+}
+
+impl TurntableJob {
+    /// Camera eye for the current turntable step (Z-up orbit around `target`).
+    pub fn eye(&self, width: f32, height: f32) -> Eye {
+        let frac = self.step as f32 / self.total.max(1) as f32;
+        let yaw = self.base_yaw + frac * std::f32::consts::TAU;
+        let pos = self.target + Vec3::new(yaw.cos() * self.radius, yaw.sin() * self.radius, self.height);
+        let view = crate::camera::look_at(pos, self.target, Vec3::Z);
+        let aspect = width / height.max(1.0);
+        let near = (self.radius * 0.005).clamp(0.01, 0.2);
+        let far = (self.radius * 40.0).max(500.0);
+        let proj = crate::camera::perspective(self.fov_deg.to_radians(), aspect, near, far);
+        Eye::from_matrices(view, proj, false, atlas_core::glam::Vec2::ZERO, atlas_core::glam::Vec2::new(width, height))
+    }
+}
+
+/// 1-click studio lighting presets for Lookdev & Studio Render.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StudioLightPreset {
+    StudioNeutral,
+    SoftRim,
+    WarmGolden,
+    HighContrast,
+    ClayCheck,
+}
+
+impl StudioLightPreset {
+    pub const ALL: [StudioLightPreset; 5] = [
+        StudioLightPreset::StudioNeutral,
+        StudioLightPreset::SoftRim,
+        StudioLightPreset::WarmGolden,
+        StudioLightPreset::HighContrast,
+        StudioLightPreset::ClayCheck,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            StudioLightPreset::StudioNeutral => "Studio Neutral",
+            StudioLightPreset::SoftRim => "Soft Rim",
+            StudioLightPreset::WarmGolden => "Warm Golden",
+            StudioLightPreset::HighContrast => "High Contrast",
+            StudioLightPreset::ClayCheck => "Clay Check",
+        }
+    }
 }
 
 pub struct RenderJob {
@@ -294,15 +364,28 @@ pub struct RenderJob {
     pub gif: Option<atlas_core::io::gif::GifWriter<std::io::BufWriter<std::fs::File>>>,
     /// MP4 mux running on a background thread: output path or error.
     pub encoding: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
+    /// Optional 360-degree turntable camera orbit (leaves scene camera untouched).
+    pub turntable: Option<TurntableJob>,
 }
 
 pub type RenderSlot = Arc<Mutex<Option<Result<(u32, u32, Vec<u8>), String>>>>;
+
+pub type SlotMeshes = Arc<Vec<(u16, Arc<RenderMesh>)>>;
 
 pub struct EvalEntry {
     key: u64,
     pub mesh: Arc<Mesh>,
     pub render: Arc<RenderMesh>,
+    pub slot_meshes: Option<SlotMeshes>,
 }
+
+/// Non-destructive effective material plus optional live GPU `.atlas-fx` shader & knobs.
+pub type EffectiveMaterial = (
+    atlas_core::scene::Material,
+    Option<(atlas_core::nodes::GlslMaterial, [[f32; 4]; 4])>,
+);
+
+type SculptTintCache = ((usize, u64), u64, Option<std::sync::Arc<crate::render::RenderMesh>>);
 
 pub struct App {
     pub scene: Scene,
@@ -311,7 +394,7 @@ pub struct App {
     pub history: History,
     pub script: crate::ui_script::State,
     last_snapshot: Scene,
-    saved_scene: Scene,
+    pub(crate) saved_scene: Scene,
     pub pending_label: Option<String>,
     pub mode: Mode,
     pub tool: Tool,
@@ -355,6 +438,10 @@ pub struct App {
     pub video_cache: crate::media::VideoCache,
     pub eval: HashMap<ObjId, EvalEntry>,
     pub fx_cache: crate::ui_fx::FxCache,
+    /// Non-destructive CPU fallback cache for Surface `.atlas-fx` materials,
+    /// keyed by `ObjId -> (hash, effective Material)` so `o.material` is never
+    /// overwritten when dragging knobs or toggling Surface FX on/off.
+    pub surface_fx_cache: HashMap<ObjId, (u64, atlas_core::scene::Material)>,
     pub tex_cache: crate::textures::TextureCache,
     pub renderer: Arc<Mutex<Option<Renderer>>>,
     pub render_job: Option<RenderJob>,
@@ -365,8 +452,26 @@ pub struct App {
     pub render_tex: Option<egui::TextureHandle>,
     pub last_eye: Option<Eye>,
     pub last_autosave: f64,
+    /// Background binary `.atlas` v2 persistence & recovery worker.
+    pub save_worker: crate::save_worker::SaveWorker,
+    /// Monotonic edit counter incremented only on real `App::commit()` changes (`B_T18`).
+    pub edit_generation: u64,
+    /// App time of the most recent real commit (drives 4-second dripfeed debounce).
+    pub last_commit_at: f64,
+    /// Last `edit_generation` submitted to the A/B recovery ring.
+    pub last_recovery_gen: u64,
+    /// Unrecovered crash snapshot found on startup, if any.
+    pub pending_recovery: Option<(atlas_core::projects::RecoveryMeta, PathBuf)>,
+    /// Tracks window focus to flush recovery immediately on focus loss.
+    pub last_focused: bool,
+    /// Safe-mode boot guard state (`B_T9`).
+    pub boot_strikes_cleared: bool,
+    pub safe_mode_active: bool,
+    /// Active multi-scene bundle for the open project, if any.
+    pub project_bundle: Option<atlas_core::projects::ProjectBundle>,
     pub thumbnail_request: Option<(PathBuf, crate::render::FrameDesc)>,
-    pub project_thumbnails: HashMap<String, egui::TextureHandle>,
+    pub project_thumbnails: HashMap<String, Option<egui::TextureHandle>>,
+    pub projects_cache: crate::ui_projects::ProjectsCache,
     pub last_version_at: f64,
     pub last_incoming_check: f64,
     pub download_watcher: atlas_core::incoming::DownloadWatcher,
@@ -387,6 +492,7 @@ pub struct App {
     pub uv_margin: f32,
     pub material_editor: crate::ui_material::MaterialEditor,
     pub node_editor: crate::ui_nodes::NodeEditor,
+    pub fx_ui: crate::ui::fx_rack::FxRackUi,
     pub bake: crate::ui_bake::BakeState,
     /// Selected UV corners (face, corner).
     pub uv_sel: HashSet<(u32, u32)>,
@@ -401,7 +507,7 @@ pub struct App {
     pub sculpt_ring: Option<(egui::Pos2, f32)>,
     pub paint: crate::paint_tool::PaintState,
     /// (mesh identity, mask hash, overlay mesh) for the sculpt mask tint.
-    pub sculpt_tint: Option<(usize, u64, Option<std::sync::Arc<crate::render::RenderMesh>>)>,
+    pub sculpt_tint: Option<SculptTintCache>,
     frames: u64,
     /// Frame meter, auto resolution, bug report form, error log hooks.
     pub health: crate::stability::Health,
@@ -476,6 +582,7 @@ impl App {
                 new_project_dialog: None,
                 rename_project_dialog: None,
                 delete_project_dialog: None,
+                rename_scene_dialog: None,
                 versions_open: false,
                 restore_version_confirm: None,
                 library_open: false,
@@ -493,6 +600,7 @@ impl App {
                 rename: None,
                 confirm: None,
                 render_view: false,
+                render_subtab: 0,
                 help_filter: String::new(),
                 help_tab: 0,
                 help_topic: String::new(),
@@ -501,6 +609,11 @@ impl App {
                 glb_dialog: None,
                 glb_opts: None,
                 geo_open: false,
+                nla_open: false,
+                active_mat_slot: 0,
+                remesh_voxel: 0.08,
+                remesh_preserve_sharp: true,
+                uv_last_efficiency: None,
                 ux: Default::default(),
             },
             prefs,
@@ -510,6 +623,7 @@ impl App {
             video_cache: crate::media::VideoCache::new(),
             eval: HashMap::new(),
             fx_cache: HashMap::new(),
+            surface_fx_cache: HashMap::new(),
             tex_cache: crate::textures::TextureCache::new(),
             renderer: Arc::new(Mutex::new(None)),
             render_job: None,
@@ -519,8 +633,18 @@ impl App {
             render_tex: None,
             last_eye: None,
             last_autosave: 0.0,
+            save_worker: crate::save_worker::SaveWorker::spawn(),
+            edit_generation: 0,
+            last_commit_at: 0.0,
+            last_recovery_gen: 0,
+            pending_recovery: None,
+            last_focused: true,
+            boot_strikes_cleared: false,
+            safe_mode_active: false,
+            project_bundle: None,
             thumbnail_request: None,
             project_thumbnails: HashMap::new(),
+            projects_cache: Default::default(),
             last_version_at: 0.0,
             last_incoming_check: 0.0,
             download_watcher: Default::default(),
@@ -540,6 +664,7 @@ impl App {
             uv_margin: 0.02,
             material_editor: crate::ui_material::MaterialEditor::default(),
             node_editor: Default::default(),
+            fx_ui: Default::default(),
             bake: Default::default(),
             uv_sel: HashSet::new(),
             uv_drag: None,
@@ -563,10 +688,29 @@ impl App {
         crate::stability::choose_first_profile(&mut app);
         crate::theme::sync_fonts(&cc.egui_ctx, app.prefs.lang);
         crate::theme::apply(&cc.egui_ctx, &app.prefs);
-        // Open a file given on the command line.
-        if let Some(p) = std::env::args().nth(1) {
-            app.load_path(PathBuf::from(p));
-            app.ui_state.welcome = false;
+        // Safe-mode boot guard (B_T9) & startup recovery ring check (skip in automated shot/bench runs).
+        let automated = std::env::var_os("ATLAS_SHOT").is_some() || std::env::var_os("ATLAS_BENCH").is_some();
+        if !automated {
+            if let Some(dir) = crate::platform::storage_dir() {
+                let strikes = atlas_core::stability::record_boot_start(&dir);
+                if atlas_core::stability::is_safe_mode_needed(strikes) {
+                    app.safe_mode_active = true;
+                    app.prefs.render_quality = atlas_core::look::Quality::Low;
+                    app.toast(tr("Safe mode active after repeated crashes"));
+                }
+            }
+            if let Some(rec_dir) = Self::recovery_root() {
+                app.pending_recovery = atlas_core::projects::check_pending_recovery(&rec_dir);
+            }
+        } else {
+            app.boot_strikes_cleared = true;
+        }
+        // Open a file given on the command line (skipped if safe mode tripped).
+        if !app.safe_mode_active {
+            if let Some(p) = std::env::args().nth(1) {
+                app.load_path(PathBuf::from(p));
+                app.ui_state.welcome = false;
+            }
         }
         app
     }
@@ -609,6 +753,8 @@ impl App {
             let label = self.pending_label.take().unwrap_or_else(|| "Edit".into());
             let prev = std::mem::replace(&mut self.last_snapshot, self.scene.clone());
             self.history.push(prev, label);
+            self.edit_generation = self.edit_generation.saturating_add(1);
+            self.last_commit_at = self.time;
         } else {
             self.pending_label = None;
         }
@@ -686,7 +832,7 @@ impl App {
         let rigged = o.skin.is_some() || !o.shape_keys.is_empty();
         let mut h = std::collections::hash_map::DefaultHasher::new();
         match &o.kind {
-            ObjKind::Mesh(m) => m.ptr().hash(&mut h),
+            ObjKind::Mesh(m) => m.cache_key().hash(&mut h),
             ObjKind::Curve(c) => format!("{c:?}").hash(&mut h),
             ObjKind::Text(t) => format!("{t:?}").hash(&mut h),
             ObjKind::Meta(m) => format!("{m:?}").hash(&mut h),
@@ -697,10 +843,26 @@ impl App {
         } else {
             format!("{:?}", o.modifiers).hash(&mut h);
         }
+        o.fx_rack.len().hash(&mut h);
+        let mut fx_has_subdiv = false;
+        let mut fx_animated = false;
+        for fx in &o.fx_rack {
+            fx.hash_state(&mut h);
+            if fx.enabled {
+                if let atlas_core::fx_macro::FxPayload::ModifierStack(mods) = &fx.package.payload {
+                    if mods.iter().any(|m| matches!(m.kind, ModKind::Subdivision { .. })) {
+                        fx_has_subdiv = true;
+                    }
+                    if mods.iter().any(|m| m.enabled && m.kind.animated()) {
+                        fx_animated = true;
+                    }
+                }
+            }
+        }
         o.reduction.to_bits().hash(&mut h);
         // Subdivision levels depend on view vs render and on the face limit.
         let quality = self.subdiv_quality();
-        if o.modifiers.iter().any(|m| matches!(m.kind, ModKind::Subdivision { .. })) {
+        if fx_has_subdiv || o.modifiers.iter().any(|m| matches!(m.kind, ModKind::Subdivision { .. })) {
             (quality.render, quality.max_faces).hash(&mut h);
         }
         // A referenced stack may itself depend on another object. Hash the
@@ -709,13 +871,13 @@ impl App {
             self.frame.to_bits().hash(&mut h);
             for target in &self.scene.objects {
                 target.id.hash(&mut h);
-                if let ObjKind::Mesh(mesh) = &target.kind { mesh.ptr().hash(&mut h); }
+                if let ObjKind::Mesh(mesh) = &target.kind { mesh.cache_key().hash(&mut h); }
                 format!("{:?}", target.modifiers).hash(&mut h);
                 target.reduction.to_bits().hash(&mut h);
                 self.scene.world_matrix(target.id).to_cols_array().map(f32::to_bits).hash(&mut h);
             }
         }
-        if o.sim.cloth.is_some() || o.has_vertex_cache() || o.sim.fluid.is_some() || o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) || rigged {
+        if fx_animated || o.sim.cloth.is_some() || o.has_vertex_cache() || o.sim.fluid.is_some() || o.modifiers.iter().any(|m| m.enabled && m.kind.animated()) || rigged {
             self.frame.to_bits().hash(&mut h);
         }
         if o.sim.cloth.is_some() || o.skin.is_some() {
@@ -757,10 +919,19 @@ impl App {
                         }
                         c.chain_len.hash(&mut h);
                         c.enabled.hash(&mut h);
+                        c.solver.hash(&mut h);
+                        c.pole_target.is_some().hash(&mut h);
+                        if let Some(p) = c.pole_target {
+                            for x in p.to_array() {
+                                x.to_bits().hash(&mut h);
+                            }
+                        }
                     }
                 }
             }
         }
+        // Multi-material slot count affects per-slot RenderMesh splitting.
+        o.extra_materials.len().hash(&mut h);
         // Water waves depend on its settings and on the frame.
         let water = matches!(o.world, Some(atlas_core::world::WorldPiece::Water(_)));
         if water {
@@ -773,10 +944,359 @@ impl App {
                 return Some((e.mesh.clone(), e.render.clone()));
             }
         }
+        let extra_len = o.extra_materials.len();
         let mesh = Arc::new(self.scene.evaluated_q(id, self.frame, quality).unwrap());
         let render = Arc::new(RenderMesh::build(&mesh));
-        self.eval.insert(id, EvalEntry { key, mesh: mesh.clone(), render: render.clone() });
+        let slot_meshes = if extra_len > 0 && mesh.has_face_materials() {
+            let split = RenderMesh::build_by_material_slot(&mesh, 1 + extra_len)
+                .into_iter()
+                .map(|(slot, rm)| (slot, Arc::new(rm)))
+                .collect::<Vec<_>>();
+            (!split.is_empty()).then(|| Arc::new(split))
+        } else {
+            None
+        };
+        self.eval.insert(
+            id,
+            EvalEntry {
+                key,
+                mesh: mesh.clone(),
+                render: render.clone(),
+                slot_meshes,
+            },
+        );
         Some((mesh, render))
+    }
+
+    /// Return cached per-material-slot `RenderMesh` batches for `id` when it has
+    /// `extra_materials` and `face_materials`.
+    pub fn eval_slot_meshes(&mut self, id: ObjId) -> Option<SlotMeshes> {
+        let _ = self.eval(id)?;
+        self.eval.get(&id).and_then(|e| e.slot_meshes.clone())
+    }
+
+    /// Run Dual-Contouring voxel remesh on the active mesh in Object, Edit, or Sculpt mode.
+    pub fn remesh_dual_contour_active(&mut self) {
+        let Some(id) = self.active() else { return };
+        let voxel = self.ui_state.remesh_voxel.clamp(0.005, 5.0);
+        let preserve_sharp = self.ui_state.remesh_preserve_sharp;
+        let has_multires = self
+            .scene
+            .get(id)
+            .is_some_and(|o| !o.multires.levels.is_empty());
+        if has_multires {
+            self.toast(tr("Sculpt operation unavailable: increase voxel size or check topology and level limits"));
+            return;
+        }
+        let res = self
+            .scene
+            .get(id)
+            .and_then(|o| o.mesh())
+            .map(|m| atlas_core::remesh::remesh_dual_contour(m, voxel));
+        match res {
+            Some(Ok(mut remeshed)) => {
+                if !preserve_sharp && !remeshed.verts.is_empty() {
+                    let n = remeshed.verts.len();
+                    let mut acc = vec![Vec3::ZERO; n];
+                    let mut cnt = vec![0u32; n];
+                    for f in &remeshed.faces {
+                        let fl = f.len();
+                        for k in 0..fl {
+                            let a = f[k] as usize;
+                            let b = f[(k + 1) % fl] as usize;
+                            if a < n && b < n {
+                                acc[a] += remeshed.verts[b];
+                                cnt[a] += 1;
+                                acc[b] += remeshed.verts[a];
+                                cnt[b] += 1;
+                            }
+                        }
+                    }
+                    for i in 0..n {
+                        if cnt[i] > 0 {
+                            let avg = acc[i] / cnt[i] as f32;
+                            remeshed.verts[i] = remeshed.verts[i].lerp(avg, 0.35);
+                        }
+                    }
+                }
+                let faces_n = remeshed.faces.len();
+                if let Some(m) = self.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
+                    *m = remeshed;
+                }
+                self.edit_sel.clear();
+                self.edit_edges.clear();
+                self.base_mesh_cache.clear();
+                self.label("Dual Contour Remesh");
+                self.toast(format!("{}: {faces_n} {}", tr("Remeshed"), tr("Faces")));
+            }
+            Some(Err(_)) | None => {
+                self.toast(tr("Remesh failed: try a smaller or larger voxel size"));
+            }
+        }
+    }
+
+    /// Invalidate the non-destructive Surface `.atlas-fx` material cache for
+    /// `id` without mutating `o.material`, so toggling off or removing a
+    /// Surface FX card restores the original material cleanly.
+    pub fn sync_object_surface_fx(&mut self, id: ObjId) {
+        self.surface_fx_cache.remove(&id);
+    }
+
+    /// Evaluate the non-destructive effective material and optional live GPU
+    /// `GlslMaterial` + `u_fx_knobs[4]` uniforms for `id` without modifying
+    /// `o.material`.
+    pub fn effective_object_material(
+        &mut self,
+        id: ObjId,
+        allow_cpu_bake: bool,
+    ) -> Option<EffectiveMaterial> {
+        let o = self.scene.get(id)?;
+        if !o.has_surface_fx() {
+            self.surface_fx_cache.remove(&id);
+            return Some((o.material.clone(), None));
+        }
+        let glsl = o.active_surface_fx_glsl();
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for fx in &o.fx_rack {
+            fx.hash_state(&mut h);
+        }
+        o.material.metallic.to_bits().hash(&mut h);
+        o.material.roughness.to_bits().hash(&mut h);
+        o.material.emission.to_bits().hash(&mut h);
+        for c in o.material.base_color {
+            c.to_bits().hash(&mut h);
+        }
+        let key = h.finish();
+        if let Some((cached_key, cached_mat)) = self.surface_fx_cache.get(&id) {
+            if *cached_key == key {
+                return Some((cached_mat.clone(), glsl));
+            }
+        }
+        let mut mat = o.material.clone();
+        if allow_cpu_bake {
+            let mut last_graph = None;
+            for fx in &o.fx_rack {
+                if fx.enabled {
+                    if let Some(g) = fx.apply_fx_to_material_graph() {
+                        last_graph = Some(g);
+                    }
+                }
+            }
+            if let Some(g) = last_graph {
+                crate::ui_nodes::apply_material(&g, &mut mat);
+            }
+        }
+        for fx in &o.fx_rack {
+            if fx.enabled {
+                fx.apply_fx_to_material(&mut mat);
+            }
+        }
+        if allow_cpu_bake || glsl.is_none() {
+            self.surface_fx_cache.insert(id, (key, mat.clone()));
+        }
+        Some((mat, glsl))
+    }
+
+    /// Execute a `RhaiGenerator` `.atlas-fx` instance in a sandboxed scratch
+    /// scene and replace `host_id`'s mesh in-place with the merged generated
+    /// geometry (never duplicating spawned objects on re-run).
+    pub fn run_generator_fx_on(
+        &mut self,
+        host_id: ObjId,
+        fx: &atlas_core::fx_macro::FxInstance,
+        show_toast: bool,
+    ) -> bool {
+        let Some(src) = fx.rhai_source() else { return false };
+        match eval_generator_mesh(fx, self.frame) {
+            Ok(Some(merged)) => {
+                if let Some(host) = self.scene.get_mut(host_id) {
+                    host.kind = ObjKind::Mesh(atlas_core::mesh::MeshRef::new(merged));
+                    self.eval.remove(&host_id);
+                    self.base_mesh_cache.clear();
+                    self.label("Run Generator");
+                    if show_toast {
+                        self.toast(format!("{}: {}", tr("Generated"), fx.package.name));
+                    }
+                    return true;
+                }
+            }
+            Ok(None) => {}
+            Err(err) => {
+                self.toast(format!("{}: {err}", tr("Generator error")));
+                return false;
+            }
+        }
+        // Fallback for custom scripts that spawn non-mesh objects or mutate scene state.
+        let vars = fx.rhai_vars();
+        let opts = atlas_core::script::Options {
+            project_dir: None,
+            files_anywhere: false,
+        };
+        let fallback = atlas_core::script::run_with_vars(
+            src,
+            &vars,
+            &self.scene,
+            &self.selection,
+            self.frame,
+            &opts,
+        );
+        if let Some(err) = fallback.error {
+            self.toast(format!("{}: {err}", tr("Generator error")));
+            return false;
+        }
+        self.scene = fallback.scene;
+        self.selection = fallback.selection;
+        self.eval.clear();
+        self.label("Run Generator");
+        if show_toast {
+            self.toast(format!("{}: {}", tr("Generated"), fx.package.name));
+        }
+        true
+    }
+
+    /// Add an `.atlas-fx` package to the appropriate rack (Scene rack for
+    /// `PostFx` / `LookRecipe`, active object rack for `Surface` / `Geometry` /
+    /// `Generator` / `Composite`).
+    pub fn add_fx_package(&mut self, pkg: atlas_core::fx_macro::FxPackage) {
+        let name = pkg.name.clone();
+        let is_look = pkg.category == atlas_core::fx_macro::FxCategory::PostFx
+            || matches!(pkg.payload, atlas_core::fx_macro::FxPayload::LookRecipe(_));
+        let is_generator = pkg.category == atlas_core::fx_macro::FxCategory::Generator
+            || matches!(pkg.payload, atlas_core::fx_macro::FxPayload::RhaiGenerator { .. });
+        let inst = atlas_core::fx_macro::FxInstance::from_package(pkg);
+        if is_look {
+            self.scene.fx_rack.push(inst);
+            self.scene.look.enabled = true;
+            if self.shading != Shading::Material {
+                self.shading = Shading::Material;
+            }
+            self.label("Add FX");
+            self.toast(format!("{}: {name}", tr("Added Look FX")));
+            return;
+        }
+        if is_generator {
+            match attach_and_run_generator_in_place(
+                &mut self.scene,
+                &mut self.selection,
+                self.frame,
+                inst.package.clone(),
+            ) {
+                Ok(id) => {
+                    self.eval.remove(&id);
+                    self.base_mesh_cache.clear();
+                    self.label("Add FX");
+                    self.toast(format!("{}: {name}", tr("Generated")));
+                }
+                Err(err) => self.toast(format!("{}: {err}", tr("Generator error"))),
+            }
+            return;
+        }
+        let Some(id) = self.active() else {
+            self.toast(tr("Select an object first"));
+            return;
+        };
+        let is_surface = inst.package.category == atlas_core::fx_macro::FxCategory::Surface
+            || matches!(inst.package.payload, atlas_core::fx_macro::FxPayload::MaterialGraph(_));
+        if let Some(o) = self.scene.get_mut(id) {
+            o.fx_rack.push(inst);
+        }
+        let mut switched_shading = false;
+        if is_surface {
+            self.sync_object_surface_fx(id);
+            if self.shading != Shading::Material {
+                self.shading = Shading::Material;
+                switched_shading = true;
+            }
+        }
+        self.eval.remove(&id);
+        self.label("Add FX");
+        if switched_shading {
+            self.toast(format!("{}: {name} ({})", tr("Added FX"), tr("Material Preview")));
+        } else {
+            self.toast(format!("{}: {name}", tr("Added FX")));
+        }
+    }
+
+    /// Toggle `cracked_open` on the latest FX card of the active object (or scene).
+    pub fn crack_open_active_fx(&mut self) {
+        if let Some(id) = self.active() {
+            if let Some(last) = self.scene.get_mut(id).and_then(|o| o.fx_rack.last_mut()) {
+                last.cracked_open = !last.cracked_open;
+                self.ui_state.props_tab = PropsTab::Modifiers;
+                self.label("Crack Open FX");
+                return;
+            }
+        }
+        if let Some(last) = self.scene.fx_rack.last_mut() {
+            last.cracked_open = !last.cracked_open;
+            self.ui_state.props_tab = PropsTab::Render;
+            self.label("Crack Open FX");
+            return;
+        }
+        self.toast(tr("No FX cards on this object or scene yet"));
+    }
+
+    /// Import a portable `.atlas-fx` JSON file from disk and add it to the rack.
+    pub fn import_fx_from_disk(&mut self) {
+        #[cfg(not(target_os = "android"))]
+        {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("ATLAS FX", &["atlas-fx", "json"])
+                .pick_file()
+            else {
+                return;
+            };
+            match std::fs::read_to_string(&path) {
+                Ok(text) => match atlas_core::fx_macro::FxPackage::from_json(&text) {
+                    Ok(pkg) => self.add_fx_package(pkg),
+                    Err(e) => self.toast(format!("{}: {e}", tr("Invalid FX file"))),
+                },
+                Err(e) => self.toast(format!("{}: {e}", tr("Could not read file"))),
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.toast(tr("Place .atlas-fx files in your project folder"));
+        }
+    }
+
+    /// Export an `.atlas-fx` package to disk as portable pretty JSON.
+    pub fn export_fx_to_disk(&mut self, pkg: &atlas_core::fx_macro::FxPackage) {
+        let json = match pkg.to_json_pretty() {
+            Ok(j) => j,
+            Err(e) => {
+                self.toast(format!("{}: {e}", tr("Export failed")));
+                return;
+            }
+        };
+        let stem = pkg.id.replace('.', "_");
+        #[cfg(not(target_os = "android"))]
+        {
+            let Some(path) = rfd::FileDialog::new()
+                .add_filter("ATLAS FX", &["atlas-fx", "json"])
+                .set_file_name(format!("{stem}.atlas-fx"))
+                .save_file()
+            else {
+                return;
+            };
+            match std::fs::write(&path, json) {
+                Ok(()) => self.toast(format!("{}: {}", tr("Exported FX"), path.display())),
+                Err(e) => self.toast(format!("{}: {e}", tr("Export failed"))),
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            if let Some(dir) = self.project_dir() {
+                let path = dir.join(format!("{stem}.atlas-fx"));
+                match std::fs::write(&path, json) {
+                    Ok(()) => self.toast(format!("{}: {}", tr("Exported FX"), path.display())),
+                    Err(e) => self.toast(format!("{}: {e}", tr("Export failed"))),
+                }
+            } else {
+                self.toast(tr("Save the project first"));
+            }
+        }
     }
 
     /// Temporary scene changes (a queue job's settings) are not edits: no undo step.
@@ -825,8 +1345,13 @@ impl App {
         self.audio.clear();
         self.video_cache.clear();
         self.fx_cache.clear();
+        self.surface_fx_cache.clear();
+        self.save_worker.clear_cache();
         self.xform = None;
         self.file = file;
+        self.project_bundle = self
+            .project_dir()
+            .map(|d| atlas_core::projects::load_project_bundle(&d));
         self.frame = self.scene.frame_start as f32;
         self.scene.apply_animation(self.frame);
         self.last_snapshot = self.scene.clone();
@@ -854,7 +1379,7 @@ impl App {
     }
 
     pub fn load_path(&mut self, p: PathBuf) {
-        match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {
+        match std::fs::read(&p).map_err(|e| e.to_string()).and_then(|b| Scene::from_bytes(&b)) {
             Ok(s) => {
                 self.reset_to(s, Some(p.clone()));
                 self.add_recent(&p);
@@ -874,7 +1399,9 @@ impl App {
 
     pub fn save(&mut self, ask: bool) {
         match (&self.file, ask) {
-            (Some(p), false) => self.save_to(p.clone()),
+            (Some(p), false) => {
+                self.save_to(p.clone());
+            }
             _ => crate::file_dialog::request_save_scene(self),
         }
     }
@@ -884,26 +1411,66 @@ impl App {
         self.file.as_ref().and_then(|f| f.file_name()).and_then(|f| f.to_str()).unwrap_or("scene.atlas").to_string()
     }
 
-    pub fn save_to(&mut self, p: PathBuf) {
+    pub fn save_to(&mut self, p: PathBuf) -> bool {
         self.commit();
         self.embed_small_textures();
-        let result = if p.file_name().is_some_and(|name| name == "scene.atlas") && p.parent().and_then(|d| d.parent()) == Some(crate::platform::projects_dir().as_path()) {
-            atlas_core::projects::save_project_scene(p.parent().unwrap(), &self.scene.to_json()).map(|_| ()).map_err(std::io::Error::other)
-        } else { write_atomic(&p, self.scene.to_json().as_bytes()) };
+        self.scene.saved_by_version = VERSION.to_string();
+        let is_managed_project = p.parent().and_then(|d| d.parent())
+            == Some(crate::platform::projects_dir().as_path());
+        let result: Result<(), String> = if is_managed_project {
+            let dir = p.parent().unwrap().to_path_buf();
+            let file_name = p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("scene.atlas")
+                .to_string();
+            self.save_worker.clear_project_error();
+            self.save_worker.submit(crate::save_worker::SaveJob::ProjectSave {
+                scene: self.scene.clone(),
+                project_dir: dir,
+                scene_file: file_name,
+                version_label: None,
+                version_keep: self.prefs.version_keep,
+            });
+            let flushed = self
+                .save_worker
+                .flush_blocking(std::time::Duration::from_secs(5));
+            let st = self.save_worker.poll_status();
+            if !flushed {
+                Err(tr("Save timed out").to_string())
+            } else if let Some(e) = st.last_project_error {
+                Err(e)
+            } else {
+                Ok(())
+            }
+        } else {
+            self.scene
+                .to_bytes_v2()
+                .and_then(|bytes| write_atomic(&p, &bytes).map_err(|e| e.to_string()))
+        };
         match result {
             Ok(()) => {
                 self.saved_scene = self.scene.clone();
+                self.last_snapshot = self.scene.clone();
                 self.file = Some(p.clone());
                 self.add_recent(&p);
                 self.save_project_thumbnail();
+                if let Some(rec_dir) = Self::recovery_root() {
+                    atlas_core::projects::mark_recovery_clean_exit(&rec_dir);
+                }
                 self.toast(format!("{} {}", tr("Saved"), p.display()));
+                true
             }
-            Err(e) => self.toast(format!("{}: {e}", tr("Could not save"))),
+            Err(e) => {
+                self.toast(format!("{}: {e}", tr("Could not save")));
+                false
+            }
         }
     }
 
-    /// Embed small file-backed textures so the `.atlas` stays portable.
-    /// Quiet (no undo step): it only caches bytes the file already uses.
+    /// Embed small file-backed textures so the `.atlas` stays portable, and
+    /// populate FNV-1a `content_hash` on all file-backed textures for `B_T26` relinking.
+    /// Quiet (no undo step): it only caches bytes/hashes the file already uses.
     pub(crate) fn embed_small_textures(&mut self) {
         let base = self.file.as_ref().and_then(|p| p.parent().map(|p| p.to_path_buf()));
         let mut touched = false;
@@ -917,7 +1484,10 @@ impl App {
                 &mut o.material.ao_tex,
                 &mut o.material.height_tex,
             ] {
-                if slot.embedded.is_some() || slot.path.is_empty() {
+                if slot.path.is_empty() {
+                    continue;
+                }
+                if slot.embedded.is_some() && slot.content_hash != 0 {
                     continue;
                 }
                 let p = std::path::Path::new(&slot.path);
@@ -926,8 +1496,14 @@ impl App {
                     None => Err(std::io::Error::other("no base dir")),
                 });
                 if let Ok(bytes) = bytes {
-                    let mime = atlas_core::texture::mime_for_path(&slot.path).to_string();
-                    touched |= slot.embed(&bytes, &mime);
+                    if slot.content_hash == 0 {
+                        slot.compute_hash_from_bytes(&bytes);
+                        touched = true;
+                    }
+                    if slot.embedded.is_none() {
+                        let mime = atlas_core::texture::mime_for_path(&slot.path).to_string();
+                        touched |= slot.embed(&bytes, &mime);
+                    }
                 }
             }
         }
@@ -936,19 +1512,61 @@ impl App {
         }
     }
 
+    /// Directory for the dual-slot A/B atomic dripfeed recovery ring.
+    pub fn recovery_root() -> Option<PathBuf> {
+        crate::platform::storage_dir().map(|d| d.join("recovery"))
+    }
+
+    /// Submits a non-blocking recovery snapshot to the background `SaveWorker`
+    /// (no-op when `edit_generation == 0` to honor the `B_T18` anti-overwrite guard).
+    pub fn submit_recovery_snapshot(&mut self) {
+        if self.edit_generation == 0 {
+            return;
+        }
+        let Some(root) = Self::recovery_root() else {
+            return;
+        };
+        let meta = atlas_core::projects::RecoveryMeta {
+            active_slot: 0,
+            project_dir: self.project_dir(),
+            project_name: self.project_name().unwrap_or_default(),
+            saved_unix: atlas_core::stability::unix_now(),
+            edit_generation: self.edit_generation,
+            app_version: VERSION.to_string(),
+            clean_exit: false,
+        };
+        self.last_recovery_gen = self.edit_generation;
+        self.save_worker.submit(crate::save_worker::SaveJob::Recovery {
+            scene: self.scene.clone(),
+            root,
+            meta,
+        });
+    }
+
     pub fn autosave(&mut self) {
         self.embed_small_textures();
         if let Some(project) = self.project_dir() {
-            if let Err(e) = atlas_core::projects::save_project_scene(&project, &self.scene.to_json()) { self.toast(e); }
+            let scene_file = self.active_scene_file();
+            self.save_worker.submit(crate::save_worker::SaveJob::ProjectSave {
+                scene: self.scene.clone(),
+                project_dir: project,
+                scene_file,
+                version_label: None,
+                version_keep: self.prefs.version_keep,
+            });
         }
-        if let Some(dir) = crate::platform::storage_dir() {
-            let _ = std::fs::create_dir_all(&dir);
-            let _ = write_atomic(&dir.join("autosave.atlas"), self.scene.to_json().as_bytes());
-        }
+        self.submit_recovery_snapshot();
     }
 
     pub fn autosave_path() -> Option<PathBuf> {
-        crate::platform::storage_dir().map(|d| d.join("autosave.atlas")).filter(|p| p.exists())
+        if let Some(rec_dir) = Self::recovery_root() {
+            if let Some((_, p)) = atlas_core::projects::check_pending_recovery(&rec_dir) {
+                return Some(p);
+            }
+        }
+        crate::platform::storage_dir()
+            .map(|d| d.join("autosave.atlas"))
+            .filter(|p| p.exists())
     }
 
     pub fn import_dialog(&mut self) {
@@ -961,8 +1579,8 @@ impl App {
             return;
         }
         if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("atlas")) {
-            // Append another ATLAS scene's objects.
-            match std::fs::read_to_string(p).map_err(|e| e.to_string()).and_then(|s| Scene::from_json(&s)) {
+            // Append another ATLAS scene's objects (reads v2 binary and legacy v1 JSON).
+            match std::fs::read(p).map_err(|e| e.to_string()).and_then(|b| Scene::from_bytes(&b)) {
                 Ok(other) => {
                     self.set_object_mode();
                     self.selection.clear();
@@ -1335,6 +1953,14 @@ impl App {
     // ------------------------------------------------------------ modes
 
     pub fn set_object_mode(&mut self) {
+        if self.rig_ui.stroke.take().is_some() {
+            self.label("Paint Bone Weights");
+            self.commit();
+        }
+        self.rig_ui.painting = false;
+        self.rig_ui.pick_bone_mode = false;
+        self.rig_ui.cursor_px = None;
+        self.rig_ui.last_pos = None;
         if self.mode != Mode::Object {
             if self.mode == Mode::Paint {
                 crate::paint_tool::leave(self);
@@ -2290,6 +2916,128 @@ impl App {
         self.label("Apply Transform");
     }
 
+    pub fn apply_location(&mut self) {
+        for id in self.selection.clone() {
+            let Some(o) = self.scene.get(id) else { continue };
+            if !matches!(o.kind, ObjKind::Mesh(_) | ObjKind::Curve(_)) {
+                continue;
+            }
+            let rs = Mat4::from_scale_rotation_translation(
+                Vec3::new(
+                    if o.scale.x.abs() < 1e-6 { 1.0 } else { o.scale.x },
+                    if o.scale.y.abs() < 1e-6 { 1.0 } else { o.scale.y },
+                    if o.scale.z.abs() < 1e-6 { 1.0 } else { o.scale.z },
+                ),
+                o.quat(),
+                Vec3::ZERO,
+            );
+            let local_shift = rs.inverse().transform_vector3(o.location);
+            let kids: Vec<(ObjId, Mat4)> = self.scene.objects.iter().filter(|c| c.parent == Some(id)).map(|c| (c.id, self.scene.world_matrix(c.id))).collect();
+            let o = self.scene.get_mut(id).unwrap();
+            match &mut o.kind {
+                ObjKind::Mesh(m) => {
+                    for v in &mut m.make_mut().verts {
+                        *v += local_shift;
+                    }
+                }
+                ObjKind::Curve(c) => {
+                    for p in &mut c.points {
+                        *p += local_shift;
+                    }
+                }
+                _ => continue,
+            }
+            o.location = Vec3::ZERO;
+            for (k, w) in kids {
+                self.scene.set_world_matrix(k, w);
+            }
+            self.eval.remove(&id);
+        }
+        self.label("Apply Location");
+    }
+
+    pub fn apply_rotation(&mut self) {
+        for id in self.selection.clone() {
+            let Some(o) = self.scene.get(id) else { continue };
+            if !matches!(o.kind, ObjKind::Mesh(_) | ObjKind::Curve(_)) {
+                continue;
+            }
+            let safe_s = Vec3::new(
+                if o.scale.x.abs() < 1e-6 { 1.0 } else { o.scale.x },
+                if o.scale.y.abs() < 1e-6 { 1.0 } else { o.scale.y },
+                if o.scale.z.abs() < 1e-6 { 1.0 } else { o.scale.z },
+            );
+            let xform = Mat4::from_scale(safe_s).inverse() * Mat4::from_quat(o.quat()) * Mat4::from_scale(safe_s);
+            let kids: Vec<(ObjId, Mat4)> = self.scene.objects.iter().filter(|c| c.parent == Some(id)).map(|c| (c.id, self.scene.world_matrix(c.id))).collect();
+            let o = self.scene.get_mut(id).unwrap();
+            if let Some(m) = o.mesh_mut() {
+                m.transform(xform);
+            } else if let ObjKind::Curve(c) = &mut o.kind {
+                for p in &mut c.points {
+                    *p = xform.transform_point3(*p);
+                }
+            }
+            o.rotation = Vec3::ZERO;
+            for (k, w) in kids {
+                self.scene.set_world_matrix(k, w);
+            }
+            self.eval.remove(&id);
+        }
+        self.label("Apply Rotation");
+    }
+
+    pub fn apply_scale(&mut self) {
+        for id in self.selection.clone() {
+            let Some(o) = self.scene.get(id) else { continue };
+            if !matches!(o.kind, ObjKind::Mesh(_) | ObjKind::Curve(_)) {
+                continue;
+            }
+            let xform = Mat4::from_scale(o.scale);
+            let kids: Vec<(ObjId, Mat4)> = self.scene.objects.iter().filter(|c| c.parent == Some(id)).map(|c| (c.id, self.scene.world_matrix(c.id))).collect();
+            let o = self.scene.get_mut(id).unwrap();
+            if let Some(m) = o.mesh_mut() {
+                m.transform(xform);
+            } else if let ObjKind::Curve(c) = &mut o.kind {
+                for p in &mut c.points {
+                    *p = xform.transform_point3(*p);
+                }
+            }
+            o.scale = Vec3::ONE;
+            for (k, w) in kids {
+                self.scene.set_world_matrix(k, w);
+            }
+            self.eval.remove(&id);
+        }
+        self.label("Apply Scale");
+    }
+
+    pub fn apply_all_transforms(&mut self) {
+        for id in self.selection.clone() {
+            let Some(o) = self.scene.get(id) else { continue };
+            if !matches!(o.kind, ObjKind::Mesh(_) | ObjKind::Curve(_)) {
+                continue;
+            }
+            let xform = o.local_matrix();
+            let kids: Vec<(ObjId, Mat4)> = self.scene.objects.iter().filter(|c| c.parent == Some(id)).map(|c| (c.id, self.scene.world_matrix(c.id))).collect();
+            let o = self.scene.get_mut(id).unwrap();
+            if let Some(m) = o.mesh_mut() {
+                m.transform(xform);
+            } else if let ObjKind::Curve(c) = &mut o.kind {
+                for p in &mut c.points {
+                    *p = xform.transform_point3(*p);
+                }
+            }
+            o.location = Vec3::ZERO;
+            o.rotation = Vec3::ZERO;
+            o.scale = Vec3::ONE;
+            for (k, w) in kids {
+                self.scene.set_world_matrix(k, w);
+            }
+            self.eval.remove(&id);
+        }
+        self.label("Apply All Transforms");
+    }
+
     pub fn origin_to_geometry(&mut self) {
         self.for_selected_meshes(|o| {
             let bounds = match &o.kind {
@@ -2319,6 +3067,228 @@ impl App {
             o.location = new_loc;
         });
         self.label("Origin to Geometry");
+    }
+
+    /// Move origin of selected meshes/curves to bounding-box min Z / center XY (Z-up).
+    pub fn origin_to_bottom(&mut self) {
+        for id in self.selection.clone() {
+            let Some(o) = self.scene.get(id) else { continue };
+            let bounds = match &o.kind {
+                ObjKind::Mesh(m) => m.get().bounds(),
+                ObjKind::Curve(c) => {
+                    let mut it = c.points.iter();
+                    it.next().map(|&first| it.fold((first, first), |(lo, hi), &v| (lo.min(v), hi.max(v))))
+                }
+                _ => None,
+            };
+            let Some((lo, hi)) = bounds else { continue };
+            let c = Vec3::new((lo.x + hi.x) * 0.5, (lo.y + hi.y) * 0.5, lo.z);
+            let kids: Vec<(ObjId, Mat4)> = self.scene.objects.iter().filter(|k| k.parent == Some(id)).map(|k| (k.id, self.scene.world_matrix(k.id))).collect();
+            let new_loc = o.local_matrix().transform_point3(c);
+            let o = self.scene.get_mut(id).unwrap();
+            match &mut o.kind {
+                ObjKind::Mesh(m) => {
+                    for v in &mut m.make_mut().verts {
+                        *v -= c;
+                    }
+                }
+                ObjKind::Curve(cd) => {
+                    for p in &mut cd.points {
+                        *p -= c;
+                    }
+                }
+                _ => continue,
+            }
+            o.location = new_loc;
+            for (k, w) in kids {
+                self.scene.set_world_matrix(k, w);
+            }
+            self.eval.remove(&id);
+        }
+        self.label("Origin to Bottom");
+    }
+
+    /// Move origin of selected meshes/curves to the 3D Cursor without moving world geometry.
+    pub fn origin_to_cursor(&mut self) {
+        let cursor = self.scene.cursor;
+        for id in self.selection.clone() {
+            let Some(o) = self.scene.get(id) else { continue };
+            if !matches!(o.kind, ObjKind::Mesh(_) | ObjKind::Curve(_)) {
+                continue;
+            }
+            let world = self.scene.world_matrix(id);
+            let c = world.inverse().transform_point3(cursor);
+            let kids: Vec<(ObjId, Mat4)> = self.scene.objects.iter().filter(|k| k.parent == Some(id)).map(|k| (k.id, self.scene.world_matrix(k.id))).collect();
+            let new_loc = o.local_matrix().transform_point3(c);
+            let o = self.scene.get_mut(id).unwrap();
+            match &mut o.kind {
+                ObjKind::Mesh(m) => {
+                    for v in &mut m.make_mut().verts {
+                        *v -= c;
+                    }
+                }
+                ObjKind::Curve(cd) => {
+                    for p in &mut cd.points {
+                        *p -= c;
+                    }
+                }
+                _ => continue,
+            }
+            o.location = new_loc;
+            for (k, w) in kids {
+                self.scene.set_world_matrix(k, w);
+            }
+            self.eval.remove(&id);
+        }
+        self.label("Origin to 3D Cursor");
+    }
+
+    /// Align the active camera (creating one if needed) to the current viewport eye & FOV.
+    pub fn align_camera_to_view(&mut self) {
+        let cam_id = match self.scene.active_camera.filter(|id| self.scene.get(*id).is_some()) {
+            Some(id) => id,
+            None => {
+                let cam = Object::new(
+                    0,
+                    "Camera",
+                    ObjKind::Camera(Camera {
+                        fov_deg: self.view.fov,
+                        near: 0.1,
+                        far: 1000.0,
+                        dof: Default::default(),
+                        format: None,
+                    }),
+                );
+                let id = self.scene.add(cam);
+                self.scene.active_camera = Some(id);
+                id
+            }
+        };
+        let eye = self.view.eye_pos();
+        let world = crate::camera::look_at(eye, self.view.target, self.view.up()).inverse();
+        self.scene.set_world_matrix(cam_id, world);
+        if let Some(ObjKind::Camera(c)) = self.scene.get_mut(cam_id).map(|o| &mut o.kind) {
+            c.fov_deg = self.view.fov;
+        }
+        self.label("Align Camera to View");
+        self.toast(tr("Camera aligned to view"));
+    }
+
+    /// Apply a 1-click studio lighting rig (Key, Fill, Rim + world sky tint).
+    pub fn apply_studio_lighting(&mut self, preset: StudioLightPreset) {
+        // Compute a clean focus point and scale around selection or scene.
+        let ids: Vec<ObjId> = if self.selection.is_empty() {
+            self.scene.objects.iter().filter(|o| o.visible && o.has_surface()).map(|o| o.id).collect()
+        } else {
+            self.selection.clone()
+        };
+        let (center, radius) = if let Some((lo, hi)) = self.bounds_of(&ids) {
+            ((lo + hi) * 0.5, ((hi - lo).length() * 0.5).max(1.5))
+        } else {
+            (Vec3::ZERO, 2.5)
+        };
+
+        // Replace only previous studio rig lights; never touch user's own objects.
+        let old_ids: Vec<ObjId> = self
+            .scene
+            .objects
+            .iter()
+            .filter(|o| {
+                matches!(o.kind, ObjKind::Light(_))
+                    && matches!(o.name.as_str(), "Studio Key" | "Studio Fill" | "Studio Rim")
+            })
+            .map(|o| o.id)
+            .collect();
+        if !old_ids.is_empty() {
+            self.scene.remove(&old_ids);
+            self.selection.retain(|s| !old_ids.contains(s));
+        }
+
+        let (key_col, key_pwr, fill_col, fill_pwr, rim_col, rim_pwr, horizon, zenith, sun_col, bg, env_str) =
+            match preset {
+                StudioLightPreset::StudioNeutral => (
+                    [1.0, 0.98, 0.96], 520.0,
+                    [0.78, 0.86, 1.0], 210.0,
+                    [0.95, 0.97, 1.0], 340.0,
+                    [0.26, 0.28, 0.32], [0.10, 0.12, 0.16], [1.0, 0.98, 0.95],
+                    [0.14, 0.15, 0.18], 1.0,
+                ),
+                StudioLightPreset::SoftRim => (
+                    [0.95, 0.96, 1.0], 320.0,
+                    [0.52, 0.64, 0.85], 120.0,
+                    [0.58, 0.86, 1.0], 780.0,
+                    [0.14, 0.18, 0.26], [0.04, 0.06, 0.11], [0.70, 0.88, 1.0],
+                    [0.06, 0.08, 0.12], 0.85,
+                ),
+                StudioLightPreset::WarmGolden => (
+                    [1.0, 0.82, 0.58], 640.0,
+                    [0.62, 0.74, 0.96], 180.0,
+                    [1.0, 0.74, 0.44], 420.0,
+                    [0.44, 0.28, 0.18], [0.12, 0.15, 0.26], [1.0, 0.82, 0.55],
+                    [0.14, 0.11, 0.10], 1.15,
+                ),
+                StudioLightPreset::HighContrast => (
+                    [1.0, 0.99, 0.97], 900.0,
+                    [0.38, 0.44, 0.56], 55.0,
+                    [0.92, 0.96, 1.0], 620.0,
+                    [0.08, 0.09, 0.11], [0.02, 0.02, 0.03], [1.0, 1.0, 1.0],
+                    [0.04, 0.04, 0.05], 0.55,
+                ),
+                StudioLightPreset::ClayCheck => (
+                    [1.0, 1.0, 1.0], 440.0,
+                    [0.92, 0.94, 0.96], 280.0,
+                    [0.96, 0.96, 0.98], 260.0,
+                    [0.52, 0.54, 0.56], [0.36, 0.38, 0.42], [1.0, 1.0, 1.0],
+                    [0.32, 0.34, 0.37], 1.25,
+                ),
+            };
+
+        let dist = (radius * 2.4).max(4.5);
+        let scale_pwr = (dist / 5.0).powi(2).max(0.5);
+        let add_studio_light = |scene: &mut Scene, name: &str, pos: Vec3, color: [f32; 3], power: f32| {
+            let l = Light { kind: LightKind::Point, color, power: power * scale_pwr, spot_angle: 45.0 };
+            let mut obj = Object::new(0, name, ObjKind::Light(l));
+            obj.location = pos;
+            scene.add(obj)
+        };
+
+        let key_id = add_studio_light(
+            &mut self.scene,
+            "Studio Key",
+            center + Vec3::new(dist * 0.85, -dist * 0.9, dist * 1.05),
+            key_col,
+            key_pwr,
+        );
+        add_studio_light(
+            &mut self.scene,
+            "Studio Fill",
+            center + Vec3::new(-dist * 1.1, -dist * 0.55, dist * 0.6),
+            fill_col,
+            fill_pwr,
+        );
+        add_studio_light(
+            &mut self.scene,
+            "Studio Rim",
+            center + Vec3::new(-dist * 0.45, dist * 1.15, dist * 0.85),
+            rim_col,
+            rim_pwr,
+        );
+
+        self.scene.world.color = bg;
+        self.scene.world.default_light = false;
+        self.scene.look.enabled = true;
+        self.scene.look.environment = true;
+        self.scene.look.horizon = horizon;
+        self.scene.look.zenith = zenith;
+        self.scene.look.sun_color = sun_col;
+        self.scene.look.environment_strength = env_str;
+        self.scene.look.shadows = true;
+        self.scene.look.shadow_light = Some(key_id);
+        if self.shading != Shading::Material {
+            self.shading = Shading::Material;
+        }
+        self.label("Studio Lighting");
+        self.toast(format!("{}: {}", tr("Studio Lighting"), tr(preset.name())));
     }
 
     pub fn set_smooth(&mut self, smooth: bool) {
@@ -2611,6 +3581,98 @@ impl App {
         crate::file_dialog::request_begin_render(self, anim);
     }
 
+    /// 1-click Transparent PNG still render.
+    pub fn start_render_transparent_png(&mut self) {
+        if self.render_job.is_some() {
+            return;
+        }
+        if !self.scene.render.transparent {
+            self.scene.render.transparent = true;
+            self.label("Render Settings");
+        }
+        self.start_render(false);
+    }
+
+    /// 1-click 360-degree turntable render (36 frames looping GIF in `renders/`).
+    pub fn start_render_turntable(&mut self) {
+        if self.render_job.is_some() {
+            return;
+        }
+        let ids: Vec<ObjId> = if self.selection.is_empty() {
+            self.scene.objects.iter().filter(|o| o.visible && o.has_surface()).map(|o| o.id).collect()
+        } else {
+            self.selection.clone()
+        };
+        let (target, extent) = if let Some((lo, hi)) = self.bounds_of(&ids) {
+            ((lo + hi) * 0.5, ((hi - lo).length() * 0.5).max(0.5))
+        } else {
+            (Vec3::ZERO, 1.5)
+        };
+        let eye_now = self.view.eye_pos();
+        let rel = eye_now - target;
+        let horiz = Vec3::new(rel.x, rel.y, 0.0).length();
+        let radius = if horiz > 0.25 { horiz } else { (extent * 2.8).max(3.5) };
+        let height = if horiz > 0.25 { rel.z } else { extent * 1.1 };
+        let base_yaw = rel.y.atan2(rel.x);
+        let fov_deg = self.view.fov;
+
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let out_path = crate::platform::renders_dir().join(format!("turntable_{ts}.gif"));
+        let (w, h) = self.scene.render_size();
+        let file = match std::fs::File::create(&out_path) {
+            Ok(f) => f,
+            Err(e) => {
+                self.toast(format!("{}: {e}", tr("Could not save")));
+                return;
+            }
+        };
+        let gif = match atlas_core::io::gif::GifWriter::new(std::io::BufWriter::new(file), w, h, 18) {
+            Ok(g) => g.with_alpha(self.scene.render.transparent),
+            Err(e) => {
+                self.toast(format!("{}: {e}", tr("Could not save")));
+                return;
+            }
+        };
+        self.commit();
+        self.render_job = Some(RenderJob {
+            anim: true,
+            frame: 0,
+            dir: None,
+            waiting: false,
+            restore_frame: self.frame,
+            kind: RenderKind::Gif,
+            out: Some(out_path),
+            gif: Some(gif),
+            encoding: None,
+            turntable: Some(TurntableJob {
+                step: 0,
+                total: 36,
+                target,
+                radius,
+                height,
+                base_yaw,
+                fov_deg,
+            }),
+        });
+        self.toast(tr("Rendering 360 turntable..."));
+    }
+
+    /// Quick-save the latest still render as a timestamped PNG into `renders/`.
+    pub fn quick_save_render(&mut self) {
+        if self.render_image.is_none() {
+            return;
+        }
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let p = crate::platform::renders_dir().join(format!("render_{ts}.png"));
+        self.save_render_to(p);
+    }
+
     pub fn begin_render(&mut self, anim: bool, dir: Option<PathBuf>) {
         if self.scene.active_camera.is_none() {
             self.toast(tr("No camera in the scene: rendering from the current view"));
@@ -2620,7 +3682,7 @@ impl App {
         if anim {
             self.set_frame(self.scene.frame_start as f32);
         }
-        self.render_job = Some(RenderJob { anim, frame: self.frame as i32, dir, waiting: false, restore_frame: restore, kind: RenderKind::PngSeq, out: None, gif: None, encoding: None });
+        self.render_job = Some(RenderJob { anim, frame: self.frame as i32, dir, waiting: false, restore_frame: restore, kind: RenderKind::PngSeq, out: None, gif: None, encoding: None, turntable: None });
     }
 
     /// Called every frame: hands render results to the user.
@@ -2666,11 +3728,15 @@ impl App {
                 self.toast(format!("{}: {e}", tr("Render failed")));
             }
             Ok((w, h, px)) if job.anim => {
-                let dir = job.dir.clone().unwrap();
+                let dir = job.dir.clone();
                 let f = job.frame;
                 let index = (f - self.scene.frame_start).max(0) as usize;
                 match job.kind {
                     RenderKind::PngSeq => {
+                        let Some(dir) = dir else {
+                            self.render_job = None;
+                            return;
+                        };
                         let path = dir.join(format!("frame_{f:04}.png"));
                         if let Err(e) = image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8) {
                             self.toast(format!("{}: {e}", tr("Could not save")));
@@ -2692,6 +3758,10 @@ impl App {
                         }
                     }
                     RenderKind::Mp4 => {
+                        let Some(dir) = dir else {
+                            self.render_job = None;
+                            return;
+                        };
                         let path = dir.join(format!("f_{index:05}.png"));
                         if let Err(e) = image::save_buffer(&path, &px, w, h, image::ExtendedColorType::Rgba8) {
                             self.toast(format!("{}: {e}", tr("Could not save")));
@@ -2700,7 +3770,12 @@ impl App {
                         }
                     }
                 }
-                if f >= self.scene.frame_end {
+                if let Some(tt) = job.turntable.as_mut() {
+                    tt.step += 1;
+                    if tt.step >= tt.total {
+                        self.finish_anim_render();
+                    }
+                } else if f >= self.scene.frame_end {
                     self.finish_anim_render();
                 } else {
                     job.frame += 1;
@@ -2842,6 +3917,33 @@ impl eframe::App for App {
             self.commit();
         }
 
+        // Dripfeed A/B recovery: 4-second debounce after commit(), plus immediate flush on focus loss.
+        if self.edit_generation > 0 && self.edit_generation != self.last_recovery_gen {
+            let focused = ctx.input(|i| i.focused);
+            let lost_focus = self.last_focused && !focused;
+            let debounced = (self.time - self.last_commit_at) >= 4.0;
+            if lost_focus || debounced {
+                self.submit_recovery_snapshot();
+            }
+            self.last_focused = focused;
+        } else {
+            self.last_focused = ctx.input(|i| i.focused);
+        }
+
+        // Poll background SaveWorker notifications.
+        let sw = self.save_worker.poll_status();
+        if let Some(err) = sw.last_error {
+            self.toast(format!("{}: {err}", tr("Could not save")));
+        }
+
+        // Safe-mode boot guard: clear strikes after 10 stable seconds.
+        if !self.boot_strikes_cleared && self.time >= 10.0 {
+            if let Some(dir) = crate::platform::storage_dir() {
+                atlas_core::stability::clear_boot_strikes(&dir);
+            }
+            self.boot_strikes_cleared = true;
+        }
+
         if self.prefs.version_every_min > 0 && self.time - self.last_version_at >= f64::from(self.prefs.version_every_min) * 60.0 {
             self.last_version_at = self.time;
             if self.project_dir().is_some() && self.is_dirty() { self.keep_version_now(); }
@@ -2872,15 +3974,472 @@ impl eframe::App for App {
         }
         eframe::set_value(storage, "prefs", &self.prefs);
         eframe::set_value(storage, "view", &self.view);
+        // Android / pause safety: submit unrecorded edits and ALWAYS flush if any
+        // recovery or project save job is queued or in-flight before suspension.
+        if self.edit_generation > 0 && self.edit_generation != self.last_recovery_gen {
+            self.submit_recovery_snapshot();
+        }
+        if self.save_worker.has_pending_work() {
+            let _ = self
+                .save_worker
+                .flush_blocking(std::time::Duration::from_secs(2));
+        }
     }
 
     fn on_exit(&mut self, gl: Option<&glow::Context>) {
         crate::stability::on_exit();
-        if self.is_dirty() {
-            self.autosave();
+        if let Some(dir) = crate::platform::storage_dir() {
+            atlas_core::stability::clear_boot_strikes(&dir);
+        }
+        if self.edit_generation > 0 || self.save_worker.has_pending_work() {
+            if self.is_dirty() {
+                self.autosave();
+            }
+            let flushed = self
+                .save_worker
+                .flush_blocking(std::time::Duration::from_secs(3));
+            let st = self.save_worker.poll_status();
+            let clean_and_saved =
+                flushed && st.last_error.is_none() && st.last_project_error.is_none()
+                    && (!self.is_dirty() || self.project_dir().is_some());
+            if clean_and_saved {
+                if let Some(rec_dir) = Self::recovery_root() {
+                    atlas_core::projects::mark_recovery_clean_exit(&rec_dir);
+                }
+            }
         }
         if let (Some(gl), Some(mut r)) = (gl, self.renderer.lock().unwrap().take()) {
             r.destroy(gl);
         }
+    }
+}
+
+/// Evaluate a `RhaiGenerator` in a sandboxed scratch scene and merge all
+/// spawned mesh geometry into one local-space `Mesh`.
+fn eval_generator_mesh(
+    fx: &atlas_core::fx_macro::FxInstance,
+    frame: f32,
+) -> Result<Option<atlas_core::mesh::Mesh>, String> {
+    let Some(src) = fx.rhai_source() else { return Ok(None) };
+    let vars = fx.rhai_vars();
+    let opts = atlas_core::script::Options {
+        project_dir: None,
+        files_anywhere: false,
+    };
+    let scratch = Scene::default();
+    let out = atlas_core::script::run_with_vars(src, &vars, &scratch, &[], frame, &opts);
+    if let Some(err) = out.error {
+        return Err(err);
+    }
+    let mut merged = atlas_core::mesh::Mesh::default();
+    for o in &out.scene.objects {
+        if let Some(m) = o.evaluated_mesh(frame) {
+            let mut part = m;
+            let xf = out.scene.world_matrix(o.id);
+            part.transform(xf);
+            merged.append(&part);
+        }
+    }
+    Ok((!merged.verts.is_empty()).then_some(merged))
+}
+
+/// Ensure a host mesh object exists for a Generator FX (creating one when
+/// nothing or a non-mesh is selected), attach `fx`, and generate its mesh in-place.
+fn attach_and_run_generator_in_place(
+    scene: &mut Scene,
+    selection: &mut Vec<ObjId>,
+    frame: f32,
+    pkg: atlas_core::fx_macro::FxPackage,
+) -> Result<ObjId, String> {
+    let name = pkg.name.clone();
+    let inst = atlas_core::fx_macro::FxInstance::from_package(pkg);
+    let id = match selection.last().copied().filter(|&aid| {
+        scene
+            .get(aid)
+            .is_some_and(|o| matches!(o.kind, ObjKind::Mesh(_)))
+    }) {
+        Some(aid) => aid,
+        None => {
+            let obj = atlas_core::scene::Object::new(
+                0,
+                name,
+                ObjKind::Mesh(atlas_core::mesh::MeshRef::new(atlas_core::mesh::Mesh::default())),
+            );
+            let new_id = scene.add(obj);
+            *selection = vec![new_id];
+            new_id
+        }
+    };
+    if let Some(o) = scene.get_mut(id) {
+        o.fx_rack.push(inst.clone());
+    }
+    if let Some(mesh) = eval_generator_mesh(&inst, frame)? {
+        if let Some(host) = scene.get_mut(id) {
+            host.kind = ObjKind::Mesh(atlas_core::mesh::MeshRef::new(mesh));
+        }
+    }
+    Ok(id)
+}
+
+#[cfg(test)]
+pub(crate) fn test_app_empty() -> App {
+    let mut app = fx_generator_tests::test_app();
+    app.scene = Scene::default();
+    app.selection.clear();
+    app
+}
+
+#[cfg(test)]
+mod fx_generator_tests {
+    use super::*;
+
+    #[test]
+    fn generator_auto_runs_without_selection_and_replaces_mesh_in_place() {
+        let mut scene = Scene::default();
+        let mut selection: Vec<ObjId> = Vec::new();
+        assert_eq!(scene.objects.len(), 0);
+
+        // Add Modular Building with NO object selected.
+        let pkg = atlas_core::fx_macro::builtin_by_id("atlas.gen.modular_building").unwrap();
+        let host_id = attach_and_run_generator_in_place(&mut scene, &mut selection, 1.0, pkg)
+            .expect("generator should run cleanly");
+        assert_eq!(scene.objects.len(), 1, "must create exactly one host object");
+        assert_eq!(selection, vec![host_id]);
+        let initial_faces = scene.get(host_id).unwrap().mesh().unwrap().faces.len();
+        assert!(initial_faces >= 5 * 6, "5 floors should produce >= 30 faces, got {initial_faces}");
+
+        // Change Floors knob from 5 -> 9 and re-run in-place: mesh updates without duplicating objects!
+        let mut fx = scene.get(host_id).unwrap().fx_rack[0].clone();
+        fx.set_scalar("floors", 9.0);
+        let updated_mesh = eval_generator_mesh(&fx, 1.0).unwrap().expect("updated mesh");
+        scene.get_mut(host_id).unwrap().kind =
+            ObjKind::Mesh(atlas_core::mesh::MeshRef::new(updated_mesh));
+        assert_eq!(scene.objects.len(), 1, "re-running generator must never duplicate objects");
+        let updated_faces = scene.get(host_id).unwrap().mesh().unwrap().faces.len();
+        assert!(
+            updated_faces > initial_faces,
+            "9 floors ({updated_faces} faces) must replace 5 floors ({initial_faces} faces)"
+        );
+    }
+
+    pub(crate) fn test_app() -> App {
+        let prefs = Prefs::default();
+        let scene = Scene::startup();
+        let mut app = App {
+            intro: crate::intro::Runner::new(&prefs),
+            last_snapshot: scene.clone(),
+            saved_scene: scene.clone(),
+            scene,
+            history: History::with_limit(prefs.undo_steps),
+            script: Default::default(),
+            pending_label: None,
+            mode: Mode::Object,
+            tool: Tool::Move,
+            selection: Vec::new(),
+            edit_sel: HashSet::new(),
+            pose_sel: HashSet::new(),
+            active_bone: None,
+            rig_ui: Default::default(),
+            sel_mode: EditSelMode::Vertex,
+            edit_edges: HashSet::new(),
+            vert_order: Vec::new(),
+            snap: false,
+            multi_select: false,
+            place_on_tap: false,
+            knife_active: false,
+            knife_start: None,
+            delete_menu: false,
+            view: ViewCam::default(),
+            camera_view: false,
+            shading: Shading::Solid,
+            xray: false,
+            show_grid: true,
+            clean_view: false,
+            frame: 1.0,
+            playing: false,
+            auto_key: false,
+            interp: Interp::Bezier,
+            xform: None,
+            file: None,
+            ui_state: UiState {
+                col_pick: None,
+                rename_col: None,
+                sel: Default::default(),
+                active_col: String::new(),
+                col_collapsed: HashSet::new(),
+                outliner_filter: String::new(),
+                palette: None,
+                palette_sel: 0,
+                palette_focus_pending: false,
+                prefs_open: false,
+                export_for: None,
+                export: Default::default(),
+                help_open: false,
+                about_open: false,
+                welcome: false,
+                home_open: false,
+                home_filter: String::new(),
+                home_order: 0,
+                new_project_dialog: None,
+                rename_project_dialog: None,
+                delete_project_dialog: None,
+                rename_scene_dialog: None,
+                versions_open: false,
+                restore_version_confirm: None,
+                library_open: false,
+                library_filter: String::new(),
+                save_to_library_dialog: None,
+                delete_library_dialog: None,
+                downloads_open: false,
+                download_url_input: String::new(),
+                download_status: None,
+                downloading: false,
+                add_menu_at: None,
+                ctx_menu_at: None,
+                props_tab: PropsTab::Object,
+                lat_pt: 0,
+                rename: None,
+                confirm: None,
+                render_view: false,
+                render_subtab: 0,
+                help_filter: String::new(),
+                help_tab: 0,
+                help_topic: String::new(),
+                allow_close: false,
+                sounds_open: false,
+                glb_dialog: None,
+                glb_opts: None,
+                geo_open: false,
+                nla_open: false,
+                active_mat_slot: 0,
+                remesh_voxel: 0.08,
+                remesh_preserve_sharp: true,
+                uv_last_efficiency: None,
+                ux: Default::default(),
+            },
+            prefs,
+            toasts: Vec::new(),
+            audio: crate::media::AudioEngine::new(),
+            recorder: crate::record::VoiceRecorder::default(),
+            video_cache: crate::media::VideoCache::new(),
+            eval: HashMap::new(),
+            fx_cache: HashMap::new(),
+            surface_fx_cache: HashMap::new(),
+            tex_cache: crate::textures::TextureCache::new(),
+            renderer: Arc::new(Mutex::new(None)),
+            render_job: None,
+            rq: Default::default(),
+            render_slot: Arc::new(Mutex::new(None)),
+            render_image: None,
+            render_tex: None,
+            last_eye: None,
+            last_autosave: 0.0,
+            save_worker: crate::save_worker::SaveWorker::spawn(),
+            edit_generation: 0,
+            last_commit_at: 0.0,
+            last_recovery_gen: 0,
+            pending_recovery: None,
+            last_focused: true,
+            boot_strikes_cleared: false,
+            safe_mode_active: false,
+            project_bundle: None,
+            thumbnail_request: None,
+            project_thumbnails: HashMap::new(),
+            projects_cache: Default::default(),
+            last_version_at: 0.0,
+            last_incoming_check: 0.0,
+            download_watcher: Default::default(),
+            batch_backup: Default::default(),
+            download_thread: None,
+            play_clock: None,
+            time: 0.0,
+            gizmo_hover: None,
+            box_sel: None,
+            edit_cache: None,
+            base_mesh_cache: Default::default(),
+            drag_key: None,
+            graph: Default::default(),
+            dope: Default::default(),
+            uv_open: false,
+            uv_stretch: false,
+            uv_margin: 0.02,
+            material_editor: crate::ui_material::MaterialEditor::default(),
+            node_editor: Default::default(),
+            fx_ui: Default::default(),
+            bake: Default::default(),
+            uv_sel: HashSet::new(),
+            uv_drag: None,
+            uv_adjust: (1.0, 0.0),
+            uv_tex: None,
+            tex_handles: HashMap::new(),
+            mt: Default::default(),
+            sculpt: crate::sculpt_tool::SculptState::default(),
+            sculpt_stroke: None,
+            sculpt_ring: None,
+            paint: crate::paint_tool::PaintState::default(),
+            sculpt_tint: None,
+            frames: 0,
+            health: crate::stability::Health::default(),
+            #[cfg(target_os = "android")]
+            file_browser: None,
+        };
+        if let Some(first) = app.scene.objects.first() {
+            app.selection = vec![first.id];
+        }
+        app
+    }
+
+    #[test]
+    fn align_camera_to_view_matches_z_up_eye_and_auto_creates_camera() {
+        let mut app = test_app();
+        app.view.target = Vec3::new(1.0, 2.0, 0.5);
+        app.view.dist = 8.0;
+        app.view.yaw = -60.0;
+        app.view.pitch = 20.0;
+        app.view.fov = 55.0;
+
+        // Test auto-creating a camera when scene has none active.
+        app.scene.active_camera = None;
+        app.align_camera_to_view();
+        let cam_id = app.scene.active_camera.expect("align creates active camera");
+        let cam_world = app.scene.world_matrix(cam_id);
+        let cam_pos = cam_world.w_axis.truncate();
+        let expected_eye = app.view.eye_pos();
+        assert!(
+            (cam_pos - expected_eye).length() < 1e-3,
+            "camera pos {cam_pos} != view eye {expected_eye}"
+        );
+        let cam_fwd = -cam_world.z_axis.truncate().normalize();
+        let expected_fwd = (app.view.target - expected_eye).normalize();
+        assert!(
+            cam_fwd.dot(expected_fwd) > 0.999,
+            "camera forward {cam_fwd} must point toward target {expected_fwd}"
+        );
+        let cam_up = cam_world.y_axis.truncate().normalize();
+        let expected_up = app.view.up().normalize();
+        assert!(
+            cam_up.dot(expected_up) > 0.999,
+            "camera Z-up vector {cam_up} must match view up {expected_up}"
+        );
+        match &app.scene.get(cam_id).unwrap().kind {
+            ObjKind::Camera(c) => assert!((c.fov_deg - 55.0).abs() < 1e-4),
+            other => panic!("expected camera, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn origin_to_bottom_and_origin_to_cursor_preserve_world_verts_z_up() {
+        let mut app = test_app();
+        let cube_id = app
+            .scene
+            .objects
+            .iter()
+            .find(|o| o.mesh().is_some())
+            .unwrap()
+            .id;
+        {
+            let obj = app.scene.get_mut(cube_id).unwrap();
+            obj.location = Vec3::new(1.0, 2.0, 3.0);
+            obj.rotation = Vec3::new(0.0, 0.0, 0.0);
+            obj.scale = Vec3::ONE;
+        }
+        app.selection = vec![cube_id];
+
+        let world_verts = |app: &App, id: ObjId| -> Vec<Vec3> {
+            let wm = app.scene.world_matrix(id);
+            app.scene
+                .get(id)
+                .unwrap()
+                .mesh()
+                .unwrap()
+                .verts
+                .iter()
+                .map(|&v| wm.transform_point3(v))
+                .collect()
+        };
+
+        let before = world_verts(&app, cube_id);
+        let (lo_before, hi_before) = app.scene.get(cube_id).unwrap().mesh().unwrap().bounds().unwrap();
+        let expected_bottom = Vec3::new(
+            1.0 + (lo_before.x + hi_before.x) * 0.5,
+            2.0 + (lo_before.y + hi_before.y) * 0.5,
+            3.0 + lo_before.z,
+        );
+
+        app.origin_to_bottom();
+        let loc_after_bottom = app.scene.get(cube_id).unwrap().location;
+        assert!(
+            (loc_after_bottom - expected_bottom).length() < 1e-4,
+            "origin_to_bottom loc {loc_after_bottom} != expected {expected_bottom}"
+        );
+        let (lo_local, _) = app.scene.get(cube_id).unwrap().mesh().unwrap().bounds().unwrap();
+        assert!(lo_local.z.abs() < 1e-4, "local min Z must be 0.0 after OriginToBottom, got {}", lo_local.z);
+        for (a, b) in before.iter().zip(world_verts(&app, cube_id).iter()) {
+            assert!((*a - *b).length() < 1e-4, "world vert moved: {a} -> {b}");
+        }
+
+        // Now rotate & scale object and test OriginToCursor.
+        {
+            let obj = app.scene.get_mut(cube_id).unwrap();
+            obj.rotation = Vec3::new(15.0, -25.0, 40.0);
+            obj.scale = Vec3::new(1.5, 0.8, 2.0);
+        }
+        let before_cursor = world_verts(&app, cube_id);
+        app.scene.cursor = Vec3::new(4.0, -1.5, 5.25);
+        app.origin_to_cursor();
+        let loc_after_cursor = app.scene.world_matrix(cube_id).w_axis.truncate();
+        assert!(
+            (loc_after_cursor - app.scene.cursor).length() < 1e-3,
+            "origin_to_cursor world origin {loc_after_cursor} != cursor {}",
+            app.scene.cursor
+        );
+        for (a, b) in before_cursor.iter().zip(world_verts(&app, cube_id).iter()) {
+            assert!((*a - *b).length() < 1e-3, "world vert moved on OriginToCursor: {a} -> {b}");
+        }
+    }
+
+    #[test]
+    fn apply_transforms_and_studio_lighting_and_shortcuts_work() {
+        let mut app = test_app();
+        let cube_id = app.scene.objects.iter().find(|o| o.mesh().is_some()).unwrap().id;
+        app.selection = vec![cube_id];
+        {
+            let obj = app.scene.get_mut(cube_id).unwrap();
+            obj.location = Vec3::new(2.0, -1.0, 3.0);
+            obj.rotation = Vec3::new(10.0, 20.0, 30.0);
+            obj.scale = Vec3::new(2.0, 1.5, 0.5);
+        }
+        let world_verts = |app: &App, id: ObjId| -> Vec<Vec3> {
+            let wm = app.scene.world_matrix(id);
+            app.scene.get(id).unwrap().mesh().unwrap().verts.iter().map(|&v| wm.transform_point3(v)).collect()
+        };
+        let orig = world_verts(&app, cube_id);
+        app.apply_location();
+        assert_eq!(app.scene.get(cube_id).unwrap().location, Vec3::ZERO);
+        for (a, b) in orig.iter().zip(world_verts(&app, cube_id).iter()) {
+            assert!((*a - *b).length() < 1e-3);
+        }
+        app.apply_scale();
+        assert_eq!(app.scene.get(cube_id).unwrap().scale, Vec3::ONE);
+        for (a, b) in orig.iter().zip(world_verts(&app, cube_id).iter()) {
+            assert!((*a - *b).length() < 1e-3);
+        }
+        app.apply_rotation();
+        assert_eq!(app.scene.get(cube_id).unwrap().rotation, Vec3::ZERO);
+        for (a, b) in orig.iter().zip(world_verts(&app, cube_id).iter()) {
+            assert!((*a - *b).length() < 1e-3);
+        }
+
+        // Studio lighting presets replace rig lights cleanly without duplicating.
+        let count_before = app.scene.objects.len();
+        app.apply_studio_lighting(StudioLightPreset::StudioNeutral);
+        let count_after_1 = app.scene.objects.len();
+        assert_eq!(count_after_1, count_before + 3);
+        app.apply_studio_lighting(StudioLightPreset::WarmGolden);
+        assert_eq!(app.scene.objects.len(), count_after_1, "switching presets must replace studio lights cleanly");
+
+        // Verify Wave B shortcuts.
+        assert_eq!(crate::actions::Act::IsolateToggle.shortcut_text(), "/");
+        assert_eq!(crate::actions::Act::AlignCameraToView.shortcut_text(), "Ctrl+Alt+0");
     }
 }

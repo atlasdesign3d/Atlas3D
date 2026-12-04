@@ -49,15 +49,28 @@ fn library_path() -> Option<std::path::PathBuf> {
 pub fn opacity_ui(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     let Some(o) = app.scene.get(id) else { return };
     let mut opacity = o.opacity;
-    let mut key = false;
-    ui.horizontal(|ui| {
-        ui.add(egui::Slider::new(&mut opacity, 0.0..=1.0).text(tr("Opacity")));
-        key = ui
-            .button("◆")
-            .on_hover_text(tr("Insert Keyframe"))
-            .clicked();
-    });
-    if opacity != o.opacity {
+    let frame = app.frame.round();
+    let slot = crate::panels::key_slot(o, &["opacity"], frame);
+    let key = crate::ui::primitives::prop_row(
+        ui,
+        Some(slot),
+        tr("Insert a keyframe for this property on the current frame"),
+        |ui, w| {
+            crate::ui::scrub::elastic_scrub_w(
+                ui,
+                ("obj_opacity", id),
+                tr("Object Opacity"),
+                &mut opacity,
+                0.0,
+                1.0,
+                0.01,
+                "",
+                false,
+                Some(w),
+            );
+        },
+    );
+    if (opacity - o.opacity).abs() > 1e-6 {
         app.scene.get_mut(id).unwrap().opacity = opacity;
         app.label("Opacity");
     }
@@ -71,10 +84,10 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let mut open = true;
-    egui::Window::new(tr("Material Editor"))
+    let win = egui::Window::new(tr("Material Editor"))
         .open(&mut open)
-        .default_size([820., 560.])
-        .show(ctx, |ui| {
+        .default_size([820., 560.]);
+    crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
             let Some(id) = app
                 .active()
                 .filter(|id| app.scene.get(*id).is_some_and(|o| o.mesh().is_some()))
@@ -113,7 +126,10 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     app.material_editor.open = open;
 }
 fn controls(app: &mut App, ui: &mut egui::Ui, id: ObjId, m: &mut Material) {
-    toon_controls(ui, m);
+    crate::ui::primitives::toggle_row(ui, tr("Toon shading"), &mut m.toon);
+    if m.toon {
+        toon_controls(ui, m);
+    }
     ui.heading(tr("Base Color"));
     let mut hsv = egui::ecolor::Hsva::from(egui::Rgba::from_rgba_unmultiplied(
         m.base_color[0],
@@ -153,22 +169,23 @@ fn controls(app: &mut App, ui: &mut egui::Ui, id: ObjId, m: &mut Material) {
         }
     });
     let mut key_prop = None;
-    for (label, value, range, prop) in [
-        (tr("Metallic"), &mut m.metallic, 0.0..=1.0, "metallic"),
-        (tr("Roughness"), &mut m.roughness, 0.0..=1.0, "roughness"),
-        (tr("Emission"), &mut m.emission, 0.0..=20.0, "emission"),
+    let frame = app.frame.round();
+    let key_tip = tr("Insert a keyframe for this property on the current frame");
+    for (label, value, min, max, step, prop) in [
+        (tr("Metallic"), &mut m.metallic, 0.0, 1.0, 0.01, "metallic"),
+        (tr("Roughness"), &mut m.roughness, 0.0, 1.0, 0.01, "roughness"),
+        (tr("Emission"), &mut m.emission, 0.0, 20.0, 0.1, "emission"),
     ] {
+        let slot = app
+            .scene
+            .get(id)
+            .map(|o| crate::panels::key_slot(o, &[prop], frame));
         ui.push_id(prop, |ui| {
-            ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(value, range).text(label));
-                if ui
-                    .button("◆")
-                    .on_hover_text(tr("Insert Keyframe"))
-                    .clicked()
-                {
-                    key_prop = Some(prop);
-                }
-            });
+            if crate::ui::primitives::prop_row(ui, slot, key_tip, |ui, w| {
+                crate::ui::scrub::elastic_scrub_w(ui, ("mated", id, prop), label, value, min, max, step, "", false, Some(w));
+            }) {
+                key_prop = Some(prop);
+            }
         });
     }
     if let Some(prop) = key_prop {
@@ -176,16 +193,21 @@ fn controls(app: &mut App, ui: &mut egui::Ui, id: ObjId, m: &mut Material) {
         app.key_property(id, &[prop]);
     }
     opacity_ui(app, ui, id);
-    ui.checkbox(&mut m.pure_emission, tr("Pure emission"));
+    crate::ui::primitives::toggle_row(ui, tr("Pure emission"), &mut m.pure_emission);
     ui.horizontal(|ui| {
         ui.add_enabled(!m.normal_tex.empty(), egui::Slider::new(&mut m.bump, 0.0..=4.0).text(tr("Normal map strength")))
             .on_hover_text(tr("0 = flat, 1 = as painted, more = stronger relief. Needs a normal map."));
-        if ui.add_enabled((m.bump - 1.0).abs() > 1e-4, egui::Button::new("↺").small()).on_hover_text(tr("Reset to 1")).clicked() {
-            m.bump = 1.0;
-        }
+        ui.add_enabled_ui((m.bump - 1.0).abs() > 1e-4, |ui| {
+            if crate::ui::primitives::icon_button(ui, Some(crate::ui::icons::Icon::Reset), "", false, egui::Vec2::splat(28.0))
+                .on_hover_text(tr("Reset to 1"))
+                .clicked()
+            {
+                m.bump = 1.0;
+            }
+        });
     });
     crate::ui_surface::controls(app, ui, m);
-    ui.separator();
+    crate::ui::primitives::hairline_sep(ui);
     ui.label(tr("Texture coordinates"));
     for (i, label) in [
         tr("Repeat X"),
@@ -197,18 +219,18 @@ fn controls(app: &mut App, ui: &mut egui::Ui, id: ObjId, m: &mut Material) {
     .enumerate()
     {
         ui.push_id(i, |ui| {
-            ui.horizontal(|ui| {
-                let range = if i < 2 { 0.1..=20.0 } else { -1.0..=1.0 };
-                ui.add(egui::Slider::new(&mut m.uv_transform[i], range).text(label));
-                if ui
-                    .button("◆")
-                    .on_hover_text(tr("Insert Keyframe"))
-                    .clicked()
-                {
-                    app.scene.get_mut(id).unwrap().material = m.clone();
-                    app.key_property(id, &[&format!("uv.{i}")]);
-                }
-            });
+            let prop_name = format!("uv.{i}");
+            let slot = app
+                .scene
+                .get(id)
+                .map(|o| crate::panels::key_slot(o, &[prop_name.as_str()], frame));
+            let (min, max, step) = if i < 2 { (0.1, 20.0, 0.1) } else { (-1.0, 1.0, 0.02) };
+            if crate::ui::primitives::prop_row(ui, slot, key_tip, |ui, w| {
+                crate::ui::scrub::elastic_scrub_w(ui, ("uv_xform", id, i), label, &mut m.uv_transform[i], min, max, step, "", false, Some(w));
+            }) {
+                app.scene.get_mut(id).unwrap().material = m.clone();
+                app.key_property(id, &[&prop_name]);
+            }
         });
     }
     crate::ui_uv::material_textures_ui(app, ui, m);
@@ -326,7 +348,12 @@ fn controls(app: &mut App, ui: &mut egui::Ui, id: ObjId, m: &mut Material) {
         ui.push_id(("saved", i), |ui| {
             ui.horizontal(|ui| {
                 if ui.button(&entry.name).clicked() { *m = entry.material.clone(); }
-                if ui.small_button("×").on_hover_text(tr("Delete material")).clicked() { delete = Some(i); }
+                if crate::ui::primitives::icon_button(ui, Some(crate::ui::icons::Icon::Close), "", false, egui::Vec2::splat(28.0))
+                    .on_hover_text(tr("Delete material"))
+                    .clicked()
+                {
+                    delete = Some(i);
+                }
             });
         });
     }
@@ -460,23 +487,35 @@ fn preview(app: &mut App, ui: &mut egui::Ui, m: &Material) {
 }
 
 pub fn toon_controls(ui: &mut egui::Ui, m: &mut Material) {
-    egui::CollapsingHeader::new(tr("Artistic shading")).default_open(true).show(ui, |ui| {
-        ui.horizontal_wrapped(|ui| {
-            for (style,name) in [(0,"Legacy"),(1,"Cartoon"),(2,"Anime"),(3,"Poster")] {
-                if ui.selectable_label(m.toon_style.style == style,tr(name)).clicked() {
-                    m.toon_style = atlas_core::scene::ToonStyle::preset(style);
-                }
-            }
-        });
+    use crate::ui::primitives::{disclosure, segmented_bar_full, toggle_row};
+    use crate::ui::scrub::elastic_scrub;
+    use crate::ui::tokens::{self, space};
+    disclosure(ui, "artistic_shading", tr("Artistic shading"), true, None, |ui| {
+        let tok = tokens::of(ui);
+        let mut style_idx = (m.toon_style.style as usize).min(3);
+        let style_labels = [tr("Legacy"), tr("Cartoon"), tr("Anime"), tr("Poster")];
+        if segmented_bar_full(ui, "toon_style_tabs", &style_labels, &mut style_idx, tokens::row_height(ui)) {
+            m.toon_style = atlas_core::scene::ToonStyle::preset(style_idx as u8);
+        }
+        ui.add_space(space::XS);
         let t = &mut m.toon_style;
-        ui.add(egui::Slider::new(&mut t.bands,2..=8).text(tr("Cartoon bands")));
-        ui.add(egui::Slider::new(&mut t.threshold,0.0..=1.0).text(tr("Shadow threshold")));
-        ui.add(egui::Slider::new(&mut t.softness,0.0..=0.5).text(tr("Shadow softness")));
-        ui.horizontal(|ui| { ui.label(tr("Shadow color")); ui.color_edit_button_rgb(&mut t.shadow); });
-        ui.add(egui::Slider::new(&mut t.rim,0.0..=2.0).text(tr("Rim light")));
-        ui.add(egui::Slider::new(&mut t.specular,0.0..=1.0).text(tr("Shaped highlight")));
-        ui.add(egui::Slider::new(&mut t.outline,0.0..=8.0).text(tr("Outline pixels")));
-        ui.horizontal(|ui| { ui.label(tr("Outline color")); ui.color_edit_button_rgb(&mut t.outline_color); });
-        ui.checkbox(&mut t.silhouette,tr("Silhouette only"));
+        let mut bands = t.bands as f32;
+        if elastic_scrub(ui, "toon_bands", tr("Cartoon bands"), &mut bands, 2.0, 8.0, 1.0, "", false).changed() {
+            t.bands = bands.round().clamp(2.0, 8.0) as u8;
+        }
+        elastic_scrub(ui, "toon_thresh", tr("Shadow threshold"), &mut t.threshold, 0.0, 1.0, 0.01, "", false);
+        elastic_scrub(ui, "toon_soft", tr("Shadow softness"), &mut t.softness, 0.0, 0.5, 0.01, "", false);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(tr("Shadow color")).color(tok.ink_secondary));
+            ui.color_edit_button_rgb(&mut t.shadow);
+        });
+        elastic_scrub(ui, "toon_rim", tr("Rim light"), &mut t.rim, 0.0, 2.0, 0.02, "", false);
+        elastic_scrub(ui, "toon_spec", tr("Shaped highlight"), &mut t.specular, 0.0, 1.0, 0.01, "", false);
+        elastic_scrub(ui, "toon_out", tr("Outline pixels"), &mut t.outline, 0.0, 8.0, 0.1, " px", false);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(tr("Outline color")).color(tok.ink_secondary));
+            ui.color_edit_button_rgb(&mut t.outline_color);
+        });
+        toggle_row(ui, tr("Silhouette only"), &mut t.silhouette);
     });
 }
