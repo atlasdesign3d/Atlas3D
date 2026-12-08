@@ -1,6 +1,7 @@
 //! ATLAS 3D modular quiet-chrome UI component system.
 
 pub mod fx_rack;
+pub mod godot_shell;
 pub mod icons;
 pub mod mobile_deck;
 pub mod mobile_menu;

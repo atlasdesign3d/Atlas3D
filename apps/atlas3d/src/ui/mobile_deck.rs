@@ -186,125 +186,6 @@ pub(crate) fn start_placing(app: &mut App, before: usize) {
     }
 }
 
-/// Render the always-visible Mobile Top Corners (`[Mode v][+]` top-left, `[Undo][Redo][...]` top-right).
-/// Positioned inside `safe_view` (`safe_rect` clipped by any open landscape drawer).
-/// Returns the bottom Y inset from `content.top()` for HUD/Gizmo/Toast clearance.
-pub fn show_top_corners(
-    app: &mut App,
-    ctx: &egui::Context,
-    safe_view: Rect,
-    timeline_open: &mut bool,
-    side: &mut Option<MobileSide>,
-    hide_right_cluster: bool,
-) -> f32 {
-    let _ = side;
-    let t = tokens::ctx(ctx);
-    let content = ctx.content_rect();
-    let touch_btn = Vec2::splat(space::ROW_TOUCH);
-    let pad = 4i8;
-    let margin = 6.0_f32;
-    let look_mode = get_look_mode(ctx);
-    let cur_task = MobileTask::current(app, *timeline_open, look_mode);
-
-    // Reserve guaranteed horizontal clearance for the right capsule (`148pt`) + 8pt center gap
-    // so left & right capsules NEVER touch or overlap even on 360pt screens in Spanish.
-    let right_w = if hide_right_cluster { 0.0 } else { 148.0 + 8.0 };
-    let mode_max_w = (safe_view.width() - margin * 2.0 - right_w - (space::ROW_TOUCH + 12.0))
-        .clamp(68.0, 128.0);
-    let mode_min_w = 78.0_f32.min(mode_max_w);
-
-    // Top-Left Cluster: [Mode v] [+] (16pt outer capsule, 4pt pad -> 12pt exact concentric inner!)
-    let left_resp = egui::Area::new(egui::Id::unique("mobile_top_left"))
-        .fixed_pos(Pos2::new(safe_view.left() + margin, safe_view.top() + margin))
-        .order(egui::Order::Foreground)
-        .show(ctx, |ui| {
-            show_capsule(ui, &t, radius::CAPSULE, Margin::same(pad), |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = space::XS;
-                    let mode_open = mobile_menu::is_open(ctx, MenuKind::Mode);
-                    if dropdown_button_clamped(
-                        ui,
-                        Some(cur_task.icon()),
-                        tr(cur_task.label()),
-                        cur_task != MobileTask::Object || mode_open,
-                        false,
-                        Vec2::new(mode_min_w, space::ROW_TOUCH),
-                        mode_max_w,
-                        radius::CAPSULE_IN,
-                    )
-                    .clicked()
-                    {
-                        mobile_menu::toggle(ctx, MenuKind::Mode);
-                    }
-
-                    let add_open = mobile_menu::is_open(ctx, MenuKind::Add);
-                    if icon_button_r(
-                        ui,
-                        Some(Icon::Plus),
-                        "",
-                        app.place_on_tap || add_open,
-                        touch_btn,
-                        radius::CAPSULE_IN,
-                    )
-                    .on_hover_text(tr("Add"))
-                    .clicked()
-                    {
-                        mobile_menu::toggle(ctx, MenuKind::Add);
-                    }
-                });
-            });
-        });
-
-    let mut bottom_y = left_resp.response.rect.bottom();
-
-    // Top-Right Cluster: [Undo] [Redo] [...] (16pt outer / 12pt inner concentric capsule)
-    if !hide_right_cluster {
-        let right_offset_x = (safe_view.right() - content.right()) - margin;
-        let top_offset_y = (safe_view.top() - content.top()) + margin;
-        let right_resp = egui::Area::new(egui::Id::unique("mobile_top_right"))
-            .anchor(Align2::RIGHT_TOP, Vec2::new(right_offset_x, top_offset_y))
-            .order(egui::Order::Foreground)
-            .show(ctx, |ui| {
-                show_capsule(ui, &t, radius::CAPSULE, Margin::same(pad), |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = space::XS;
-                        let undo = ui.add_enabled_ui(app.history.can_undo(), |ui| {
-                            icon_button_r(ui, Some(Icon::Undo), "", false, touch_btn, radius::CAPSULE_IN)
-                        });
-                        if undo.inner.on_hover_text(tr("Undo")).clicked() {
-                            app.undo();
-                        }
-
-                        let redo = ui.add_enabled_ui(app.history.can_redo(), |ui| {
-                            icon_button_r(ui, Some(Icon::Redo), "", false, touch_btn, radius::CAPSULE_IN)
-                        });
-                        if redo.inner.on_hover_text(tr("Redo")).clicked() {
-                            app.redo();
-                        }
-
-                        let menu_open = mobile_menu::is_open(ctx, MenuKind::Main);
-                        if icon_button_r(
-                            ui,
-                            Some(Icon::Menu),
-                            "",
-                            menu_open,
-                            touch_btn,
-                            radius::CAPSULE_IN,
-                        )
-                        .on_hover_text(tr("Menu"))
-                        .clicked()
-                        {
-                            mobile_menu::toggle(ctx, MenuKind::Main);
-                        }
-                    });
-                });
-            });
-        bottom_y = bottom_y.max(right_resp.response.rect.bottom());
-    }
-
-    (bottom_y - content.top()).max((safe_view.top() - content.top()) + space::HEADER_TOUCH + space::SM)
-}
-
 /// Quiet tap-to-place hint banner when adding an object on mobile.
 pub fn show_place_banner(app: &mut App, ctx: &egui::Context, safe_view: Rect, top_inset: f32) {
     let t = tokens::ctx(ctx);
@@ -363,7 +244,9 @@ pub fn show_bottom_deck(
     let content = ctx.content_rect();
 
     // Ultra-quiet Object mode with NOTHING selected -> bottom-right [Scene] pill only!
-    if task == MobileTask::Object && app.selection.is_empty() {
+    // Object mode: the tools live in the left rail (Godot layout), so only
+    // the [Scene] pill stays at the bottom right.
+    if task == MobileTask::Object {
         let rx = (open_safe.right() - content.right()) - 8.0;
         let by = (open_safe.bottom() - content.bottom()) - margin_b;
         let resp = egui::Area::new(egui::Id::unique("mobile_scene_pill"))

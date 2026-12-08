@@ -612,7 +612,16 @@ fn show_mobile(
         d.insert_temp(egui::Id::unique("right_drawer_inset"), expected_drawer_w);
     });
 
-    // 100% full-bleed 3D Viewport (ZERO permanent left rail in Portrait OR Landscape!)
+    // Godot layout: the tool rail keeps its own strip on the left, so the
+    // 3D view (and its gizmos) start to the right of it.
+    let home_open_now = app.ui_state.welcome || app.ui_state.home_open;
+    if !home_open_now {
+        egui::Panel::left("atlas_godot_rail_reserve")
+            .resizable(false)
+            .exact_size(ins.left + crate::ui::godot_shell::RAIL_W)
+            .frame(egui::Frame::NONE)
+            .show(ui, |_| {});
+    }
     let mut view = Rect::NOTHING;
     egui::CentralPanel::no_frame().show(ui, |ui| {
         crate::viewport::show(app, ui);
@@ -659,14 +668,20 @@ fn show_mobile(
 
     // Always-visible Mobile Top Corners ([Mode v][+] left, [Undo][Redo][...] right).
     // Keep [Undo | Redo | Menu] visible even when Landscape drawer is open (anchored inside open_safe).
-    let top_inset = mobile_deck::show_top_corners(
-        app,
-        &ctx,
-        open_safe,
-        timeline_open,
-        side,
-        open_safe.width() < 260.0,
-    );
+    // Godot layout: tool rail (left), mode pill (top left), floating bar (top right).
+    crate::ui::godot_shell::show_rail(app, &ctx, safe);
+    let view_safe = Rect::from_min_max(Pos2::new(view.left().max(open_safe.left()), open_safe.top()), open_safe.max);
+    let bar_bottom = crate::ui::godot_shell::show_top_bar(app, &ctx, view_safe, timeline_open, side);
+    let bar_w = ctx.memory(|m| m.area_rect(egui::Id::unique("godot_top_bar"))).map_or(560.0, |r| r.width());
+    let room = view_safe.width() - bar_w - space::SM * 3.0;
+    // Too narrow for both side by side: the pill goes under the bar.
+    let pill_view = if room < 240.0 {
+        Rect::from_min_max(Pos2::new(view_safe.left(), bar_bottom), view_safe.max)
+    } else {
+        view_safe
+    };
+    let pill_bottom = crate::ui::godot_shell::show_mode_pill(app, &ctx, pill_view, if room < 240.0 { view_safe.width() - 16.0 } else { room });
+    let top_inset = (bar_bottom.max(pill_bottom) - content.top()).max(0.0);
 
     // Tap-to-place hint banner if placing a newly added object
     if app.mode != Mode::Object || app.active().is_none() {

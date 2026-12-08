@@ -90,6 +90,11 @@ pub fn open(ctx: &egui::Context, kind: MenuKind) {
     });
 }
 
+/// Opens a menu straight on one of its pages (e.g. the main menu's «Render»).
+pub fn open_page(ctx: &egui::Context, kind: MenuKind, page: &'static str) {
+    ctx.data_mut(|d| d.insert_temp(sheet_id(), MobileMenuSheet { kind: Some(kind), subpage: Some(page) }));
+}
+
 pub fn toggle(ctx: &egui::Context, kind: MenuKind) {
     let cur = current(ctx);
     if cur.kind == Some(kind) {
