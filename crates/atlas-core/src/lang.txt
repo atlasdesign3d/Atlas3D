@@ -2650,3 +2650,7 @@ Weights mirrored across X§Pesos reflejados en X
 While moving the view§Al mover la vista
 Keep full quality (no blur while orbiting or panning)§Mantener la calidad completa (sin borroso al girar o desplazar)
 This object has no UVs yet: unwrap it first (UV › Smart UV Unwrap), or paint on Vertices§Este objeto aún no tiene UV: despliégalas primero (UV › Desplegado UV inteligente) o pinta en Vértices
+Import Model§Importar modelo
+Library§Biblioteca
+3D creation studio§Estudio de creación 3D
+version§versión
