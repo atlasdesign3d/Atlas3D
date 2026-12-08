@@ -901,6 +901,11 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     crate::actions::Act::Favorites.run(app, ctx);
                 }
                 "favempty" => crate::actions::Act::Favorites.run(app, ctx),
+                "lowview" => {
+                    // Low camera over the floor: checks the grid towards the horizon.
+                    app.view.pitch = std::env::var("ATLAS_PITCH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.12);
+                    app.view.dist = std::env::var("ATLAS_DIST").ok().and_then(|v| v.parse().ok()).unwrap_or(18.0);
+                }
                 "history" => {
                     for (i, l) in ["Move", "Rotate", "Scale", "Duplicate"].iter().enumerate() {
                         app.selection = vec![app.scene.objects[0].id];

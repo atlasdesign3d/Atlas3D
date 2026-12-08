@@ -78,12 +78,11 @@ name = "android.permission.RECORD_AUDIO"
 min_sdk_version = 26
 target_sdk_version = 35
 
-# Full sensor orientation (Portrait + Landscape): the adaptive layout switches
-# cleanly between compact portrait bottom-sheets and landscape side/touch bars.
+# Landscape only (either side, following the sensor), as the owner asked.
 # NOTE: cargo-apk nests this under `application` (a top-level
 # `[package.metadata.android.activity]` table is silently ignored!).
 [package.metadata.android.application.activity]
-orientation = "fullSensor"
+orientation = "sensorLandscape"
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.INTERNET"

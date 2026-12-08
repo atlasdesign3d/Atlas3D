@@ -621,9 +621,8 @@ pub struct Renderer {
     batch_vbo: glow::Buffer,
     part_vao: glow::VertexArray,
     part_vbo: glow::Buffer,
-    grid_vao: glow::VertexArray,
-    grid_vbo: glow::Buffer,
-    grid_count: i32,
+    /// Floor grid drawn in a shader (anti-aliased, no shimmer when moving).
+    grid_prog: glow::Program,
     frame: u64,
     embedded: bool,
     /// HDR mode for the next scene pass: 0 display, 1 float, 2 encoded.
@@ -1302,6 +1301,56 @@ void main() {
 }
 "#;
 
+const GRID_VS: &str = r#"
+uniform mat4 u_vp;
+uniform vec3 u_campos;
+uniform float u_far;
+out vec3 v_wpos;
+void main() {
+    vec2 c[6] = vec2[6](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+                        vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+    v_wpos = vec3(u_campos.xy + c[gl_VertexID] * u_far, 0.0);
+    gl_Position = u_vp * vec4(v_wpos, 1.0);
+}
+"#;
+
+const GRID_FS: &str = r#"
+precision highp float;
+in vec3 v_wpos;
+uniform vec3 u_campos;
+uniform float u_far;
+out vec4 o_color;
+// Coverage (0..1) of the lines every `cell` units, about one pixel wide.
+float lines(vec2 p, float cell, vec2 fw) {
+    vec2 g = abs(fract(p / cell - 0.5) - 0.5) * cell / fw;
+    return 1.0 - clamp(min(g.x, g.y) - 0.25, 0.0, 1.0);
+}
+void main() {
+    vec2 p = v_wpos.xy;
+    vec2 fw = max(fwidth(p), vec2(1e-6));
+    // Level of detail from the pixel size: cells never get under ~8 px.
+    float lod = log(max(fw.x, fw.y) * 8.0) / log(10.0);
+    float lf = floor(lod);
+    float t = lod - lf;
+    float c0 = pow(10.0, lf);
+    float minor = max(lines(p, c0, fw) * (1.0 - t), lines(p, c0 * 10.0, fw));
+    float major = max(lines(p, c0 * 100.0, fw) * (1.0 - t), lines(p, c0 * 1000.0, fw));
+    float a = max(minor * 0.8, major);
+    vec3 col = mix(vec3(0.33), vec3(0.42), step(minor * 0.8, major));
+    // X axis (y = 0) red, Y axis (x = 0) green.
+    float ax = 1.0 - clamp(abs(p.y) / (fw.y * 1.5), 0.0, 1.0);
+    float ay = 1.0 - clamp(abs(p.x) / (fw.x * 1.5), 0.0, 1.0);
+    if (ax > 0.0) { col = mix(col, vec3(0.85, 0.24, 0.27), ax); a = max(a, ax); }
+    if (ay > 0.0) { col = mix(col, vec3(0.45, 0.72, 0.15), ay); a = max(a, ay); }
+    // Fade far away (and at grazing angles), where lines would crowd.
+    float d = length(p - u_campos.xy);
+    a *= 1.0 - smoothstep(0.35 * u_far, u_far, d);
+    a *= clamp(1.6 - max(fw.x, fw.y) / max(abs(u_campos.z), 1e-3) * 12.0, 0.0, 1.0);
+    if (a < 0.003) discard;
+    o_color = vec4(col, a);
+}
+"#;
+
 const PART_VS: &str = r#"
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec4 a_col;
@@ -1499,18 +1548,7 @@ impl Renderer {
             let stretch_vao = gl.create_vertex_array()?;
             let (batch_vao, batch_vbo) = upload(gl, &[], &LINE_LAYOUT)?;
             let (part_vao, part_vbo) = upload(gl, &[], &PART_LAYOUT)?;
-            let mut grid = Batch::lines();
-            let n = 60;
-            for i in -n..=n {
-                let f = i as f32;
-                let major = i % 10 == 0;
-                let c = if major { [0.36, 0.36, 0.36, 0.9] } else { [0.28, 0.28, 0.28, 0.7] };
-                let cx = if i == 0 { [0.85, 0.24, 0.27, 1.0] } else { c };
-                let cy = if i == 0 { [0.45, 0.72, 0.15, 1.0] } else { c };
-                grid.line(Vec3::new(-n as f32, f, 0.0), Vec3::new(n as f32, f, 0.0), cx); // along X (y = f)
-                grid.line(Vec3::new(f, -n as f32, 0.0), Vec3::new(f, n as f32, 0.0), cy);
-            }
-            let (grid_vao, grid_vbo) = upload(gl, &grid.data, &LINE_LAYOUT)?;
+            let grid_prog = compile(gl, embedded, GRID_VS, GRID_FS)?;
             let (box_vao, box_vbo) = upload(gl, &unit_box(), &MESH_LAYOUT)?;
             Ok(Self {
                 stats: RenderStats::default(),
@@ -1530,9 +1568,7 @@ impl Renderer {
                 batch_vbo,
                 part_vao,
                 part_vbo,
-                grid_vao,
-                grid_vbo,
-                grid_count: (grid.data.len() / 7) as i32,
+                grid_prog,
                 frame: 0,
                 embedded,
                 hdr: (0, 0, 1.0),
@@ -1584,8 +1620,7 @@ impl Renderer {
             gl.delete_buffer(self.batch_vbo);
             gl.delete_vertex_array(self.part_vao);
             gl.delete_buffer(self.part_vbo);
-            gl.delete_vertex_array(self.grid_vao);
-            gl.delete_buffer(self.grid_vbo);
+            gl.delete_program(self.grid_prog);
             gl.delete_vertex_array(self.box_vao);
             gl.delete_buffer(self.box_vbo);
         }
@@ -2581,7 +2616,7 @@ impl Renderer {
         }
 
         if overlays && d.grid {
-            self.draw_lines(gl, self.grid_vao, self.grid_count, vp, Mat4::from_scale(Vec3::splat(d.grid_scale)), false, 1.0, d.cam_pos, 0.0);
+            self.draw_grid(gl, vp, d.cam_pos, 60.0 * d.grid_scale);
         }
 
         // --- meshes
@@ -2980,6 +3015,21 @@ impl Renderer {
         gl.depth_mask(false);
         gl.bind_vertex_array(Some(vao));
         gl.draw_arrays(glow::LINES, 0, count);
+        gl.depth_mask(true);
+    }
+
+    /// The floor grid: one big quad on Z = 0 around the camera. The shader
+    /// keeps lines at least ~8 px apart, blends the levels while zooming and
+    /// fades towards the horizon, so the floor does not flicker.
+    unsafe fn draw_grid(&self, gl: &glow::Context, vp: Mat4, cam: Vec3, far: f32) {
+        let p = self.grid_prog;
+        gl.use_program(Some(p));
+        gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_vp").as_ref(), false, &vp.to_cols_array());
+        gl.uniform_3_f32_slice(gl.get_uniform_location(p, "u_campos").as_ref(), &cam.to_array());
+        gl.uniform_1_f32(gl.get_uniform_location(p, "u_far").as_ref(), far.max(1.0));
+        gl.depth_mask(false);
+        gl.bind_vertex_array(Some(self.stretch_vao));
+        gl.draw_arrays(glow::TRIANGLES, 0, 6);
         gl.depth_mask(true);
     }
 

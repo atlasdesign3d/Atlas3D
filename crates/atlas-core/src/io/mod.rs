@@ -550,14 +550,20 @@ pub(crate) fn files_below(dir: &std::path::Path, max: usize) -> Vec<std::path::P
     out
 }
 
-pub const IMPORT_EXTS: [&str; 17] =
-    ["obj", "stl", "ply", "gltf", "glb", "atlas", "bbmodel", "json", "fbx", "mdl", "gma", "blend", "prisma", "proj", "pobject", "pcf", "3ds"];
+pub const IMPORT_EXTS: [&str; 18] =
+    ["obj", "zip", "stl", "ply", "gltf", "glb", "atlas", "bbmodel", "json", "fbx", "mdl", "gma", "blend", "prisma", "proj", "pobject", "pcf", "3ds"];
 
 /// Read any supported model file.
 pub fn import_path(path: &std::path::Path) -> Result<Vec<Imported>, String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Imported").to_string();
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    if ext == "zip" {
+        // A packed model: unpack next to the zip and read the model inside.
+        let dir = path.parent().unwrap_or(std::path::Path::new("."));
+        let main = crate::model_zip::unpack(&bytes, dir, &name)?;
+        return import_path(&main);
+    }
     let out = match ext.as_str() {
         "obj" => obj::read_with_dir(&String::from_utf8_lossy(&bytes), &name, path.parent()),
         "stl" => stl::read(&bytes).map(|m| vec![Imported { name, mesh: m, matrix: Mat4::IDENTITY, color: None, material: None }]),

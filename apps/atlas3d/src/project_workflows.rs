@@ -461,7 +461,7 @@ impl App {
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("zip"))
         {
-            self.import_backup(path);
+            self.open_zip(path);
         } else {
             let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Model");
             if let Err(e) = self.prepare_library_project(name) {
@@ -540,6 +540,44 @@ impl App {
                 self.toast(format!("{}: {} — {}: unity-import-report.txt\n{warnings}", tr("Unity copy created"), dir.display(), report.len()));
             }
             Err(e) => self.toast(e),
+        }
+    }
+
+    /// A `.zip` from outside: a project backup is restored, anything else is
+    /// a packed model (GLB, FBX, OBJ + textures…) and is imported.
+    pub fn open_zip(&mut self, path: &Path) {
+        let backup = std::fs::read(path).is_ok_and(|b| atlas_core::model_zip::is_project_backup(&b));
+        if backup {
+            self.import_backup(path);
+            return;
+        }
+        let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Model");
+        if let Err(e) = self.prepare_library_project(name) {
+            self.toast(e);
+            return;
+        }
+        self.import_zip_model(path);
+    }
+
+    /// Unpacks a zipped model into the project folder (so its textures stay
+    /// with the project) and imports the main model inside.
+    pub fn import_zip_model(&mut self, path: &Path) {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => return self.toast(format!("{}: {e}", tr("Could not import"))),
+        };
+        if atlas_core::model_zip::is_project_backup(&bytes) {
+            self.import_backup(path);
+            return;
+        }
+        let root = match self.project_dir() {
+            Some(dir) => dir.join("imports"),
+            None => crate::platform::downloads_dir().join("unzipped"),
+        };
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
+        match atlas_core::model_zip::unpack(&bytes, &root, stem) {
+            Ok(main) => self.import_path(&main),
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not import"))),
         }
     }
 
@@ -682,7 +720,7 @@ impl App {
                 }
             }
         } else if ext == "zip" {
-            self.import_backup(path);
+            self.open_zip(path);
         } else {
             // Textures, .mtl and .bin sent with the model: put them where it expects them.
             let fixed = incoming::repair_aux(path);

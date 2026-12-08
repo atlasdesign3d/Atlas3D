@@ -1592,6 +1592,10 @@ impl App {
     }
 
     pub fn import_path(&mut self, p: &std::path::Path) {
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+            self.import_zip_model(p);
+            return;
+        }
         if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pcf")) {
             self.import_pcf(p);
             return;
