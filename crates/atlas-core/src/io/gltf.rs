@@ -2521,7 +2521,10 @@ mod scene_exchange {
         let raw_index: HashMap<usize, usize> = node_ids.iter().enumerate().map(|(i, &n)| (n, i)).collect();
         let object_index: HashMap<ObjId, usize> = objects.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
         for (i, object) in objects.iter_mut().enumerate() {
-            object.exchange_node = Some(doc["nodes"][node_ids[i]]["extras"]["atlasNodeId"].as_u64().unwrap_or(node_ids[i] as u64));
+            let atlas_id = doc["nodes"][node_ids[i]]["extras"]["atlasNodeId"].as_u64();
+            object.exchange_node = Some(atlas_id.unwrap_or(node_ids[i] as u64));
+            // Bare nodes of other programs' files (bones, groups) only hold the tree.
+            object.import_helper = atlas_id.is_none() && matches!(object.kind, ObjKind::Empty);
             object.parent = object.parent.map(|p| object_index[&p] as ObjId);
             object.action = Default::default();
         }

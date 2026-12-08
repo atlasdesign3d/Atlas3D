@@ -1846,6 +1846,7 @@ pub fn read_exchange(bytes: &[u8], dir: Option<&Path>, name: &str, tm: super::An
     let mut objects = Vec::new();
     for model in &scene.models {
         let mut object = Object::new(0, &model.name, ObjKind::Empty);
+        object.import_helper = true;
         object.parent = model.parent.map(|p| p as crate::scene::ObjId);
         object.set_local_matrix(c * if model.parent.is_none() { scene.root * model.local } else { model.local } * ci);
         objects.push(object);

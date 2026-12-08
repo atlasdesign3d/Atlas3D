@@ -1891,6 +1891,48 @@ impl App {
         }
     }
 
+    /// A tap on the view: selects the whole model the touched part belongs
+    /// to (its top parent and everything under it), as in the Godot ATLAS,
+    /// so a character moves and animates as one. The armature, if there is
+    /// one, becomes the active object (double tap → Pose mode); otherwise
+    /// the touched part stays active (double tap → Edit mode). Single parts
+    /// can still be picked in the Scene list.
+    pub fn select_model(&mut self, id: ObjId) {
+        let top = |mut x: ObjId| {
+            for _ in 0..self.scene.objects.len() {
+                match self.scene.get(x).and_then(|o| o.parent) {
+                    Some(p) if self.scene.get(p).is_some() => x = p,
+                    _ => break,
+                }
+            }
+            x
+        };
+        let root = top(id);
+        let mut all: Vec<ObjId> = std::iter::once(root).chain(self.scene.descendants(root)).collect();
+        // The skeleton that deforms the meshes goes with them, even when the
+        // file keeps it outside the model's tree.
+        let arms: Vec<ObjId> = all.iter().filter_map(|&x| self.scene.get(x)?.skin.as_ref().map(|s| s.armature)).collect();
+        for arm in arms {
+            let r = top(arm);
+            if !all.contains(&r) {
+                all.push(r);
+                all.extend(self.scene.descendants(r));
+            }
+        }
+        all.sort_unstable();
+        all.dedup();
+        if all.len() <= 1 {
+            self.select_only(id);
+            return;
+        }
+        let mut list: Vec<ObjId> = all.into_iter().filter(|&x| x == id || self.scene.get(x).is_some_and(|o| o.visible && !o.locked)).collect();
+        let armature = list.iter().copied().find(|&x| self.scene.get(x).is_some_and(|o| o.armature().is_some()));
+        let active = armature.unwrap_or(id);
+        list.retain(|&x| x != active);
+        list.push(active);
+        self.selection = list;
+    }
+
     pub fn toggle_select(&mut self, id: ObjId) {
         let group = self.scene.get(id).map(|o| o.group.clone()).unwrap_or_default();
         let target_ids: Vec<ObjId> = if !group.is_empty() {
@@ -4477,5 +4519,38 @@ mod fx_generator_tests {
         // Verify Wave B shortcuts.
         assert_eq!(crate::actions::Act::IsolateToggle.shortcut_text(), "/");
         assert_eq!(crate::actions::Act::AlignCameraToView.shortcut_text(), "Ctrl+Alt+0");
+    }
+}
+
+#[cfg(test)]
+mod select_model_tests {
+    use super::*;
+    use atlas_core::mesh::{Mesh, MeshRef};
+
+    #[test]
+    fn tap_selects_the_whole_character_with_its_skeleton() {
+        let mut app = test_app_empty();
+        let root = app.scene.add(Object::new(0, "Root", ObjKind::Empty));
+        let mut body = Object::new(0, "Body", ObjKind::Mesh(MeshRef::new(Mesh::default())));
+        body.parent = Some(root);
+        let arm = app.scene.add(Object::new(0, "Rig", ObjKind::Armature(Default::default())));
+        body.skin = Some(atlas_core::rig::Skin { armature: arm, weights: Default::default(), inverse_bind: Vec::new() });
+        let body = app.scene.add(body);
+        let mut head = Object::new(0, "Head", ObjKind::Mesh(MeshRef::new(Mesh::default())));
+        head.parent = Some(root);
+        let head = app.scene.add(head);
+        let lone = app.scene.add(Object::new(0, "Cube", ObjKind::Mesh(MeshRef::new(Mesh::default()))));
+
+        app.select_model(head);
+        let mut got = app.selection.clone();
+        assert_eq!(app.active(), Some(arm), "the skeleton is active, ready to pose");
+        got.sort_unstable();
+        let mut want = vec![root, body, head, arm];
+        want.sort_unstable();
+        assert_eq!(got, want);
+
+        // A loose object is selected alone, as before.
+        app.select_model(lone);
+        assert_eq!(app.selection, vec![lone]);
     }
 }

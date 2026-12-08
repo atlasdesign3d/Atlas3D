@@ -1174,7 +1174,7 @@ impl App {
                     }
                 }
                 ObjKind::Empty => {
-                    if !for_render {
+                    if !for_render && !(o.import_helper && selected == 0) {
                         let c = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
                         if o.sim.is_empty() {
                             for a in Vec3::AXES {
@@ -1755,7 +1755,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 } else {
                     match app.pick_object(&eye, m) {
                         Some(id) if mods.shift || app.multi_select => app.toggle_select(id),
-                        Some(id) => app.select_only(id),
+                        Some(id) => app.select_model(id),
                         None if !(mods.shift || app.multi_select) => app.selection.clear(),
                         None => {}
                     }
