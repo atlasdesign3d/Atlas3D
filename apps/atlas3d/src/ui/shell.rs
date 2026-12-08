@@ -643,6 +643,20 @@ fn show_mobile(
         Pos2::new(safe_right.max(safe.left() + 120.0), safe_bottom.max(safe.top() + 120.0)),
     );
 
+    // The projects screen covers the whole view: the floating buttons of the
+    // editor (mode, add, undo / redo / menu, Scene…) must not be drawn on top
+    // of it (they hid its title and buttons on phones).
+    let home_open = app.ui_state.welcome || app.ui_state.home_open;
+    if home_open {
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::unique("mobile_top_inset"), 0.0_f32);
+            d.insert_temp(egui::Id::unique("mobile_bottom_inset"), 0.0_f32);
+            d.insert_temp(egui::Id::unique("right_drawer_inset"), drawer_w);
+            d.insert_temp(egui::Id::unique("atlas_toast_top"), space::SM);
+        });
+        return;
+    }
+
     // Always-visible Mobile Top Corners ([Mode v][+] left, [Undo][Redo][...] right).
     // Keep [Undo | Redo | Menu] visible even when Landscape drawer is open (anchored inside open_safe).
     let top_inset = mobile_deck::show_top_corners(

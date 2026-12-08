@@ -179,7 +179,9 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
     let safe = shell::safe_rect(ctx);
     let touch = shell::is_touch_ui(ctx);
     let narrow = safe.width() < 560.0;
-    let margin = if narrow { 8.0 } else { 24.0 };
+    // A phone on its side is wide but short: thin margins so the projects fit.
+    let short = safe.height() < 480.0;
+    let margin = if narrow || short { 8.0 } else { 24.0 };
     let pad = if narrow { 10i8 } else { 16i8 };
     let modal_w = (safe.width() - margin * 2.0).clamp(260.0, 960.0);
     let modal_h = (safe.height() - margin * 2.0).clamp(240.0, 720.0);
@@ -314,7 +316,8 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                 let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
                 icons::paint(ui.painter(), ic_r, Icon::Search, t.ink_muted);
 
-                let sort_w = if narrow { 116.0 } else { 148.0 };
+                // Wide enough for the longest labels (Spanish «Recientes»).
+                let sort_w = if narrow { 150.0 } else { 170.0 };
                 let search_w = (ui.available_width() - sort_w - row_h - space::XS * 3.0).max(80.0);
                 ui.add_sized(
                     Vec2::new(search_w, row_h),
@@ -395,7 +398,8 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                             ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(120.0);
 
                         for chunk in projects.chunks(cols) {
-                            ui.horizontal(|ui| {
+                            // Cards of a row aligned at the top.
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing.x = gap;
                                 for proj in chunk {
                                     render_project_card(
@@ -902,11 +906,16 @@ fn render_project_card(
     let t = tokens::of(ui);
     let name = proj.name.clone();
     let inner_w = (card_w - space::SM * 2.0).max(96.0);
-    let thumb_h = (inner_w * 0.58).clamp(68.0, 126.0);
+    // Short screens (a phone on its side): a lower picture so the whole card,
+    // name included, fits without scrolling.
+    let max_thumb = if shell::safe_rect(ui.ctx()).height() < 480.0 { 92.0 } else { 126.0 };
+    let thumb_h = (inner_w * 0.58).clamp(60.0, max_thumb);
     let menu_btn_sz = if touch { Vec2::splat(36.0) } else { Vec2::splat(24.0) };
 
-    ui.allocate_ui(Vec2::new(card_w, thumb_h + 62.0), |ui| {
-        show_card(ui, &t, |ui| {
+    // Top to bottom inside the card (the row of cards is horizontal, and the
+    // card used to inherit it: the name ended up squeezed beside the picture).
+    ui.allocate_ui_with_layout(Vec2::new(card_w, thumb_h + 62.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+        show_card(ui, &t, |ui| ui.vertical(|ui| {
             ui.set_width(inner_w);
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(inner_w, thumb_h), Sense::click());
 
@@ -960,64 +969,17 @@ fn render_project_card(
 
             ui.add_space(space::XS);
 
-            // Footer: Name + relative time on left, compact `...` menu on right.
+            // Footer: name + relative time on the left (with a real width: inside
+            // a right-to-left row they used to get almost none and broke into
+            // «…», «1», «m»), compact `...` menu on the right.
+            let text_w = (inner_w - menu_btn_sz.x - space::XS).max(40.0);
             ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let more_btn = icon_button(ui, Some(Icon::More), "", false, menu_btn_sz)
-                        .on_hover_text(tr("More"));
-                    if touch {
-                        if more_btn.clicked() {
-                            app.projects_cache.touch_menu = Some(HomeTouchMenu::Card(name.clone()));
-                        }
-                    } else {
-                        egui::Popup::menu(&more_btn).show(|ui| {
-                            ui.set_min_width(172.0);
-                            if menu_row(ui, Some(Icon::Folder), tr("Open"), "", false, true)
-                                .clicked()
-                            {
-                                app.open_project(&name);
-                                *close = true;
-                                ui.close();
-                            }
-                            if menu_row(ui, Some(Icon::Edit), tr("Rename"), "", false, true)
-                                .clicked()
-                            {
-                                app.ui_state.rename_project_dialog =
-                                    Some((name.clone(), name.clone()));
-                                ui.close();
-                            }
-                            if menu_row(ui, Some(Icon::Duplicate), tr("Duplicate"), "", false, true)
-                                .clicked()
-                            {
-                                duplicate_project_action(app, &name);
-                                ui.close();
-                            }
-                            if menu_row(
-                                ui,
-                                Some(Icon::Save),
-                                tr("Export Project Backup..."),
-                                "",
-                                false,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                app.open_project(&name);
-                                Act::ExportBackup.run(app, ui.ctx());
-                                *close = true;
-                                ui.close();
-                            }
-                            hairline_sep(ui);
-                            if menu_row(ui, Some(Icon::Trash), tr("Delete"), "", false, true)
-                                .clicked()
-                            {
-                                app.ui_state.delete_project_dialog = Some(name.clone());
-                                ui.close();
-                            }
-                        });
-                    }
-
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.x = space::XS;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_w, menu_btn_sz.y),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(text_w);
                         ui.spacing_mut().item_spacing.y = 1.0;
                         let title = ui.add(
                             egui::Label::new(
@@ -1032,15 +994,53 @@ fn render_project_card(
                             app.open_project(&name);
                             *close = true;
                         }
-                        ui.label(
-                            RichText::new(format_relative_time(proj.modified))
-                                .size(type_scale::META)
-                                .color(t.ink_muted),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format_relative_time(proj.modified))
+                                    .size(type_scale::META)
+                                    .color(t.ink_muted),
+                            )
+                            .truncate(),
                         );
+                    },
+                );
+                let more_btn = icon_button(ui, Some(Icon::More), "", false, menu_btn_sz)
+                    .on_hover_text(tr("More"));
+                if touch {
+                    if more_btn.clicked() {
+                        app.projects_cache.touch_menu = Some(HomeTouchMenu::Card(name.clone()));
+                    }
+                } else {
+                    egui::Popup::menu(&more_btn).show(|ui| {
+                        ui.set_min_width(172.0);
+                        if menu_row(ui, Some(Icon::Folder), tr("Open"), "", false, true).clicked() {
+                            app.open_project(&name);
+                            *close = true;
+                            ui.close();
+                        }
+                        if menu_row(ui, Some(Icon::Edit), tr("Rename"), "", false, true).clicked() {
+                            app.ui_state.rename_project_dialog = Some((name.clone(), name.clone()));
+                            ui.close();
+                        }
+                        if menu_row(ui, Some(Icon::Duplicate), tr("Duplicate"), "", false, true).clicked() {
+                            duplicate_project_action(app, &name);
+                            ui.close();
+                        }
+                        if menu_row(ui, Some(Icon::Save), tr("Export Project Backup..."), "", false, true).clicked() {
+                            app.open_project(&name);
+                            Act::ExportBackup.run(app, ui.ctx());
+                            *close = true;
+                            ui.close();
+                        }
+                        hairline_sep(ui);
+                        if menu_row(ui, Some(Icon::Trash), tr("Delete"), "", false, true).clicked() {
+                            app.ui_state.delete_project_dialog = Some(name.clone());
+                            ui.close();
+                        }
                     });
-                });
+                }
             });
-        });
+        }));
     });
 }
 
