@@ -97,6 +97,7 @@ pub fn act_active(app: &App, a: Act) -> bool {
         ToggleWireOnTop => app.prefs.overlays.wire_on_top,
         ToggleFaceOrientation => app.prefs.overlays.face_orientation,
         ToggleStats => app.prefs.overlays.stats,
+        ToggleToaster => app.prefs.quality == Some(atlas_core::perf::Profile::Toaster),
         CycleMatcap => app.prefs.overlays.matcap > 0,
         ToolRuler => app.ui_state.ux.tool == DrawTool::Ruler,
         ToolAnnotate => app.ui_state.ux.tool == DrawTool::Annotate,

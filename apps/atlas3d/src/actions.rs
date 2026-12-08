@@ -361,6 +361,7 @@ pub enum Act {
     ToggleLanguage,
     ReportBug,
     ToggleStats,
+    ToggleToaster,
     FreeMemory,
     ObjectMode,
     PieMain,
@@ -457,7 +458,7 @@ impl Act {
             RenderAnimation, RenderGif, RenderMp4, RenderWebm, RenderQueue, Shortcuts, Help, ToggleSimpleUi, About, Welcome, PlayIntro, ToggleLanguage, ObjectMode,
             ToggleOnion, GraphEditor, GraphFrameAll, GraphFrameSelected, GraphSelectAll, GraphDeleteKeys, GraphAutoHandles,
             DopeSheet, DopeFrameAll, DopeSelectAll, DopeGrab, DopeScale, DopeDuplicate, AddMarker, DeleteMarker, RenameMarker, BindCameraToMarker, UnbindCameraFromMarker, PrevMarker, NextMarker, TogglePreviewRange, ToggleMotionPaths,
-            ReportBug, ToggleStats, FreeMemory,
+            ReportBug, ToggleStats, ToggleToaster, FreeMemory,
             PieMain, PieMode, PieShading, PieView, Favorites, UndoHistory,
             ToggleFaceOrientation, ToggleWireOnTop, CycleMatcap, ToolRuler, ToolAnnotate, ClearAnnotations,
             ScriptEditor, ScriptConsole, RunScript, Addons, ReloadAddons,
@@ -882,6 +883,7 @@ impl Act {
             ToggleLanguage => "Language: English / Español",
             ReportBug => "Report a Bug…",
             ToggleStats => "Statistics Overlay",
+            ToggleToaster => "Toaster Mode (low-end phone)",
             FreeMemory => "Free Memory",
             ObjectMode => "Object Mode",
             PieMain => "Quick Menu (Pie)",
@@ -1056,6 +1058,7 @@ impl Act {
             ToggleLanguage => "🌐",
             ReportBug => "🐞",
             ToggleStats => "📊",
+            ToggleToaster => "🍞",
             CleanView => "⛶",
             ShowAllPanels => "▦",
             FreeMemory => "⌧",
@@ -1957,6 +1960,13 @@ impl Act {
             }
             ReportBug => app.open_bug_report(ctx),
             ToggleStats => app.prefs.show_stats = !app.prefs.show_stats,
+            ToggleToaster => {
+                use atlas_core::perf::Profile;
+                let on = app.prefs.quality == Some(Profile::Toaster);
+                app.prefs.quality_auto = false;
+                crate::stability::apply_profile(app, if on { Profile::Balanced } else { Profile::Toaster });
+                app.toast(tr(if on { "Toaster mode off." } else { "Toaster mode on: lower resolution and effects in the view, no shadows, small textures and 30 FPS. The final render keeps full quality." }));
+            }
             FreeMemory => {
                 crate::stability::free_memory(app, ctx);
                 app.toast(tr("Memory freed. Your work was auto-saved."));

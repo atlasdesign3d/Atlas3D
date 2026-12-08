@@ -13,7 +13,7 @@
 use crate::actions::Act;
 use crate::app::{App, Mode, Tool};
 use crate::tr;
-use crate::ui::icons::Icon;
+use crate::ui::icons::{self, Icon};
 use crate::ui::mobile_deck::MobileSide;
 use crate::ui::mobile_menu::{self, MenuKind};
 use crate::ui::primitives::{icon_button_r, show_capsule};
@@ -23,10 +23,32 @@ use eframe::egui::{self, Align2, Color32, CornerRadius, Margin, Pos2, Rect, Rich
 /// Width of the left tool rail.
 pub const RAIL_W: f32 = 64.0;
 
+/// Godot purple used for the active tool, Render and checks.
+const GODOT_PURPLE: Color32 = Color32::from_rgb(0x7B, 0x2F, 0xD6);
+/// Dim purple square behind the active rail tool.
+const GODOT_ACTIVE: Color32 = Color32::from_rgb(0x3C, 0x2A, 0x5C);
+/// Blue «OBJECT» badge.
+const GODOT_BLUE: Color32 = Color32::from_rgb(0x4A, 0x9E, 0xFF);
+
 fn rail_button(ui: &mut egui::Ui, icon: Icon, hint: &str, active: bool) -> bool {
-    icon_button_r(ui, Some(icon), "", active, Vec2::splat(space::ROW_TOUCH), radius::CAPSULE_IN)
-        .on_hover_text(tr(hint))
-        .clicked()
+    let t = tokens::of(ui);
+    let (r, resp) = ui.allocate_exact_size(Vec2::splat(space::ROW_TOUCH), Sense::click());
+    let enabled = ui.is_enabled();
+    let p = ui.painter();
+    if active {
+        p.rect_filled(r, CornerRadius::same(8), GODOT_ACTIVE);
+    } else if enabled && (resp.hovered() || resp.is_pointer_button_down_on()) {
+        p.rect_filled(r, CornerRadius::same(8), t.bg_hover);
+    }
+    let ink = if !enabled {
+        t.ink_muted.gamma_multiply(0.6)
+    } else if active {
+        Color32::from_rgb(0xD9, 0xC4, 0xFF)
+    } else {
+        t.ink_primary
+    };
+    icons::paint(p, Rect::from_center_size(r.center(), Vec2::splat(20.0)), icon, ink);
+    resp.on_hover_text(tr(hint)).clicked() && enabled
 }
 
 fn rail_sep(ui: &mut egui::Ui) {
@@ -46,7 +68,7 @@ pub fn show_rail(app: &mut App, ctx: &egui::Context, safe: Rect) -> f32 {
         .fixed_pos(panel.min)
         .order(egui::Order::Middle)
         .show(ctx, |ui| {
-            ui.painter().rect_filled(panel, CornerRadius::ZERO, t.bg_panel);
+            ui.painter().rect_filled(panel, CornerRadius::ZERO, if t.dark { Color32::from_rgb(0x16, 0x16, 0x1C) } else { t.bg_panel });
             ui.painter().vline(panel.right(), panel.y_range(), Stroke::new(1.0, t.hairline));
             // Swallow taps on the rail background so they never reach the view.
             ui.allocate_rect(panel, Sense::click_and_drag());
@@ -172,7 +194,7 @@ pub fn show_top_bar(app: &mut App, ctx: &egui::Context, view: Rect, timeline_ope
                         }
                     }
                     let props_on = *side == Some(MobileSide::Properties);
-                    if icon_button_r(ui, Some(Icon::Settings), "", props_on, sq, r).on_hover_text(tr("Properties")).clicked() {
+                    if icon_button_r(ui, Some(Icon::Sliders), "", props_on, sq, r).on_hover_text(tr("Properties")).clicked() {
                         *side = if props_on { None } else { Some(MobileSide::Properties) };
                     }
                     if render_button(ui, &t, narrow).clicked() {
@@ -202,10 +224,11 @@ fn render_button(ui: &mut egui::Ui, t: &tokens::Tokens, narrow: bool) -> egui::R
     };
     let w = if label.is_empty() { space::ROW_TOUCH } else { 16.0 + 6.0 + text_w + 24.0 };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, space::ROW_TOUCH), Sense::click());
-    let fill = if resp.hovered() || resp.is_pointer_button_down_on() { t.accent_edge } else { t.accent };
+    let fill = if resp.hovered() || resp.is_pointer_button_down_on() { GODOT_PURPLE.gamma_multiply(0.85) } else { GODOT_PURPLE };
     let painter = ui.painter();
     painter.rect_filled(rect.shrink(3.0), CornerRadius::same(radius::CAPSULE_IN), fill);
-    let ink = Color32::from_rgb(0x14, 0x10, 0x24);
+    let ink = Color32::WHITE;
+    let _ = t;
     if label.is_empty() {
         crate::ui::icons::paint(painter, Rect::from_center_size(rect.center(), Vec2::splat(16.0)), Icon::Render, ink);
     } else {
@@ -221,7 +244,7 @@ fn render_button(ui: &mut egui::Ui, t: &tokens::Tokens, narrow: bool) -> egui::R
 pub fn show_mode_pill(app: &mut App, ctx: &egui::Context, view: Rect, max_w: f32) -> f32 {
     let t = tokens::ctx(ctx);
     let (badge, color) = match app.mode {
-        Mode::Object => ("OBJECT", t.bg_active),
+        Mode::Object => ("OBJECT", GODOT_BLUE),
         Mode::Edit => ("EDIT", Color32::from_rgb(0xC9, 0x8A, 0x2E)),
         Mode::Sculpt => ("SCULPT", Color32::from_rgb(0xC9, 0x8A, 0x2E)),
         Mode::Paint => ("PAINT", Color32::from_rgb(0xC9, 0x8A, 0x2E)),
@@ -243,15 +266,16 @@ pub fn show_mode_pill(app: &mut App, ctx: &egui::Context, view: Rect, max_w: f32
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             show_capsule(ui, &t, radius::CAPSULE, Margin::symmetric(6, 6), |ui| {
-                ui.set_max_width(max_w.max(160.0));
+                ui.set_max_width((max_w - 12.0).max(150.0));
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = space::SM;
                     let font = egui::FontId::proportional(12.0);
-                    let galley = ui.fonts_mut(|f| f.layout_no_wrap(tr(badge).to_string(), font, Color32::WHITE));
+                    let badge_ink = if app.mode == Mode::Object { Color32::from_rgb(0x0B, 0x1A, 0x33) } else { Color32::WHITE };
+                    let galley = ui.fonts_mut(|f| f.layout_no_wrap(tr(badge).to_string(), font, badge_ink));
                     let size = Vec2::new(galley.size().x + 20.0, 30.0);
                     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
                     ui.painter().rect_filled(r, CornerRadius::same(radius::CAPSULE_IN), color);
-                    ui.painter().galley(r.center() - galley.size() * 0.5, galley, Color32::WHITE);
+                    ui.painter().galley(r.center() - galley.size() * 0.5, galley, badge_ink);
                     ui.add(egui::Label::new(RichText::new(info).size(15.0).strong().color(t.ink_primary)).truncate().selectable(false));
                 });
             });
@@ -261,4 +285,162 @@ pub fn show_mode_pill(app: &mut App, ctx: &egui::Context, view: Rect, max_w: f32
         mobile_menu::toggle(ctx, MenuKind::Mode);
     }
     resp.response.rect.bottom()
+}
+
+// ------------------------------------------------------------------ ☰ menu
+
+/// What the left column of a Godot menu row shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Mark {
+    None,
+    Check(bool),
+    Radio(bool),
+}
+
+/// Centred section title between two hairlines («—— Vista ——»).
+fn menu_section(ui: &mut egui::Ui, label: &str) {
+    let t = tokens::of(ui);
+    let w = ui.available_width();
+    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 26.0), Sense::hover());
+    let font = egui::FontId::proportional(12.0);
+    let g = ui.fonts_mut(|f| f.layout_no_wrap(tr(label).to_string(), font, t.ink_muted));
+    let c = r.center();
+    let half = g.size().x * 0.5 + 10.0;
+    let stroke = Stroke::new(1.0, t.hairline);
+    ui.painter().hline(r.left() + 6.0..=c.x - half, c.y, stroke);
+    ui.painter().hline(c.x + half..=r.right() - 6.0, c.y, stroke);
+    ui.painter().galley(c - g.size() * 0.5, g, t.ink_muted);
+}
+
+/// One row: [check/radio] icon label ……… shortcut.
+fn menu_item(ui: &mut egui::Ui, mark: Mark, icon: Option<Icon>, label: &str, shortcut: &str, enabled: bool) -> egui::Response {
+    let t = tokens::of(ui);
+    let w = ui.available_width();
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, 38.0), sense);
+    let p = ui.painter();
+    if enabled && (resp.hovered() || resp.is_pointer_button_down_on()) {
+        p.rect_filled(r, CornerRadius::same(radius::CTRL), GODOT_ACTIVE);
+    }
+    let ink = if enabled { t.ink_primary } else { t.ink_muted };
+    let mx = r.left() + 14.0;
+    let cy = r.center().y;
+    match mark {
+        Mark::None => {}
+        Mark::Check(on) => {
+            let b = Rect::from_center_size(Pos2::new(mx, cy), Vec2::splat(12.0));
+            if on {
+                p.rect_filled(b, CornerRadius::same(3), GODOT_PURPLE);
+                icons::paint(p, b.shrink(1.0), Icon::Check, Color32::WHITE);
+            } else {
+                p.rect_stroke(b, CornerRadius::same(3), Stroke::new(1.0, t.ink_muted), egui::StrokeKind::Inside);
+            }
+        }
+        Mark::Radio(on) => {
+            p.circle_stroke(Pos2::new(mx, cy), 6.0, Stroke::new(1.0, if on { t.accent } else { t.ink_muted }));
+            if on {
+                p.circle_filled(Pos2::new(mx, cy), 3.0, t.accent);
+            }
+        }
+    }
+    let ix = r.left() + 40.0;
+    if let Some(ic) = icon {
+        icons::paint(p, Rect::from_center_size(Pos2::new(ix, cy), Vec2::splat(16.0)), ic, ink);
+    }
+    let sc_w = if shortcut.is_empty() { 0.0 } else { ui.fonts_mut(|f| f.layout_no_wrap(shortcut.to_string(), egui::FontId::proportional(13.0), t.ink_muted).size().x) + 16.0 };
+    let tx = ix + 18.0;
+    let clip = p.with_clip_rect(Rect::from_min_max(Pos2::new(tx, r.top()), Pos2::new(r.right() - 8.0 - sc_w, r.bottom())));
+    clip.text(Pos2::new(tx, cy), Align2::LEFT_CENTER, label, egui::FontId::proportional(15.0), ink);
+    if !shortcut.is_empty() {
+        p.text(Pos2::new(r.right() - 12.0, cy), Align2::RIGHT_CENTER, shortcut, egui::FontId::proportional(13.0), t.ink_muted);
+    }
+    resp
+}
+
+/// A command row; `mark` says whether it shows a check or radio for its state.
+fn menu_act(ui: &mut egui::Ui, app: &mut App, act: Act, label: Option<&str>, mark: Mark) -> bool {
+    let on = crate::ux::act_active(app, act);
+    let mark = match mark {
+        Mark::Check(_) => Mark::Check(on),
+        Mark::Radio(_) => Mark::Radio(on),
+        Mark::None => Mark::None,
+    };
+    let en = act.enabled(app);
+    let label = label.map_or_else(|| tr(act.label()), tr);
+    if menu_item(ui, mark, crate::ui::top_bar::icon_for_act(act), label, &act.shortcut_text(), en).clicked() && en {
+        act.run(app, ui.ctx());
+        return true;
+    }
+    false
+}
+
+/// The ☰ menu of the Godot ATLAS: one scrolling list with sections.
+/// Every other command stays one tap away in «All Commands».
+/// Returns true when the menu should close.
+pub fn main_menu_list(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    subpage: &mut Option<&'static str>,
+    side: &mut Option<MobileSide>,
+    timeline_open: &mut bool,
+) -> bool {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    let mut close = false;
+    menu_section(ui, "Project");
+    if menu_item(ui, Mark::None, Some(Icon::Sheet), tr("Scene Objects"), "", true).clicked() {
+        *side = Some(MobileSide::Objects);
+        *timeline_open = false;
+        close = true;
+    }
+    for a in [Act::Search, Act::Save, Act::Open, Act::Import, Act::Library] {
+        close |= menu_act(ui, app, a, None, Mark::None);
+    }
+    menu_section(ui, "View");
+    for (a, l) in [
+        (Act::ViewFront, "Front"),
+        (Act::ViewBack, "Rear"),
+        (Act::ViewRight, "Right"),
+        (Act::ViewLeft, "Left"),
+        (Act::ViewTop, "Top"),
+        (Act::ViewBottom, "Bottom"),
+    ] {
+        close |= menu_act(ui, app, a, Some(l), Mark::None);
+    }
+    menu_section(ui, "Viewport Camera");
+    close |= menu_act(ui, app, Act::ToggleOrtho, Some("Orthographic"), Mark::Check(false));
+    close |= menu_act(ui, app, Act::FrameSelected, None, Mark::None);
+    close |= menu_act(ui, app, Act::FrameAll, None, Mark::None);
+    close |= menu_act(ui, app, Act::ViewCamera, Some("Camera View"), Mark::Check(false));
+    if menu_item(ui, Mark::Check(app.show_grid), Some(Icon::Grid), tr("Grid"), "", true).clicked() {
+        app.show_grid = !app.show_grid;
+    }
+    menu_section(ui, "Viewport (does not change the render)");
+    close |= menu_act(ui, app, Act::ToggleXray, None, Mark::Check(false));
+    close |= menu_act(ui, app, Act::ToggleWireOnTop, None, Mark::Check(false));
+    close |= menu_act(ui, app, Act::ToggleFaceOrientation, None, Mark::Check(false));
+    menu_section(ui, "Shading");
+    for (a, l) in [(Act::ShadingWire, "Wireframe"), (Act::ShadingSolid, "Solid"), (Act::ShadingMaterial, "Material")] {
+        close |= menu_act(ui, app, a, Some(l), Mark::Radio(false));
+    }
+    menu_section(ui, "Create");
+    if menu_item(ui, Mark::None, Some(Icon::Camera), tr("Render Image or Video…"), "", true).clicked() {
+        *subpage = Some("Render");
+    }
+    if menu_item(ui, Mark::None, Some(Icon::Save), tr("Export 3D Model…"), "", true).clicked() {
+        *subpage = Some("Export");
+    }
+    menu_section(ui, "Application");
+    close |= menu_act(ui, app, Act::Preferences, None, Mark::None);
+    close |= menu_act(ui, app, Act::ToggleToaster, None, Mark::Check(false));
+    if menu_item(ui, Mark::Check(app.prefs.show_stats), Some(Icon::Sliders), tr("Performance Monitor"), "", true).clicked() {
+        Act::ToggleStats.run(app, ui.ctx());
+    }
+    close |= menu_act(ui, app, Act::Help, Some("Getting Started Guide"), Mark::None);
+    close |= menu_act(ui, app, Act::About, None, Mark::None);
+    if menu_item(ui, Mark::None, Some(Icon::More), tr("All Commands"), "", true).clicked() {
+        *subpage = Some("All Commands");
+    }
+    crate::ui::primitives::hairline_sep(ui);
+    close |= menu_act(ui, app, Act::Home, Some("Close Project"), Mark::None);
+    close
 }

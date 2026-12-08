@@ -84,6 +84,7 @@ pub fn icon_for_act(a: Act) -> Option<Icon> {
         ToggleTimeline => Icon::Timeline,
         ToggleSidebar => Icon::SidebarRight,
         ToggleStats => Icon::Sliders,
+        ToggleToaster => Icon::Sun,
         CleanView | ShowAllPanels => Icon::FrameAll,
         InsertKey => Icon::Diamond,
         PlayPause => Icon::Play,

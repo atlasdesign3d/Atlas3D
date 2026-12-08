@@ -2654,3 +2654,23 @@ Import Model§Importar modelo
 Library§Biblioteca
 3D creation studio§Estudio de creación 3D
 version§versión
+Toaster Mode (low-end phone)§Modo tostadora (móvil de gama baja)
+Toaster mode off.§Modo tostadora desactivado.
+Toaster mode on: lower resolution and effects in the view, no shadows, small textures and 30 FPS. The final render keeps full quality.§Modo tostadora activado: menos resolución y efectos en el visor, sin sombras, texturas pequeñas y 30 FPS. El render final sigue saliendo con toda la calidad.
+Front§Frontal
+Rear§Trasera
+Top§Superior
+Bottom§Inferior
+Viewport Camera§Cámara del visor
+Viewport (does not change the render)§Visor (no cambia el render)
+Render Image or Video…§Renderizar imagen o vídeo…
+Export 3D Model…§Exportar modelo 3D…
+Application§Aplicación
+Performance Monitor§Monitor de rendimiento
+Getting Started Guide§Guía de inicio
+All Commands§Todas las órdenes
+Close Project§Cerrar proyecto
+Toaster Mode§Modo tostadora
+Yes§Sí
+No§No
+Open Project§Abrir proyecto

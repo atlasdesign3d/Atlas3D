@@ -901,6 +901,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     crate::actions::Act::Favorites.run(app, ctx);
                 }
                 "favempty" => crate::actions::Act::Favorites.run(app, ctx),
+                "mainmenu" => crate::ui::mobile_menu::open(ctx, crate::ui::mobile_menu::MenuKind::Main),
                 "lowview" => {
                     // Low camera over the floor: checks the grid towards the horizon.
                     app.view.pitch = std::env::var("ATLAS_PITCH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.12);

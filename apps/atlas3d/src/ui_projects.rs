@@ -258,29 +258,49 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                 });
             });
 
-            // The five main actions in one row (two per row on a narrow phone).
-            let btn_h = if touch { (row_h + 8.0).max(52.0) } else { 46.0 };
+            // The actions of the Godot start screen, each as wide as its
+            // text, wrapping on a narrow phone (plus Import and Library).
+            let btn_h = if touch { (row_h + 4.0).max(48.0) } else { 44.0 };
+            let toaster = app.prefs.quality == Some(atlas_core::perf::Profile::Toaster);
+            let toaster_label = format!("{}: {}", tr("Toaster Mode"), if toaster { tr("Yes") } else { tr("No") });
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(space::SM);
-                let per_row = if narrow { 2.0 } else { 5.0 };
-                let gaps = space::SM * (per_row - 1.0);
-                let w = ((ui.available_width() - gaps) / per_row).floor().max(110.0);
-                if home_button(ui, HomeGlyph::Plus, tr("New Project"), Vec2::new(w, btn_h), true).clicked() {
+                let fit = |ui: &egui::Ui, label: &str| {
+                    let w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), tokens::font_semibold(type_scale::BODY + 2.0), Color32::WHITE).size().x);
+                    Vec2::new(w + 36.0 + 16.0, btn_h)
+                };
+                let l = tr("New Project");
+                if home_button(ui, HomeGlyph::Plus, l, fit(ui, l), true).clicked() {
                     create_and_open_new_project(app, &root);
                     close = true;
                 }
-                if home_button(ui, HomeGlyph::Download, tr("Import Model"), Vec2::new(w, btn_h), false).clicked() {
+                let l = tr("Open Project");
+                if home_button(ui, HomeGlyph::Folder, l, fit(ui, l), false).clicked() {
+                    Act::Open.run(app, ctx);
+                }
+                if home_button(ui, HomeGlyph::Toaster, &toaster_label, fit(ui, &toaster_label), toaster).clicked() {
+                    Act::ToggleToaster.run(app, ctx);
+                }
+                let l = tr("Preferences");
+                if home_button(ui, HomeGlyph::Gear, l, fit(ui, l), false).clicked() {
+                    Act::Preferences.run(app, ctx);
+                }
+                let l = tr("Getting Started Guide");
+                if home_button(ui, HomeGlyph::Book, l, fit(ui, l), false).clicked() {
+                    Act::Help.run(app, ctx);
+                }
+                let l = tr("About");
+                if home_button(ui, HomeGlyph::Info, l, fit(ui, l), false).clicked() {
+                    Act::About.run(app, ctx);
+                }
+                let l = tr("Import Model");
+                if home_button(ui, HomeGlyph::Download, l, fit(ui, l), false).clicked() {
                     Act::Import.run(app, ctx);
                     close = true;
                 }
-                if home_button(ui, HomeGlyph::Folder, tr("Library"), Vec2::new(w, btn_h), false).clicked() {
+                let l = tr("Library");
+                if home_button(ui, HomeGlyph::Folder, l, fit(ui, l), false).clicked() {
                     Act::Library.run(app, ctx);
-                }
-                if home_button(ui, HomeGlyph::Gear, tr("Preferences"), Vec2::new(w, btn_h), false).clicked() {
-                    Act::Preferences.run(app, ctx);
-                }
-                if home_button(ui, HomeGlyph::Info, tr("About"), Vec2::new(w, btn_h), false).clicked() {
-                    Act::About.run(app, ctx);
                 }
             });
 
@@ -1039,6 +1059,8 @@ enum HomeGlyph {
     Folder,
     Gear,
     Info,
+    Book,
+    Toaster,
 }
 
 /// A big start screen button: icon and text on the left, solid fill (the
@@ -1085,6 +1107,18 @@ fn home_button(ui: &mut egui::Ui, glyph: HomeGlyph, label: &str, size: Vec2, pri
         }
         HomeGlyph::Gear => {
             icons::paint(p, Rect::from_center_size(gc, Vec2::splat(18.0)), Icon::Settings, ink);
+        }
+        HomeGlyph::Book => {
+            // Open book: two pages and the spine.
+            let l = gc + Vec2::new(-8.0, -6.0);
+            p.rect_stroke(Rect::from_min_max(l, gc + Vec2::new(0.0, 7.0)), CornerRadius::same(1), st, egui::StrokeKind::Middle);
+            p.rect_stroke(Rect::from_min_max(gc + Vec2::new(0.0, -6.0), gc + Vec2::new(8.0, 7.0)), CornerRadius::same(1), st, egui::StrokeKind::Middle);
+        }
+        HomeGlyph::Toaster => {
+            // Toaster: a box with two slots.
+            p.rect_stroke(Rect::from_min_max(gc + Vec2::new(-8.0, -3.0), gc + Vec2::new(8.0, 7.0)), CornerRadius::same(3), st, egui::StrokeKind::Middle);
+            p.line_segment([gc + Vec2::new(-4.0, -7.0), gc + Vec2::new(-4.0, -3.0)], st);
+            p.line_segment([gc + Vec2::new(3.0, -7.0), gc + Vec2::new(3.0, -3.0)], st);
         }
         HomeGlyph::Info => {
             p.circle_stroke(gc, 8.5, st);
