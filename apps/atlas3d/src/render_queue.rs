@@ -488,15 +488,15 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         ui.end_row();
                         ui.label(tr("Size"));
                         ui.horizontal(|ui| {
-                            changed |= ui.add(egui::DragValue::new(&mut job.width).range(16..=8192).suffix(" px")).changed();
+                            changed |= ui.add(egui::DragValue::new(&mut job.width).update_while_editing(false).range(16..=8192).suffix(" px")).changed();
                             ui.label("×");
-                            changed |= ui.add(egui::DragValue::new(&mut job.height).range(16..=8192).suffix(" px")).changed();
+                            changed |= ui.add(egui::DragValue::new(&mut job.height).update_while_editing(false).range(16..=8192).suffix(" px")).changed();
                         });
                         ui.end_row();
                         ui.label(tr("Quality"));
                         ui.horizontal(|ui| {
-                            changed |= ui.add(egui::DragValue::new(&mut job.samples).range(1..=4).prefix(format!("{} ", tr("Smooth edges")))).changed();
-                            changed |= ui.add(egui::DragValue::new(&mut job.passes).range(1..=Progressive::MAX_PASSES).suffix(format!(" {}", tr("passes")))).changed();
+                            changed |= ui.add(egui::DragValue::new(&mut job.samples).update_while_editing(false).range(1..=4).prefix(format!("{} ", tr("Smooth edges")))).changed();
+                            changed |= ui.add(egui::DragValue::new(&mut job.passes).update_while_editing(false).range(1..=Progressive::MAX_PASSES).suffix(format!(" {}", tr("passes")))).changed();
                         });
                         ui.end_row();
                         ui.label(tr("Format"));
@@ -520,14 +520,14 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         if job.format.is_animation() {
                             ui.label(tr("Frames"));
                             ui.horizontal(|ui| {
-                                changed |= ui.add(egui::DragValue::new(&mut job.frame_start)).changed();
+                                changed |= ui.add(egui::DragValue::new(&mut job.frame_start).update_while_editing(false)).changed();
                                 ui.label("–");
-                                changed |= ui.add(egui::DragValue::new(&mut job.frame_end)).changed();
+                                changed |= ui.add(egui::DragValue::new(&mut job.frame_end).update_while_editing(false)).changed();
                             });
                             ui.end_row();
                         } else {
                             ui.label(tr("Frame"));
-                            changed |= ui.add(egui::DragValue::new(&mut job.frame_start)).changed();
+                            changed |= ui.add(egui::DragValue::new(&mut job.frame_start).update_while_editing(false)).changed();
                             ui.end_row();
                         }
                     });

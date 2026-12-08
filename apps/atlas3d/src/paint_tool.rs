@@ -360,10 +360,12 @@ pub fn new_texture(app: &mut App, id: ObjId) {
 fn prepare_texture(app: &mut App, id: ObjId) -> bool {
     validate(app);
     if app.scene.get(id).and_then(|o| o.mesh()).is_none_or(|m| !m.has_uvs()) {
-        if let Some(m) = app.scene.get_mut(id).and_then(|o| o.mesh_mut()) {
-            m.unwrap_smart(None);
-        }
-        app.toast(tr("UVs were created with Smart UV Unwrap"));
+        // The first stroke used to unwrap the UVs on its own (Smart UV), with
+        // no undo step and a layout the user did not choose: on a sculpted
+        // or dense mesh the paint then came out in scattered patches. The UVs
+        // are the user's choice: say what is missing and paint nothing.
+        app.toast(tr("This object has no UVs yet: unwrap it first (UV › Smart UV Unwrap), or paint on Vertices"));
+        return false;
     }
     if app.paint.live.as_ref().is_some_and(|l| l.obj == id) {
         return true;

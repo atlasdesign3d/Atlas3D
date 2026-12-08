@@ -1267,7 +1267,7 @@ impl App {
             // The view never pays for more than the quality profile allows.
             perf.limit_look(&mut lighting);
         }
-        let lod_budget = if !for_render && self.mode == Mode::Object && self.camera_moving() { perf.moving_tris } else { 0 };
+        let lod_budget = if !for_render && self.mode == Mode::Object && self.camera_moving() && !self.prefs.sharp_moving { perf.moving_tris } else { 0 };
         let mut tint = Vec::new();
         if !for_render && self.mode == Mode::Edit && !self.rig_ui.painting {
             if let Some((e, p, t)) = self.edit_overlay() {
@@ -1567,8 +1567,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     Handle::Center(k) => (k, None),
                 };
                 app.begin_xform(kind, axis, start, true);
+                // Right after Extrude (touch): moving goes along the faces' normal.
+                let along = match &app.extrude_axis {
+                    Some((a, sel)) if kind == XKind::Move && app.mode == Mode::Edit && *sel == app.edit_sel => Some(*a),
+                    _ => None,
+                };
+                if along.is_none() && kind == XKind::Move {
+                    app.extrude_axis = None;
+                }
                 if let Some(x) = app.xform.as_mut() {
                     x.mouse = mouse.unwrap_or(start);
+                    if let Some(a) = along {
+                        x.custom_axis = Some(a);
+                        x.axis = None;
+                    }
                 }
                 app.update_xform(app.snap ^ (mods.command || mods.ctrl));
                 ctx.request_repaint();

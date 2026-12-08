@@ -315,7 +315,7 @@ pub fn emitter_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     elastic_scrub(ui, ("fx_amount", id), tr("Amount"), &mut fx.amount, 0.05, 4.0, 0.05, "", false);
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(tr("Seed")).color(t.ink_secondary));
-        ui.add(egui::DragValue::new(&mut fx.seed).range(1..=99999));
+        ui.add(egui::DragValue::new(&mut fx.seed).update_while_editing(false).range(1..=99999));
         if secondary_button(ui, Some(Icon::Reset), tr("New variation"), egui::Vec2::ZERO)
             .on_hover_text(tr("Another random look"))
             .clicked()
@@ -329,7 +329,7 @@ pub fn emitter_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     if one_shot {
         ui.horizontal(|ui| {
             ui.label(egui::RichText::new(tr("Start frame")).color(t.ink_secondary));
-            ui.add(egui::DragValue::new(&mut fx.start_frame));
+            ui.add(egui::DragValue::new(&mut fx.start_frame).update_while_editing(false));
             if secondary_button(ui, Some(Icon::Diamond), tr("Start here"), egui::Vec2::ZERO)
                 .on_hover_text(tr("Start on the current frame"))
                 .clicked()
@@ -371,16 +371,16 @@ fn custom_params(ui: &mut egui::Ui, id: ObjId, p: &mut EmitterParams) {
     elastic_scrub_u32(ui, ("fx_maxp", id), tr("Max particles"), &mut p.max_particles, 50, 8000, "");
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(tr("Lifetime")).color(t.ink_secondary));
-        ui.add(egui::DragValue::new(&mut p.life_min).speed(0.05).range(0.05..=30.0).suffix(" s"));
+        ui.add(egui::DragValue::new(&mut p.life_min).update_while_editing(false).speed(0.05).range(0.05..=30.0).suffix(" s"));
         ui.label("-");
-        ui.add(egui::DragValue::new(&mut p.life_max).speed(0.05).range(0.05..=30.0).suffix(" s"));
+        ui.add(egui::DragValue::new(&mut p.life_max).update_while_editing(false).speed(0.05).range(0.05..=30.0).suffix(" s"));
     });
     p.life_min = p.life_min.min(p.life_max);
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(tr("Speed")).color(t.ink_secondary));
-        ui.add(egui::DragValue::new(&mut p.speed_min).speed(0.05).range(0.0..=60.0).suffix(" m/s"));
+        ui.add(egui::DragValue::new(&mut p.speed_min).update_while_editing(false).speed(0.05).range(0.0..=60.0).suffix(" m/s"));
         ui.label("-");
-        ui.add(egui::DragValue::new(&mut p.speed_max).speed(0.05).range(0.0..=60.0).suffix(" m/s"));
+        ui.add(egui::DragValue::new(&mut p.speed_max).update_while_editing(false).speed(0.05).range(0.0..=60.0).suffix(" m/s"));
     });
     p.speed_min = p.speed_min.min(p.speed_max);
     elastic_scrub(ui, ("fx_spread", id), tr("Spread"), &mut p.spread_deg, 0.0, 180.0, 1.0, " deg", false);
@@ -388,9 +388,9 @@ fn custom_params(ui: &mut egui::Ui, id: ObjId, p: &mut EmitterParams) {
     elastic_scrub(ui, ("fx_drag", id), tr("Drag"), &mut p.drag, 0.0, 5.0, 0.05, "", false);
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(tr("Size")).color(t.ink_secondary));
-        ui.add(egui::DragValue::new(&mut p.size_min).speed(0.005).range(0.005..=5.0).suffix(" m"));
+        ui.add(egui::DragValue::new(&mut p.size_min).update_while_editing(false).speed(0.005).range(0.005..=5.0).suffix(" m"));
         ui.label("-");
-        ui.add(egui::DragValue::new(&mut p.size_max).speed(0.005).range(0.005..=5.0).suffix(" m"));
+        ui.add(egui::DragValue::new(&mut p.size_max).update_while_editing(false).speed(0.005).range(0.005..=5.0).suffix(" m"));
     });
     p.size_min = p.size_min.min(p.size_max);
     elastic_scrub(ui, ("fx_grow", id), tr("Grow (end size x)"), &mut p.size_end, 0.0, 4.0, 0.05, "", false);
@@ -412,8 +412,8 @@ fn custom_params(ui: &mut egui::Ui, id: ObjId, p: &mut EmitterParams) {
     }
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(tr("Fade in/out")).color(t.ink_secondary));
-        ui.add(egui::DragValue::new(&mut p.fade_in).speed(0.01).range(0.0..=1.0));
-        ui.add(egui::DragValue::new(&mut p.fade_out).speed(0.01).range(0.0..=1.0));
+        ui.add(egui::DragValue::new(&mut p.fade_in).update_while_editing(false).speed(0.01).range(0.0..=1.0));
+        ui.add(egui::DragValue::new(&mut p.fade_out).update_while_editing(false).speed(0.01).range(0.0..=1.0));
     });
     if p.fade_in + p.fade_out > 1.0 {
         let k = 1.0 / (p.fade_in + p.fade_out);
@@ -434,7 +434,7 @@ fn custom_params(ui: &mut egui::Ui, id: ObjId, p: &mut EmitterParams) {
     elastic_scrub(ui, ("fx_stretch", id), tr("Stretch along motion"), &mut p.stretch, 0.0, 6.0, 0.1, "", false);
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(tr("Burst")).color(t.ink_secondary));
-        ui.add(egui::DragValue::new(&mut p.burst).range(0..=2000));
+        ui.add(egui::DragValue::new(&mut p.burst).update_while_editing(false).range(0..=2000));
         ui.checkbox(&mut p.one_shot, tr("One shot"));
     });
     ui.label(egui::RichText::new(tr("Sprite")).color(t.ink_secondary));
@@ -519,7 +519,7 @@ fn handoff_ui(app: &mut App, ui: &mut egui::Ui, id: ObjId, o: &atlas_core::scene
                 *value = on.then_some(app.frame.round());
             }
             if let Some(f) = value {
-                ui.add(egui::DragValue::new(f).speed(0.5));
+                ui.add(egui::DragValue::new(f).update_while_editing(false).speed(0.5));
                 if ui.small_button(tr("Now")).clicked() {
                     *f = app.frame.round();
                 }

@@ -279,13 +279,13 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
         let s = &mut app.mt.spin;
         egui::Grid::new("spin_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
             ui.label(tr("Steps"));
-            ui.add(egui::DragValue::new(&mut s.steps).range(1..=256));
+            ui.add(egui::DragValue::new(&mut s.steps).update_while_editing(false).range(1..=256));
             ui.end_row();
             ui.label(tr("Angle"));
-            ui.add(egui::DragValue::new(&mut s.angle).range(-720.0..=720.0).suffix("°"));
+            ui.add(egui::DragValue::new(&mut s.angle).update_while_editing(false).range(-720.0..=720.0).suffix("°"));
             ui.end_row();
             ui.label(tr("Screw height"));
-            ui.add(egui::DragValue::new(&mut s.pitch).speed(0.05).suffix(" m"));
+            ui.add(egui::DragValue::new(&mut s.pitch).update_while_editing(false).speed(0.05).suffix(" m"));
             ui.end_row();
             ui.label(tr("Axis"));
             ui.horizontal(|ui| {

@@ -321,7 +321,7 @@ fn desktop_header(app: &mut App, ui: &mut egui::Ui) {
                 let mut f = app.frame as i32;
                 if ui
                     .add(
-                        egui::DragValue::new(&mut f)
+                        egui::DragValue::new(&mut f).update_while_editing(false)
                             .speed(0.3)
                             .fixed_decimals(0),
                     )
@@ -488,7 +488,7 @@ fn compact_header(app: &mut App, ui: &mut egui::Ui, close_timeline: Option<&mut 
         let mut f = app.frame as i32;
         ui.add_sized(
             Vec2::new(if ultra_narrow { 46.0 } else { 60.0 }, btn_h),
-            egui::DragValue::new(&mut f).speed(0.3).prefix("f:"),
+            egui::DragValue::new(&mut f).update_while_editing(false).speed(0.3).prefix("f:"),
         );
         if f != app.frame as i32 {
             app.set_frame(f as f32);
@@ -611,9 +611,9 @@ pub(crate) fn playback_overflow_popup(
             // Start / End range
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("Start")).color(t.ink_secondary));
-                ui.add(egui::DragValue::new(&mut app.scene.frame_start).range(-10000..=app.scene.frame_end));
+                ui.add(egui::DragValue::new(&mut app.scene.frame_start).update_while_editing(false).range(-10000..=app.scene.frame_end));
                 ui.label(RichText::new(tr("End")).color(t.ink_secondary));
-                ui.add(egui::DragValue::new(&mut app.scene.frame_end).range(app.scene.frame_start..=100000));
+                ui.add(egui::DragValue::new(&mut app.scene.frame_end).update_while_editing(false).range(app.scene.frame_start..=100000));
             });
 
             let mut prev_on = app.scene.preview_range.is_some();
@@ -622,8 +622,8 @@ pub(crate) fn playback_overflow_popup(
             }
             if let Some([a, b]) = app.scene.preview_range.as_mut() {
                 ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(a).range(-10000..=100000).prefix(format!("{} ", tr("Start"))));
-                    ui.add(egui::DragValue::new(b).range(-10000..=100000).prefix(format!("{} ", tr("End"))));
+                    ui.add(egui::DragValue::new(a).update_while_editing(false).range(-10000..=100000).prefix(format!("{} ", tr("Start"))));
+                    ui.add(egui::DragValue::new(b).update_while_editing(false).range(-10000..=100000).prefix(format!("{} ", tr("End"))));
                 });
             }
 

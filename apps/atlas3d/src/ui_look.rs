@@ -598,12 +598,12 @@ pub fn look_advanced_tab(app: &mut App, ui: &mut egui::Ui) {
             effect_row(ui, &mut l.fog, "Fog", "Haze that grows with distance (and can stay near the ground)", |ui| {
                 slider(ui, "Density", &mut l.fog_density, 0.0..=0.5);
                 ui.label(tr("Start"));
-                ui.add(egui::DragValue::new(&mut l.fog_start).speed(0.1).range(0.0..=1000.0).suffix(" m"));
+                ui.add(egui::DragValue::new(&mut l.fog_start).update_while_editing(false).speed(0.1).range(0.0..=1000.0).suffix(" m"));
                 ui.end_row();
                 slider(ui, "Ground fog", &mut l.fog_falloff, 0.0..=4.0);
                 if l.fog_falloff > 0.0 {
                     ui.label(tr("Fog height"));
-                    ui.add(egui::DragValue::new(&mut l.fog_height).speed(0.05).range(-100.0..=100.0).suffix(" m"));
+                    ui.add(egui::DragValue::new(&mut l.fog_height).update_while_editing(false).speed(0.05).range(-100.0..=100.0).suffix(" m"));
                     ui.end_row();
                 }
                 ui.label(tr("Color"));
@@ -693,7 +693,7 @@ pub fn camera_dof_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             ui.end_row();
             if d.focus_object.is_none() {
                 ui.label(tr("Focus distance"));
-                ui.add(egui::DragValue::new(&mut d.focus_distance).speed(0.05).range(0.05..=10000.0).suffix(" m"));
+                ui.add(egui::DragValue::new(&mut d.focus_distance).update_while_editing(false).speed(0.05).range(0.05..=10000.0).suffix(" m"));
                 ui.end_row();
             }
             ui.label(tr("Aperture"));

@@ -174,6 +174,16 @@ fn shading_icon(s: Shading) -> Icon {
 }
 
 /// Unified pure-ASCII vector-icon main menu (shared by Desktop Top Bar and Mobile Top-Right).
+/// A submenu whose content scrolls when it is taller than the screen. On a
+/// phone the Render (and other) submenus did not fit: trying to move them
+/// with a finger tapped their entries instead of scrolling.
+fn scroll_menu_button(ui: &mut egui::Ui, title: impl Into<egui::WidgetText>, add: impl FnOnce(&mut egui::Ui)) {
+    ui.menu_button(title, |ui| {
+        let max_h = (ui.ctx().content_rect().height() - 80.0).max(160.0);
+        egui::ScrollArea::vertical().max_height(max_h).show(ui, add);
+    });
+}
+
 pub fn main_menu(
     app: &mut App,
     ui: &mut egui::Ui,
@@ -206,7 +216,7 @@ pub fn main_menu(
             }
 
             hairline_sep(ui);
-            ui.menu_button(RichText::new(tr("File")).color(t.ink_primary), |ui| {
+            scroll_menu_button(ui, RichText::new(tr("File")).color(t.ink_primary), |ui| {
                 ui.set_min_width(220.0);
                 menu_act_rows(
                     ui,
@@ -231,7 +241,7 @@ pub fn main_menu(
                     ],
                 );
                 hairline_sep(ui);
-                ui.menu_button(RichText::new(tr("Export")).color(t.ink_primary), |ui| {
+                scroll_menu_button(ui, RichText::new(tr("Export")).color(t.ink_primary), |ui| {
                     ui.set_min_width(220.0);
                     menu_act_rows(
                         ui,
@@ -248,7 +258,7 @@ pub fn main_menu(
                     );
                 });
                 if !app.prefs.recent.is_empty() {
-                    ui.menu_button(RichText::new(tr("Open Recent")).color(t.ink_primary), |ui| {
+                    scroll_menu_button(ui, RichText::new(tr("Open Recent")).color(t.ink_primary), |ui| {
                         for r in app.prefs.recent.clone() {
                             if menu_row(ui, Some(Icon::Folder), &r, "", false, true).clicked() {
                                 let p = std::path::PathBuf::from(&r);
@@ -263,7 +273,7 @@ pub fn main_menu(
                     });
                 }
             });
-            ui.menu_button(RichText::new(tr("Render")).color(t.ink_primary), |ui| {
+            scroll_menu_button(ui, RichText::new(tr("Render")).color(t.ink_primary), |ui| {
                 ui.set_min_width(220.0);
                 menu_act_rows(
                     ui,
@@ -281,7 +291,7 @@ pub fn main_menu(
                     ],
                 );
             });
-            ui.menu_button(RichText::new(tr("View")).color(t.ink_primary), |ui| {
+            scroll_menu_button(ui, RichText::new(tr("View")).color(t.ink_primary), |ui| {
                 ui.set_min_width(220.0);
                 menu_act_rows(
                     ui,
@@ -302,7 +312,7 @@ pub fn main_menu(
                     ],
                 );
             });
-            ui.menu_button(RichText::new(tr("Workspace")).color(t.ink_primary), |ui| {
+            scroll_menu_button(ui, RichText::new(tr("Workspace")).color(t.ink_primary), |ui| {
                 ui.set_min_width(200.0);
                 for ws in atlas_core::ux::Workspace::ALL {
                     let ic = match ws {
@@ -320,11 +330,11 @@ pub fn main_menu(
                     }
                 }
             });
-            ui.menu_button(RichText::new(tr("Scripting")).color(t.ink_primary), |ui| {
+            scroll_menu_button(ui, RichText::new(tr("Scripting")).color(t.ink_primary), |ui| {
                 ui.set_min_width(200.0);
                 crate::ui_script::menu_items(ui, app);
             });
-            ui.menu_button(RichText::new(tr("Modes")).color(t.ink_primary), |ui| {
+            scroll_menu_button(ui, RichText::new(tr("Modes")).color(t.ink_primary), |ui| {
                 ui.set_min_width(200.0);
                 menu_act_rows(
                     ui,
@@ -339,7 +349,7 @@ pub fn main_menu(
                     ],
                 );
             });
-            ui.menu_button(RichText::new(tr("Look")).color(t.ink_primary), |ui| {
+            scroll_menu_button(ui, RichText::new(tr("Look")).color(t.ink_primary), |ui| {
                 ui.set_max_width(if app.prefs.touch { 340.0 } else { 320.0 });
                 let mut en = app.scene.look.enabled;
                 if toggle_row(ui, tr("Effects on"), &mut en).changed() {
@@ -680,6 +690,10 @@ pub fn show_desktop(
                     if undo.inner.on_hover_text(tr("Undo")).clicked() {
                         app.undo();
                     }
+                    // Room between Undo and the mode tabs: on a tablet a
+                    // finger meant for one often hit the other.
+                    ui.add_space(if crate::ui::shell::is_touch_ui(ui.ctx()) { space::XS * 4.0 } else { space::XS });
+                    hairline_vsep(ui, 22.0);
                 });
             });
         });

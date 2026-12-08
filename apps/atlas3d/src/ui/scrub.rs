@@ -15,6 +15,60 @@ use eframe::egui::{
     Stroke, StrokeKind, Vec2,
 };
 
+// ------------------------------------------------------------------ touch behaviour shared by the scrubbers
+
+/// Phones and tablets: a plain tap must never pop the on-screen keyboard
+/// (a tap while scrolling a panel did); typing a number takes a long press.
+fn wants_typing(ui: &egui::Ui, resp: &Response, moved: bool) -> bool {
+    if crate::ui::shell::is_touch_ui(ui.ctx()) {
+        resp.long_touched() && !moved
+    } else {
+        resp.clicked() && !moved && !resp.double_clicked()
+    }
+}
+
+/// When a typed number is applied: Enter, or a tap / click outside the box.
+/// Losing focus alone does not apply it on a touch screen, because the
+/// keyboard opening or closing can take the focus away before the user is
+/// done (the value used to change by itself).
+fn typing_outcome(ui: &egui::Ui, r: &Response, edit_rect: Rect) -> (bool, bool) {
+    if ui.input(|i| i.key_pressed(Key::Enter)) {
+        return (true, false);
+    }
+    if ui.input(|i| i.key_pressed(Key::Escape)) {
+        return (false, true);
+    }
+    let pressed_outside = ui.input(|i| {
+        i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !edit_rect.expand(4.0).contains(p))
+    });
+    if pressed_outside {
+        return (true, false);
+    }
+    if !crate::ui::shell::is_touch_ui(ui.ctx()) && r.lost_focus() {
+        return (true, false);
+    }
+    (false, false)
+}
+
+/// Touch: a drag changes the value only once it clearly goes sideways
+/// (`horizontal`) or up-down (`!horizontal`); a swipe the other way is a
+/// scroll of the panel, not a change.
+fn touch_drag_allowed(ui: &egui::Ui, resp: &Response, horizontal: bool) -> bool {
+    if !crate::ui::shell::is_touch_ui(ui.ctx()) {
+        return true;
+    }
+    let tot = resp.total_drag_delta().unwrap_or_default();
+    if tot.length() < 10.0 {
+        return false;
+    }
+    if horizontal { tot.x.abs() > tot.y.abs() * 1.3 } else { tot.y.abs() > tot.x.abs() * 1.3 }
+}
+
+/// Finer control on touch: a finger moves more than a mouse for the same intent.
+fn touch_gain(ui: &egui::Ui) -> f32 {
+    if crate::ui::shell::is_touch_ui(ui.ctx()) { 0.4 } else { 1.0 }
+}
+
 // ------------------------------------------------------------------ elastic horizontal scrubber
 
 #[derive(Clone)]
@@ -107,13 +161,9 @@ pub fn elastic_scrub_w(
                 .frame(egui::Frame::NONE),
         );
         r.request_focus();
-        if ui.input(|i| i.key_pressed(Key::Enter)) {
-            committed = true;
-        } else if ui.input(|i| i.key_pressed(Key::Escape)) {
-            cancelled = true;
-        } else if r.lost_focus() {
-            committed = true;
-        }
+        let (c, x) = typing_outcome(ui, &r, edit_rect);
+        committed = committed || c;
+        cancelled = cancelled || x;
         let mut out_resp = r;
         if committed {
             if let Ok(parsed) = buf.trim().parse::<f32>() {
@@ -145,12 +195,12 @@ pub fn elastic_scrub_w(
         st.raw = *value;
     }
 
-    if resp.dragged() {
+    if resp.dragged() && touch_drag_allowed(ui, &resp, true) {
         let dx = resp.drag_delta().x;
         if dx.abs() > 0.1 {
             st.moved = true;
         }
-        let mult = if shift { 0.1 } else { 1.0 };
+        let mult = if shift { 0.1 } else { 1.0 } * touch_gain(ui);
         let px_span = (w * 0.85).max(110.0);
         st.raw += (dx / px_span) * span * mult;
 
@@ -186,7 +236,7 @@ pub fn elastic_scrub_w(
         st.sx.t = 1.0;
         st.sy.t = 1.0;
         st.tx.t = 0.0;
-    } else if resp.clicked() && !st.moved && !resp.double_clicked() {
+    } else if wants_typing(ui, &resp, st.moved) {
         st.editing = Some(format!("{:.3}", *value).trim_end_matches('0').trim_end_matches('.').to_string());
     }
 
@@ -431,13 +481,9 @@ fn axis_scrub_cell(
                 .frame(egui::Frame::NONE),
         );
         r.request_focus();
-        if ui.input(|i| i.key_pressed(Key::Enter)) {
-            committed = true;
-        } else if ui.input(|i| i.key_pressed(Key::Escape)) {
-            cancelled = true;
-        } else if r.lost_focus() {
-            committed = true;
-        }
+        let (c, x) = typing_outcome(ui, &r, edit_rect);
+        committed = committed || c;
+        cancelled = cancelled || x;
         if committed {
             if let Ok(parsed) = buf.trim().parse::<f32>() {
                 if parsed.is_finite() && (*value - parsed).abs() > 1e-6 {
@@ -463,12 +509,12 @@ fn axis_scrub_cell(
         st.moved = false;
         st.raw = *value;
     }
-    if resp.dragged() {
+    if resp.dragged() && touch_drag_allowed(ui, &resp, true) {
         let dx = resp.drag_delta().x;
         if dx.abs() > 0.1 {
             st.moved = true;
         }
-        let mult = if shift { 0.1 } else { 1.0 };
+        let mult = if shift { 0.1 } else { 1.0 } * touch_gain(ui);
         st.raw += dx * speed.max(1e-4) * mult;
         let quant = if speed >= 0.5 { 0.1 } else { 0.001 };
         let next = (st.raw / quant).round() * quant;
@@ -479,7 +525,7 @@ fn axis_scrub_cell(
     }
     if resp.drag_stopped() {
         st.dragging = false;
-    } else if resp.clicked() && !st.moved {
+    } else if wants_typing(ui, &resp, st.moved) {
         st.editing = Some(format!("{:.3}", *value).trim_end_matches('0').trim_end_matches('.').to_string());
     }
 
@@ -816,11 +862,9 @@ pub fn elastic_touch_rail_with_height(
                                     .desired_width(64.0),
                             );
                             r.request_focus();
-                            if ui.input(|i| i.key_pressed(Key::Enter)) || r.lost_focus() {
-                                committed = true;
-                            } else if ui.input(|i| i.key_pressed(Key::Escape)) {
-                                cancelled = true;
-                            }
+                            let (c, x) = typing_outcome(ui, &r, r.rect.expand(40.0));
+                            committed = committed || c;
+                            cancelled = cancelled || x;
                         });
                     });
             });
@@ -907,7 +951,7 @@ pub fn elastic_touch_rail_with_height(
         st.sx.t = if receded { 0.94 } else { 1.0 };
         st.sy.t = if receded { 0.94 } else { 1.0 };
         st.ty.t = external_dodge_y;
-    } else if resp.clicked() && !st.moved && !resp.double_clicked() {
+    } else if wants_typing(ui, &resp, st.moved) {
         st.editing = Some(
             format!("{:.3}", *value)
                 .trim_end_matches('0')

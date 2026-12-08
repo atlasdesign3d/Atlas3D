@@ -126,13 +126,13 @@ pub fn cinema_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             }
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("Variation")).color(t.ink_secondary));
-                ui.add(egui::DragValue::new(&mut obj.shake.seed).range(0..=9999))
+                ui.add(egui::DragValue::new(&mut obj.shake.seed).update_while_editing(false).range(0..=9999))
                     .on_hover_text(tr("Another number gives another, repeatable motion"));
             });
             if obj.shake.style == ShakeStyle::Explosion {
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(tr("Blast frame")).color(t.ink_secondary));
-                    ui.add(egui::DragValue::new(&mut obj.shake.start).speed(1.0));
+                    ui.add(egui::DragValue::new(&mut obj.shake.start).update_while_editing(false).speed(1.0));
                     if secondary_button(ui, None, tr("This frame"), Vec2::ZERO).clicked() {
                         obj.shake.start = frame;
                     }
@@ -259,7 +259,7 @@ pub fn light_fx_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             elastic_scrub(ui, ("flk_spd", id), tr("Speed"), &mut fx.flicker.speed, 0.5, 20.0, 0.2, "", false);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("Variation")).color(t.ink_secondary));
-                ui.add(egui::DragValue::new(&mut fx.flicker.seed).range(0..=9999))
+                ui.add(egui::DragValue::new(&mut fx.flicker.seed).update_while_editing(false).range(0..=9999))
                     .on_hover_text(tr("Another number gives another, repeatable motion"));
             });
         }

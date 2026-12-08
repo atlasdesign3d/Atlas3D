@@ -232,6 +232,14 @@ fn android_main(app: android_activity::AndroidApp) {
         let _ = std::fs::create_dir_all(dir);
     }
     let _ = EXTERNAL_DIR.set(external);
+    // Android has no LANG / LC_* variables: without this the first start (and
+    // any start without saved preferences) was always in English. The phone's
+    // own language becomes the «system» language.
+    if std::env::var_os("LANG").is_none() {
+        if let Some(code) = app.config().language() {
+            std::env::set_var("LANG", code);
+        }
+    }
     // Error log file + panic capture (chains to the hook above).
     crate::stability::install();
     log::info!("ATLAS 3D starting, files at {}", internal.display());

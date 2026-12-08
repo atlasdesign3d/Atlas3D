@@ -1953,6 +1953,7 @@ impl Act {
                 let next = app.prefs.lang.next();
                 app.prefs.lang = next;
                 atlas_core::i18n::set_lang(next);
+                app.prefs_dirty = true;
             }
             ReportBug => app.open_bug_report(ctx),
             ToggleStats => app.prefs.show_stats = !app.prefs.show_stats,

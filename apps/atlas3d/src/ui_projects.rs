@@ -517,6 +517,7 @@ fn home_more_menu_desktop(
             if menu_row(ui, None, l.native_name(), "", app.prefs.lang == l, true).clicked() {
                 app.prefs.lang = l;
                 atlas_core::i18n::set_lang(l);
+                app.prefs_dirty = true;
                 ui.close();
             }
         }
@@ -758,6 +759,7 @@ fn home_touch_sheet(app: &mut App, ctx: &egui::Context, close_home: &mut bool) {
                                 {
                                     app.prefs.lang = l;
                                     atlas_core::i18n::set_lang(l);
+                                    app.prefs_dirty = true;
                                     dismiss = true;
                                 }
                             }

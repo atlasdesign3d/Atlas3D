@@ -75,13 +75,13 @@ pub fn settings_ui(app: &mut App, ui: &mut egui::Ui) {
     ui.checkbox(&mut s.enabled, tr("Onion Skin"));
     egui::Grid::new("onion_settings").num_columns(2).show(ui, |ui| {
         ui.colored_label(egui::Color32::from_rgb(255, 130, 70), tr("Before"));
-        ui.add(egui::DragValue::new(&mut s.before).range(0..=10)).on_hover_text(tr("How many earlier frames to show"));
+        ui.add(egui::DragValue::new(&mut s.before).update_while_editing(false).range(0..=10)).on_hover_text(tr("How many earlier frames to show"));
         ui.end_row();
         ui.colored_label(egui::Color32::from_rgb(90, 160, 255), tr("After"));
-        ui.add(egui::DragValue::new(&mut s.after).range(0..=10)).on_hover_text(tr("How many later frames to show"));
+        ui.add(egui::DragValue::new(&mut s.after).update_while_editing(false).range(0..=10)).on_hover_text(tr("How many later frames to show"));
         ui.end_row();
         ui.label(tr("Every"));
-        ui.add_enabled(!s.keyframes, egui::DragValue::new(&mut s.step).range(1..=100).suffix(format!(" {}", tr("frames"))))
+        ui.add_enabled(!s.keyframes, egui::DragValue::new(&mut s.step).update_while_editing(false).range(1..=100).suffix(format!(" {}", tr("frames"))))
             .on_hover_text(tr("Frames between two ghosts"));
         ui.end_row();
         ui.label(tr("Opacity"));

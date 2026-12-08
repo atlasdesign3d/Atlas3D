@@ -61,6 +61,10 @@ pub enum PropsTab {
     Render,
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -112,6 +116,11 @@ pub struct Prefs {
     pub view_res: f32,
     /// The view gets smaller by itself when it runs under ~24 FPS.
     pub auto_res: bool,
+    /// Keep the view sharp (full resolution and detail) while the camera
+    /// moves. Users found the blur while orbiting / panning annoying; a slow
+    /// device still gets help from `auto_res`.
+    #[serde(default = "yes")]
+    pub sharp_moving: bool,
     /// Redraw a playing animation only as often as its own frame rate.
     pub save_battery: bool,
     /// Particles are drawn in the view (renders always draw them).
@@ -177,6 +186,7 @@ impl Default for Prefs {
             fps_cap: 0,
             view_res: 1.0,
             auto_res: crate::platform::is_mobile(),
+            sharp_moving: true,
             save_battery: true,
             view_effects: true,
             show_stats: false,
@@ -415,6 +425,12 @@ pub struct App {
     /// Touch flow: a tap on the ground puts the active object there.
     pub place_on_tap: bool,
     pub knife_active: bool,
+    /// Preferences changed (language…): saved within seconds instead of the
+    /// usual 30 s, because Android often closes the app without warning.
+    pub prefs_dirty: bool,
+    /// Touch: after Extrude, the gizmo moves the new faces only along their
+    /// normal (as in Blender), while the same elements stay selected.
+    pub extrude_axis: Option<(Vec3, HashSet<u32>)>,
     pub knife_start: Option<egui::Pos2>,
     pub delete_menu: bool,
     pub view: ViewCam,
@@ -546,6 +562,8 @@ impl App {
             multi_select: false,
             place_on_tap: false,
             knife_active: false,
+            prefs_dirty: false,
+            extrude_axis: None,
             knife_start: None,
             delete_menu: false,
             view,
@@ -2095,6 +2113,13 @@ impl App {
         self.edit_op("Extrude", |m, sel| *sel = m.extrude(sel));
         let w = self.scene.world_matrix(id);
         let axis = normal.map(|n| w.transform_vector3(n).normalize_or_zero()).filter(|n| n.length() > 0.5);
+        if crate::ui::shell::is_touch_ui(ctx) {
+            // On a touch screen the next tap would confirm a finger-following
+            // move at once. The new faces wait instead, and the gizmo (arrows
+            // or centre) pushes them straight out along their normal.
+            self.extrude_axis = axis.map(|a| (a, self.edit_sel.clone()));
+            return;
+        }
         self.start_modal(XKind::Move, ctx);
         if let (Some(x), Some(a)) = (self.xform.as_mut(), axis) {
             x.custom_axis = Some(a);
@@ -3968,12 +3993,17 @@ impl eframe::App for App {
         }
     }
 
+    fn auto_save_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(if self.prefs_dirty { 1 } else { 30 })
+    }
+
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if std::env::var_os("ATLAS_SHOT").is_some() {
             return; // self-check runs must not change the user's settings
         }
         eframe::set_value(storage, "prefs", &self.prefs);
         eframe::set_value(storage, "view", &self.view);
+        self.prefs_dirty = false;
         // Android / pause safety: submit unrecorded edits and ALWAYS flush if any
         // recovery or project save job is queued or in-flight before suspension.
         if self.edit_generation > 0 && self.edit_generation != self.last_recovery_gen {
@@ -4147,6 +4177,8 @@ mod fx_generator_tests {
             multi_select: false,
             place_on_tap: false,
             knife_active: false,
+            prefs_dirty: false,
+            extrude_axis: None,
             knife_start: None,
             delete_menu: false,
             view: ViewCam::default(),

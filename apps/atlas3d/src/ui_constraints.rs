@@ -212,25 +212,25 @@ pub fn constraint_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     if axes[0] {
                         ui.horizontal(|ui| {
                             ui.label(tr("Min X"));
-                            ui.add(egui::DragValue::new(&mut min.x).speed(0.05).suffix(" m"));
+                            ui.add(egui::DragValue::new(&mut min.x).update_while_editing(false).speed(0.05).suffix(" m"));
                             ui.label(tr("Max X"));
-                            ui.add(egui::DragValue::new(&mut max.x).speed(0.05).suffix(" m"));
+                            ui.add(egui::DragValue::new(&mut max.x).update_while_editing(false).speed(0.05).suffix(" m"));
                         });
                     }
                     if axes[1] {
                         ui.horizontal(|ui| {
                             ui.label(tr("Min Y"));
-                            ui.add(egui::DragValue::new(&mut min.y).speed(0.05).suffix(" m"));
+                            ui.add(egui::DragValue::new(&mut min.y).update_while_editing(false).speed(0.05).suffix(" m"));
                             ui.label(tr("Max Y"));
-                            ui.add(egui::DragValue::new(&mut max.y).speed(0.05).suffix(" m"));
+                            ui.add(egui::DragValue::new(&mut max.y).update_while_editing(false).speed(0.05).suffix(" m"));
                         });
                     }
                     if axes[2] {
                         ui.horizontal(|ui| {
                             ui.label(tr("Min Z"));
-                            ui.add(egui::DragValue::new(&mut min.z).speed(0.05).suffix(" m"));
+                            ui.add(egui::DragValue::new(&mut min.z).update_while_editing(false).speed(0.05).suffix(" m"));
                             ui.label(tr("Max Z"));
-                            ui.add(egui::DragValue::new(&mut max.z).speed(0.05).suffix(" m"));
+                            ui.add(egui::DragValue::new(&mut max.z).update_while_editing(false).speed(0.05).suffix(" m"));
                         });
                     }
                 }
@@ -244,25 +244,25 @@ pub fn constraint_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     if axes[0] {
                         ui.horizontal(|ui| {
                             ui.label(tr("Min X"));
-                            ui.add(egui::DragValue::new(&mut min_deg.x).speed(1.0).suffix(" deg"));
+                            ui.add(egui::DragValue::new(&mut min_deg.x).update_while_editing(false).speed(1.0).suffix(" deg"));
                             ui.label(tr("Max X"));
-                            ui.add(egui::DragValue::new(&mut max_deg.x).speed(1.0).suffix(" deg"));
+                            ui.add(egui::DragValue::new(&mut max_deg.x).update_while_editing(false).speed(1.0).suffix(" deg"));
                         });
                     }
                     if axes[1] {
                         ui.horizontal(|ui| {
                             ui.label(tr("Min Y"));
-                            ui.add(egui::DragValue::new(&mut min_deg.y).speed(1.0).suffix(" deg"));
+                            ui.add(egui::DragValue::new(&mut min_deg.y).update_while_editing(false).speed(1.0).suffix(" deg"));
                             ui.label(tr("Max Y"));
-                            ui.add(egui::DragValue::new(&mut max_deg.y).speed(1.0).suffix(" deg"));
+                            ui.add(egui::DragValue::new(&mut max_deg.y).update_while_editing(false).speed(1.0).suffix(" deg"));
                         });
                     }
                     if axes[2] {
                         ui.horizontal(|ui| {
                             ui.label(tr("Min Z"));
-                            ui.add(egui::DragValue::new(&mut min_deg.z).speed(1.0).suffix(" deg"));
+                            ui.add(egui::DragValue::new(&mut min_deg.z).update_while_editing(false).speed(1.0).suffix(" deg"));
                             ui.label(tr("Max Z"));
-                            ui.add(egui::DragValue::new(&mut max_deg.z).speed(1.0).suffix(" deg"));
+                            ui.add(egui::DragValue::new(&mut max_deg.z).update_while_editing(false).speed(1.0).suffix(" deg"));
                         });
                     }
                 }
@@ -276,25 +276,25 @@ pub fn constraint_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     if axes[0] {
                         ui.horizontal(|ui| {
                             ui.label(tr("Min X"));
-                            ui.add(egui::DragValue::new(&mut min.x).speed(0.01));
+                            ui.add(egui::DragValue::new(&mut min.x).update_while_editing(false).speed(0.01));
                             ui.label(tr("Max X"));
-                            ui.add(egui::DragValue::new(&mut max.x).speed(0.01));
+                            ui.add(egui::DragValue::new(&mut max.x).update_while_editing(false).speed(0.01));
                         });
                     }
                     if axes[1] {
                         ui.horizontal(|ui| {
                             ui.label(tr("Min Y"));
-                            ui.add(egui::DragValue::new(&mut min.y).speed(0.01));
+                            ui.add(egui::DragValue::new(&mut min.y).update_while_editing(false).speed(0.01));
                             ui.label(tr("Max Y"));
-                            ui.add(egui::DragValue::new(&mut max.y).speed(0.01));
+                            ui.add(egui::DragValue::new(&mut max.y).update_while_editing(false).speed(0.01));
                         });
                     }
                     if axes[2] {
                         ui.horizontal(|ui| {
                             ui.label(tr("Min Z"));
-                            ui.add(egui::DragValue::new(&mut min.z).speed(0.01));
+                            ui.add(egui::DragValue::new(&mut min.z).update_while_editing(false).speed(0.01));
                             ui.label(tr("Max Z"));
-                            ui.add(egui::DragValue::new(&mut max.z).speed(0.01));
+                            ui.add(egui::DragValue::new(&mut max.z).update_while_editing(false).speed(0.01));
                         });
                     }
                 }

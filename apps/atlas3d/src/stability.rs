@@ -184,7 +184,7 @@ impl Default for Health {
 /// camera moves (the view comes back to full sharpness right after).
 pub fn view_scale(app: &App) -> f32 {
     let auto = if app.prefs.auto_res { app.health.auto.scale() } else { 1.0 };
-    let moving = if app.camera_moving() { app.perf().moving_scale } else { 1.0 };
+    let moving = if app.camera_moving() && !app.prefs.sharp_moving { app.perf().moving_scale } else { 1.0 };
     perf::view_scale(app.prefs.view_res * moving, auto)
 }
 
@@ -209,7 +209,7 @@ impl App {
             }
             self.health.last_view = view;
         }
-        if self.camera_moving() && (self.perf().moving_scale < 1.0 || self.perf().moving_tris > 0) {
+        if self.camera_moving() && !self.prefs.sharp_moving && (self.perf().moving_scale < 1.0 || self.perf().moving_tris > 0) {
             ctx.request_repaint_after(std::time::Duration::from_millis(280));
         }
     }
@@ -483,6 +483,9 @@ pub fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
         ui.end_row();
         ui.label(tr("Automatic resolution"));
         ui.checkbox(&mut app.prefs.auto_res, tr("Smaller view if it runs under 24 FPS"));
+        ui.end_row();
+        ui.label(tr("While moving the view"));
+        ui.checkbox(&mut app.prefs.sharp_moving, tr("Keep full quality (no blur while orbiting or panning)"));
         ui.end_row();
         ui.label(tr("Save battery"));
         ui.checkbox(&mut app.prefs.save_battery, tr("Redraw only as often as the animation needs"));

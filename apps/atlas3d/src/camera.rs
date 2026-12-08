@@ -71,7 +71,25 @@ impl ViewCam {
         self.target += (-right * d.x + self.up() * d.y) * scale;
     }
 
+    /// Closest the orbit distance gets in perspective; nearer than this the
+    /// view walks forward instead (see `zoom`).
+    pub const DOLLY_MIN: f32 = 0.35;
+
     pub fn zoom(&mut self, factor: f32) {
+        // Zooming in multiplies the distance to the orbit centre, so near the
+        // centre every step was smaller than the last: the view seemed stuck
+        // («it won't let me get closer»), and panning (scaled by the same
+        // distance) almost stopped too. Close to the centre the camera now
+        // moves forward through it, centre and all, at a steady pace.
+        if !self.ortho && factor < 1.0 && self.dist * factor < Self::DOLLY_MIN {
+            let fwd = (self.target - self.eye_pos()).normalize_or_zero();
+            let step = (Self::DOLLY_MIN * (1.0 - factor)).max(0.002);
+            let keep = self.dist.max(Self::DOLLY_MIN);
+            let eye = self.eye_pos() + fwd * step;
+            self.dist = keep;
+            self.target = eye + fwd * keep;
+            return;
+        }
         self.dist = (self.dist * factor).clamp(0.01, 10_000.0);
     }
 
@@ -182,5 +200,21 @@ mod tests {
         assert!((c - Vec2::new(400.0, 300.0)).length() < 0.01, "{c}");
         let (o, d) = eye.ray(Vec2::new(400.0, 300.0));
         assert!((o + d * (cam.target - o).length() - cam.target).length() < 1e-2);
+    }
+
+    #[test]
+    fn zoom_in_keeps_moving_near_the_centre() {
+        let mut v = ViewCam::default();
+        let start_eye = v.eye_pos();
+        for _ in 0..400 {
+            v.zoom(0.9);
+        }
+        // Never stuck at the centre: the eye went past where the centre was.
+        assert!(v.dist >= ViewCam::DOLLY_MIN - 1e-4);
+        assert!((v.eye_pos() - start_eye).length() > 15.0 + 1.0, "the camera must keep moving forward");
+        // Zooming out still works afterwards.
+        let d = v.dist;
+        v.zoom(1.5);
+        assert!(v.dist > d);
     }
 }

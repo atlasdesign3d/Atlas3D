@@ -747,7 +747,7 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     elastic_scrub(ui, ("mod_disp_sc", id, i), tr("Noise size"), scale, 0.1, 10.0, 0.1, "", false);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(tr("Seed")).color(t.ink_secondary));
-                        ui.add(egui::DragValue::new(seed));
+                        ui.add(egui::DragValue::new(seed).update_while_editing(false));
                     });
                 }
                 ModKind::Wave { height, width, speed } => {
@@ -1607,7 +1607,7 @@ fn lattice_props(app: &mut App, ui: &mut egui::Ui, id: ObjId, o: &Object, l: &at
         ui.label(RichText::new(tr("Points")).color(t.ink_secondary));
         for (a, n) in ["U", "V", "W"].iter().enumerate() {
             ui.label(*n);
-            ui.add(egui::DragValue::new(&mut res[a]).range(2..=atlas_core::deform::Lattice::MAX_RES));
+            ui.add(egui::DragValue::new(&mut res[a]).update_while_editing(false).range(2..=atlas_core::deform::Lattice::MAX_RES));
         }
     });
     if res != l.res {
@@ -1681,10 +1681,10 @@ fn scene_props(app: &mut App, ui: &mut egui::Ui) {
     let mut s = app.scene.clone();
     egui::Grid::new("scene").num_columns(2).spacing([space::SM, space::XS]).show(ui, |ui| {
         ui.label(RichText::new(tr("Start frame")).color(t.ink_secondary));
-        ui.add(egui::DragValue::new(&mut s.frame_start).range(-10000..=s.frame_end));
+        ui.add(egui::DragValue::new(&mut s.frame_start).update_while_editing(false).range(-10000..=s.frame_end));
         ui.end_row();
         ui.label(RichText::new(tr("End frame")).color(t.ink_secondary));
-        ui.add(egui::DragValue::new(&mut s.frame_end).range(s.frame_start..=100000));
+        ui.add(egui::DragValue::new(&mut s.frame_end).update_while_editing(false).range(s.frame_start..=100000));
         ui.end_row();
         ui.label(RichText::new(tr("Frame rate")).color(t.ink_secondary));
         egui::ComboBox::from_id_salt("fps").selected_text(format!("{} fps", s.fps)).show_ui(ui, |ui| {
@@ -1912,10 +1912,10 @@ fn render_props(app: &mut App, ui: &mut egui::Ui) {
             let mut h = cur_h;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("Width")).color(t.ink_secondary));
-                ui.add(egui::DragValue::new(&mut w).range(atlas_core::cam_format::MIN_SIDE..=atlas_core::cam_format::MAX_SIDE).suffix(" px"));
+                ui.add(egui::DragValue::new(&mut w).update_while_editing(false).range(atlas_core::cam_format::MIN_SIDE..=atlas_core::cam_format::MAX_SIDE).suffix(" px"));
                 ui.label("x");
                 ui.label(RichText::new(tr("Height")).color(t.ink_secondary));
-                ui.add(egui::DragValue::new(&mut h).range(atlas_core::cam_format::MIN_SIDE..=atlas_core::cam_format::MAX_SIDE).suffix(" px"));
+                ui.add(egui::DragValue::new(&mut h).update_while_editing(false).range(atlas_core::cam_format::MIN_SIDE..=atlas_core::cam_format::MAX_SIDE).suffix(" px"));
             });
             if (w, h) != (cur_w, cur_h) {
                 set_wh = Some((w, h));
@@ -2257,7 +2257,7 @@ fn sounds_window(app: &mut App, ctx: &egui::Context) {
             ui.label(RichText::new(clip.file.clone()).weak().size(11.0));
             ui.horizontal(|ui| {
                 ui.label(tr("Start frame"));
-                if recessed_drag_value(ui, |ui| ui.add(egui::DragValue::new(&mut clip.start))).changed() {
+                if recessed_drag_value(ui, |ui| ui.add(egui::DragValue::new(&mut clip.start).update_while_editing(false))).changed() {
                     changed = true;
                 }
                 if ui.button(tr("Use current frame")).on_hover_text(format!("{} ({cur})", tr("Start the sound on this frame"))).clicked() {
@@ -2312,6 +2312,7 @@ fn prefs_grid(app: &mut App, ui: &mut egui::Ui) {
                 if ui.selectable_label(app.prefs.lang == l, l.native_name()).clicked() {
                     app.prefs.lang = l;
                     atlas_core::i18n::set_lang(l);
+                    app.prefs_dirty = true;
                 }
             }
         });
@@ -2505,7 +2506,7 @@ fn export_options_window(app: &mut App, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             ui.label(tr("Scale"));
             recessed_drag_value(ui, |ui| {
-                ui.add(egui::DragValue::new(&mut o.scale).speed(0.01).range(0.0001..=10000.0))
+                ui.add(egui::DragValue::new(&mut o.scale).update_while_editing(false).speed(0.01).range(0.0001..=10000.0))
             });
         });
         ui.horizontal(|ui| {
@@ -2546,10 +2547,10 @@ fn glb_export_window(app: &mut App, ctx: &egui::Context) {
             ui.horizontal(|ui| {
                 ui.label(tr("Frame range"));
                 recessed_drag_value(ui, |ui| {
-                    ui.add(egui::DragValue::new(&mut o.frame_start).prefix(format!("{} ", tr("Start"))))
+                    ui.add(egui::DragValue::new(&mut o.frame_start).update_while_editing(false).prefix(format!("{} ", tr("Start"))))
                 });
                 recessed_drag_value(ui, |ui| {
-                    ui.add(egui::DragValue::new(&mut o.frame_end).prefix(format!("{} ", tr("End"))))
+                    ui.add(egui::DragValue::new(&mut o.frame_end).update_while_editing(false).prefix(format!("{} ", tr("End"))))
                 });
             });
         });
