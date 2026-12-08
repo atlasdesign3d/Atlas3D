@@ -16,7 +16,7 @@ use crate::tr;
 use crate::ui::icons::{self, Icon};
 use crate::ui::mobile_deck::MobileSide;
 use crate::ui::mobile_menu::{self, MenuKind};
-use crate::ui::primitives::{icon_button_r, show_capsule};
+use crate::ui::primitives::show_capsule;
 use crate::ui::tokens::{self, radius, space};
 use eframe::egui::{self, Align2, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 
@@ -152,59 +152,80 @@ fn open_render_menu(ctx: &egui::Context) {
     }
 }
 
+/// Gap between the screen top and the bar (the Godot bar sits right up there).
+const BAR_TOP: f32 = 4.0;
+/// Size of the bar icons.
+const BAR_ICON: f32 = 21.0;
+/// Width of an icon-only bar button (a little narrower than tall, as in Godot).
+const BAR_BTN_W: f32 = 40.0;
+
+/// A Godot bar button: a big outline icon and, when given, its label.
+fn bar_button(ui: &mut egui::Ui, icon: Icon, label: &str, hint: &str, active: bool) -> bool {
+    let t = tokens::of(ui);
+    let font = egui::FontId::proportional(16.0);
+    let galley = (!label.is_empty()).then(|| ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), font, t.ink_primary)));
+    let w = galley.as_ref().map_or(BAR_BTN_W, |g| 10.0 + BAR_ICON + 7.0 + g.size().x + 10.0);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(w, space::ROW_TOUCH), Sense::click());
+    let enabled = ui.is_enabled();
+    let p = ui.painter();
+    if active || (enabled && (resp.hovered() || resp.is_pointer_button_down_on())) {
+        p.rect_filled(r, CornerRadius::same(10), if t.dark { Color32::from_rgb(0x2C, 0x2F, 0x38) } else { t.bg_hover });
+    }
+    let ink = if enabled { t.ink_primary } else { t.ink_muted.gamma_multiply(0.6) };
+    match galley {
+        None => icons::paint(p, Rect::from_center_size(r.center(), Vec2::splat(BAR_ICON)), icon, ink),
+        Some(g) => {
+            let ic = Pos2::new(r.left() + 10.0 + BAR_ICON * 0.5, r.center().y);
+            icons::paint(p, Rect::from_center_size(ic, Vec2::splat(BAR_ICON)), icon, ink);
+            p.galley(Pos2::new(ic.x + BAR_ICON * 0.5 + 7.0, r.center().y - g.size().y * 0.5), g, ink);
+        }
+    }
+    resp.on_hover_text(tr(hint)).clicked() && enabled
+}
+
 /// The floating bar at the top right. Returns its bottom edge.
 pub fn show_top_bar(app: &mut App, ctx: &egui::Context, view: Rect, timeline_open: &mut bool, side: &mut Option<MobileSide>) -> f32 {
     let t = tokens::ctx(ctx);
     let content = ctx.content_rect();
-    let sq = Vec2::splat(space::ROW_TOUCH);
-    let r = radius::CAPSULE_IN;
     let narrow = view.width() < 640.0;
     let resp = egui::Area::new(egui::Id::unique("godot_top_bar"))
-        .anchor(Align2::RIGHT_TOP, Vec2::new(view.right() - content.right() - space::SM, view.top() - content.top() + space::SM))
+        .anchor(Align2::RIGHT_TOP, Vec2::new(view.right() - content.right() - space::SM, view.top() - content.top() + BAR_TOP))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            show_capsule(ui, &t, radius::CAPSULE, Margin::same(4), |ui| {
+            show_capsule(ui, &t, 14, Margin::same(4), |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    let undo = ui.add_enabled_ui(app.history.can_undo(), |ui| icon_button_r(ui, Some(Icon::Undo), "", false, sq, r));
-                    if undo.inner.on_hover_text(tr("Undo")).clicked() {
+                    if ui.add_enabled_ui(app.history.can_undo(), |ui| bar_button(ui, Icon::Undo, "", "Undo", false)).inner {
                         app.undo();
                     }
-                    let redo = ui.add_enabled_ui(app.history.can_redo(), |ui| icon_button_r(ui, Some(Icon::Redo), "", false, sq, r));
-                    if redo.inner.on_hover_text(tr("Redo")).clicked() {
+                    if ui.add_enabled_ui(app.history.can_redo(), |ui| bar_button(ui, Icon::Redo, "", "Redo", false)).inner {
                         app.redo();
                     }
-                    if icon_button_r(ui, Some(if app.show_grid { Icon::Eye } else { Icon::EyeOff }), "", false, sq, r)
-                        .on_hover_text(tr("Grid"))
-                        .clicked()
-                    {
+                    if bar_button(ui, if app.show_grid { Icon::Eye } else { Icon::EyeOff }, "", "Grid", false) {
                         app.show_grid = !app.show_grid;
                     }
-                    if icon_button_r(ui, Some(Icon::Camera), "", app.camera_view, sq, r).on_hover_text(tr("Camera View")).clicked() {
+                    if bar_button(ui, Icon::Camera, "", "Camera View", app.camera_view) {
                         Act::ViewCamera.run(app, ctx);
                     }
                     let anim_label = if narrow { "" } else { tr("Animate") };
-                    if icon_button_r(ui, Some(Icon::Timeline), anim_label, *timeline_open, Vec2::new(space::ROW_TOUCH, space::ROW_TOUCH), r)
-                        .on_hover_text(tr("Animate"))
-                        .clicked()
-                    {
+                    if bar_button(ui, Icon::Timeline, anim_label, "Animate", *timeline_open) {
                         *timeline_open = !*timeline_open;
                         if *timeline_open {
                             *side = None;
                         }
                     }
                     let props_on = *side == Some(MobileSide::Properties);
-                    if icon_button_r(ui, Some(Icon::Sliders), "", props_on, sq, r).on_hover_text(tr("Properties")).clicked() {
+                    if bar_button(ui, Icon::Sliders, "", "Properties", props_on) {
                         *side = if props_on { None } else { Some(MobileSide::Properties) };
                     }
                     if render_button(ui, &t, narrow).clicked() {
                         open_render_menu(ctx);
                     }
-                    if icon_button_r(ui, Some(Icon::Save), "", false, sq, r).on_hover_text(tr("Save")).clicked() {
+                    if bar_button(ui, Icon::Save, "", "Save", false) {
                         Act::Save.run(app, ctx);
                     }
                     let menu_open = mobile_menu::is_open(ctx, MenuKind::Main);
-                    if icon_button_r(ui, Some(Icon::Menu), "", menu_open, sq, r).on_hover_text(tr("Menu")).clicked() {
+                    if bar_button(ui, Icon::Menu, "", "Menu", menu_open) {
                         mobile_menu::toggle(ctx, MenuKind::Main);
                     }
                 });
@@ -216,25 +237,25 @@ pub fn show_top_bar(app: &mut App, ctx: &egui::Context, view: Rect, timeline_ope
 /// «Render» in the accent colour, as in the Godot bar.
 fn render_button(ui: &mut egui::Ui, t: &tokens::Tokens, narrow: bool) -> egui::Response {
     let label = if narrow { String::new() } else { tr("Render").to_string() };
-    let font = egui::FontId::proportional(14.0);
+    let font = egui::FontId::proportional(16.0);
     let text_w = if label.is_empty() {
         0.0
     } else {
         ui.fonts_mut(|f| f.layout_no_wrap(label.clone(), font.clone(), t.cta_ink).size().x)
     };
-    let w = if label.is_empty() { space::ROW_TOUCH } else { 16.0 + 6.0 + text_w + 24.0 };
+    let w = if label.is_empty() { BAR_BTN_W } else { 10.0 + BAR_ICON + 7.0 + text_w + 12.0 };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, space::ROW_TOUCH), Sense::click());
     let fill = if resp.hovered() || resp.is_pointer_button_down_on() { GODOT_PURPLE.gamma_multiply(0.85) } else { GODOT_PURPLE };
     let painter = ui.painter();
-    painter.rect_filled(rect.shrink(3.0), CornerRadius::same(radius::CAPSULE_IN), fill);
+    painter.rect_filled(rect, CornerRadius::same(10), fill);
     let ink = Color32::WHITE;
     let _ = t;
     if label.is_empty() {
-        crate::ui::icons::paint(painter, Rect::from_center_size(rect.center(), Vec2::splat(16.0)), Icon::Render, ink);
+        crate::ui::icons::paint(painter, Rect::from_center_size(rect.center(), Vec2::splat(BAR_ICON)), Icon::Render, ink);
     } else {
-        let icon_c = Pos2::new(rect.left() + 12.0 + 8.0, rect.center().y);
-        crate::ui::icons::paint(painter, Rect::from_center_size(icon_c, Vec2::splat(16.0)), Icon::Render, ink);
-        painter.text(Pos2::new(icon_c.x + 8.0 + 6.0, rect.center().y), Align2::LEFT_CENTER, label, font, ink);
+        let icon_c = Pos2::new(rect.left() + 10.0 + BAR_ICON * 0.5, rect.center().y);
+        crate::ui::icons::paint(painter, Rect::from_center_size(icon_c, Vec2::splat(BAR_ICON)), Icon::Render, ink);
+        painter.text(Pos2::new(icon_c.x + BAR_ICON * 0.5 + 7.0, rect.center().y), Align2::LEFT_CENTER, label, font, ink);
     }
     resp.on_hover_text(tr("Render"))
 }
@@ -262,21 +283,22 @@ pub fn show_mode_pill(app: &mut App, ctx: &egui::Context, view: Rect, max_w: f32
     };
     let info = if tool.is_empty() { what } else { format!("{tool} · {what}") };
     let resp = egui::Area::new(egui::Id::unique("godot_mode_pill"))
-        .fixed_pos(Pos2::new(view.left() + space::SM, view.top() + space::SM))
+        .fixed_pos(Pos2::new(view.left() + space::SM, view.top() + BAR_TOP + 4.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            show_capsule(ui, &t, radius::CAPSULE, Margin::symmetric(6, 6), |ui| {
-                ui.set_max_width((max_w - 12.0).max(150.0));
+            show_capsule(ui, &t, radius::CAPSULE, Margin { left: 4, right: 14, top: 4, bottom: 4 }, |ui| {
+                ui.set_max_width((max_w - 20.0).max(110.0));
+                ui.spacing_mut().interact_size.y = 26.0;
                 ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = space::SM;
-                    let font = egui::FontId::proportional(12.0);
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let font = egui::FontId::proportional(14.0);
                     let badge_ink = if app.mode == Mode::Object { Color32::from_rgb(0x0B, 0x1A, 0x33) } else { Color32::WHITE };
                     let galley = ui.fonts_mut(|f| f.layout_no_wrap(tr(badge).to_string(), font, badge_ink));
-                    let size = Vec2::new(galley.size().x + 20.0, 30.0);
+                    let size = Vec2::new(galley.size().x + 22.0, 26.0);
                     let (r, _) = ui.allocate_exact_size(size, Sense::hover());
-                    ui.painter().rect_filled(r, CornerRadius::same(radius::CAPSULE_IN), color);
+                    ui.painter().rect_filled(r, CornerRadius::same(13), color);
                     ui.painter().galley(r.center() - galley.size() * 0.5, galley, badge_ink);
-                    ui.add(egui::Label::new(RichText::new(info).size(15.0).strong().color(t.ink_primary)).truncate().selectable(false));
+                    ui.add(egui::Label::new(RichText::new(info).size(15.0).color(t.ink_primary)).truncate().selectable(false));
                 });
             });
         });

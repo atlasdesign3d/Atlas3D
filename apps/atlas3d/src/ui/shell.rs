@@ -675,12 +675,12 @@ fn show_mobile(
     let bar_w = ctx.memory(|m| m.area_rect(egui::Id::unique("godot_top_bar"))).map_or(560.0, |r| r.width());
     let room = view_safe.width() - bar_w - space::SM * 3.0;
     // Too narrow for both side by side: the pill goes under the bar.
-    let pill_view = if room < 170.0 {
+    let pill_view = if room < 130.0 {
         Rect::from_min_max(Pos2::new(view_safe.left(), bar_bottom), view_safe.max)
     } else {
         view_safe
     };
-    let pill_bottom = crate::ui::godot_shell::show_mode_pill(app, &ctx, pill_view, if room < 170.0 { view_safe.width() - 16.0 } else { room });
+    let pill_bottom = crate::ui::godot_shell::show_mode_pill(app, &ctx, pill_view, if room < 130.0 { view_safe.width() - 16.0 } else { room });
     let top_inset = (bar_bottom.max(pill_bottom) - content.top()).max(0.0);
 
     // Tap-to-place hint banner if placing a newly added object
