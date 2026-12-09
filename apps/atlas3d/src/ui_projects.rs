@@ -207,14 +207,14 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
 
             // Header: logo, «ATLAS 3D» and «3D creation studio · version …».
             ui.horizontal(|ui| {
-                let logo_sz = if short || narrow { 52.0 } else { 72.0 };
+                let logo_sz = if short || narrow { 52.0 } else { 64.0 };
                 paint_home_logo(ui, logo_sz, &t);
                 ui.add_space(space::SM);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(
                         RichText::new("ATLAS 3D")
-                            .font(tokens::font_semibold(if short || narrow { 26.0 } else { 34.0 }))
+                            .font(tokens::font_semibold(if short || narrow { 24.0 } else { 30.0 }))
                             .color(Color32::WHITE),
                     );
                     ui.label(
@@ -230,41 +230,48 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                 });
             });
 
-            // One row of five buttons, as in the classic ATLAS start screen.
-            let btn_h = if touch { 40.0 } else { 36.0 };
+            // One row of five buttons, as in the classic ATLAS start screen:
+            // each as wide as its text, all stretched together to fill the row.
+            let btn_h = 36.0;
+            let font_pt = type_scale::BODY + 1.0;
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique("home_btn_pt"), font_pt));
+            let buttons = [
+                (HomeGlyph::Plus, tr("New Project"), true),
+                (HomeGlyph::Download, tr("Import Model"), false),
+                (HomeGlyph::Download, tr("Downloads"), false),
+                (HomeGlyph::Gear, tr("Preferences"), false),
+                (HomeGlyph::Info, tr("About"), false),
+            ];
+            let gap = space::SM;
+            let natural: Vec<f32> = buttons
+                .iter()
+                .map(|(_, l, _)| ui.fonts_mut(|f| f.layout_no_wrap(l.to_string(), tokens::font_semibold(font_pt), Color32::WHITE).size().x) + 36.0 + 18.0)
+                .collect();
+            let total: f32 = natural.iter().sum::<f32>() + gap * (buttons.len() as f32 - 1.0);
+            let stretch = if narrow { 1.0 } else { ((ui.available_width() - gap * 4.0 - 2.0) / (total - gap * 4.0)).clamp(0.6, 3.0) };
+            let mut clicked = None;
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::splat(space::SM);
-                let per_row = if narrow { 2.0 } else { 5.0 };
-                let w = ((ui.available_width() - space::SM * (per_row - 1.0)) / per_row).floor().max(100.0);
-                let size = Vec2::new(w, btn_h);
-                // One text size for all five: the largest that fits the longest label.
-                let labels = [tr("New Project"), tr("Import Model"), tr("Downloads"), tr("Preferences"), tr("About")];
-                let room = w - 36.0 - 6.0;
-                let mut pt = type_scale::BODY + 2.0;
-                while pt > type_scale::META - 1.0
-                    && labels.iter().any(|l| ui.fonts_mut(|f| f.layout_no_wrap(l.to_string(), tokens::font_semibold(pt), Color32::WHITE).size().x) > room)
-                {
-                    pt -= 0.5;
+                ui.spacing_mut().item_spacing = Vec2::splat(gap);
+                for (i, ((glyph, label, primary), w)) in buttons.iter().zip(&natural).enumerate() {
+                    if home_button(ui, *glyph, label, Vec2::new((w * stretch).floor(), btn_h), *primary).clicked() {
+                        clicked = Some(i);
+                    }
                 }
-                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("home_btn_pt"), pt));
-                if home_button(ui, HomeGlyph::Plus, tr("New Project"), size, true).clicked() {
+            });
+            match clicked {
+                Some(0) => {
                     create_and_open_new_project(app, &root);
                     close = true;
                 }
-                if home_button(ui, HomeGlyph::Download, tr("Import Model"), size, false).clicked() {
+                Some(1) => {
                     Act::Import.run(app, ctx);
                     close = true;
                 }
-                if home_button(ui, HomeGlyph::Download, tr("Downloads"), size, false).clicked() {
-                    Act::Downloads.run(app, ctx);
-                }
-                if home_button(ui, HomeGlyph::Gear, tr("Preferences"), size, false).clicked() {
-                    Act::Preferences.run(app, ctx);
-                }
-                if home_button(ui, HomeGlyph::Info, tr("About"), size, false).clicked() {
-                    Act::About.run(app, ctx);
-                }
-            });
+                Some(2) => Act::Downloads.run(app, ctx),
+                Some(3) => Act::Preferences.run(app, ctx),
+                Some(4) => Act::About.run(app, ctx),
+                _ => {}
+            }
 
             if app.pending_recovery.is_some() {
                 recovery_banner_card(app, ui, &mut close);
@@ -315,12 +322,12 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                         });
                     } else {
                         let avail = ui.available_width().max(200.0);
-                        // Four cards per row on a phone in landscape, like the classic screen.
-                        let cols = ((avail / 170.0).floor() as usize).clamp(1, 4);
+                        // Cards of a fixed size, as in the classic screen: four
+                        // fit a phone on its side and the rest of the row stays free.
+                        let gap = 12.0;
+                        let card_w = HOME_CARD_W.min(avail);
+                        let cols = (((avail + gap) / (card_w + gap)).floor() as usize).clamp(1, 8);
                         let _ = touch;
-                        let gap = space::SM;
-                        let card_w =
-                            ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(120.0);
 
                         for chunk in projects.chunks(cols) {
                             // Cards of a row aligned at the top.
@@ -743,6 +750,9 @@ fn paint_neutral_project_placeholder(
         t.ink_muted,
     );
 }
+
+/// Width of a project card on the start screen.
+const HOME_CARD_W: f32 = 160.0;
 
 fn render_project_card(
     ui: &mut egui::Ui,
