@@ -415,13 +415,24 @@ impl App {
             match h {
                 Handle::Axis(k, i) => {
                     let col = if hover { Color32::from_rgb(255, 235, 120) } else { AXIS_COLORS[*i] };
-                    let pts: Vec<Pos2> = poly.iter().map(|v| p2(*v)).collect();
-                    painter.add(egui::Shape::line(pts.clone(), Stroke::new(w, col)));
+                    let mut pts: Vec<Pos2> = poly.iter().map(|v| p2(*v)).collect();
+                    // Move: a pointed arrow (the line stops where the tip begins).
+                    let tip = (*k == XKind::Move && pts.len() >= 2).then(|| {
+                        let end = pts[pts.len() - 1];
+                        let dir = (end - pts[0]).normalized();
+                        let len = (w * 4.5_f32).min((end - pts[0]).length() * 0.6);
+                        let base = end - dir * len;
+                        let side = egui::vec2(-dir.y, dir.x) * w * 2.0;
+                        *pts.last_mut().unwrap() = base;
+                        [end, base + side, base - side]
+                    });
+                    painter.add(egui::Shape::line(pts.clone(), Stroke::new(w * 0.75, col)));
+                    if let Some(tri) = tip {
+                        painter.add(egui::Shape::convex_polygon(tri.to_vec(), col, Stroke::NONE));
+                    }
                     if let Some(end) = pts.last() {
                         match k {
-                            XKind::Move => {
-                                painter.circle_filled(*end, w * 2.4, col);
-                            }
+                            XKind::Move => {}
                             XKind::Scale => {
                                 painter.rect_filled(Rect::from_center_size(*end, egui::vec2(w * 4.0, w * 4.0)), 1.0, col);
                             }
@@ -431,7 +442,9 @@ impl App {
                 }
                 Handle::Center(_) => {
                     let hc = self.gizmo_hover == Some(*h);
-                    painter.circle_stroke(p2(c), 7.0, Stroke::new(2.0, if hc { Color32::from_rgb(255, 235, 120) } else { Color32::WHITE }));
+                    // White ring with an orange dot, as in the Godot ATLAS.
+                    painter.circle_stroke(p2(c), 9.0, Stroke::new(2.0, if hc { Color32::from_rgb(255, 235, 120) } else { Color32::WHITE }));
+                    painter.circle_filled(p2(c), 3.0, Color32::from_rgb(0xF2, 0x8C, 0x28));
                 }
             }
         }

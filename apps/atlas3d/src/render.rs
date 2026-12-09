@@ -686,9 +686,16 @@ struct ScaleTarget {
     fb: glow::Framebuffer,
     color: glow::Texture,
     depth: glow::Renderbuffer,
+    /// Smoothed edges: the scene is drawn into these multisampled buffers
+    /// and then resolved into `color` (none when the GPU has no MSAA).
+    msaa: Option<(glow::Framebuffer, glow::Renderbuffer, glow::Renderbuffer)>,
     w: i32,
     h: i32,
 }
+
+/// Samples per pixel of the reduced-resolution view: without them the edges
+/// of a view drawn small and stretched look pixelated.
+const SCALE_MSAA: i32 = 4;
 
 /// How a view frame is placed on screen.
 #[derive(Clone, Copy)]
@@ -2215,17 +2222,23 @@ impl Renderer {
             let size = [(vp_px[0] * o.scale).round() as i32, (vp_px[1] * o.scale).round() as i32];
             let target = if o.scale < 0.999 && size[0] >= 16 && size[1] >= 16 { self.scale_target(gl, size[0], size[1]) } else { None };
             if let Some((fb, tex, tw, th)) = target {
-                // Draw small, then stretch onto the view.
+                // Draw small (with smoothed edges), then stretch onto the view.
                 let prev_fb = gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING);
                 let mut prev_vp = [0i32; 4];
                 gl.get_parameter_i32_slice(glow::VIEWPORT, &mut prev_vp);
                 let scissor = gl.is_enabled(glow::SCISSOR_TEST);
-                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+                let msaa_fb = self.scale_target.as_ref().and_then(|t| t.msaa.map(|m| m.0));
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(msaa_fb.unwrap_or(fb)));
                 gl.disable(glow::SCISSOR_TEST);
                 gl.viewport(0, 0, tw, th);
                 self.clear_view(gl, d);
                 self.draw_scene(gl, d, [tw as f32, th as f32], true, true);
                 self.restore(gl);
+                if let Some(m) = msaa_fb {
+                    gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(m));
+                    gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(fb));
+                    gl.blit_framebuffer(0, 0, tw, th, 0, 0, tw, th, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+                }
                 gl.bind_framebuffer(glow::FRAMEBUFFER, prev_fb);
                 if scissor {
                     gl.enable(glow::SCISSOR_TEST);
@@ -2345,8 +2358,47 @@ impl Renderer {
             gl.delete_renderbuffer(depth);
             return None;
         }
-        self.scale_target = Some(ScaleTarget { fb, color, depth, w, h });
+        let msaa = Self::scale_msaa(gl, w, h);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, prev_fb);
+        self.scale_target = Some(ScaleTarget { fb, color, depth, msaa, w, h });
         Some((fb, color, w, h))
+    }
+
+    /// Multisampled color and depth for the reduced-resolution view, or
+    /// `None` when the GPU cannot (the view is then drawn without them).
+    unsafe fn scale_msaa(gl: &glow::Context, w: i32, h: i32) -> Option<(glow::Framebuffer, glow::Renderbuffer, glow::Renderbuffer)> {
+        let samples = SCALE_MSAA.min(gl.get_parameter_i32(glow::MAX_SAMPLES));
+        if samples < 2 {
+            return None;
+        }
+        let fb = gl.create_framebuffer().ok()?;
+        let (color, depth) = match (gl.create_renderbuffer(), gl.create_renderbuffer()) {
+            (Ok(c), Ok(d)) => (c, d),
+            (c, d) => {
+                gl.delete_framebuffer(fb);
+                if let Ok(c) = c { gl.delete_renderbuffer(c); }
+                if let Ok(d) = d { gl.delete_renderbuffer(d); }
+                return None;
+            }
+        };
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
+        gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, samples, glow::RGBA8, w, h);
+        gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(color));
+        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
+        gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, samples, glow::DEPTH24_STENCIL8, w, h);
+        gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_STENCIL_ATTACHMENT, glow::RENDERBUFFER, Some(depth));
+        gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+        let ok = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+        // Some drivers report an error instead of an incomplete framebuffer.
+        let err = gl.get_error() != glow::NO_ERROR;
+        if !ok || err {
+            gl.delete_framebuffer(fb);
+            gl.delete_renderbuffer(color);
+            gl.delete_renderbuffer(depth);
+            return None;
+        }
+        Some((fb, color, depth))
     }
 
     unsafe fn free_scale_target(&mut self, gl: &glow::Context) {
@@ -2354,6 +2406,11 @@ impl Renderer {
             gl.delete_framebuffer(t.fb);
             gl.delete_texture(t.color);
             gl.delete_renderbuffer(t.depth);
+            if let Some((fb, c, d)) = t.msaa {
+                gl.delete_framebuffer(fb);
+                gl.delete_renderbuffer(c);
+                gl.delete_renderbuffer(d);
+            }
         }
     }
 
