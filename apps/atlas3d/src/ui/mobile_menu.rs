@@ -617,6 +617,15 @@ fn body_add(app: &mut App, ui: &mut egui::Ui, subpage: &mut Option<&'static str>
     let before = app.scene.objects.len();
     let ran = match *subpage {
         None => {
+            // Import first: two taps from the editor (+ → Import model),
+            // as in the Godot ATLAS.
+            if app.mode == Mode::Object {
+                section_label(ui, tr("Import"));
+                if leaf_acts(ui, app, &[Act::Import, Act::Library, Act::Downloads]) {
+                    return true;
+                }
+                hairline_sep(ui);
+            }
             let mut did = false;
             section_label(ui, tr("Mesh"));
             for p in Primitive::ALL {

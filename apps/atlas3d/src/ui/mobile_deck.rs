@@ -489,23 +489,7 @@ pub fn show_bottom_deck(
                                         };
                                     }
 
-                                    if icon_button_r(
-                                        ui,
-                                        Some(Icon::Sliders),
-                                        if wide_enough_for_labels { tr("Props") } else { "" },
-                                        props_on,
-                                        sq,
-                                        in_r,
-                                    )
-                                    .on_hover_text(tr("Properties"))
-                                    .clicked()
-                                    {
-                                        *side = if props_on {
-                                            None
-                                        } else {
-                                            Some(MobileSide::Properties)
-                                        };
-                                    }
+                                    // Properties: the sliders button of the top bar.
                                 }
                                 MobileTask::Sculpt => {
                                     let quick_brushes = [Brush::Draw, Brush::Smooth, Brush::Grab];
@@ -619,18 +603,7 @@ pub fn show_bottom_deck(
                                     }
                                 }
                                 MobileTask::Pose => {
-                                    for (tool, ic, lbl) in [
-                                        (Tool::Rotate, Icon::Rotate, "Rotate"),
-                                        (Tool::Move, Icon::Move, "Move"),
-                                    ] {
-                                        let txt = if wide_enough_for_labels { tr(lbl) } else { "" };
-                                        if icon_button_r(ui, Some(ic), txt, app.tool == tool, sq, in_r)
-                                            .on_hover_text(tr(lbl))
-                                            .clicked()
-                                        {
-                                            app.tool = tool;
-                                        }
-                                    }
+                                    // Rotate / Move: on the tool rail.
                                     for (a, ic, lbl) in [
                                         (Act::InsertKey, Icon::Diamond, "Key"),
                                         (Act::ResetPose, Icon::Reset, "Reset"),
@@ -675,23 +648,7 @@ pub fn show_bottom_deck(
                                             Some(MobileSide::Objects)
                                         };
                                     }
-                                    if icon_button_r(
-                                        ui,
-                                        Some(Icon::Sliders),
-                                        if wide_enough_for_labels { tr("Props") } else { "" },
-                                        props_on,
-                                        sq,
-                                        in_r,
-                                    )
-                                    .on_hover_text(tr("Properties"))
-                                    .clicked()
-                                    {
-                                        *side = if props_on {
-                                            None
-                                        } else {
-                                            Some(MobileSide::Properties)
-                                        };
-                                    }
+                                    // Properties: the sliders button of the top bar.
                                 }
                                 MobileTask::Look => {
                                     let shade_open = mobile_menu::is_open(ctx, MenuKind::Shading);

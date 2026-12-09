@@ -187,7 +187,7 @@ fn bar_button(ui: &mut egui::Ui, icon: Icon, label: &str, hint: &str, active: bo
 pub fn show_top_bar(app: &mut App, ctx: &egui::Context, view: Rect, timeline_open: &mut bool, side: &mut Option<MobileSide>) -> f32 {
     let t = tokens::ctx(ctx);
     let content = ctx.content_rect();
-    let narrow = view.width() < 640.0;
+    let narrow = view.width() < 760.0;
     let resp = egui::Area::new(egui::Id::unique("godot_top_bar"))
         .anchor(Align2::RIGHT_TOP, Vec2::new(view.right() - content.right() - space::SM, view.top() - content.top() + BAR_TOP))
         .order(egui::Order::Foreground)

@@ -7,7 +7,7 @@ use crate::tr;
 use crate::ui::icons::{self, Icon};
 use crate::ui::primitives::{
     hairline_sep, icon_button, icon_button_r, menu_row, popup_frame,
-    primary_cta, secondary_button, show_card,
+    secondary_button, show_card,
 };
 use crate::ui::shell;
 use crate::ui::tokens::{self, radius, space, type_scale};
@@ -300,18 +300,6 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                                         .color(t.ink_muted)
                                         .size(type_scale::TITLE),
                                 );
-                                ui.add_space(space::SM);
-                                if primary_cta(
-                                    ui,
-                                    Some(Icon::Plus),
-                                    tr("New Project"),
-                                    Vec2::new(180.0, row_h),
-                                )
-                                .clicked()
-                                {
-                                    create_and_open_new_project(app, &root);
-                                    close = true;
-                                }
                             } else {
                                 ui.label(
                                     RichText::new(tr("No projects match the search."))

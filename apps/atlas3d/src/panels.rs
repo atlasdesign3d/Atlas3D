@@ -2074,56 +2074,39 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     if app.ui_state.render_view {
         let mut open = true;
         let win = egui::Window::new(tr("Render Result")).open(&mut open).default_size([720.0, 460.0]);
-        crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if crate::ui::primitives::primary_cta(ui, Some(Icon::Save), tr("Quick Save"), egui::Vec2::ZERO)
-                    .on_hover_text(tr("Save immediately into the renders folder"))
-                    .clicked()
-                {
-                    app.quick_save_render();
-                }
-                if crate::ui::primitives::secondary_button(ui, Some(Icon::Save), tr("Save Image..."), egui::Vec2::ZERO).clicked() {
-                    app.save_render();
-                }
-                if crate::ui::primitives::secondary_button(ui, Some(Icon::Render), tr("Render Again"), egui::Vec2::ZERO).clicked() {
-                    app.start_render(false);
-                }
-                if let Some((w, h, _)) = &app.render_image {
-                    ui.label(RichText::new(format!("{w} x {h}")).weak());
-                }
-            });
-            if let Some(tex) = &app.render_tex {
+        // On a phone: a window just the size of the picture and its buttons,
+        // centred in the free part of the screen (a full-screen window left
+        // most of it empty).
+        let touch = crate::ui::shell::is_touch_ui(ctx);
+        let free = crate::ui::shell::editor_free_rect(ctx).shrink(8.0);
+        let win = if touch {
+            win.constrain_to(free)
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, free.center() - ctx.content_rect().center())
+                .movable(false)
+                .collapsible(false)
+                .resizable(false)
+                .max_width(free.width().min(520.0))
+        } else {
+            win
+        };
+        win.show(ctx, |ui| {
+            if touch {
+                // Phone: the picture as big as fits on the left, the buttons
+                // stacked on its right, so the window has no empty space.
+                let col_w = 170.0;
+                let max = egui::vec2((free.width() - col_w - 40.0).max(120.0), (free.height() - 56.0).max(90.0));
+                ui.horizontal_top(|ui| {
+                    render_result_image(ui, app, max);
+                    ui.vertical(|ui| {
+                        ui.set_width(col_w);
+                        render_result_buttons(ui, app, egui::vec2(col_w, 0.0));
+                    });
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| render_result_buttons(ui, app, egui::Vec2::ZERO));
                 let avail = ui.available_size();
-                let s = tex.size_vec2();
-                let k = (avail.x / s.x).min(avail.y / s.y).min(1.0);
-                let sz = s * k;
-                let (rect, _) = ui.allocate_exact_size(sz, egui::Sense::hover());
-                if app.scene.render.transparent {
-                    let cell = 12.0;
-                    let cols = (rect.width() / cell).ceil() as i32;
-                    let rows = (rect.height() / cell).ceil() as i32;
-                    let p = ui.painter_at(rect);
-                    for r in 0..rows {
-                        for c in 0..cols {
-                            let col = if (r + c) % 2 == 0 {
-                                egui::Color32::from_gray(88)
-                            } else {
-                                egui::Color32::from_gray(58)
-                            };
-                            let cr = egui::Rect::from_min_size(
-                                egui::Pos2::new(rect.min.x + c as f32 * cell, rect.min.y + r as f32 * cell),
-                                egui::Vec2::splat(cell),
-                            );
-                            p.rect_filled(cr, 0.0, col);
-                        }
-                    }
-                }
-                ui.painter().image(
-                    tex.id(),
-                    rect,
-                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
-                    egui::Color32::WHITE,
-                );
+                render_result_image(ui, app, avail);
             }
         });
         app.ui_state.render_view = open;
@@ -2703,4 +2686,49 @@ fn shortcut_list(app: &mut App, ui: &mut egui::Ui) {
             }
         });
     });
+}
+
+/// «Quick Save», «Save Image…», «Render Again» and the picture size.
+fn render_result_buttons(ui: &mut egui::Ui, app: &mut App, size: egui::Vec2) {
+    if crate::ui::primitives::primary_cta(ui, Some(Icon::Save), tr("Quick Save"), size)
+        .on_hover_text(tr("Save immediately into the renders folder"))
+        .clicked()
+    {
+        app.quick_save_render();
+    }
+    if crate::ui::primitives::secondary_button(ui, Some(Icon::Save), tr("Save Image..."), size).clicked() {
+        app.save_render();
+    }
+    if crate::ui::primitives::secondary_button(ui, Some(Icon::Render), tr("Render Again"), size).clicked() {
+        app.start_render(false);
+    }
+    if let Some((w, h, _)) = &app.render_image {
+        ui.label(RichText::new(format!("{w} x {h}")).weak());
+    }
+}
+
+/// The rendered picture, as large as fits in `max` (never upscaled), with a
+/// checkerboard behind it when the render is transparent.
+fn render_result_image(ui: &mut egui::Ui, app: &App, max: egui::Vec2) {
+    let Some(tex) = &app.render_tex else { return };
+    let s = tex.size_vec2();
+    let k = (max.x / s.x).min(max.y / s.y).min(1.0);
+    let (rect, _) = ui.allocate_exact_size(s * k, egui::Sense::hover());
+    if app.scene.render.transparent {
+        let cell = 12.0;
+        let cols = (rect.width() / cell).ceil() as i32;
+        let rows = (rect.height() / cell).ceil() as i32;
+        let p = ui.painter_at(rect);
+        for r in 0..rows {
+            for c in 0..cols {
+                let col = if (r + c) % 2 == 0 { egui::Color32::from_gray(88) } else { egui::Color32::from_gray(58) };
+                let cr = egui::Rect::from_min_size(
+                    egui::Pos2::new(rect.min.x + c as f32 * cell, rect.min.y + r as f32 * cell),
+                    egui::Vec2::splat(cell),
+                );
+                p.rect_filled(cr, 0.0, col);
+            }
+        }
+    }
+    ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
 }

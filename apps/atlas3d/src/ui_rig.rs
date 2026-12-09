@@ -858,13 +858,44 @@ impl App {
     /// Apply a modal transform matrix (world space) to posed bones.
     pub fn pose_bones(&mut self, kind: XKind, arm: ObjId, bones: &[usize], start: &[(Vec3, Quat, Vec3)], d: Mat4) {
         let arm_world = self.scene.world_matrix(arm);
-        let Some(a) = self.scene.get(arm).and_then(|o| o.armature()).cloned() else { return };
+        let Some(mut a) = self.scene.get(arm).and_then(|o| o.armature()).cloned() else { return };
+        // Frames from the pose when the drag began: measured from the pose
+        // already changed by this drag, the rotation was added again every
+        // frame and the bones twisted more and more.
+        for (n, &b) in bones.iter().enumerate() {
+            if let (Some(bone), Some(&(l, q, sc))) = (a.bones.get_mut(b), start.get(n)) {
+                bone.loc = l;
+                bone.set_quat(q);
+                bone.scale = sc;
+            }
+        }
         let globals = a.pose_globals();
         let pose_frame = |b: usize| arm_world * a.pose_frame(b, &globals);
+        // A bone whose parent (or grand-parent…) is also selected already
+        // follows it: turning it too bent the arm twice as much («broken» bone).
+        let has_selected_ancestor = |b: usize| {
+            let mut p = a.bones.get(b).and_then(|x| x.parent);
+            let mut guard = 0;
+            while let Some(i) = p {
+                if bones.contains(&i) {
+                    return true;
+                }
+                guard += 1;
+                if guard > a.bones.len() {
+                    break;
+                }
+                p = a.bones.get(i).and_then(|x| x.parent);
+            }
+            false
+        };
+        let skip: Vec<bool> = bones.iter().map(|&b| has_selected_ancestor(b)).collect();
         let bones = bones.to_vec();
         let start = start.to_vec();
         let Some(am) = self.scene.get_mut(arm).and_then(|o| o.armature_mut()) else { return };
         for (n, &b) in bones.iter().enumerate() {
+            if skip[n] {
+                continue;
+            }
             let Some(bone) = am.bones.get_mut(b) else { continue };
             let (ls, qs, ss) = start[n];
             match kind {

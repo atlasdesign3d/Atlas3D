@@ -4578,3 +4578,33 @@ mod select_model_tests {
         assert_eq!(app.selection, vec![lone]);
     }
 }
+
+#[cfg(test)]
+mod pose_rotate_tests {
+    use super::*;
+    use atlas_core::glam::{Mat4, Quat, Vec3};
+    use atlas_core::rig::{Armature, Bone};
+
+    /// Upper arm + forearm both selected and turned 30°: the forearm must
+    /// follow its parent, not turn another 30° on top (the arm «broke»).
+    #[test]
+    fn rotating_a_chain_does_not_bend_it_twice() {
+        let mut app = test_app_empty();
+        let mut a = Armature::new();
+        a.bones.clear();
+        a.bones.push(Bone::new("upper", Vec3::ZERO, Vec3::X));
+        let mut fore = Bone::new("fore", Vec3::X, Vec3::X * 2.0);
+        fore.parent = Some(0);
+        a.bones.push(fore);
+        let arm = app.scene.add(Object::new(0, "Rig", ObjKind::Armature(a)));
+        let start = vec![(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE); 2];
+        let d = Mat4::from_quat(Quat::from_rotation_z(30f32.to_radians()));
+        // Several drag frames with the same total rotation: no build-up either.
+        for _ in 0..3 {
+            app.pose_bones(crate::viewport::XKind::Rotate, arm, &[0, 1], &start, d);
+        }
+        let a = app.scene.get(arm).unwrap().armature().unwrap();
+        assert!(a.bones[1].quat().angle_between(Quat::IDENTITY) < 1e-4, "forearm keeps its own pose");
+        assert!((a.bones[0].quat().angle_between(Quat::IDENTITY) - 30f32.to_radians()).abs() < 1e-3);
+    }
+}
