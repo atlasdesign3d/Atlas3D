@@ -68,6 +68,22 @@ pub fn safe_insets(ctx: &egui::Context) -> SafeInsets {
     }
 }
 
+/// Top edge for the floating top bar and mode pill: only the real status
+/// bar / notch inset, without the 28pt safety floor of [`safe_insets`].
+pub fn bar_top(ctx: &egui::Context) -> f32 {
+    let content = ctx.content_rect();
+    #[cfg(target_os = "android")]
+    {
+        let ppp = ctx.pixels_per_point().max(1.0);
+        let px = crate::android::safe_insets_px();
+        content.top() + (px[0] / ppp).min(content.height() * 0.25)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        content.top() + safe_insets(ctx).top.min(4.0)
+    }
+}
+
 /// Viewport rectangle inset by [`safe_insets`], guaranteed non-degenerate.
 pub fn safe_rect(ctx: &egui::Context) -> Rect {
     let content = ctx.content_rect();

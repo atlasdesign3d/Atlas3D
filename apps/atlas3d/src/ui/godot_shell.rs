@@ -153,7 +153,7 @@ fn open_render_menu(ctx: &egui::Context) {
 }
 
 /// Gap between the screen top and the bar (the Godot bar sits right up there).
-const BAR_TOP: f32 = 4.0;
+const BAR_TOP: f32 = 2.0;
 /// Size of the bar icons.
 const BAR_ICON: f32 = 21.0;
 /// Width of an icon-only bar button (a little narrower than tall, as in Godot).
@@ -189,7 +189,7 @@ pub fn show_top_bar(app: &mut App, ctx: &egui::Context, view: Rect, timeline_ope
     let content = ctx.content_rect();
     let narrow = view.width() < 760.0;
     let resp = egui::Area::new(egui::Id::unique("godot_top_bar"))
-        .anchor(Align2::RIGHT_TOP, Vec2::new(view.right() - content.right() - space::SM, view.top() - content.top() + BAR_TOP))
+        .anchor(Align2::RIGHT_TOP, Vec2::new(view.right() - content.right() - space::SM, crate::ui::shell::bar_top(ctx) - content.top() + BAR_TOP))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             show_capsule(ui, &t, 14, Margin::same(4), |ui| {
@@ -282,8 +282,10 @@ pub fn show_mode_pill(app: &mut App, ctx: &egui::Context, view: Rect, max_w: f32
         None => tr("Nothing selected").to_string(),
     };
     let info = if tool.is_empty() { what } else { format!("{tool} · {what}") };
+    // Same row as the bar; when it sits under the bar, `view` starts below it.
+    let top = if view.top() > crate::ui::shell::safe_rect(ctx).top() + 1.0 { view.top() } else { crate::ui::shell::bar_top(ctx) };
     let resp = egui::Area::new(egui::Id::unique("godot_mode_pill"))
-        .fixed_pos(Pos2::new(view.left() + space::SM, view.top() + BAR_TOP + 4.0))
+        .fixed_pos(Pos2::new(view.left() + space::SM, top + BAR_TOP + 4.0))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             show_capsule(ui, &t, radius::CAPSULE, Margin { left: 4, right: 14, top: 4, bottom: 4 }, |ui| {

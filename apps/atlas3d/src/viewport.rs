@@ -2188,11 +2188,9 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactiv
     let axis_cols = [t.ax_x, t.ax_y, t.ax_z];
     let mut axes: Vec<(f32, Pos2, usize, bool)> = Vec::new();
     for i in 0..3 {
-        for neg in [false, true] {
-            let a = if neg { -Vec3::AXES[i] } else { Vec3::AXES[i] };
-            let v = rot.transform_vector3(a);
-            axes.push((v.z, center + egui::vec2(v.x, -v.y) * (r - 10.0 * scale), i, neg));
-        }
+        // Only the positive axes: the faded negative balls were clutter.
+        let v = rot.transform_vector3(Vec3::AXES[i]);
+        axes.push((v.z, center + egui::vec2(v.x, -v.y) * (r - 10.0 * scale), i, false));
     }
     axes.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mouse = ui.ctx().pointer_latest_pos();
@@ -2200,14 +2198,10 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactiv
     for (_, p, i, neg) in &axes {
         let col = axis_cols[*i];
         let hot = mouse.is_some_and(|m| m.distance(*p) < 9.0 * scale);
-        if !neg {
-            painter.line_segment([center, *p], Stroke::new(2.0, col));
-            painter.circle_filled(*p, 8.0 * scale, if hot { t.ink_primary } else { col });
-            let label_ink = if t.dark { t.bg_deep } else { Color32::WHITE };
-            painter.text(*p, egui::Align2::CENTER_CENTER, ["X", "Y", "Z"][*i], egui::FontId::proportional(10.0 * scale), label_ink);
-        } else {
-            painter.circle(*p, 6.5 * scale, if hot { t.ink_primary } else { col.gamma_multiply(0.35) }, Stroke::new(1.0, col));
-        }
+        painter.line_segment([center, *p], Stroke::new(2.0, col));
+        painter.circle_filled(*p, 8.0 * scale, if hot { t.ink_primary } else { col });
+        let label_ink = if t.dark { t.bg_deep } else { Color32::WHITE };
+        painter.text(*p, egui::Align2::CENTER_CENTER, ["X", "Y", "Z"][*i], egui::FontId::proportional(10.0 * scale), label_ink);
         if interactive && hot && resp.clicked() {
             clicked_axis = Some((*i, *neg));
         }

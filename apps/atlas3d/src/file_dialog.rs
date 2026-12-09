@@ -555,9 +555,20 @@ pub fn request_save_scene(app: &mut App) {
     app.file_browser = Some(FileBrowser::new(BrowserKind::SaveScene { suggested }));
 }
 
+/// Goes straight to the phone's folders (system picker); the in-app
+/// browser is only the fallback when the system picker can't start.
+#[cfg(target_os = "android")]
+fn open_system_first(app: &mut App, kind: BrowserKind) {
+    if kind.system_open() && crate::android_saf::pick(matches!(kind, BrowserKind::Import), &[]).is_ok() {
+        *SAF_PENDING.lock().unwrap() = Some(SafPending::Open(kind));
+        return;
+    }
+    app.file_browser = Some(FileBrowser::new(kind));
+}
+
 #[cfg(target_os = "android")]
 pub fn request_import(app: &mut App) {
-    app.file_browser = Some(FileBrowser::new(BrowserKind::Import));
+    open_system_first(app, BrowserKind::Import);
 }
 
 #[cfg(target_os = "android")]
@@ -611,7 +622,7 @@ pub fn request_texture(app: &mut App, object: atlas_core::scene::ObjId, tag: &'s
 
 #[cfg(target_os = "android")]
 pub fn request_import_pcf(app: &mut App) {
-    app.file_browser = Some(FileBrowser::new(BrowserKind::ImportPcf));
+    open_system_first(app, BrowserKind::ImportPcf);
 }
 
 #[cfg(target_os = "android")]
@@ -634,7 +645,11 @@ pub fn request_backup(app: &mut App, export: bool) {
 }
 #[cfg(target_os = "android")]
 pub fn request_backup(app: &mut App, export: bool) {
-    app.file_browser = Some(FileBrowser::new(BrowserKind::Backup { export }));
+    if export {
+        app.file_browser = Some(FileBrowser::new(BrowserKind::Backup { export }));
+    } else {
+        open_system_first(app, BrowserKind::Backup { export });
+    }
 }
 
 /// Picks the picture shown behind the start screen.
@@ -644,7 +659,7 @@ pub fn request_home_background(app: &mut App) {
         app.set_home_background(&p);
     }
     #[cfg(target_os = "android")]
-    { app.file_browser = Some(FileBrowser::new(BrowserKind::HomeBackground)); }
+    { open_system_first(app, BrowserKind::HomeBackground); }
 }
 
 /// Same image loader and platform picker as material textures.
