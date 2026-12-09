@@ -348,6 +348,8 @@ pub enum Act {
     ApplyLook(LookPreset),
     ToggleLook,
     LoadPanorama,
+    HomeBackground,
+    ClearHomeBackground,
     SaveLook,
     LookSettings,
     FixRealism,
@@ -465,7 +467,7 @@ impl Act {
         ]);
         v.extend(Ws::ALL.iter().map(|w| Workspace(*w)));
         v.extend(LookPreset::ALL.iter().map(|p| ApplyLook(*p)));
-        v.extend([LoadPanorama, ToggleLook, SaveLook, LookSettings, FixRealism, FocusOnSelected]);
+        v.extend([HomeBackground, ClearHomeBackground, LoadPanorama, ToggleLook, SaveLook, LookSettings, FixRealism, FocusOnSelected]);
         v.extend(Interp::ALL.iter().map(|i| GraphInterp(*i)));
         v
     }
@@ -870,6 +872,8 @@ impl Act {
             },
             ToggleLook => "Look Effects On/Off",
             LoadPanorama => "Load panorama…",
+            HomeBackground => "Start Screen Background Image…",
+            ClearHomeBackground => "Remove Start Screen Background",
             SaveLook => "Save Look…",
             LookSettings => "Look Settings",
             FixRealism => "Make Scene More Realistic",
@@ -1050,6 +1054,7 @@ impl Act {
             RenderMp4 => "🎥",
             RenderWebm => "🎥",
             RenderQueue => "📷",
+            HomeBackground | ClearHomeBackground => "🖼",
             ApplyLook(_) | ToggleLook | LoadPanorama | SaveLook | LookSettings | FixRealism => crate::ui_look::ICON,
             FocusOnSelected => "◎",
             Shortcuts | Help | About | Welcome => "❓",
@@ -1928,6 +1933,13 @@ impl Act {
             ApplyLook(p) => app.apply_look(p),
             ToggleLook => app.toggle_look(),
             LoadPanorama => crate::file_dialog::request_panorama(app),
+            HomeBackground => crate::file_dialog::request_home_background(app),
+            ClearHomeBackground => {
+                if !app.prefs.home_bg.is_empty() {
+                    let _ = std::fs::remove_file(&app.prefs.home_bg);
+                    app.prefs.home_bg.clear();
+                }
+            }
             SaveLook => crate::ui_look::ask_save(app, ctx),
             LookSettings => crate::ui_look::open_settings(app),
             FixRealism => app.fix_realism(None),

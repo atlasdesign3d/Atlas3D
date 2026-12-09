@@ -2674,3 +2674,7 @@ Toaster Mode§Modo tostadora
 Yes§Sí
 No§No
 Open Project§Abrir proyecto
+Start screen background§Fondo de la pantalla de inicio
+Could not open this image.§No se pudo abrir esta imagen.
+Start Screen Background Image…§Imagen de fondo de la pantalla de inicio…
+Remove Start Screen Background§Quitar el fondo de la pantalla de inicio

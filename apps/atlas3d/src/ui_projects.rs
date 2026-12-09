@@ -7,7 +7,7 @@ use crate::tr;
 use crate::ui::icons::{self, Icon};
 use crate::ui::primitives::{
     hairline_sep, icon_button, icon_button_r, menu_row, popup_frame,
-    primary_cta, secondary_button, segmented_bar_full, show_card,
+    primary_cta, secondary_button, show_card,
 };
 use crate::ui::shell;
 use crate::ui::tokens::{self, radius, space, type_scale};
@@ -199,6 +199,7 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
         // Solid start screen: the 3D view does not show through.
         .backdrop_color(t.bg_deep)
         .show(ctx, |ui| {
+            paint_home_background(app, ui, content);
             ui.set_min_size(Vec2::new(inner_w, inner_h));
             ui.set_max_size(Vec2::new(inner_w, inner_h));
             ui.spacing_mut().item_spacing.y = if short { space::SM } else { space::MD };
@@ -227,80 +228,41 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                         .color(t.ink_secondary),
                     );
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.x = space::XS;
-                    if icon_button(ui, Some(Icon::Close), "", false, Vec2::splat(row_h))
-                        .on_hover_text(tr("Close"))
-                        .clicked()
-                    {
-                        close = true;
-                    }
-                    // Everything else the start screen offers (open, downloads,
-                    // backups, Unity import, language, recover…).
-                    let more_btn = icon_button(
-                        ui,
-                        Some(Icon::More),
-                        "",
-                        matches!(app.projects_cache.touch_menu, Some(HomeTouchMenu::More | HomeTouchMenu::Language)),
-                        Vec2::splat(row_h),
-                    )
-                    .on_hover_text(tr("More"));
-                    if touch {
-                        if more_btn.clicked() {
-                            app.projects_cache.touch_menu = Some(HomeTouchMenu::More);
-                        }
-                    } else {
-                        egui::Popup::menu(&more_btn).show(|ui| {
-                            ui.set_min_width(210.0);
-                            home_more_menu_desktop(ui, app, ctx, &mut close);
-                        });
-                    }
-                });
             });
 
-            // The actions of the Godot start screen, each as wide as its
-            // text, wrapping on a narrow phone (plus Import and Library).
-            let btn_h = if touch { (row_h + 4.0).max(48.0) } else { 44.0 };
-            let toaster = app.prefs.quality == Some(atlas_core::perf::Profile::Toaster);
-            let toaster_label = format!("{}: {}", tr("Toaster Mode"), if toaster { tr("Yes") } else { tr("No") });
+            // One row of five buttons, as in the classic ATLAS start screen.
+            let btn_h = if touch { 40.0 } else { 36.0 };
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(space::SM);
-                let fit = |ui: &egui::Ui, label: &str| {
-                    let w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), tokens::font_semibold(type_scale::BODY + 2.0), Color32::WHITE).size().x);
-                    Vec2::new(w + 36.0 + 16.0, btn_h)
-                };
-                let l = tr("New Project");
-                if home_button(ui, HomeGlyph::Plus, l, fit(ui, l), true).clicked() {
+                let per_row = if narrow { 2.0 } else { 5.0 };
+                let w = ((ui.available_width() - space::SM * (per_row - 1.0)) / per_row).floor().max(100.0);
+                let size = Vec2::new(w, btn_h);
+                // One text size for all five: the largest that fits the longest label.
+                let labels = [tr("New Project"), tr("Import Model"), tr("Downloads"), tr("Preferences"), tr("About")];
+                let room = w - 36.0 - 6.0;
+                let mut pt = type_scale::BODY + 2.0;
+                while pt > type_scale::META - 1.0
+                    && labels.iter().any(|l| ui.fonts_mut(|f| f.layout_no_wrap(l.to_string(), tokens::font_semibold(pt), Color32::WHITE).size().x) > room)
+                {
+                    pt -= 0.5;
+                }
+                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("home_btn_pt"), pt));
+                if home_button(ui, HomeGlyph::Plus, tr("New Project"), size, true).clicked() {
                     create_and_open_new_project(app, &root);
                     close = true;
                 }
-                let l = tr("Open Project");
-                if home_button(ui, HomeGlyph::Folder, l, fit(ui, l), false).clicked() {
-                    Act::Open.run(app, ctx);
-                }
-                if home_button(ui, HomeGlyph::Toaster, &toaster_label, fit(ui, &toaster_label), toaster).clicked() {
-                    Act::ToggleToaster.run(app, ctx);
-                }
-                let l = tr("Preferences");
-                if home_button(ui, HomeGlyph::Gear, l, fit(ui, l), false).clicked() {
-                    Act::Preferences.run(app, ctx);
-                }
-                let l = tr("Getting Started Guide");
-                if home_button(ui, HomeGlyph::Book, l, fit(ui, l), false).clicked() {
-                    Act::Help.run(app, ctx);
-                }
-                let l = tr("About");
-                if home_button(ui, HomeGlyph::Info, l, fit(ui, l), false).clicked() {
-                    Act::About.run(app, ctx);
-                }
-                let l = tr("Import Model");
-                if home_button(ui, HomeGlyph::Download, l, fit(ui, l), false).clicked() {
+                if home_button(ui, HomeGlyph::Download, tr("Import Model"), size, false).clicked() {
                     Act::Import.run(app, ctx);
                     close = true;
                 }
-                let l = tr("Library");
-                if home_button(ui, HomeGlyph::Folder, l, fit(ui, l), false).clicked() {
-                    Act::Library.run(app, ctx);
+                if home_button(ui, HomeGlyph::Download, tr("Downloads"), size, false).clicked() {
+                    Act::Downloads.run(app, ctx);
+                }
+                if home_button(ui, HomeGlyph::Gear, tr("Preferences"), size, false).clicked() {
+                    Act::Preferences.run(app, ctx);
+                }
+                if home_button(ui, HomeGlyph::Info, tr("About"), size, false).clicked() {
+                    Act::About.run(app, ctx);
                 }
             });
 
@@ -308,58 +270,12 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                 recovery_banner_card(app, ui, &mut close);
             }
 
-            // «RECENT PROJECTS» with the search, the order and refresh (on a
-            // narrow phone the title goes on its own line above them).
-            let recent_title = |ui: &mut egui::Ui| {
-                ui.label(
-                    RichText::new(tr("Recent Projects").to_uppercase())
-                        .font(tokens::font_semibold(type_scale::META))
-                        .color(t.ink_muted),
-                );
-            };
-            if narrow {
-                recent_title(ui);
-            }
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::XS;
-                if !narrow {
-                    recent_title(ui);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = space::XS;
-                    if icon_button(ui, Some(Icon::Reset), "", false, Vec2::splat(row_h))
-                        .on_hover_text(tr("Refresh"))
-                        .clicked()
-                    {
-                        app.projects_cache.invalidate();
-                        app.project_thumbnails.clear();
-                    }
-                    let sort_w = if narrow { 150.0 } else { 170.0 };
-                    let mut ord_idx = usize::from(app.ui_state.home_order == 1);
-                    let labels = [tr("Recent"), tr("Name")];
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(sort_w, row_h),
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            if segmented_bar_full(ui, "home_sort_seg", &labels, &mut ord_idx, row_h) {
-                                app.ui_state.home_order = ord_idx;
-                            }
-                        },
-                    );
-                    let search_w = if narrow {
-                        (ui.available_width() - 16.0 - space::XS).max(90.0)
-                    } else {
-                        (ui.available_width() * 0.5).clamp(110.0, 320.0)
-                    };
-                    ui.add_sized(
-                        Vec2::new(search_w, row_h),
-                        egui::TextEdit::singleline(&mut app.ui_state.home_filter)
-                            .hint_text(tr("Search projects...")),
-                    );
-                    let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                    icons::paint(ui.painter(), ic_r, Icon::Search, t.ink_muted);
-                });
-            });
+            // «RECENT PROJECTS», then the cards.
+            ui.label(
+                RichText::new(tr("Recent Projects").to_uppercase())
+                    .font(tokens::font_semibold(type_scale::META))
+                    .color(t.ink_muted),
+            );
 
             // Responsive Projects Grid.
             let scroll_h = ui.available_height().max(96.0);
@@ -399,15 +315,9 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                         });
                     } else {
                         let avail = ui.available_width().max(200.0);
-                        let cols = if touch || narrow {
-                            if avail < 310.0 { 1 } else { 2 }
-                        } else if avail >= 860.0 {
-                            4
-                        } else if avail >= 580.0 {
-                            3
-                        } else {
-                            2
-                        };
+                        // Four cards per row on a phone in landscape, like the classic screen.
+                        let cols = ((avail / 170.0).floor() as usize).clamp(1, 4);
+                        let _ = touch;
                         let gap = space::SM;
                         let card_w =
                             ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(120.0);
@@ -487,74 +397,6 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-fn home_more_menu_desktop(
-    ui: &mut egui::Ui,
-    app: &mut App,
-    ctx: &egui::Context,
-    close: &mut bool,
-) {
-    if menu_row(ui, Some(Icon::Folder), tr("Open"), "", false, true).clicked() {
-        Act::Open.run(app, ctx);
-        *close = true;
-        ui.close();
-    }
-    if menu_row(ui, Some(Icon::FolderPlus), tr("Model Library"), "", false, true).clicked() {
-        Act::Library.run(app, ctx);
-        ui.close();
-    }
-    if menu_row(ui, Some(Icon::ArrowRight), tr("Direct Downloads"), "", false, true).clicked() {
-        Act::Downloads.run(app, ctx);
-        ui.close();
-    }
-    hairline_sep(ui);
-    if menu_row(ui, Some(Icon::Save), tr("Batch Backup"), "", false, true).clicked() {
-        Act::BatchBackup.run(app, ctx);
-        ui.close();
-    }
-    if menu_row(ui, Some(Icon::FolderPlus), tr("Import Project Backup..."), "", false, true)
-        .clicked()
-    {
-        Act::ImportBackup.run(app, ctx);
-        *close = true;
-        ui.close();
-    }
-    if menu_row(ui, Some(Icon::Mesh), tr("Import Unity Project..."), "", false, true).clicked() {
-        Act::ImportUnity.run(app, ctx);
-        ui.close();
-    }
-    hairline_sep(ui);
-    ui.menu_button(tr("Language"), |ui| {
-        for l in atlas_core::i18n::Lang::ALL {
-            if menu_row(ui, None, l.native_name(), "", app.prefs.lang == l, true).clicked() {
-                app.prefs.lang = l;
-                atlas_core::i18n::set_lang(l);
-                app.prefs_dirty = true;
-                ui.close();
-            }
-        }
-    });
-    if menu_row(ui, Some(Icon::Settings), tr("Preferences"), "", false, true).clicked() {
-        Act::Preferences.run(app, ctx);
-        ui.close();
-    }
-    if menu_row(ui, Some(Icon::Sliders), tr("About"), "", false, true).clicked() {
-        Act::About.run(app, ctx);
-        ui.close();
-    }
-    if let Some(path) = App::autosave_path() {
-        hairline_sep(ui);
-        if menu_row(ui, Some(Icon::Undo), tr("Recover Last Session"), "", false, true).clicked() {
-            if app.is_dirty() {
-                app.ui_state.confirm = Some(crate::app::Confirm::OpenPath(path));
-            } else {
-                app.load_path(path);
-                app.file = None;
-            }
-            *close = true;
-            ui.close();
-        }
-    }
-}
 
 fn home_touch_sheet(app: &mut App, ctx: &egui::Context, close_home: &mut bool) {
     let Some(menu) = app.projects_cache.touch_menu.clone() else {
@@ -1056,11 +898,8 @@ fn render_project_card(
 enum HomeGlyph {
     Plus,
     Download,
-    Folder,
     Gear,
     Info,
-    Book,
-    Toaster,
 }
 
 /// A big start screen button: icon and text on the left, solid fill (the
@@ -1102,23 +941,8 @@ fn home_button(ui: &mut egui::Ui, glyph: HomeGlyph, label: &str, size: Vec2, pri
             p.line_segment([gc + Vec2::new(-8.0, 8.0), gc + Vec2::new(8.0, 8.0)], st);
             p.line_segment([gc + Vec2::new(8.0, 8.0), gc + Vec2::new(8.0, 3.0)], st);
         }
-        HomeGlyph::Folder => {
-            icons::paint(p, Rect::from_center_size(gc, Vec2::splat(18.0)), Icon::Folder, ink);
-        }
         HomeGlyph::Gear => {
             icons::paint(p, Rect::from_center_size(gc, Vec2::splat(18.0)), Icon::Settings, ink);
-        }
-        HomeGlyph::Book => {
-            // Open book: two pages and the spine.
-            let l = gc + Vec2::new(-8.0, -6.0);
-            p.rect_stroke(Rect::from_min_max(l, gc + Vec2::new(0.0, 7.0)), CornerRadius::same(1), st, egui::StrokeKind::Middle);
-            p.rect_stroke(Rect::from_min_max(gc + Vec2::new(0.0, -6.0), gc + Vec2::new(8.0, 7.0)), CornerRadius::same(1), st, egui::StrokeKind::Middle);
-        }
-        HomeGlyph::Toaster => {
-            // Toaster: a box with two slots.
-            p.rect_stroke(Rect::from_min_max(gc + Vec2::new(-8.0, -3.0), gc + Vec2::new(8.0, 7.0)), CornerRadius::same(3), st, egui::StrokeKind::Middle);
-            p.line_segment([gc + Vec2::new(-4.0, -7.0), gc + Vec2::new(-4.0, -3.0)], st);
-            p.line_segment([gc + Vec2::new(3.0, -7.0), gc + Vec2::new(3.0, -3.0)], st);
         }
         HomeGlyph::Info => {
             p.circle_stroke(gc, 8.5, st);
@@ -1130,7 +954,7 @@ fn home_button(ui: &mut egui::Ui, glyph: HomeGlyph, label: &str, size: Vec2, pri
     // One line, never a word cut in two: a smaller size when it does not fit,
     // and «…» as the last resort.
     let max_w = (rect.right() - (gx + 24.0) - 6.0).max(20.0);
-    let mut size_pt = type_scale::BODY + 2.0;
+    let mut size_pt = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("home_btn_pt"))).unwrap_or(type_scale::BODY + 2.0);
     let mut galley = ui.painter().layout_no_wrap(label.to_string(), tokens::font_semibold(size_pt), ink);
     while galley.size().x > max_w && size_pt > type_scale::META - 1.0 {
         size_pt -= 0.5;
@@ -1915,4 +1739,41 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// The user's picture behind the start screen, filling it like a wallpaper
+/// (cropped, never stretched). Decoded once and kept as a texture.
+fn paint_home_background(app: &App, ui: &egui::Ui, screen: Rect) {
+    if app.prefs.home_bg.is_empty() {
+        return;
+    }
+    let key = egui::Id::unique(("home_bg_tex", app.prefs.home_bg.as_str()));
+    let tex = ui.ctx().data(|d| d.get_temp::<Option<egui::TextureHandle>>(key));
+    let tex = match tex {
+        Some(t) => t,
+        None => {
+            let loaded = std::fs::read(&app.prefs.home_bg).ok().and_then(|b| image::load_from_memory(&b).ok()).map(|img| {
+                // Big photos are scaled down: the screen never needs more.
+                let img = if img.width().max(img.height()) > 2048 { img.thumbnail(2048, 2048) } else { img };
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                ui.ctx().load_texture("home_bg", egui::ColorImage::from_rgba_unmultiplied(size, &rgba), egui::TextureOptions::LINEAR)
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(key, loaded.clone()));
+            loaded
+        }
+    };
+    let Some(tex) = tex else { return };
+    let [w, h] = tex.size().map(|v| v as f32);
+    // «Cover»: fill the screen, crop what is left over at the sides.
+    let (sa, ia) = (screen.width() / screen.height(), w / h);
+    let uv = if ia > sa {
+        let f = sa / ia;
+        Rect::from_min_max(Pos2::new((1.0 - f) * 0.5, 0.0), Pos2::new((1.0 + f) * 0.5, 1.0))
+    } else {
+        let f = ia / sa;
+        Rect::from_min_max(Pos2::new(0.0, (1.0 - f) * 0.5), Pos2::new(1.0, (1.0 + f) * 0.5))
+    };
+    let painter = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(screen);
+    painter.image(tex.id(), screen, uv, Color32::WHITE);
 }

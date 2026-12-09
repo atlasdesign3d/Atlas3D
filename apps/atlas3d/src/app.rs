@@ -128,6 +128,8 @@ pub struct Prefs {
     pub show_stats: bool,
     /// Logo animation when the app starts (`intro.rs`).
     pub show_intro: bool,
+    /// Picture behind the start screen (a copy in app storage; empty = none).
+    pub home_bg: String,
     /// Desktop: bring in models the web browser downloads (off by default).
     pub catch_downloads: bool,
     /// Batch backup folder (empty = the default "Copias" folder) and copies to keep per project (0 = all).
@@ -191,6 +193,7 @@ impl Default for Prefs {
             view_effects: true,
             show_stats: false,
             show_intro: true,
+            home_bg: String::new(),
             catch_downloads: false,
             backup_dir: String::new(),
             backup_keep: 0,
@@ -737,6 +740,27 @@ impl App {
 
     pub fn frames_seen(&self) -> u64 {
         self.frames
+    }
+
+    /// Copies `path` into app storage and shows it behind the start screen.
+    /// The picture stays on the device; only its path goes in the settings.
+    pub fn set_home_background(&mut self, path: &std::path::Path) {
+        let ok = std::fs::read(path).ok().filter(|b| image::load_from_memory(b).is_ok());
+        let (Some(bytes), Some(dir)) = (ok, crate::platform::storage_dir()) else {
+            self.toast(tr("Could not open this image."));
+            return;
+        };
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("png").to_ascii_lowercase();
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let dest = dir.join(format!("home-background-{stamp}.{ext}"));
+        if std::fs::create_dir_all(&dir).is_err() || std::fs::write(&dest, bytes).is_err() {
+            self.toast(tr("Could not open this image."));
+            return;
+        }
+        if !self.prefs.home_bg.is_empty() {
+            let _ = std::fs::remove_file(&self.prefs.home_bg);
+        }
+        self.prefs.home_bg = dest.to_string_lossy().into_owned();
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {

@@ -2342,6 +2342,16 @@ fn prefs_grid(app: &mut App, ui: &mut egui::Ui) {
             }
         });
         ui.end_row();
+        ui.label(tr("Start screen background"));
+        ui.horizontal_wrapped(|ui| {
+            if ui.button(tr("Choose image…")).clicked() {
+                crate::actions::Act::HomeBackground.run(app, ui.ctx());
+            }
+            if !app.prefs.home_bg.is_empty() && ui.button(tr("Remove")).clicked() {
+                crate::actions::Act::ClearHomeBackground.run(app, ui.ctx());
+            }
+        });
+        ui.end_row();
         ui.label(tr("Start-up animation"));
         ui.checkbox(&mut app.prefs.show_intro, tr("Show the logo animation when the app starts"));
         ui.end_row();
