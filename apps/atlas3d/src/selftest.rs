@@ -7,9 +7,6 @@ use eframe::egui;
 
 /// `ATLAS_SIZE=900x412` pretends the screen is that big (a landscape phone),
 /// whatever the window manager does with the real window.
-/// `ATLAS_SETUP=prefsperf`: the preferences window opens scrolled to «Performance».
-pub static SCROLL_TO_PERFORMANCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 pub fn forced_screen() -> Option<egui::Vec2> {
     std::env::var("ATLAS_SHOT").ok()?;
     let v = std::env::var("ATLAS_SIZE").ok()?;
@@ -918,9 +915,8 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.undo();
                     app.ui_state.ux.history_open = true;
                 }
-                "prefs" | "prefsfav" | "prefskeys" | "prefsperf" => {
+                "prefs" | "prefsfav" | "prefskeys" | "prefsperf" | "prefssave" | "prefsview" => {
                     app.ui_state.prefs_open = true;
-                    SCROLL_TO_PERFORMANCE.store(part == "prefsperf", std::sync::atomic::Ordering::Relaxed);
                     app.prefs.addons_on.push("row_of_cubes".into());
                     if let Some(d) = crate::ui_script::addons_dir() {
                         let _ = std::fs::create_dir_all(&d);
@@ -928,7 +924,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                         let _ = std::fs::write(d.join("export_notes.rhai"), "// name: Export Notes\n// description: Writes the object names to a file.\n// permissions: files\n");
                     }
                     crate::ui_script::reload(app);
-                    app.ui_state.ux.prefs_tab = if setup.contains("prefskeys") { 2 } else if setup.contains("prefsfav") { 1 } else { 0 };
+                    app.ui_state.ux.prefs_tab = if setup.contains("prefskeys") { 5 } else if setup.contains("prefsfav") { 4 } else if setup.contains("prefsperf") { 2 } else if setup.contains("prefssave") { 3 } else if setup.contains("prefsview") { 1 } else { 0 };
                     app.prefs.favorites = ["Duplicate", "Extrude", "FrameSelected"].map(String::from).to_vec();
                     app.prefs.keymap.set("Duplicate", &atlas_core::ux::Combo::new(false, true, false, "C"));
                     crate::actions::set_keymap(&app.prefs.keymap);

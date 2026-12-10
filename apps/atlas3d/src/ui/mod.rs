@@ -6,6 +6,7 @@ pub mod icons;
 pub mod mobile_deck;
 pub mod mobile_menu;
 pub mod mode_strip;
+pub mod prefs_window;
 pub mod primitives;
 pub mod scrub;
 pub mod shell;

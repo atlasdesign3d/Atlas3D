@@ -182,8 +182,9 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
     let short = safe.height() < 480.0;
     // Full screen (like the original ATLAS start screen), inside the safe
     // area of the phone (notch, rounded corners).
-    let pad_x = if narrow { 14.0 } else if short { 28.0 } else { 48.0 };
-    let pad_y = if short { 12.0 } else { 28.0 };
+    // ATLAS 2.3: the logo sits ~58 pt from the left edge and ~28 pt from the top.
+    let pad_x = if narrow { 14.0 } else { (58.0 - (safe.left() - ctx.content_rect().left())).max(16.0) };
+    let pad_y = if short { (28.0 - (safe.top() - ctx.content_rect().top())).max(4.0) } else { 28.0 };
     let inner_w = (safe.width() - pad_x * 2.0).max(220.0);
     let inner_h = (safe.height() - pad_y * 2.0).max(200.0);
     let row_h = if touch { space::ROW_TOUCH } else { 32.0 };
@@ -207,14 +208,14 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
 
             // Header: logo, «ATLAS 3D» and «3D creation studio · version …».
             ui.horizontal(|ui| {
-                let logo_sz = if short || narrow { 52.0 } else { 64.0 };
+                let logo_sz = if narrow { 56.0 } else { 74.0 };
                 paint_home_logo(ui, logo_sz, &t);
                 ui.add_space(space::SM);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
                     ui.label(
                         RichText::new("ATLAS 3D")
-                            .font(tokens::font_semibold(if short || narrow { 24.0 } else { 30.0 }))
+                            .font(tokens::font_semibold(if narrow { 24.0 } else { 28.0 }))
                             .color(Color32::WHITE),
                     );
                     ui.label(
@@ -230,30 +231,26 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                 });
             });
 
-            // One row of five buttons, as in the classic ATLAS start screen:
-            // each as wide as its text, all stretched together to fill the row.
-            let btn_h = 36.0;
-            let font_pt = type_scale::BODY + 1.0;
+            // The ATLAS 2.3 start buttons: each as wide as its text, 48 pt
+            // tall, wrapping onto a second row on a phone.
+            ui.add_space(if short { 4.0 } else { 8.0 });
+            let btn_h = if short { 46.0 } else { 48.0 };
+            let font_pt = 15.0;
             ui.data_mut(|d| d.insert_temp(egui::Id::unique("home_btn_pt"), font_pt));
             let buttons = [
                 (HomeGlyph::Plus, tr("New Project"), true),
-                (HomeGlyph::Download, tr("Import Model"), false),
-                (HomeGlyph::Download, tr("Downloads"), false),
-                (HomeGlyph::Gear, tr("Preferences"), false),
+                (HomeGlyph::Folder, tr("Open Project"), false),
+                (HomeGlyph::Toaster, tr("Toaster Mode"), false),
+                (HomeGlyph::Sun, tr("Preferences"), false),
                 (HomeGlyph::Info, tr("About"), false),
             ];
-            let gap = space::SM;
-            let natural: Vec<f32> = buttons
-                .iter()
-                .map(|(_, l, _)| ui.fonts_mut(|f| f.layout_no_wrap(l.to_string(), tokens::font_semibold(font_pt), Color32::WHITE).size().x) + 36.0 + 18.0)
-                .collect();
-            let total: f32 = natural.iter().sum::<f32>() + gap * (buttons.len() as f32 - 1.0);
-            let stretch = if narrow { 1.0 } else { ((ui.available_width() - gap * 4.0 - 2.0) / (total - gap * 4.0)).clamp(0.6, 3.0) };
             let mut clicked = None;
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::splat(gap);
-                for (i, ((glyph, label, primary), w)) in buttons.iter().zip(&natural).enumerate() {
-                    if home_button(ui, *glyph, label, Vec2::new((w * stretch).floor(), btn_h), *primary).clicked() {
+                ui.spacing_mut().item_spacing = Vec2::new(12.0, 10.0);
+                for (i, (glyph, label, primary)) in buttons.iter().enumerate() {
+                    let text_w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), egui::FontId::proportional(font_pt), Color32::WHITE).size().x);
+                    let w = (14.0 + 20.0 + 9.0 + text_w + 13.0).ceil().min(ui.available_width().max(120.0));
+                    if home_button(ui, *glyph, label, Vec2::new(w, btn_h), *primary).clicked() {
                         clicked = Some(i);
                     }
                 }
@@ -263,15 +260,15 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                     create_and_open_new_project(app, &root);
                     close = true;
                 }
-                Some(1) => {
-                    Act::Import.run(app, ctx);
-                    close = true;
-                }
-                Some(2) => Act::Downloads.run(app, ctx),
+                // Straight to the phone's folders: a project (.atlas), a
+                // backup (.zip) or any model opens as a project.
+                Some(1) => Act::Import.run(app, ctx),
+                Some(2) => Act::ToggleToaster.run(app, ctx),
                 Some(3) => Act::Preferences.run(app, ctx),
                 Some(4) => Act::About.run(app, ctx),
                 _ => {}
             }
+            ui.add_space(if short { 6.0 } else { 18.0 });
 
             if app.pending_recovery.is_some() {
                 recovery_banner_card(app, ui, &mut close);
@@ -895,8 +892,9 @@ fn render_project_card(
 #[derive(Clone, Copy)]
 enum HomeGlyph {
     Plus,
-    Download,
-    Gear,
+    Folder,
+    Toaster,
+    Sun,
     Info,
 }
 
@@ -907,63 +905,75 @@ fn home_button(ui: &mut egui::Ui, glyph: HomeGlyph, label: &str, size: Vec2, pri
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let hovered = resp.hovered();
     let down = resp.is_pointer_button_down_on();
-    let base = if primary { Color32::from_rgb(0x8a, 0x3f, 0xf0) } else { Color32::from_rgb(0x2a, 0x2c, 0x33) };
+    // Colours sampled from ATLAS 2.3.
+    let base = if primary { Color32::from_rgb(0x6C, 0x30, 0xC4) } else { Color32::from_rgb(0x26, 0x2A, 0x33) };
     let fill = if down {
         base.gamma_multiply(0.85)
     } else if hovered {
-        if primary { Color32::from_rgb(0x9c, 0x56, 0xff) } else { Color32::from_rgb(0x34, 0x37, 0x40) }
+        if primary { Color32::from_rgb(0x7C, 0x3E, 0xD8) } else { Color32::from_rgb(0x30, 0x34, 0x3E) }
     } else {
         base
     };
-    let cr = CornerRadius::same(radius::CTRL);
+    let cr = CornerRadius::same(8);
     ui.painter().rect_filled(rect, cr, fill);
-    if primary {
-        // A soft purple glow under the main action.
-        ui.painter().rect_stroke(rect.expand(1.0), cr, Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xb2, 0x5c, 0xff, 90)), egui::StrokeKind::Outside);
+    if !primary {
+        ui.painter().rect_stroke(rect, cr, Stroke::new(1.0, Color32::from_rgb(0x32, 0x36, 0x40)), egui::StrokeKind::Inside);
     }
     let ink = Color32::WHITE;
-    let gx = rect.left() + 12.0;
-    let gc = Pos2::new(gx + 8.0, rect.center().y);
-    let st = Stroke::new(1.8, ink);
+    let gx = rect.left() + 14.0;
+    let gc = Pos2::new(gx + 10.0, rect.center().y);
+    let st = Stroke::new(1.7, ink);
     let p = ui.painter();
     match glyph {
         HomeGlyph::Plus => {
-            p.line_segment([gc - Vec2::new(8.0, 0.0), gc + Vec2::new(8.0, 0.0)], st);
-            p.line_segment([gc - Vec2::new(0.0, 8.0), gc + Vec2::new(0.0, 8.0)], st);
+            p.line_segment([gc - Vec2::new(8.5, 0.0), gc + Vec2::new(8.5, 0.0)], st);
+            p.line_segment([gc - Vec2::new(0.0, 8.5), gc + Vec2::new(0.0, 8.5)], st);
         }
-        HomeGlyph::Download => {
-            p.line_segment([gc - Vec2::new(0.0, 8.0), gc + Vec2::new(0.0, 3.0)], st);
-            p.line_segment([gc + Vec2::new(-4.0, -1.0), gc + Vec2::new(0.0, 3.0)], st);
-            p.line_segment([gc + Vec2::new(4.0, -1.0), gc + Vec2::new(0.0, 3.0)], st);
-            p.line_segment([gc + Vec2::new(-8.0, 3.0), gc + Vec2::new(-8.0, 8.0)], st);
-            p.line_segment([gc + Vec2::new(-8.0, 8.0), gc + Vec2::new(8.0, 8.0)], st);
-            p.line_segment([gc + Vec2::new(8.0, 8.0), gc + Vec2::new(8.0, 3.0)], st);
+        HomeGlyph::Folder => {
+            let pts = vec![
+                gc + Vec2::new(-10.0, -6.5),
+                gc + Vec2::new(-3.5, -6.5),
+                gc + Vec2::new(-1.5, -4.0),
+                gc + Vec2::new(10.0, -4.0),
+                gc + Vec2::new(10.0, 7.5),
+                gc + Vec2::new(-10.0, 7.5),
+                gc + Vec2::new(-10.0, -6.5),
+            ];
+            p.line(pts, st);
         }
-        HomeGlyph::Gear => {
-            icons::paint(p, Rect::from_center_size(gc, Vec2::splat(18.0)), Icon::Settings, ink);
+        HomeGlyph::Toaster => {
+            let body = Rect::from_center_size(gc + Vec2::new(0.0, 1.5), Vec2::new(20.0, 13.0));
+            p.rect_stroke(body, CornerRadius::same(4), st, egui::StrokeKind::Middle);
+            p.line_segment([body.left_top() + Vec2::new(5.0, 3.5), body.right_top() + Vec2::new(-5.0, 3.5)], st);
+            p.line_segment([body.center_top() + Vec2::new(-3.0, 0.0), body.center_top() + Vec2::new(-3.0, -4.0)], st);
+            p.line_segment([body.center_top() + Vec2::new(3.0, 0.0), body.center_top() + Vec2::new(3.0, -4.0)], st);
+        }
+        HomeGlyph::Sun => {
+            icons::paint(p, Rect::from_center_size(gc, Vec2::splat(21.0)), Icon::Sun, ink);
         }
         HomeGlyph::Info => {
-            p.circle_stroke(gc, 8.5, st);
-            p.line_segment([gc + Vec2::new(0.0, -1.0), gc + Vec2::new(0.0, 4.5)], st);
-            p.circle_filled(gc + Vec2::new(0.0, -4.2), 1.2, ink);
+            p.circle_stroke(gc, 9.5, st);
+            p.line_segment([gc + Vec2::new(0.0, -1.0), gc + Vec2::new(0.0, 5.0)], st);
+            p.circle_filled(gc + Vec2::new(0.0, -4.5), 1.3, ink);
         }
     }
     let _ = t;
     // One line, never a word cut in two: a smaller size when it does not fit,
     // and «…» as the last resort.
-    let max_w = (rect.right() - (gx + 24.0) - 6.0).max(20.0);
+    let text_x = gx + 20.0 + 9.0;
+    let max_w = (rect.right() - text_x - 6.0).max(20.0);
     let mut size_pt = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("home_btn_pt"))).unwrap_or(type_scale::BODY + 2.0);
-    let mut galley = ui.painter().layout_no_wrap(label.to_string(), tokens::font_semibold(size_pt), ink);
+    let mut galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(size_pt), ink);
     while galley.size().x > max_w && size_pt > type_scale::META - 1.0 {
         size_pt -= 0.5;
-        galley = ui.painter().layout_no_wrap(label.to_string(), tokens::font_semibold(size_pt), ink);
+        galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(size_pt), ink);
     }
     if galley.size().x > max_w {
-        let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), tokens::font_semibold(size_pt), ink);
+        let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), egui::FontId::proportional(size_pt), ink);
         job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
         galley = ui.painter().layout_job(job);
     }
-    ui.painter().galley(Pos2::new(gx + 24.0, rect.center().y - galley.size().y * 0.5), galley, ink);
+    ui.painter().galley(Pos2::new(text_x, rect.center().y - galley.size().y * 0.5), galley, ink);
     resp
 }
 

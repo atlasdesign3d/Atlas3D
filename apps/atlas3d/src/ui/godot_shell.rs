@@ -169,7 +169,8 @@ fn bar_button(ui: &mut egui::Ui, icon: Icon, label: &str, hint: &str, active: bo
     let enabled = ui.is_enabled();
     let p = ui.painter();
     if active || (enabled && (resp.hovered() || resp.is_pointer_button_down_on())) {
-        p.rect_filled(r, CornerRadius::same(10), if t.dark { Color32::from_rgb(0x2C, 0x2F, 0x38) } else { t.bg_hover });
+        let fill = if active && t.dark { GODOT_ACTIVE } else if t.dark { Color32::from_rgb(0x2C, 0x2F, 0x38) } else { t.bg_hover };
+        p.rect_filled(r, CornerRadius::same(10), fill);
     }
     let ink = if enabled { t.ink_primary } else { t.ink_muted.gamma_multiply(0.6) };
     match galley {
@@ -187,7 +188,8 @@ fn bar_button(ui: &mut egui::Ui, icon: Icon, label: &str, hint: &str, active: bo
 pub fn show_top_bar(app: &mut App, ctx: &egui::Context, view: Rect, timeline_open: &mut bool, side: &mut Option<MobileSide>) -> f32 {
     let t = tokens::ctx(ctx);
     let content = ctx.content_rect();
-    let narrow = view.width() < 760.0;
+    // «Render» keeps its name except on really narrow screens.
+    let narrow = view.width() < 600.0;
     let resp = egui::Area::new(egui::Id::unique("godot_top_bar"))
         .anchor(Align2::RIGHT_TOP, Vec2::new(view.right() - content.right() - space::SM, crate::ui::shell::bar_top(ctx) - content.top() + BAR_TOP))
         .order(egui::Order::Foreground)
@@ -204,11 +206,8 @@ pub fn show_top_bar(app: &mut App, ctx: &egui::Context, view: Rect, timeline_ope
                     if bar_button(ui, if app.show_grid { Icon::Eye } else { Icon::EyeOff }, "", "Grid", false) {
                         app.show_grid = !app.show_grid;
                     }
-                    if bar_button(ui, Icon::Camera, "", "Camera View", app.camera_view) {
-                        Act::ViewCamera.run(app, ctx);
-                    }
-                    let anim_label = if narrow { "" } else { tr("Animate") };
-                    if bar_button(ui, Icon::Timeline, anim_label, "Animate", *timeline_open) {
+                    // As in ATLAS 2.3: no camera button here (it is in ☰ → Viewport Camera).
+                    if bar_button(ui, Icon::Timeline, "", "Animate", *timeline_open) {
                         *timeline_open = !*timeline_open;
                         if *timeline_open {
                             *side = None;

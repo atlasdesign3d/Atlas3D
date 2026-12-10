@@ -404,42 +404,54 @@ fn desktop_header(app: &mut App, ui: &mut egui::Ui) {
     ui.add_space(2.0);
 }
 
-/// Compact 44pt single-row mobile transport bar (`>= 44pt` touch targets everywhere):
-/// `[Timeline v] [|<] [Play] [f: N] [Key] [Auto] [...]        [Close]`
+/// Mobile transport bar laid out like ATLAS 2.3:
+/// play, previous/next key, key, view menu, auto-key, onion, frame, time, more ... hide.
 fn compact_header(app: &mut App, ui: &mut egui::Ui, close_timeline: Option<&mut bool>) {
     let t = tokens::of(ui);
     let avail_w = ui.available_width();
     let ultra_narrow = avail_w < 500.0;
+    let narrow = avail_w < 640.0;
     let btn_h = space::ROW_TOUCH;
-    let sq = Vec2::splat(btn_h);
     let mut req_close = false;
+    let touch = crate::ui::shell::is_touch_ui(ui.ctx());
 
     ui.horizontal(|ui| {
         ui.spacing_mut().interact_size.y = btn_h;
-        ui.spacing_mut().item_spacing.x = if ultra_narrow { 2.0 } else { 4.0 };
+        ui.spacing_mut().item_spacing.x = if ultra_narrow { 2.0 } else { 6.0 };
 
-        let cur_idx = active_view_idx(app);
-        let cur_lbl = if ultra_narrow {
-            ""
-        } else {
-            match cur_idx {
-                1 => tr("Dope Sheet"),
-                2 => tr("Curves"),
-                3 => tr("NLA"),
-                _ => tr("Timeline"),
+        // Big purple Play pill.
+        let (pr, presp) = ui.allocate_exact_size(Vec2::new(if ultra_narrow { 56.0 } else { 70.0 }, btn_h + 2.0), Sense::click());
+        let purple = Color32::from_rgb(0x7B, 0x2F, 0xD6);
+        let fill = if presp.is_pointer_button_down_on() { purple.gamma_multiply(0.8) } else { purple };
+        ui.painter().rect_filled(pr, CornerRadius::same(((btn_h + 2.0) * 0.5) as u8), fill);
+        icons::paint(ui.painter(), Rect::from_center_size(pr.center(), Vec2::splat(20.0)), if app.playing { Icon::Pause } else { Icon::Play }, Color32::WHITE);
+        if presp.on_hover_text(tr("Play / Pause")).clicked() {
+            app.playing = !app.playing;
+        }
+        ui.add_space(4.0);
+
+        if tl_button(ui, Icon::PrevKey, t.ink_primary, false).on_hover_text(tr("Previous Keyframe")).clicked() {
+            app.jump_key(false);
+        }
+        if tl_button(ui, Icon::NextKey, t.ink_primary, false).on_hover_text(tr("Next Keyframe")).clicked() {
+            app.jump_key(true);
+        }
+
+        let has_sel = !app.selection.is_empty() && (app.mode == Mode::Object || app.mode == Mode::Pose);
+        let key_ink = if has_sel { Color32::from_rgb(0xE8, 0xB8, 0x6A) } else { Color32::from_rgb(0xE8, 0xB8, 0x6A).gamma_multiply(0.45) };
+        if tl_button(ui, Icon::Diamond, key_ink, false).on_hover_text(tr("Insert Keyframe")).clicked() {
+            if has_sel {
+                app.insert_key();
+            } else {
+                app.toast(tr("Select an object and press ◆ to save a key here."));
             }
-        };
+        }
+
+        // Timeline / Dope Sheet / Curves / NLA.
+        let cur_idx = active_view_idx(app);
         let mode_open = crate::ui::mobile_menu::is_open(ui.ctx(), crate::ui::mobile_menu::MenuKind::TimelineMode);
-        let mode_btn = dropdown_button(
-            ui,
-            Some(Icon::Timeline),
-            cur_lbl,
-            mode_open,
-            true,
-            Vec2::new(if ultra_narrow { btn_h } else { 108.0 }, btn_h),
-        )
-        .on_hover_text(tr("Timeline"));
-        if crate::ui::shell::is_touch_ui(ui.ctx()) {
+        let mode_btn = tl_button(ui, Icon::ChevronDown, t.ink_primary, mode_open).on_hover_text(tr("Timeline"));
+        if touch {
             if mode_btn.clicked() {
                 crate::ui::mobile_menu::toggle(ui.ctx(), crate::ui::mobile_menu::MenuKind::TimelineMode);
             }
@@ -464,96 +476,60 @@ fn compact_header(app: &mut App, ui: &mut egui::Ui, close_timeline: Option<&mut 
             });
         }
 
-        if icon_button(ui, Some(Icon::JumpStart), "", false, sq)
-            .on_hover_text(tr("Jump to Start"))
-            .clicked()
-        {
-            Act::JumpStart.run(app, ui.ctx());
+        // Auto-key: a white ring, red while it records.
+        let rec_ink = if app.auto_key { t.danger } else { t.ink_primary };
+        if tl_button(ui, Icon::Record, rec_ink, app.auto_key).on_hover_text(tr("Auto Keying: every move adds a keyframe")).clicked() {
+            app.auto_key = !app.auto_key;
+        }
+        if !ultra_narrow {
+            let on = app.prefs.onion.enabled;
+            if tl_button(ui, Icon::Onion, if on { t.ink_primary } else { t.ink_muted }, on).on_hover_text(tr("Onion Skin")).clicked() {
+                app.prefs.onion.enabled = !on;
+            }
         }
 
-        if icon_button(
-            ui,
-            Some(if app.playing { Icon::Pause } else { Icon::Play }),
-            "",
-            app.playing,
-            sq,
-        )
-        .on_hover_text(tr("Play / Pause"))
-        .clicked()
-        {
-            app.playing = !app.playing;
-        }
-
-        // Compact tabular frame badge (draggable)
+        // Frame number in a dark box.
         let mut f = app.frame as i32;
-        ui.add_sized(
-            Vec2::new(if ultra_narrow { 46.0 } else { 60.0 }, btn_h),
-            egui::DragValue::new(&mut f).update_while_editing(false).speed(0.3).prefix("f:"),
-        );
+        let fr = ui.scope(|ui| {
+            let v = &mut ui.style_mut().visuals;
+            v.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x0E, 0x0F, 0x12);
+            v.widgets.inactive.bg_fill = Color32::from_rgb(0x0E, 0x0F, 0x12);
+            v.widgets.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x34, 0x37, 0x40));
+            v.widgets.inactive.corner_radius = CornerRadius::same(10);
+            v.widgets.hovered.corner_radius = CornerRadius::same(10);
+            v.widgets.active.corner_radius = CornerRadius::same(10);
+            ui.style_mut().override_font_id = Some(egui::FontId::proportional(16.0));
+            ui.add_sized(Vec2::new(if narrow { 60.0 } else { 86.0 }, btn_h + 2.0), egui::DragValue::new(&mut f).update_while_editing(false).speed(0.3))
+        });
+        let _ = fr;
         if f != app.frame as i32 {
             app.set_frame(f as f32);
         }
-
-        let has_sel =
-            !app.selection.is_empty() && (app.mode == Mode::Object || app.mode == Mode::Pose);
-        let key_lbl = if ultra_narrow { "" } else { tr("Key") };
-        let key_resp = ui.add_enabled_ui(has_sel, |ui| {
-            icon_button(ui, Some(Icon::Diamond), key_lbl, false, sq)
-        });
-        if has_sel && key_resp.inner.on_hover_text(tr("Insert Keyframe")).clicked() {
-            app.insert_key();
+        if !narrow {
+            let fps = app.scene.fps.max(1) as f32;
+            let now = (app.frame - app.scene.frame_start as f32).max(0.0) / fps;
+            let len = (app.scene.frame_end - app.scene.frame_start).max(0) as f32 / fps;
+            ui.add_space(6.0);
+            ui.label(RichText::new(format!("{now:.1} / {len:.1} s")).size(16.0).color(t.ink_primary));
+            ui.add_space(6.0);
         }
-
-        // Auto-key button (44x44pt)
-        let (ak_rect, ak_resp) = ui.allocate_exact_size(sq, Sense::click());
-        if ak_resp.clicked() {
-            app.auto_key = !app.auto_key;
-        }
-        if app.auto_key {
-            ui.painter()
-                .rect_filled(ak_rect, CornerRadius::same(radius::CTRL), t.bg_active);
-        } else if ak_resp.hovered() {
-            ui.painter()
-                .rect_filled(ak_rect, CornerRadius::same(radius::CTRL), t.bg_hover);
-        }
-        icons::paint(
-            ui.painter(),
-            Rect::from_center_size(ak_rect.center(), Vec2::splat(16.0)),
-            Icon::Record,
-            if app.auto_key { t.danger } else { t.ink_secondary },
-        );
-        ak_resp.on_hover_text(tr("Auto Keying: every move adds a keyframe"));
 
         let more_open = crate::ui::mobile_menu::is_open(ui.ctx(), crate::ui::mobile_menu::MenuKind::TimelineMore);
-        let more_btn = icon_button(ui, Some(Icon::More), "", more_open, sq)
-            .on_hover_text(tr("More"));
-        if crate::ui::shell::is_touch_ui(ui.ctx()) {
+        let more_btn = tl_button(ui, Icon::More, t.ink_primary, more_open).on_hover_text(tr("More"));
+        if touch {
             if more_btn.clicked() {
                 crate::ui::mobile_menu::toggle(ui.ctx(), crate::ui::mobile_menu::MenuKind::TimelineMore);
             }
         } else {
-            egui::Popup::menu(&more_btn)
-                .show(|ui| playback_overflow_popup(app, ui, true, Some(&mut req_close)));
+            egui::Popup::menu(&more_btn).show(|ui| playback_overflow_popup(app, ui, true, Some(&mut req_close)));
         }
 
         if close_timeline.is_some() {
-            if ultra_narrow {
-                if icon_button(ui, Some(Icon::Close), "", false, sq)
-                    .on_hover_text(tr("Close"))
-                    .clicked()
-                {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if tl_button(ui, Icon::ChevronDown, t.ink_primary, false).on_hover_text(tr("Hide the timeline")).clicked() {
                     req_close = true;
                 }
-            } else {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if icon_button(ui, Some(Icon::Close), "", false, sq)
-                        .on_hover_text(tr("Close"))
-                        .clicked()
-                    {
-                        req_close = true;
-                    }
-                });
-            }
+            });
         }
     });
     if req_close {
@@ -561,6 +537,18 @@ fn compact_header(app: &mut App, ui: &mut egui::Ui, close_timeline: Option<&mut 
             *flag = true;
         }
     }
+}
+
+/// A flat transport button: just the icon, a soft fill while active.
+fn tl_button(ui: &mut egui::Ui, icon: Icon, ink: Color32, active: bool) -> egui::Response {
+    let t = tokens::of(ui);
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(40.0, space::ROW_TOUCH), Sense::click());
+    if active || resp.is_pointer_button_down_on() || resp.hovered() {
+        ui.painter().rect_filled(r, CornerRadius::same(10), if active { Color32::from_rgb(0x3C, 0x2A, 0x5C) } else { t.bg_hover });
+    }
+    let ink = if ui.is_enabled() { ink } else { ink.gamma_multiply(0.5) };
+    icons::paint(ui.painter(), Rect::from_center_size(r.center(), Vec2::splat(20.0)), icon, ink);
+    resp
 }
 
 pub(crate) fn playback_overflow_popup(
@@ -895,18 +883,30 @@ fn track_area(app: &mut App, ui: &mut egui::Ui, compact: bool) {
         }
     }
 
-    // Cool Slate-Lavender Playhead (clamped cleanly inside rect so frame 1 is never clipped)
+    // Empty track: say how to add the first key (as ATLAS 2.3 does).
+    if compact && rows.iter().all(|(_, keys, _)| keys.is_empty()) && app.selection.is_empty() {
+        painter.text(
+            Pos2::new(rect.min.x + 12.0, (rect.min.y + 18.0 + rect.max.y) * 0.5),
+            Align2::LEFT_CENTER,
+            tr("Select an object and press ◆ to save a key here."),
+            FontId::proportional(14.0),
+            t.ink_muted,
+        );
+    }
+
+    // Playhead in the ATLAS purple (clamped inside rect so frame 1 is never clipped)
+    let head_col = Color32::from_rgb(0x9B, 0x5C, 0xF6);
     let px = x_of(app.frame).clamp(rect.min.x + 2.0, rect.max.x - 2.0);
     painter.line_segment(
         [Pos2::new(px, rect.min.y), Pos2::new(px, rect.max.y)],
-        Stroke::new(2.0, t.accent),
+        Stroke::new(2.0, head_col),
     );
     let head_w = 34.0;
     let half_w = head_w * 0.5;
     let head_cx = px.clamp(rect.left() + half_w + 2.0, rect.right() - half_w - 2.0);
     let head = Rect::from_center_size(Pos2::new(head_cx, rect.min.y + 8.5), Vec2::new(head_w, 15.0));
-    painter.rect_filled(head, CornerRadius::same(radius::KEYCAP), t.accent);
-    let head_ink = if t.dark { t.bg_deep } else { Color32::WHITE };
+    painter.rect_filled(head, CornerRadius::same(radius::KEYCAP), head_col);
+    let head_ink = Color32::WHITE;
     painter.text(
         head.center(),
         Align2::CENTER_CENTER,

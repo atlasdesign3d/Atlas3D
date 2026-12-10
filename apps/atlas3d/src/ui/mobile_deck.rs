@@ -232,7 +232,9 @@ pub fn show_bottom_deck(
     side: &mut Option<MobileSide>,
     timeline_open: bool,
 ) -> f32 {
-    if timeline_open {
+    // A menu sheet (☰, modes…) covers this corner: the deck waits under it
+    // instead of being drawn on top of the menu rows.
+    if timeline_open || crate::ui::mobile_menu::current(ctx).kind.is_some() {
         return 0.0;
     }
     let t = tokens::ctx(ctx);

@@ -184,29 +184,6 @@ impl UiStyle {
     }
 }
 
-/// "Interface style" selector for Preferences.
-pub fn style_picker(app: &mut App, ui: &mut egui::Ui) {
-    ui.checkbox(&mut app.prefs.panels_left, tr("Dock panels on the left"));
-    ui.horizontal_wrapped(|ui| {
-        for s in UiStyle::ALL {
-            let b = if app.prefs.touch {
-                app.prefs.touch_button_size
-            } else {
-                0.0
-            };
-            if ui
-                .add(
-                    egui::Button::selectable(app.prefs.ui_style == s, tr(s.name()))
-                        .min_size(Vec2::new(0.0, b)),
-                )
-                .clicked()
-            {
-                app.prefs.ui_style = s;
-            }
-        }
-    });
-}
-
 /// Shared contents for docked Desktop sidebar (Wide split / Regular 2-segment)
 /// and Landscape mobile right overlay drawer.
 /// Returns the selected tab (`1` = Scene Objects, `2` = Properties), or `0` after closing.

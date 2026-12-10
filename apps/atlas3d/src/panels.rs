@@ -2035,17 +2035,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
         export_options_window(app, ctx);
     }
 
-    if app.ui_state.prefs_open {
-        let mut open = true;
-        let max_h = (crate::ui::shell::safe_rect(ctx).height() - 80.0).max(120.0);
-        let win = egui::Window::new(tr("Preferences"))
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false);
-        crate::ui::shell::mobile_constrain_window(ctx, win)
-            .show(ctx, |ui| egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| prefs_ui(app, ui)));
-        app.ui_state.prefs_open = open;
-    }
+    crate::ui::prefs_window::show(app, ctx);
 
     if app.ui_state.help_open {
         let mut open = true;
@@ -2266,105 +2256,6 @@ fn sounds_window(app: &mut App, ctx: &egui::Context) {
         app.remove_sound(i);
     }
     app.ui_state.sounds_open = open;
-}
-
-fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
-    let rect = crate::ui::shell::safe_rect(ui.ctx());
-    let max_h = (rect.height() - 120.0).max(120.0);
-    let min_w = if crate::ui::shell::is_touch_ui(ui.ctx()) {
-        (rect.width() - 36.0).max(180.0)
-    } else {
-        440.0f32.min(rect.width() - 60.0)
-    };
-    ui.set_min_width(min_w);
-    match crate::ux::prefs_tabs(app, ui) {
-        0 => {
-            egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| prefs_grid(app, ui));
-        }
-        1 => crate::ux::favorites_editor(app, ui, max_h),
-        _ => crate::ux::shortcuts_editor(app, ui, max_h),
-    }
-    crate::theme::apply(ui.ctx(), &app.prefs);
-}
-
-fn prefs_grid(app: &mut App, ui: &mut egui::Ui) {
-    egui::Grid::new("prefs").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-        ui.label(tr("Language"));
-        ui.horizontal_wrapped(|ui| {
-            for l in Lang::ALL {
-                if ui.selectable_label(app.prefs.lang == l, l.native_name()).clicked() {
-                    app.prefs.lang = l;
-                    atlas_core::i18n::set_lang(l);
-                    app.prefs_dirty = true;
-                }
-            }
-        });
-        ui.end_row();
-        ui.label(tr("Interface size"));
-        let mut s = app.prefs.ui_scale;
-        if ui.add(egui::Slider::new(&mut s, 0.7..=2.0).step_by(0.05)).changed() {
-            app.prefs.ui_scale = s;
-        }
-        ui.end_row();
-        if app.prefs.touch || cfg!(target_os = "android") {
-            ui.label(tr("Touch button size"));
-            ui.add(egui::Slider::new(&mut app.prefs.touch_button_size, 40.0..=64.0).suffix(" pt"));
-            ui.end_row();
-        }
-        ui.label(tr("Selection outline"));
-        ui.horizontal(|ui| {
-            let mut on = app.prefs.overlays.outline_tenths > 0;
-            if ui.checkbox(&mut on, tr("Show")).changed() {
-                app.prefs.overlays.outline_tenths = if on { 16 } else { 0 };
-            }
-            if on {
-                let mut t = app.prefs.overlays.outline_tenths as f32 / 10.0;
-                if ui.add(egui::Slider::new(&mut t, 0.5..=atlas_core::ux::OUTLINE_MAX as f32 / 10.0).step_by(0.1).suffix(" px")).changed() {
-                    app.prefs.overlays.outline_tenths = (t * 10.0).round() as u8;
-                }
-            }
-        });
-        ui.end_row();
-        ui.label(tr("Start screen background"));
-        ui.horizontal_wrapped(|ui| {
-            if ui.button(tr("Choose image…")).clicked() {
-                crate::actions::Act::HomeBackground.run(app, ui.ctx());
-            }
-            if !app.prefs.home_bg.is_empty() && ui.button(tr("Remove")).clicked() {
-                crate::actions::Act::ClearHomeBackground.run(app, ui.ctx());
-            }
-        });
-        ui.end_row();
-        ui.label(tr("Start-up animation"));
-        ui.checkbox(&mut app.prefs.show_intro, tr("Show the logo animation when the app starts"));
-        ui.end_row();
-        ui.label(tr("Theme"));
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut app.prefs.dark, true, tr("Dark"));
-            ui.selectable_value(&mut app.prefs.dark, false, tr("Light"));
-        });
-        ui.end_row();
-        ui.label(tr("Interface style"));
-        crate::ui::shell::style_picker(app, ui);
-        ui.end_row();
-        ui.label(tr("Touch mode"));
-        ui.checkbox(&mut app.prefs.touch, tr("Bigger handles, one-finger drag orbits"));
-        ui.end_row();
-        ui.label(tr("Button names in toolbar"));
-        ui.checkbox(&mut app.prefs.toolbar_labels, "");
-        ui.end_row();
-        ui.label(tr("Undo steps"));
-        if ui.add(egui::Slider::new(&mut app.prefs.undo_steps, 8..=256)).changed() {
-            app.history.set_limit(app.prefs.undo_steps);
-        }
-        ui.end_row();
-        ui.label(tr("Auto-save every"));
-        ui.add(egui::Slider::new(&mut app.prefs.autosave_min, 0..=30).suffix(" min")).on_hover_text(tr("0 turns auto-save off"));
-        ui.end_row();
-    });
-    crate::stability::prefs_ui(app, ui);
-    crate::ui_script::prefs_section(app, ui);
-    crate::theme::apply(ui.ctx(), &app.prefs);
 }
 
 fn palette(app: &mut App, ctx: &egui::Context) {

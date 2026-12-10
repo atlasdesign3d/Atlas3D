@@ -2678,3 +2678,16 @@ Start screen background§Fondo de la pantalla de inicio
 Could not open this image.§No se pudo abrir esta imagen.
 Start Screen Background Image…§Imagen de fondo de la pantalla de inicio…
 Remove Start Screen Background§Quitar el fondo de la pantalla de inicio
+Viewport§Visor
+Saving§Guardado
+Multiplies the scale worked out from the screen density.§Multiplica la escala calculada a partir de la densidad de la pantalla.
+The language changes right away.§El idioma cambia al momento.
+Object, vertex and face counts§Contador de objetos, vértices y caras
+Outline width§Grosor del contorno
+Detect the recommended profile again§Volver a detectar el perfil recomendado
+Automatic recovery save§Guardado automático de recuperación
+The automatic copy is kept apart and doesn't replace your project until you save.§La copia automática se guarda aparte y no sustituye a tu proyecto hasta que guardes.
+Backup copies per scene§Copias de seguridad por escena
+Projects folder§Carpeta de proyectos
+Select an object and press ◆ to save a key here.§Selecciona un objeto y pulsa ◆ para guardar una clave aquí.
+Hide the timeline§Ocultar la línea de tiempo
