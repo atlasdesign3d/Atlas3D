@@ -1871,6 +1871,34 @@ pub fn read_exchange(bytes: &[u8], dir: Option<&Path>, name: &str, tm: super::An
         for (mesh, weights) in rig.skins {
             objects[mesh_indices[mesh]].skin = Some(crate::rig::Skin { armature: arm_index as crate::scene::ObjId, weights: weights.into(), inverse_bind: Vec::new() });
         }
+        // Rigid pieces under a bone (no weights) ride on the armature bone:
+        // under the helper node they stayed behind when the bone was posed.
+        let world = |objects: &[Object], mut i: usize| -> Mat4 {
+            let mut m = Mat4::IDENTITY;
+            for _ in 0..256 {
+                m = objects[i].local_matrix() * m;
+                match objects[i].parent { Some(p) if (p as usize) < objects.len() => i = p as usize, _ => break }
+            }
+            m
+        };
+        for &mi in &mesh_indices {
+            if objects[mi].skin.is_some() { continue; }
+            let mut cur = objects[mi].parent.map(|p| p as usize);
+            let mut found = None;
+            for _ in 0..256 {
+                let Some(p) = cur.filter(|&p| p < scene.models.len()) else { break };
+                if scene.models[p].is_bone {
+                    if let Some(bi) = rig.armature.find(&scene.models[p].name) {
+                        found = Some(bi);
+                        break;
+                    }
+                }
+                cur = scene.models[p].parent;
+            }
+            let Some(bi) = found else { continue };
+            let offset = rig.armature.rest_global(bi).inverse() * world(&objects, mi);
+            objects[mi].attachments = vec![crate::attachments::AnchorEvent { frame: -1.0e6, target: Some(arm_index as crate::scene::ObjId), bone: Some(rig.armature.bones[bi].name.clone()), offset }];
+        }
         objects.push(Object::new(0, rig.name, ObjKind::Armature(rig.armature)));
     }
     let bones: Vec<usize> = scene.models.iter().enumerate().filter(|(i, m)| m.is_bone || scene.geoms.iter().flat_map(|g| g.skin.iter()).flat_map(|s| &s.clusters).any(|cl| cl.bone == Some(*i))).map(|(i, _)| i).collect();

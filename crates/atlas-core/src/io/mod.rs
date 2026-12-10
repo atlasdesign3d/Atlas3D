@@ -326,6 +326,9 @@ impl ExchangeScene {
             let object = scene.get_mut(ids[i]).unwrap();
             object.parent = parent.and_then(|p| ids.get(p as usize).copied());
             if let (Some(skin), Some(arm)) = (&mut object.skin, arm) { skin.armature = ids[arm as usize]; }
+            for event in &mut object.attachments {
+                event.target = event.target.and_then(|t| ids.get(t as usize).copied());
+            }
         }
         for (clip_index, clip) in self.clips.into_iter().enumerate() {
             for (i, mut animation) in clip.actions {

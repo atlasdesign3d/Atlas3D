@@ -457,7 +457,9 @@ impl App {
             .scene
             .objects
             .iter()
-            .filter(|o| self.scene.is_obj_visible(o) && !o.locked)
+            // Imported joint helpers are invisible: tapping a joint picked
+            // them instead of the bone (a «duplicate bone» that moved nothing).
+            .filter(|o| self.scene.is_obj_visible(o) && !o.locked && !o.import_helper)
             .map(|o| (o.id, if o.has_surface() { 0 } else if o.armature().is_some() { 1 } else { 2 }))
             .collect();
         for (id, tag) in ids {
@@ -691,7 +693,7 @@ impl App {
             }
             return;
         }
-        let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| self.scene.is_obj_visible(o) && !o.locked).map(|o| o.id).collect();
+        let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| self.scene.is_obj_visible(o) && !o.locked && !o.import_helper).map(|o| o.id).collect();
         let mut hits = std::collections::HashSet::new();
         for id in ids {
             let w = self.scene.world_matrix(id);
