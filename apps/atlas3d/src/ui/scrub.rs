@@ -1113,7 +1113,15 @@ pub fn elastic_touch_rail_with_height(
         rect.center().x - val_galley.size().x * 0.5,
         val_y - val_galley.size().y * 0.5,
     );
-    if srgb_rel_lum(val_ink) > 0.5 && has_liquid && (liquid_top - val_y).abs() < 8.0 {
+    // The liquid edge right on the number made it unreadable («1.0x»
+    // half purple, half dark): it then sits on a small dark chip.
+    if has_liquid && (liquid_top - val_y).abs() < 9.0 {
+        let chip = Rect::from_min_size(val_pos, val_galley.size()).expand2(Vec2::new(4.0, 1.5));
+        ui.painter().rect_filled(chip, CornerRadius::same(5), Color32::from_rgba_unmultiplied(0x0B, 0x0C, 0x12, 200));
+        let white = Color32::from_rgb(0xF4, 0xF5, 0xFA);
+        let g = ui.painter().layout_no_wrap(val_txt.clone(), FontId::monospace(val_size), white);
+        ui.painter().galley(val_pos, g, white);
+    } else if srgb_rel_lum(val_ink) > 0.5 && has_liquid && (liquid_top - val_y).abs() < 8.0 {
         let sh_galley = ui.painter().layout_no_wrap(
             val_txt,
             FontId::monospace(val_size),
@@ -1125,7 +1133,9 @@ pub fn elastic_touch_rail_with_height(
             Color32::from_rgba_premultiplied(0, 0, 0, 110),
         );
     }
-    ui.painter().galley(val_pos, val_galley, val_ink);
+    if !(has_liquid && (liquid_top - val_y).abs() < 9.0) {
+        ui.painter().galley(val_pos, val_galley, val_ink);
+    }
 
     // 5. Whisper-clean non-clipping micro-caption below the capsule (never overlaps viewport mesh)
     let cap_galley = ui.painter().layout_no_wrap(

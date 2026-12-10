@@ -2076,7 +2076,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
                 .movable(false)
                 .collapsible(false)
                 .resizable(false)
-                .max_width(free.width().min(520.0))
+                .max_width(free.width())
         } else {
             win
         };
