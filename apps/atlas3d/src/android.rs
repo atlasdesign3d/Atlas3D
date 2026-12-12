@@ -199,6 +199,27 @@ pub(crate) fn with_activity<R>(
     }).map_err(|error| error.to_string())
 }
 
+/// Opens `url` in the browser (`Intent.ACTION_VIEW`).
+pub fn open_url(url: &str) -> Result<(), String> {
+    use jni::objects::{JObject, JValue};
+    use jni::{jni_sig, jni_str, Env};
+    let url = url.to_owned();
+    with_activity(move |env: &mut Env<'_>, activity| -> jni::errors::Result<()> {
+        let text = JObject::from(env.new_string(&url)?);
+        let uri = env
+            .call_static_method(jni_str!("android/net/Uri"), jni_str!("parse"), jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"), &[JValue::Object(&text)])?
+            .l()?;
+        let action = JObject::from(env.new_string("android.intent.action.VIEW")?);
+        let intent = env.new_object(
+            jni_str!("android/content/Intent"),
+            jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V"),
+            &[JValue::Object(&action), JValue::Object(&uri)],
+        )?;
+        env.call_method(activity, jni_str!("startActivity"), jni_sig!("(Landroid/content/Intent;)V"), &[JValue::Object(&intent)])?;
+        Ok(())
+    })
+}
+
 /// App-private files directory. Set during startup, before the UI runs.
 pub fn internal_data_dir() -> Option<PathBuf> {
     INTERNAL_DIR.get().cloned()

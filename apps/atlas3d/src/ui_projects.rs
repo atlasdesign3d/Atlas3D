@@ -1641,7 +1641,20 @@ fn downloads_dialog(app: &mut App, ctx: &egui::Context) {
         .default_size([560.0, 440.0])
         .collapsible(false);
     crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
-            ui.label(RichText::new(tr("Paste a direct HTTP or HTTPS link to a 3D model.")).weak());
+            // Model stores inside ATLAS.
+            ui.horizontal(|ui| {
+                let w = ((ui.available_width() - 8.0) / 2.0).max(80.0);
+                if ui.add(egui::Button::new(RichText::new("Sketchfab").strong()).min_size(Vec2::new(w, 40.0))).clicked() {
+                    Act::Sketchfab.run(app, ctx);
+                    app.ui_state.downloads_open = false;
+                }
+                if ui.add(egui::Button::new(RichText::new("SFMLab").strong()).min_size(Vec2::new(w, 40.0))).clicked() {
+                    Act::Sfmlab.run(app, ctx);
+                    app.ui_state.downloads_open = false;
+                }
+            });
+            ui.add_space(8.0);
+            ui.label(RichText::new(tr("Paste a direct link to a model, or a Google Drive or Dropbox link.")).weak());
             ui.add_space(8.0);
 
             // URL input & download trigger

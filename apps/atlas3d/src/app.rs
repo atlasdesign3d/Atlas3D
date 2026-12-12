@@ -132,6 +132,8 @@ pub struct Prefs {
     pub home_bg: String,
     /// Desktop: bring in models the web browser downloads (off by default).
     pub catch_downloads: bool,
+    /// Sketchfab API token (only on this device), to download from the store.
+    pub sketchfab_token: String,
     /// Batch backup folder (empty = the default "Copias" folder) and copies to keep per project (0 = all).
     pub backup_dir: String,
     pub backup_keep: u32,
@@ -195,6 +197,7 @@ impl Default for Prefs {
             show_intro: true,
             home_bg: String::new(),
             catch_downloads: false,
+            sketchfab_token: String::new(),
             backup_dir: String::new(),
             backup_keep: 0,
             favorites: Vec::new(),
@@ -496,6 +499,8 @@ pub struct App {
     pub download_watcher: atlas_core::incoming::DownloadWatcher,
     pub batch_backup: crate::ui_batch_backup::BatchBackupUi,
     pub download_thread: Option<std::sync::mpsc::Receiver<Result<(String, PathBuf), String>>>,
+    /// Sketchfab / SFMLab windows (`ui_store.rs`).
+    pub store: crate::ui_store::Store,
     pub play_clock: Option<f64>,
     pub time: f64,
     pub gizmo_hover: Option<crate::viewport::Handle>,
@@ -671,6 +676,7 @@ impl App {
             download_watcher: Default::default(),
             batch_backup: Default::default(),
             download_thread: None,
+            store: Default::default(),
             play_clock: None,
             time: 0.0,
             gizmo_hover: None,
@@ -4000,6 +4006,7 @@ impl eframe::App for App {
         self.poll_projects(&ctx);
         crate::panels::show(self, ui);
         crate::ui_projects::show(self, &ctx);
+        crate::ui_store::show(self, &ctx);
         crate::intro::show(self, &ctx);
 
         // Android: in-app file browser on top of everything else.
@@ -4353,6 +4360,7 @@ mod fx_generator_tests {
             download_watcher: Default::default(),
             batch_backup: Default::default(),
             download_thread: None,
+            store: Default::default(),
             play_clock: None,
             time: 0.0,
             gizmo_hover: None,

@@ -29,6 +29,8 @@ pub enum Act {
     Library,
     SaveToLibrary,
     Downloads,
+    Sketchfab,
+    Sfmlab,
     ExportBackup,
     BatchBackup,
     ImportBackup,
@@ -407,7 +409,7 @@ impl Act {
     pub fn all() -> Vec<Act> {
         use Act::*;
         let mut v = vec![
-            ImportUnity, Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, ExportBackup, BatchBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
+            ImportUnity, Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, Sketchfab, Sfmlab, ExportBackup, BatchBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
             SelectAll, SelectNone, SelectInvert, SelectionTools, SelectSameKind, SelectSameColor, SelectByName, IsolateToggle, SaveSelectionSet, DropToSurface, MaskSmooth, SelectLinked, SelectParent, SelectChildren, SelectDescendants, Duplicate, DuplicateLinked, MakeSingleUser, AddInstance, Delete, DeleteMenu, Rename, MoveToCollection, NewCollection, Hide, UnhideAll, Join,
             ApplyTransform, ApplyLocation, ApplyRotation, ApplyScale, ApplyAllTransforms, OriginToGeometry, OriginToBottom, OriginToCursor, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent, ClearConstraints,
             SetActiveCamera, AlignCameraToView, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
@@ -501,6 +503,8 @@ impl Act {
             Library => "Model Library",
             SaveToLibrary => "Save to My Models",
             Downloads => "Direct Downloads",
+            Sketchfab => "Sketchfab…",
+            Sfmlab => "SFMLab…",
             ExportBackup => "Export Project Backup…",
             BatchBackup => "Batch Backup…",
             ImportBackup => "Import Project Backup…",
@@ -1501,6 +1505,11 @@ impl Act {
             Versions => app.ui_state.versions_open = true,
             Library => app.ui_state.library_open = true,
             Downloads => app.ui_state.downloads_open = true,
+            Sketchfab => {
+                let token = app.prefs.sketchfab_token.clone();
+                app.store.open_site(crate::ui_store::Site::Sketchfab, &token);
+            }
+            Sfmlab => app.store.open_site(crate::ui_store::Site::Sfmlab, ""),
             SaveToLibrary => { if let Some(o) = app.active_object() { app.ui_state.save_to_library_dialog = Some((o.id, o.name.clone())); } },
             ExportBackup => crate::file_dialog::request_backup(app, true),
             BatchBackup => crate::ui_batch_backup::open(app),

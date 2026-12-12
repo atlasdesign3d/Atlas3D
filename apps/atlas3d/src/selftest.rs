@@ -240,6 +240,14 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     }
                     eprintln!("SELFTEST batch backup window ready ({part})");
                 }
+                "store-sketchfab" | "store-sfmlab" => {
+                    let site = if part == "store-sketchfab" { crate::ui_store::Site::Sketchfab } else { crate::ui_store::Site::Sfmlab };
+                    app.store.open_site(site, "");
+                    if std::env::var_os("ATLAS_STORE_SAMPLE").is_some() {
+                        app.store.selftest_fill();
+                    }
+                    eprintln!("SELFTEST store window open ({part})");
+                }
                 "projects" | "versions" | "library" | "downloads" => {
                     let root = crate::platform::projects_dir();
                     let name = atlas_core::projects::unique_project_name(&root, "Proyecto de prueba");
@@ -1469,7 +1477,9 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         app.scene.get_mut(id).unwrap().opacity = opacity;
         eprintln!("SELFTEST materials: opacity zero excluded from final render; restored {} meshes", before);
     }
-    if frame == 30 {
+    // Windows that wait for the network can ask for a later picture.
+    let shot_at = std::env::var("ATLAS_SHOT_AT").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(30);
+    if frame == shot_at {
         let p = shot.clone().unwrap_or_else(|| "/tmp/atlas-ux.png".to_string());
         let crop = forced_screen().map(|v| egui::Rect::from_min_size(egui::Pos2::ZERO, v));
         let ppp = ctx.pixels_per_point();
@@ -1480,7 +1490,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
             let _ = image::save_buffer(&p, &px, w as u32, h as u32, image::ExtendedColorType::Rgba8);
         });
     }
-    if frame == 40 && !bench {
+    if frame == shot_at + 10 && !bench {
         app.saved_marker();
         app.ui_state.allow_close = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);

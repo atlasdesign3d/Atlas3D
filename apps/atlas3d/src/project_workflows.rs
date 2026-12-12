@@ -621,7 +621,7 @@ impl App {
     }
 
     pub fn start_direct_download(&mut self) {
-        let url = self.ui_state.download_url_input.trim().to_owned();
+        let url = direct_link(self.ui_state.download_url_input.trim());
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             self.toast(tr("Use a direct HTTP or HTTPS link"));
             return;
@@ -762,6 +762,35 @@ impl App {
     }
 }
 
+/// Share links of Google Drive, Dropbox and GitHub turned into links that
+/// give the file itself (they give a web page otherwise).
+pub fn direct_link(url: &str) -> String {
+    let url = url.trim();
+    if url.contains("drive.google.com") {
+        let id = if let Some(i) = url.find("/d/") {
+            url[i + 3..].split(['/', '?']).next().unwrap_or("")
+        } else if let Some(i) = url.find("id=") {
+            url[i + 3..].split('&').next().unwrap_or("")
+        } else {
+            ""
+        };
+        if !id.is_empty() {
+            return format!("https://drive.google.com/uc?export=download&confirm=t&id={id}");
+        }
+    }
+    if url.contains("dropbox.com") {
+        let u = url.replace("?dl=0", "?dl=1").replace("&dl=0", "&dl=1");
+        if u.contains("dl=") {
+            return u;
+        }
+        return format!("{u}{}dl=1", if u.contains('?') { "&" } else { "?" });
+    }
+    if url.contains("://github.com/") && url.contains("/blob/") {
+        return url.replacen("://github.com/", "://raw.githubusercontent.com/", 1).replacen("/blob/", "/", 1);
+    }
+    url.to_owned()
+}
+
 fn download(url: &str, root: &Path) -> Result<(String, PathBuf), String> {
     let response = ureq::AgentBuilder::new()
         .timeout(std::time::Duration::from_secs(120))
@@ -824,6 +853,25 @@ fn download(url: &str, root: &Path) -> Result<(String, PathBuf), String> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn share_links_become_file_links() {
+        assert_eq!(
+            direct_link("https://drive.google.com/file/d/AbC_123/view?usp=sharing"),
+            "https://drive.google.com/uc?export=download&confirm=t&id=AbC_123"
+        );
+        assert_eq!(
+            direct_link("https://drive.google.com/open?id=XyZ&usp=x"),
+            "https://drive.google.com/uc?export=download&confirm=t&id=XyZ"
+        );
+        assert_eq!(direct_link("https://www.dropbox.com/s/k/robot.glb?dl=0"), "https://www.dropbox.com/s/k/robot.glb?dl=1");
+        assert_eq!(direct_link("https://www.dropbox.com/scl/fi/k/robot.glb?rlkey=z"), "https://www.dropbox.com/scl/fi/k/robot.glb?rlkey=z&dl=1");
+        assert_eq!(
+            direct_link("https://github.com/a/b/blob/main/m.glb"),
+            "https://raw.githubusercontent.com/a/b/main/m.glb"
+        );
+        assert_eq!(direct_link(" https://x.org/m.glb "), "https://x.org/m.glb");
+    }
 
     #[test]
     fn direct_download_keeps_existing_files_and_rejects_html() {

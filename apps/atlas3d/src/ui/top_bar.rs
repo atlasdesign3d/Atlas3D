@@ -20,7 +20,7 @@ pub fn icon_for_act(a: Act) -> Option<Icon> {
         New => Icon::Plus,
         Open | Versions => Icon::Folder,
         Save | SaveAs | SaveVersion => Icon::Save,
-        Import | ImportPcf | ImportUnity | Downloads => Icon::ArrowRight,
+        Import | ImportPcf | ImportUnity | Downloads | Sketchfab | Sfmlab => Icon::ArrowRight,
         ExportGlb | ExportObj | ExportStl | ExportPly | ExportFbx | ExportUsd | ExportUsdz
         | ExportBackup | BatchBackup | ImportBackup => Icon::Save,
         Library | SaveToLibrary => Icon::Sheet,
@@ -235,6 +235,8 @@ pub fn main_menu(
                         Act::Library,
                         Act::SaveToLibrary,
                         Act::Downloads,
+                        Act::Sketchfab,
+                        Act::Sfmlab,
                         Act::ExportBackup,
                         Act::BatchBackup,
                         Act::ImportBackup,

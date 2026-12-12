@@ -452,6 +452,8 @@ fn body_main(
                     Act::Library,
                     Act::SaveToLibrary,
                     Act::Downloads,
+                    Act::Sketchfab,
+                    Act::Sfmlab,
                     Act::ExportBackup,
                     Act::BatchBackup,
                     Act::ImportBackup,
@@ -621,7 +623,7 @@ fn body_add(app: &mut App, ui: &mut egui::Ui, subpage: &mut Option<&'static str>
             // as in the Godot ATLAS.
             if app.mode == Mode::Object {
                 section_label(ui, tr("Import"));
-                if leaf_acts(ui, app, &[Act::Import, Act::Library, Act::Downloads]) {
+                if leaf_acts(ui, app, &[Act::Import, Act::Library, Act::Downloads, Act::Sketchfab, Act::Sfmlab]) {
                     return true;
                 }
                 hairline_sep(ui);
