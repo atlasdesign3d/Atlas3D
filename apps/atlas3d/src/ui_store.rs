@@ -173,8 +173,8 @@ impl Store {
             faces: "60.5K".into(),
             likes: "77".into(),
             views: "1.2K".into(),
-            rigged: i % 2 == 0,
-            animated: i % 3 == 0,
+            rigged: i.is_multiple_of(2),
+            animated: i.is_multiple_of(3),
             ..Default::default()
         };
         self.trend = (0..5).map(sample).collect();
