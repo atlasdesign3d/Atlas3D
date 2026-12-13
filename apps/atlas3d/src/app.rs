@@ -1671,6 +1671,7 @@ impl App {
                     self.selection = exchange.append(&mut self.scene, cursor);
                     self.label("Import");
                     self.frame_selected();
+                    self.show_imported_textures();
                     self.toast(format!("{} {} {}", tr("Imported"), self.selection.len(), tr("objects")));
                 }
                 Err(error) => self.toast(format!("{}: {error}", tr("Could not import"))),
@@ -1705,9 +1706,25 @@ impl App {
                 self.selection = ids;
                 self.label("Import");
                 self.frame_selected();
+                self.show_imported_textures();
                 self.toast(format!("{} {n} {}", tr("Imported"), tr("objects")));
             }
             Err(e) => self.toast(format!("{}: {e}", tr("Could not import"))),
+        }
+    }
+
+    /// A just-imported model with textures would look plain grey in Solid
+    /// view (textures are only drawn in Material view), as if they had not
+    /// been imported: switch the viewport to Material so they are seen.
+    fn show_imported_textures(&mut self) {
+        if self.shading != Shading::Solid {
+            return;
+        }
+        let textured = self.selection.iter().filter_map(|id| self.scene.get(*id)).any(|o| {
+            std::iter::once(&o.material).chain(o.extra_materials.iter()).any(|m| !m.base_tex.empty())
+        });
+        if textured {
+            self.shading = Shading::Material;
         }
     }
 
@@ -4614,5 +4631,48 @@ mod pose_rotate_tests {
         let a = app.scene.get(arm).unwrap().armature().unwrap();
         assert!(a.bones[1].quat().angle_between(Quat::IDENTITY) < 1e-4, "forearm keeps its own pose");
         assert!((a.bones[0].quat().angle_between(Quat::IDENTITY) - 30f32.to_radians()).abs() < 1e-3);
+    }
+}
+
+#[cfg(test)]
+mod import_texture_view_tests {
+    use super::*;
+    use atlas_core::io::gltf::{write_glb, ExportObject, ExportTex};
+
+    fn import_glb(textured: bool) -> App {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mat = atlas_core::scene::Material::default();
+        let obj = ExportObject {
+            name: "Cube",
+            mesh: atlas_core::primitives::cube(2.0),
+            world: glam::Mat4::IDENTITY,
+            material: &mat,
+            tex_base: textured.then_some(ExportTex { bytes: &png, mime: "image/png" }),
+            tex_normal: None,
+            tex_emit: None,
+        };
+        let path = std::env::temp_dir().join(format!("atlas_tex_view_{textured}_{}.glb", std::process::id()));
+        std::fs::write(&path, write_glb(&[obj])).unwrap();
+        let mut app = test_app_empty();
+        app.import_path(&path);
+        let _ = std::fs::remove_file(&path);
+        app
+    }
+
+    #[test]
+    fn importing_a_textured_model_shows_its_textures() {
+        let app = import_glb(true);
+        assert!(!app.selection.is_empty(), "the model must be imported");
+        assert_eq!(app.shading, Shading::Material, "textures are only drawn in Material view");
+    }
+
+    #[test]
+    fn importing_an_untextured_model_keeps_the_solid_view() {
+        let app = import_glb(false);
+        assert!(!app.selection.is_empty(), "the model must be imported");
+        assert_eq!(app.shading, Shading::Solid);
     }
 }
