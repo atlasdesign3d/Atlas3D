@@ -540,19 +540,14 @@ pub fn show_desktop(
                 ui.spacing_mut().item_spacing.x = space::XS;
                 let btn_sq = Vec2::new(30.0, space::ROW_DESKTOP);
 
-                // Left: Home + ATLAS 3D wordmark + subtle project label
+                // Left: Home + project label (the name «ATLAS 3D» is already
+                // in the window title, not repeated here)
                 if icon_button(ui, Some(Icon::Home), "", false, btn_sq)
                     .on_hover_text(tr("Projects Home"))
                     .clicked()
                 {
                     Act::Home.run(app, ui.ctx());
                 }
-                ui.add_space(2.0);
-                ui.label(
-                    RichText::new("ATLAS 3D")
-                        .font(tokens::font_semibold(type_scale::TITLE))
-                        .color(t.ink_primary),
-                );
                 let proj = app.active_scene_title();
                 ui.add_space(4.0);
                 let scene_pill = dropdown_button(
