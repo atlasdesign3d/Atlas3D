@@ -1,0 +1,36 @@
+name: Release (direct download links)
+
+# Pushing a tag like v0.3.32 publishes the newest successful CI build as a
+# GitHub Release: plain links that download with one tap, no sign-in
+# (while the repository is public).
+on:
+  push:
+    tags: ['v*']
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Publish the newest successful build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          R: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -e
+          ID=$(gh run list -R "$R" --workflow ci.yml --status success -L 1 --json databaseId -q '.[0].databaseId')
+          echo "CI run: $ID"
+          gh run download "$ID" -R "$R" -D a
+          ls -R a
+          mkdir out
+          cp a/ATLAS3D-Android/*.apk out/ATLAS3D-Android.apk
+          (cd a/ATLAS3D-Windows && zip -q ../../out/ATLAS3D-Windows.zip atlas3d.exe)
+          chmod +x a/ATLAS3D-Linux/atlas3d a/ATLAS3D-macOS/atlas3d
+          tar -czf out/ATLAS3D-Linux.tar.gz -C a/ATLAS3D-Linux atlas3d
+          (cd a/ATLAS3D-macOS && zip -q ../../out/ATLAS3D-macOS.zip atlas3d)
+          ls -la out
+          gh release view "$TAG" -R "$R" >/dev/null 2>&1 || gh release create "$TAG" -R "$R" --verify-tag --title "ATLAS 3D ${TAG#v}" --notes "ATLAS 3D ${TAG#v}: Android (APK), Windows (ZIP), Linux y macOS (Mac con chip Apple)."
+          gh release upload "$TAG" -R "$R" out/* --clobber
