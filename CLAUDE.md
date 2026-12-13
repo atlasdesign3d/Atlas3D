@@ -11,3 +11,6 @@ ATLAS 3D (Rust) - notas del proyecto
 - Campos nuevos de `Object`/`Scene` llevan `#[serde(default)]` para abrir archivos viejos.
 - Sube la versión en `Cargo.toml` (workspace.package.version) en cada entrega.
 - Privacidad: no subir modelos ni archivos del dueño a servicios externos.
+- Android: la app es SOLO horizontal (`orientation = "sensorLandscape"` en
+  apps/atlas3d/Cargo.toml). Nunca permitir vertical. Probar el móvil con
+  capturas apaisadas (por ejemplo ATLAS_SIZE=880x420).
