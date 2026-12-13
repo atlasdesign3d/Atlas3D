@@ -1,11 +1,12 @@
 name: Release (direct download links)
 
-# Pushing a tag like v0.3.32 publishes the newest successful CI build as a
-# GitHub Release: plain links that download with one tap, no sign-in
-# (while the repository is public).
+# Pushing to the «descargas» branch publishes the newest successful CI build
+# as a GitHub Release named after the version in Cargo.toml: plain links that
+# download with one tap, no sign-in (while the repository is public).
 on:
   push:
-    tags: ['v*']
+    branches: [descargas]
+  workflow_dispatch:
 
 jobs:
   release:
@@ -18,9 +19,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           R: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
         run: |
           set -e
+          V=$(curl -sfL -H "Authorization: Bearer $GH_TOKEN" "https://raw.githubusercontent.com/$R/$GITHUB_SHA/Cargo.toml" | grep -m1 -oE '^version = "[^"]+' | cut -d'"' -f2)
+          TAG="v$V"
+          echo "Release: $TAG"
           ID=$(gh run list -R "$R" --workflow ci.yml --status success -L 1 --json databaseId -q '.[0].databaseId')
           echo "CI run: $ID"
           gh run download "$ID" -R "$R" -D a
@@ -32,5 +35,5 @@ jobs:
           tar -czf out/ATLAS3D-Linux.tar.gz -C a/ATLAS3D-Linux atlas3d
           (cd a/ATLAS3D-macOS && zip -q ../../out/ATLAS3D-macOS.zip atlas3d)
           ls -la out
-          gh release view "$TAG" -R "$R" >/dev/null 2>&1 || gh release create "$TAG" -R "$R" --verify-tag --title "ATLAS 3D ${TAG#v}" --notes "ATLAS 3D ${TAG#v}: Android (APK), Windows (ZIP), Linux y macOS (Mac con chip Apple)."
+          gh release view "$TAG" -R "$R" >/dev/null 2>&1 || gh release create "$TAG" -R "$R" --target "$GITHUB_SHA" --title "ATLAS 3D ${TAG#v}" --notes "ATLAS 3D ${TAG#v}: Android (APK), Windows (ZIP), Linux y macOS (Mac con chip Apple)."
           gh release upload "$TAG" -R "$R" out/* --clobber
