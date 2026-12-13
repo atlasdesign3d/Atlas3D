@@ -812,22 +812,45 @@ impl App {
         Some(ends.into_iter().map(|(h, t)| (w.transform_point3(h), w.transform_point3(t))).collect())
     }
 
-    /// Nearest bone to the cursor, with its depth along the ray.
+    /// Posed line segments of every bone in world space: the bone line, or
+    /// its shape for rig controls (Object and Pose Mode only).
+    pub fn bone_world_shapes(&self, arm_id: ObjId) -> Option<Vec<Vec<(Vec3, Vec3)>>> {
+        let o = self.scene.get(arm_id)?;
+        let a = o.armature()?;
+        let w = self.scene.world_matrix(arm_id);
+        let posed = atlas_core::secondary::spring_pose(&self.scene, arm_id, self.frame).unwrap_or_else(|_| a.clone());
+        Some(
+            posed
+                .shape_segments()
+                .into_iter()
+                .map(|segs| segs.into_iter().map(|(p, q)| (w.transform_point3(p), w.transform_point3(q))).collect())
+                .collect(),
+        )
+    }
+
+    /// Nearest bone to the cursor, with its depth along the ray. Rig
+    /// controls are picked anywhere along their shape.
     pub fn pick_bone_depth(&self, eye: &Eye, m: Vec2, arm_id: ObjId, use_rest: bool) -> Option<(usize, f32)> {
-        let ends = self.bone_world_endpoints(arm_id, use_rest)?;
+        let segs: Vec<Vec<(Vec3, Vec3)>> = if use_rest {
+            self.bone_world_endpoints(arm_id, true)?.into_iter().map(|e| vec![e]).collect()
+        } else {
+            self.bone_world_shapes(arm_id)?
+        };
         let (o, d) = eye.ray(m);
         let lim = if self.prefs.touch { 26.0 } else { 15.0 };
         let mut best: Option<(f32, usize)> = None;
-        for (i, (h, t)) in ends.iter().enumerate() {
-            let (Some(sh), Some(st)) = (eye.project(*h), eye.project(*t)) else { continue };
-            let ab = st - sh;
-            let tt = ((m - sh).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
-            if m.distance(sh + ab * tt) > lim {
-                continue;
-            }
-            let depth = (*h + (*t - *h) * tt - o).dot(d);
-            if best.is_none_or(|(bd, _)| depth < bd) {
-                best = Some((depth, i));
+        for (i, lines) in segs.iter().enumerate() {
+            for (h, t) in lines {
+                let (Some(sh), Some(st)) = (eye.project(*h), eye.project(*t)) else { continue };
+                let ab = st - sh;
+                let tt = ((m - sh).dot(ab) / ab.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                if m.distance(sh + ab * tt) > lim {
+                    continue;
+                }
+                let depth = (*h + (*t - *h) * tt - o).dot(d);
+                if best.is_none_or(|(bd, _)| depth < bd) {
+                    best = Some((depth, i));
+                }
             }
         }
         best.map(|(depth, i)| (i, depth))
@@ -952,11 +975,13 @@ impl App {
             let a = o.armature().unwrap();
             let w = self.scene.world_matrix(arm_id);
             let use_rest = self.mode == Mode::Edit && Some(arm_id) == self.active();
-            let ends: Vec<(Vec3, Vec3)> = if use_rest {
-                a.bones.iter().map(|b| (b.head, b.tail)).collect()
-            } else {
-                atlas_core::secondary::spring_pose(&self.scene, arm_id, self.frame).unwrap_or_else(|_|a.clone()).solved_endpoints()
+            let posed = if use_rest { None } else { Some(atlas_core::secondary::spring_pose(&self.scene, arm_id, self.frame).unwrap_or_else(|_| a.clone())) };
+            let ends: Vec<(Vec3, Vec3)> = match &posed {
+                None => a.bones.iter().map(|b| (b.head, b.tail)).collect(),
+                Some(p) => p.solved_endpoints(),
             };
+            // Rig controls (bone shapes) replace the stick outside Edit Mode.
+            let shapes: Option<Vec<Vec<(Vec3, Vec3)>>> = posed.as_ref().filter(|p| p.bones.iter().any(|b| b.shape != atlas_core::rig::BoneShape::Stick)).map(|p| p.shape_segments());
             // Joint dots shrink with the rig on screen: at a fixed size a far
             // (or small-boned) character turned into one blue blob.
             if let Some(eye) = self.last_eye {
@@ -1010,6 +1035,18 @@ impl App {
                 } else {
                     base
                 };
+                if let Some(segs) = shapes.as_ref().and_then(|sh| sh.get(i)).filter(|_| b.shape != atlas_core::rig::BoneShape::Stick) {
+                    let c = if is_painted || active || selected {
+                        col
+                    } else {
+                        let rgb = b.shape_color.unwrap_or([0.25, 0.85, 0.65]);
+                        [rgb[0], rgb[1], rgb[2], 1.0]
+                    };
+                    for (p, q) in segs {
+                        lines.line(w.transform_point3(*p), w.transform_point3(*q), c);
+                    }
+                    continue;
+                }
                 lines.line(h, t, col);
                 if let Some(p) = b.parent {
                     if let Some(ph) = ends.get(p) {
@@ -1362,6 +1399,47 @@ pub fn end_rig_handle_drag(app: &mut App, cancel: bool) {
 // ---------------------------------------------------------------- panels
 
 /// Data tab for armatures: bones, pose transform and IK.
+/// Shape, size and colour of a bone used as a rig control.
+fn bone_shape_ui(app: &mut App, ui: &mut egui::Ui, id: ObjId, bi: usize, b: &atlas_core::rig::Bone) {
+    use atlas_core::rig::BoneShape;
+    ui.add_space(4.0);
+    crate::ui::primitives::disclosure(ui, ("bone_shape", id), tr("Control shape"), b.shape != BoneShape::Stick, None, |ui| {
+        let mut shape = b.shape;
+        let mut size = b.shape_size;
+        let mut color = b.shape_color.unwrap_or([0.25, 0.85, 0.65]);
+        let mut custom_color = b.shape_color.is_some();
+        ui.horizontal_wrapped(|ui| {
+            for s in BoneShape::ALL {
+                if ui.selectable_label(shape == s, tr(s.label())).clicked() {
+                    shape = s;
+                }
+            }
+        });
+        if shape != BoneShape::Stick {
+            ui.horizontal(|ui| {
+                ui.label(tr("Size"));
+                ui.add(egui::Slider::new(&mut size, 0.1..=5.0).logarithmic(true));
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut custom_color, tr("Color"));
+                if custom_color {
+                    ui.color_edit_button_rgb(&mut color);
+                }
+            });
+            ui.label(RichText::new(tr("The shape is shown in Object and Pose Mode; tap it to select the bone.")).weak().small());
+        }
+        let new_color = custom_color.then_some(color);
+        if shape != b.shape || size != b.shape_size || new_color != b.shape_color {
+            if let Some(bb) = app.scene.get_mut(id).and_then(|o| o.armature_mut()).and_then(|ar| ar.bones.get_mut(bi)) {
+                bb.shape = shape;
+                bb.shape_size = size;
+                bb.shape_color = new_color;
+            }
+            app.label("Bone Shape");
+        }
+    });
+}
+
 pub fn armature_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
     use crate::ui::icons::Icon;
     use crate::ui::primitives::{disclosure, icon_button, secondary_button};
@@ -1462,6 +1540,13 @@ pub fn armature_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     app.label("Edit Bone");
                 }
             }
+        }
+    }
+
+    // Rig control: how the active bone is drawn (Blender's custom shapes).
+    if matches!(app.mode, Mode::Pose | Mode::Edit) {
+        if let Some(b) = app.active_bone.and_then(|bi| a.bones.get(bi).cloned()) {
+            bone_shape_ui(app, ui, id, app.active_bone.unwrap_or(0), &b);
         }
     }
 

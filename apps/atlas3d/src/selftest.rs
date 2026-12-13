@@ -501,6 +501,50 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.set_frame(10.0);
                     app.frame_all();
                 }
+                "animal-rig" => {
+                    let cubes: Vec<_> = app.scene.objects.iter().filter(|o| o.mesh().is_some()).map(|o| o.id).collect();
+                    app.scene.remove(&cubes);
+                    let mut m = atlas_core::primitives::cube(1.0);
+                    for p in &mut m.verts {
+                        *p = *p * atlas_core::glam::Vec3::new(1.8, 0.45, 0.6) + atlas_core::glam::Vec3::new(0.0, 0.0, 1.0);
+                    }
+                    let id = app.scene.add(atlas_core::scene::Object::new(0, "Body", atlas_core::scene::ObjKind::Mesh(atlas_core::mesh::MeshRef::new(m))));
+                    app.select_only(id);
+                    app.add_animal_rig();
+                    app.toggle_pose();
+                    app.active_bone = Some(0);
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    app.frame_selected();
+                }
+                "bone-shapes" => {
+                    use atlas_core::rig::BoneShape;
+                    let cubes: Vec<_> = app.scene.objects.iter().filter(|o| o.mesh().is_some()).map(|o| o.id).collect();
+                    app.scene.remove(&cubes);
+                    app.add_human_rig();
+                    let id = app.active().unwrap();
+                    if let Some(a) = app.scene.get_mut(id).and_then(|o| o.armature_mut()) {
+                        for b in &mut a.bones {
+                            let n = b.name.to_lowercase();
+                            (b.shape, b.shape_size, b.shape_color) = if n == "hips" {
+                                (BoneShape::Circle, 3.0, Some([1.0, 0.75, 0.2]))
+                            } else if n == "chest" {
+                                (BoneShape::Circle, 2.2, None)
+                            } else if n == "head" {
+                                (BoneShape::Sphere, 1.2, None)
+                            } else if n.starts_with("foot") {
+                                (BoneShape::Box, 1.2, Some([1.0, 0.35, 0.35]))
+                            } else if n.starts_with("hand") {
+                                (BoneShape::Diamond, 1.0, Some([0.35, 0.6, 1.0]))
+                            } else {
+                                (b.shape, b.shape_size, b.shape_color)
+                            };
+                        }
+                    }
+                    app.toggle_pose();
+                    app.active_bone = Some(0);
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    app.frame_selected();
+                }
                 "rig" => {
                     app.scene.cursor = atlas_core::glam::Vec3::new(3.5, 0.0, 0.0);
                     app.add_armature();

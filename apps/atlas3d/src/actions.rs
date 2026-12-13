@@ -237,7 +237,7 @@ pub enum Act {
     ParentArmature,
     AddIk,
     AddShapeKey,
-    AddHumanRig, GenerateWalk, ClearWalk, SavePoseSlider,
+    AddHumanRig, AddAnimalRig, GenerateWalk, ClearWalk, SavePoseSlider,
     PaintWeights, WeightAdd, WeightSubtract, WeightSmooth, WeightSet,
     WeightNormalizeAll, WeightLimit4, WeightSmoothAll, WeightMirrorX,
     CopyPose, PastePose, PastePoseMirrored, ResetPose,
@@ -437,7 +437,7 @@ impl Act {
             CopyPose, PastePose, PastePoseMirrored, ResetPose,
             SaveExpression, ApplyExpression, BakeImportedClip,
         ]);
-        v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight, AddHumanRig, GenerateWalk, ClearWalk, SavePoseSlider, AutoRigStart, AutoRigGenerate, RetargetAnimation]);
+        v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight, AddHumanRig, AddAnimalRig, GenerateWalk, ClearWalk, SavePoseSlider, AutoRigStart, AutoRigGenerate, RetargetAnimation]);
         v.extend(CurvePreset::ALL.iter().map(|p| AddCurve(*p)));
         v.extend([AddText, ConvertToMesh, CurveAddPoint, CurveRemovePoint]);
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddLattice, AddMetaball, ConvertMetaball]);
@@ -716,6 +716,7 @@ impl Act {
             AddIk => "Add IK Constraint",
             AddShapeKey => "Add Shape Key",
             AddHumanRig => "Human Skeleton",
+            AddAnimalRig => "Animal Skeleton (4 legs)",
             GenerateWalk => "Generate Walk",
             ClearWalk => "Clear Walk Keys",
             SavePoseSlider => "Save Pose as Slider",
@@ -1014,6 +1015,7 @@ impl Act {
             AddIk => "🎯",
             AddShapeKey => "◉",
             AddHumanRig => "👤",
+            AddAnimalRig => "🐾",
             GenerateWalk => "🚶",
             ClearWalk => "⌧",
             SavePoseSlider => "🎚",
@@ -1793,6 +1795,7 @@ impl Act {
             AddIk => app.add_ik(),
             AddShapeKey => app.add_shape_key(),
             AddHumanRig => app.add_human_rig(),
+            AddAnimalRig => app.add_animal_rig(),
             AutoRigStart => app.auto_rig_start(),
             AutoRigGenerate => app.auto_rig_generate(),
             RetargetAnimation => app.retarget_animation(),

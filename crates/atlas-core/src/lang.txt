@@ -2755,3 +2755,13 @@ With or without bones§Con o sin huesos
 glTF (zip) · recommended§glTF (zip) · recomendado
 GLB (a single file)§GLB (un solo archivo)
 Original file (zip)§Archivo original (zip)
+Control shape§Forma del control
+Box§Caja
+Diamond§Rombo
+Arrows§Flechas
+The shape is shown in Object and Pose Mode; tap it to select the bone.§La forma se ve en modo Objeto y Pose; tócala para seleccionar el hueso.
+Bone Shape§Forma del hueso
+Animal Skeleton (4 legs)§Esqueleto animal (4 patas)
+Add Animal Skeleton§Añadir esqueleto animal
+Animal skeleton fitted to the model: adjust the bones in Edit Mode, then parent the model with automatic weights§Esqueleto animal ajustado al modelo: ajusta los huesos en modo Edición y luego emparenta el modelo con pesos automáticos
+Animal skeleton added: select a model first to fit it to its size§Esqueleto animal añadido: selecciona antes un modelo para ajustarlo a su tamaño

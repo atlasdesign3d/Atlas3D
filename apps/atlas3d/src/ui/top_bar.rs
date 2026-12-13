@@ -53,7 +53,7 @@ pub fn icon_for_act(a: Act) -> Option<Icon> {
         PaintBlur => Icon::Smooth,
         PaintClone => Icon::Duplicate,
         PaintFill => Icon::Material,
-        TogglePose | AddBone | ExtrudeBone | ParentBone | AddHumanRig | AddIk => Icon::Rig,
+        TogglePose | AddBone | ExtrudeBone | ParentBone | AddHumanRig | AddAnimalRig | AddIk => Icon::Rig,
         CopyPose => Icon::Duplicate,
         PastePose | PastePoseMirrored => Icon::Sheet,
         ResetPose => Icon::Reset,

@@ -665,6 +665,7 @@ fn body_add(app: &mut App, ui: &mut egui::Ui, subpage: &mut Option<&'static str>
                         Act::AddEmpty,
                         Act::AddArmature,
                         Act::AddHumanRig,
+                        Act::AddAnimalRig,
                         Act::AddLattice,
                         Act::AddMetaball,
                         Act::AddVideoPlane,

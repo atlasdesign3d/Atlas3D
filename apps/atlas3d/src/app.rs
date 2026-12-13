@@ -3638,7 +3638,7 @@ impl App {
         self.view.set_view(yaw, pitch);
     }
 
-    fn bounds_of(&mut self, ids: &[ObjId]) -> Option<(Vec3, Vec3)> {
+    pub(crate) fn bounds_of(&mut self, ids: &[ObjId]) -> Option<(Vec3, Vec3)> {
         let mut lo = Vec3::splat(f32::MAX);
         let mut hi = Vec3::splat(f32::MIN);
         for &id in ids {
@@ -4631,6 +4631,60 @@ mod pose_rotate_tests {
         let a = app.scene.get(arm).unwrap().armature().unwrap();
         assert!(a.bones[1].quat().angle_between(Quat::IDENTITY) < 1e-4, "forearm keeps its own pose");
         assert!((a.bones[0].quat().angle_between(Quat::IDENTITY) - 30f32.to_radians()).abs() < 1e-3);
+    }
+}
+
+#[cfg(test)]
+mod animal_rig_tests {
+    use super::*;
+
+    fn body(size: glam::Vec3) -> App {
+        let mut app = test_app_empty();
+        let mut m = atlas_core::primitives::cube(1.0);
+        for p in &mut m.verts {
+            *p = *p * size + glam::Vec3::new(0.0, 0.0, size.z * 0.5 + 0.3);
+        }
+        let id = app.scene.add(Object::new(0, "Body", ObjKind::Mesh(atlas_core::mesh::MeshRef::new(m))));
+        app.select_only(id);
+        app
+    }
+
+    fn rig(app: &App) -> &Object {
+        let id = app.active().unwrap();
+        let o = app.scene.get(id).unwrap();
+        assert!(o.armature().is_some(), "the new active object is the skeleton");
+        o
+    }
+
+    #[test]
+    fn the_animal_skeleton_fits_a_model_facing_y() {
+        let mut app = body(glam::Vec3::new(0.4, 2.0, 1.0));
+        app.add_animal_rig();
+        let o = rig(&app);
+        assert_eq!(o.rotation, glam::Vec3::ZERO);
+        assert!((o.location.z - 0.3).abs() < 1e-4, "feet on the model's lowest point");
+        let n = o.armature().unwrap().bones.len();
+        assert!(n > 20, "full animal skeleton, got {n} bones");
+    }
+
+    #[test]
+    fn the_animal_skeleton_turns_along_a_model_lying_on_x() {
+        let mut app = body(glam::Vec3::new(2.0, 0.4, 1.0));
+        app.add_animal_rig();
+        let o = rig(&app);
+        assert!((o.rotation.z - 90.0).abs() < 1e-4);
+        // The skeleton covers the body's length along X.
+        let w = app.scene.world_matrix(o.id);
+        let xs: Vec<f32> = o.armature().unwrap().bones.iter().flat_map(|b| [b.head, b.tail]).map(|p| w.transform_point3(p).x).collect();
+        let (lo, hi) = xs.iter().fold((f32::MAX, f32::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+        assert!(lo < -0.8 && hi > 0.8, "skeleton spans {lo}..{hi}");
+    }
+
+    #[test]
+    fn without_a_model_the_skeleton_uses_the_default_size() {
+        let mut app = test_app_empty();
+        app.add_animal_rig();
+        assert_eq!(rig(&app).location, app.scene.cursor);
     }
 }
 

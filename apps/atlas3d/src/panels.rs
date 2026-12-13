@@ -113,6 +113,7 @@ pub(crate) fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
                 Act::AddEmpty,
                 Act::AddArmature,
                 Act::AddHumanRig,
+                Act::AddAnimalRig,
                 Act::AddLattice,
                 Act::AddMetaball,
                 Act::AddVideoPlane,
