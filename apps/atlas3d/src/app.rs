@@ -1676,6 +1676,7 @@ impl App {
                     self.label("Import");
                     self.frame_selected();
                     self.show_imported_textures();
+                self.hint_controls();
                     self.toast(format!("{} {} {}", tr("Imported"), self.selection.len(), tr("objects")));
                 }
                 Err(error) => self.toast(format!("{}: {error}", tr("Could not import"))),
@@ -1711,6 +1712,7 @@ impl App {
                 self.label("Import");
                 self.frame_selected();
                 self.show_imported_textures();
+                self.hint_controls();
                 self.toast(format!("{} {n} {}", tr("Imported"), tr("objects")));
             }
             Err(e) => self.toast(format!("{}: {e}", tr("Could not import"))),
@@ -1720,6 +1722,16 @@ impl App {
     /// A just-imported model with textures would look plain grey in Solid
     /// view (textures are only drawn in Material view), as if they had not
     /// been imported: switch the viewport to Material so they are seen.
+    /// An imported character with a bare skeleton: point at the one-tap
+    /// controls instead of leaving the user to build IK by hand.
+    fn hint_controls(&mut self) {
+        let Some(id) = self.target_armature_id() else { return };
+        let bare = self.scene.get(id).and_then(|o| o.armature()).is_some_and(|a| a.ik.is_empty() && a.bones.len() > 3);
+        if bare {
+            self.toast(tr("This model has a skeleton: tap Create Controls (Data tab) to animate it with handles"));
+        }
+    }
+
     fn show_imported_textures(&mut self) {
         if self.shading != Shading::Solid {
             return;

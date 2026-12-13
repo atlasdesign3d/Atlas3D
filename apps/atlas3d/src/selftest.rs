@@ -548,6 +548,26 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                         app.shading = crate::render::Shading::Material;
                     }
                 }
+                "controls" => {
+                    // A bare imported skeleton (Mixamo names, no IK, no shapes).
+                    let cubes: Vec<_> = app.scene.objects.iter().filter(|o| o.mesh().is_some()).map(|o| o.id).collect();
+                    app.scene.remove(&cubes);
+                    app.add_human_rig();
+                    let id = app.active().unwrap();
+                    if let Some(a) = app.scene.get_mut(id).and_then(|o| o.armature_mut()) {
+                        a.ik.clear();
+                        for b in &mut a.bones {
+                            b.shape = atlas_core::rig::BoneShape::Stick;
+                            b.shape_color = None;
+                            let side = if b.name.ends_with(".L") { "Left" } else if b.name.ends_with(".R") { "Right" } else { "" };
+                            let stem = b.name.trim_end_matches(".L").trim_end_matches(".R").replace("UpperLeg", "UpLeg").replace("LowerLeg", "Leg").replace("UpperArm", "Arm").replace("LowerArm", "ForeArm");
+                            b.name = format!("mixamorig:{side}{stem}");
+                        }
+                    }
+                    app.create_controls();
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    app.frame_selected();
+                }
                 "animal-rig" => {
                     let cubes: Vec<_> = app.scene.objects.iter().filter(|o| o.mesh().is_some()).map(|o| o.id).collect();
                     app.scene.remove(&cubes);

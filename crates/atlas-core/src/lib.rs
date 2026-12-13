@@ -4,6 +4,7 @@
 pub mod cam_format;
 pub mod addon;
 pub mod anim;
+pub mod autocontrols;
 pub mod backup_import;
 pub mod batch_backup;
 pub mod timeline;

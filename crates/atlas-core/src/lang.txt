@@ -2798,3 +2798,14 @@ Strokes§Trazos
 This frame has its own drawing§Este fotograma tiene su propio dibujo
 This layer is locked§Esta capa está bloqueada
 Erase Stroke§Borrar trazo
+Create Controls (one tap)§Crear controles (un toque)
+Select a character or its skeleton first§Selecciona primero un personaje o su esqueleto
+This skeleton already has its controls§Este esqueleto ya tiene sus controles
+Controls ready§Controles listos
+legs§piernas
+arms§brazos
+shapes§formas
+The bone names said nothing, so the limbs were found from the skeleton's shape: check them in Pose Mode§Los nombres de los huesos no decían nada, así que las extremidades se buscaron por la forma del esqueleto: revísalas en modo Pose
+This model has a skeleton: tap Create Controls (Data tab) to animate it with handles§Este modelo tiene esqueleto: pulsa Crear controles (pestaña Datos) para animarlo con controles
+Adds IK to legs and arms, knee and elbow handles, and shapes you can grab, from the bone names.§Añade IK a piernas y brazos, controles de rodilla y codo, y formas que puedes agarrar, según los nombres de los huesos.
+Create Controls§Crear controles

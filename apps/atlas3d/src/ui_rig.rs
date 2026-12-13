@@ -242,6 +242,62 @@ impl App {
         self.active().filter(|id| self.scene.get(*id).is_some_and(|o| o.armature().is_some()))
     }
 
+    /// The skeleton to work on: the active armature, the one a selected
+    /// model is skinned to or parented under, or the only one in the scene.
+    pub fn target_armature_id(&self) -> Option<ObjId> {
+        if let Some(id) = self.active_armature_id() {
+            return Some(id);
+        }
+        let is_arm = |id: ObjId| self.scene.get(id).is_some_and(|o| o.armature().is_some());
+        for &id in self.selection.iter().rev() {
+            let Some(o) = self.scene.get(id) else { continue };
+            if let Some(s) = o.skin.as_ref().filter(|s| is_arm(s.armature)) {
+                return Some(s.armature);
+            }
+            if let Some(p) = o.parent.filter(|p| is_arm(*p)) {
+                return Some(p);
+            }
+        }
+        let mut arms = self.scene.objects.iter().filter(|o| o.armature().is_some());
+        match (arms.next(), arms.next()) {
+            (Some(a), None) => Some(a.id),
+            _ => None,
+        }
+    }
+
+    /// One tap: IK on legs and arms, knee/elbow poles and control shapes on
+    /// any skeleton (imported ones too), found from the bone names or shape.
+    pub fn create_controls(&mut self) {
+        let Some(id) = self.target_armature_id() else {
+            self.toast(tr("Select a character or its skeleton first"));
+            return;
+        };
+        let Some(a) = self.scene.get_mut(id).and_then(|o| o.armature_mut()) else { return };
+        let r = atlas_core::autocontrols::add_controls(a);
+        if r.is_empty() {
+            self.toast(tr("This skeleton already has its controls"));
+            return;
+        }
+        if self.mode != Mode::Object {
+            self.set_object_mode();
+        }
+        self.select_only(id);
+        self.label("Create Controls");
+        self.toast(format!(
+            "{}: {} {} · {} {} · {} {}",
+            tr("Controls ready"),
+            r.legs,
+            tr("legs"),
+            r.arms,
+            tr("arms"),
+            r.shaped,
+            tr("shapes")
+        ));
+        if r.guessed {
+            self.toast(tr("The bone names said nothing, so the limbs were found from the skeleton's shape: check them in Pose Mode"));
+        }
+    }
+
     pub fn toggle_pose(&mut self) {
         if self.mode == Mode::Pose {
             self.set_object_mode();
@@ -1465,6 +1521,10 @@ pub fn armature_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
         act_button(ui, app, Act::TogglePose, false);
         act_button(ui, app, Act::ToggleEdit, false);
     });
+    if a.ik.is_empty() || !a.bones.iter().any(|b| b.shape != atlas_core::rig::BoneShape::Stick) {
+        act_button(ui, app, Act::CreateControls, false);
+        ui.label(RichText::new(tr("Adds IK to legs and arms, knee and elbow handles, and shapes you can grab, from the bone names.")).size(type_scale::META).color(t.ink_muted));
+    }
 
     // Bone list.
     ui.add_space(space::XS);
