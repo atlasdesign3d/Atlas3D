@@ -134,6 +134,7 @@ pub fn show_desktop(app: &mut App, ui: &mut egui::Ui) {
                             Mode::Edit => edit_strip(app, ui),
                             Mode::Sculpt => sculpt_strip(app, ui),
                             Mode::Paint => paint_strip(app, ui),
+                            Mode::Draw => crate::pencil_tool::strip(app, ui),
                             Mode::Pose => pose_strip(app, ui),
                             Mode::Object => {}
                         }

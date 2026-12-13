@@ -93,6 +93,8 @@ pub enum ObjKind {
     Lattice(Box<Lattice>),
     /// Sphere that fuses with other metaballs of the same name family.
     Meta(Metaball),
+    /// 2D strokes drawn in 3D space, animated per key frame (`pencil.rs`).
+    Pencil(Box<crate::pencil::Pencil>),
 }
 
 /// Optional artistic shading. Zero style preserves the legacy toon checkbox.
@@ -541,6 +543,7 @@ impl Object {
             ObjKind::CollectionInstance(_) => "Collection Instance",
             ObjKind::Lattice(_) => "Lattice",
             ObjKind::Meta(_) => "Metaball",
+            ObjKind::Pencil(_) => "Drawing",
         }
     }
 
@@ -557,6 +560,7 @@ impl Object {
             ObjKind::CollectionInstance(_) => "📦",
             ObjKind::Lattice(_) => "▦",
             ObjKind::Meta(_) => "◍",
+            ObjKind::Pencil(_) => "✏",
         }
     }
 
@@ -844,6 +848,10 @@ impl Object {
             ObjKind::CollectionInstance(name) => {
                 10u8.hash(h);
                 name.hash(h);
+            }
+            ObjKind::Pencil(p) => {
+                11u8.hash(h);
+                p.stroke_count().hash(h);
             }
         }
 

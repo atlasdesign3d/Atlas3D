@@ -668,6 +668,8 @@ fn body_add(app: &mut App, ui: &mut egui::Ui, subpage: &mut Option<&'static str>
                         Act::AddAnimalRig,
                         Act::AddLattice,
                         Act::AddMetaball,
+                        Act::AddPencil,
+                        Act::New2DAnimation,
                         Act::AddVideoPlane,
                         Act::AddInstance,
                     ],
@@ -812,6 +814,7 @@ fn body_mode(
         (MobileTask::Sculpt, has_mesh || app.mode == Mode::Sculpt),
         (MobileTask::Paint, has_mesh || app.mode == Mode::Paint),
         (MobileTask::Pose, has_arm || app.mode == Mode::Pose),
+        (MobileTask::Draw, app.active_pencil().is_some() || app.mode == Mode::Draw),
         (MobileTask::Animate, true),
         (MobileTask::Look, true),
     ] {

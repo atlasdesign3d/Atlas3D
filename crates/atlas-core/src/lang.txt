@@ -2765,3 +2765,36 @@ Animal Skeleton (4 legs)§Esqueleto animal (4 patas)
 Add Animal Skeleton§Añadir esqueleto animal
 Animal skeleton fitted to the model: adjust the bones in Edit Mode, then parent the model with automatic weights§Esqueleto animal ajustado al modelo: ajusta los huesos en modo Edición y luego emparenta el modelo con pesos automáticos
 Animal skeleton added: select a model first to fit it to its size§Esqueleto animal añadido: selecciona antes un modelo para ajustarlo a su tamaño
+Add Drawing Layer§Añadir capa de dibujo
+Clear Drawing§Borrar dibujo
+Convert Drawing to Mesh§Convertir dibujo en malla
+Delete Drawing Key§Borrar clave de dibujo
+Draw Mode§Modo Dibujar
+Drawing (2D pencil)§Dibujo (lápiz 2D)
+New 2D Animation§Nueva animación 2D
+New Drawing Here (blank)§Nuevo dibujo aquí (en blanco)
+New Drawing Here (copy)§Nuevo dibujo aquí (copia)
+Pencil: Draw§Lápiz: dibujar
+Pencil: Erase§Lápiz: borrar
+Pencil: Erase Stroke§Lápiz: borrar trazo
+Pencil: Fill§Lápiz: rellenar
+Ctrl while drawing erases. Two fingers or the right mouse button move the view.§Ctrl mientras dibujas borra. Dos dedos o el botón derecho del ratón mueven la vista.
+Draw on frame 1, move to another frame and draw the next drawing. The faint lines are the onion skin.§Dibuja en el fotograma 1, ve a otro fotograma y dibuja el siguiente dibujo. Las líneas tenues son el papel cebolla.
+Drawing§Dibujo
+Eraser size§Tamaño del borrador
+Line§Línea
+Lock§Bloquear
+New drawings start from the previous one§Los dibujos nuevos empiezan con una copia del anterior
+No drawing yet: draw to start one here§Aún no hay dibujo: dibuja para empezar uno aquí
+Nothing drawn on this frame§No hay nada dibujado en este fotograma
+Onion skin§Papel cebolla
+Pencil§Lápiz
+Place on§Colocar en
+Select a drawing (Add > Drawing) to draw on it§Selecciona un dibujo (Añadir > Dibujo) para dibujar en él
+Select a drawing first§Selecciona primero un dibujo
+Show neighbouring drawings§Mostrar los dibujos vecinos
+Showing the drawing from frame§Se ve el dibujo del fotograma
+Strokes§Trazos
+This frame has its own drawing§Este fotograma tiene su propio dibujo
+This layer is locked§Esta capa está bloqueada
+Erase Stroke§Borrar trazo

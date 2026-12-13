@@ -268,9 +268,11 @@ pub fn show_mode_pill(app: &mut App, ctx: &egui::Context, view: Rect, max_w: f32
         Mode::Edit => ("EDIT", Color32::from_rgb(0xC9, 0x8A, 0x2E)),
         Mode::Sculpt => ("SCULPT", Color32::from_rgb(0xC9, 0x8A, 0x2E)),
         Mode::Paint => ("PAINT", Color32::from_rgb(0xC9, 0x8A, 0x2E)),
+        Mode::Draw => ("DRAW", Color32::from_rgb(0xC9, 0x8A, 0x2E)),
         Mode::Pose => ("POSE", t.accent_edge),
     };
     let tool = match app.tool {
+        _ if app.mode == Mode::Draw => tr(app.pencil.tool.label()),
         Tool::Select => tr("Select"),
         Tool::Move => tr("Move"),
         Tool::Rotate => tr("Rotate"),

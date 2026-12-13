@@ -17,6 +17,7 @@ mod media;
 mod mesh_tools;
 mod onion;
 mod paint_tool;
+mod pencil_tool;
 mod panels;
 mod platform;
 mod postfx;

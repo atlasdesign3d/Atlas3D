@@ -56,6 +56,7 @@ pub enum MobileTask {
     Edit,
     Sculpt,
     Paint,
+    Draw,
     Pose,
     Animate,
     Look,
@@ -70,6 +71,7 @@ impl MobileTask {
             Mode::Edit => Self::Edit,
             Mode::Sculpt => Self::Sculpt,
             Mode::Paint => Self::Paint,
+            Mode::Draw => Self::Draw,
             Mode::Pose => Self::Pose,
             Mode::Object => {
                 if look_mode {
@@ -87,6 +89,7 @@ impl MobileTask {
             Self::Edit => "Edit",
             Self::Sculpt => "Sculpt",
             Self::Paint => "Paint",
+            Self::Draw => "Draw",
             Self::Pose => "Pose",
             Self::Animate => "Animate",
             Self::Look => "Look",
@@ -99,6 +102,7 @@ impl MobileTask {
             Self::Edit => Icon::Edit,
             Self::Sculpt => Icon::BrushDraw,
             Self::Paint => Icon::Brush,
+            Self::Draw => Icon::Curve,
             Self::Pose => Icon::Rig,
             Self::Animate => Icon::Timeline,
             Self::Look => Icon::Material,
@@ -157,6 +161,12 @@ pub(crate) fn switch_mobile_task(
                     app.set_object_mode();
                 }
                 Act::TogglePaintTexture.run(app, ctx);
+            }
+        }
+        MobileTask::Draw => {
+            *timeline_open = false;
+            if app.mode != Mode::Draw {
+                Act::ToggleDraw.run(app, ctx);
             }
         }
         MobileTask::Pose => {
@@ -554,6 +564,9 @@ pub fn show_bottom_deck(
                                     {
                                         mobile_menu::toggle(ctx, MenuKind::Brushes);
                                     }
+                                }
+                                MobileTask::Draw => {
+                                    crate::pencil_tool::mobile_tools(app, ui, sq, in_r, wide_enough_for_labels);
                                 }
                                 MobileTask::Paint => {
                                     for brush in [

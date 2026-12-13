@@ -42,6 +42,7 @@ pub fn draw_top_left_hud(
         Mode::Pose => tr("Pose"),
         Mode::Sculpt => tr("Sculpt"),
         Mode::Paint => tr("Paint"),
+        Mode::Draw => tr("Draw"),
     };
     let frame = app.frame as i32;
 

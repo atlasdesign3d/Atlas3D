@@ -248,6 +248,8 @@ pub enum Act {
     AddLattice,
     AddMetaball,
     ConvertMetaball,
+    AddPencil, New2DAnimation, ToggleDraw, PenDraw, PenFill, PenErase, PenEraseStroke,
+    PencilAddLayer, PencilInsertKey, PencilCopyKey, PencilDeleteKey, PencilClearFrame, PencilToMesh,
     AddEffect(FxPreset),
     AddWater(WaterPreset),
     QuickAnimate(atlas_core::quick_anim::QuickAnim),
@@ -441,6 +443,7 @@ impl Act {
         v.extend(CurvePreset::ALL.iter().map(|p| AddCurve(*p)));
         v.extend([AddText, ConvertToMesh, CurveAddPoint, CurveRemovePoint]);
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddLattice, AddMetaball, ConvertMetaball]);
+        v.extend([AddPencil, New2DAnimation, ToggleDraw, PenDraw, PenFill, PenErase, PenEraseStroke, PencilAddLayer, PencilInsertKey, PencilCopyKey, PencilDeleteKey, PencilClearFrame, PencilToMesh]);
         v.extend(FxPreset::MENU.iter().map(|p| AddEffect(*p)));
         v.extend(ShakeStyle::ALL.iter().map(|s| CameraShake(*s)));
         v.extend([ShakeOff, LookAtSelected, FollowSelected, ClearLookFollow]);
@@ -744,6 +747,19 @@ impl Act {
             AddLattice => "Lattice",
             AddMetaball => "Metaball",
             ConvertMetaball => "Convert Metaball to Mesh",
+            AddPencil => "Drawing (2D pencil)",
+            New2DAnimation => "New 2D Animation",
+            ToggleDraw => "Draw Mode",
+            PenDraw => "Pencil: Draw",
+            PenFill => "Pencil: Fill",
+            PenErase => "Pencil: Erase",
+            PenEraseStroke => "Pencil: Erase Stroke",
+            PencilAddLayer => "Add Drawing Layer",
+            PencilInsertKey => "New Drawing Here (blank)",
+            PencilCopyKey => "New Drawing Here (copy)",
+            PencilDeleteKey => "Delete Drawing Key",
+            PencilClearFrame => "Clear Drawing",
+            PencilToMesh => "Convert Drawing to Mesh",
             AddEffect(p) => p.name(),
             QuickAnimate(a) => a.name(),
             PhysicsPreset(p) => p.name(),
@@ -1025,6 +1041,7 @@ impl Act {
             RemoveWeight => "➖",
             AddLattice => "▦",
             AddMetaball | ConvertMetaball => "◍",
+            AddPencil | New2DAnimation | ToggleDraw | PenDraw | PenFill | PenErase | PenEraseStroke | PencilAddLayer | PencilInsertKey | PencilCopyKey | PencilDeleteKey | PencilClearFrame | PencilToMesh => "✏",
             AddEffect(_) => "◎",
             AddWater(_) => "🌊",
             QuickAnimate(_) => "✨",
@@ -1297,7 +1314,7 @@ impl Act {
         let edit = app.mode == Mode::Edit;
         let pose = app.mode == Mode::Pose;
         // Sculpt and paint modes share the "brush modes" rules below.
-        let sculpt = matches!(app.mode, Mode::Sculpt | Mode::Paint);
+        let sculpt = matches!(app.mode, Mode::Sculpt | Mode::Paint | Mode::Draw);
         let has_sel = !app.selection.is_empty();
         let edit_sel = edit && !app.edit_sel.is_empty();
         let arm_edit = edit && app.active_object().is_some_and(|o| o.armature().is_some());
@@ -1447,6 +1464,8 @@ impl Act {
             CurveRemovePoint => active_curve && app.active_object().is_some_and(|o| matches!(&o.kind, ObjKind::Curve(c) if c.points.len() > 2)),
             AddPrim(_) | AddCurve(_) | AddText | AddLight(_) | AddCamera | AddEmpty | AddArmature | AddMenu | AddLattice | AddMetaball => true,
             ConvertMetaball => !edit && app.active_object().is_some_and(|o| matches!(o.kind, atlas_core::scene::ObjKind::Meta(_))),
+            AddPencil | New2DAnimation => true,
+            ToggleDraw | PenDraw | PenFill | PenErase | PenEraseStroke | PencilAddLayer | PencilInsertKey | PencilCopyKey | PencilDeleteKey | PencilClearFrame | PencilToMesh => !edit && !pose && app.active_pencil().is_some(),
             AddEffect(_) | AddWater(_) | AddTerrain(_) => !edit,
             QuickAnimate(_) | PhysicsPreset(_) => !edit && !app.selection.is_empty(),
             AddJoint(_) | AddForceField(_) => !edit,
@@ -1823,6 +1842,19 @@ impl Act {
             AddLattice => app.add_lattice(),
             AddMetaball => app.add_metaball(),
             ConvertMetaball => app.convert_metaball(),
+            AddPencil => app.add_pencil(),
+            New2DAnimation => app.new_2d_animation(),
+            ToggleDraw => app.toggle_draw(),
+            PenDraw => app.set_pen_tool(crate::pencil_tool::PenTool::Draw),
+            PenFill => app.set_pen_tool(crate::pencil_tool::PenTool::Fill),
+            PenErase => app.set_pen_tool(crate::pencil_tool::PenTool::Erase),
+            PenEraseStroke => app.set_pen_tool(crate::pencil_tool::PenTool::EraseStroke),
+            PencilAddLayer => app.pencil_add_layer(),
+            PencilInsertKey => app.pencil_insert_key(false),
+            PencilCopyKey => app.pencil_insert_key(true),
+            PencilDeleteKey => app.pencil_delete_key(),
+            PencilClearFrame => app.pencil_clear_frame(),
+            PencilToMesh => app.pencil_to_mesh(),
             AddEffect(p) => app.add_effect(p),
             QuickAnimate(a) => app.quick_animate(a),
             PhysicsPreset(p) => app.physics_preset(p),

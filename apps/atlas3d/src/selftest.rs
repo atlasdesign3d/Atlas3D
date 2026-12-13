@@ -501,6 +501,53 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.set_frame(10.0);
                     app.frame_all();
                 }
+                "pencil" | "pencil-render" => {
+                    use atlas_core::glam::Vec3;
+                    use atlas_core::pencil::{PencilPoint, Stroke};
+                    let cubes: Vec<_> = app.scene.objects.iter().filter(|o| o.mesh().is_some()).map(|o| o.id).collect();
+                    app.scene.remove(&cubes);
+                    app.new_2d_animation();
+                    let id = app.active().unwrap();
+                    let circle = |c: Vec3, r: f32, n: usize| -> Vec<PencilPoint> { (0..n).map(|i| { let a = i as f32 / n as f32 * std::f32::consts::TAU; PencilPoint::new(c + Vec3::new(a.cos() * r, 0.0, a.sin() * r), 0.6 + 0.4 * (a * 3.0).sin().abs()) }).collect() };
+                    if let Some(atlas_core::scene::ObjKind::Pencil(p)) = app.scene.get_mut(id).map(|o| &mut o.kind) {
+                        // Frame 1: a sun with a face; frame 5: the sun moved.
+                        for (f, dx) in [(1.0, 0.0), (5.0, 0.6)] {
+                            let fill = p.layers[0].key_for_drawing(f, false);
+                            let mut body = Stroke::new([0.0, 0.0, 0.0, 0.0], 0.02);
+                            body.points = circle(Vec3::new(dx, 0.0, 0.0), 1.0, 48);
+                            body.cyclic = true;
+                            body.fill = Some([1.0, 0.78, 0.2, 1.0]);
+                            fill.strokes.push(body);
+                            let lines = p.layers[1].key_for_drawing(f, false);
+                            let mut outline = Stroke::new([0.08, 0.05, 0.05, 1.0], 0.035);
+                            outline.points = circle(Vec3::new(dx, 0.0, 0.0), 1.0, 48);
+                            outline.cyclic = true;
+                            lines.strokes.push(outline);
+                            for ex in [-0.35, 0.35] {
+                                let mut eye = Stroke::new([0.08, 0.05, 0.05, 1.0], 0.06);
+                                eye.points = vec![PencilPoint::new(Vec3::new(dx + ex, 0.0, 0.3), 1.0), PencilPoint::new(Vec3::new(dx + ex, 0.0, 0.15), 1.0)];
+                                lines.strokes.push(eye);
+                            }
+                            let mut smile = Stroke::new([0.08, 0.05, 0.05, 1.0], 0.04);
+                            smile.points = (0..=12).map(|i| { let a = std::f32::consts::PI * (1.15 + 0.7 * i as f32 / 12.0); PencilPoint::new(Vec3::new(dx + a.cos() * 0.55, 0.0, a.sin() * 0.55), 0.3 + 0.7 * (std::f32::consts::PI * i as f32 / 12.0).sin()) }).collect();
+                            lines.strokes.push(smile);
+                            for k in 0..8 {
+                                let a = k as f32 / 8.0 * std::f32::consts::TAU;
+                                let mut ray = Stroke::new([0.95, 0.45, 0.1, 1.0], 0.04);
+                                ray.points = vec![PencilPoint::new(Vec3::new(dx + a.cos() * 1.2, 0.0, a.sin() * 1.2), 1.0), PencilPoint::new(Vec3::new(dx + a.cos() * 1.6, 0.0, a.sin() * 1.6), 0.2)];
+                                lines.strokes.push(ray);
+                            }
+                        }
+                        p.onion.before = 1;
+                    }
+                    app.set_frame(5.0);
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    app.frame_selected();
+                    if setup == "pencil-render" {
+                        app.set_object_mode();
+                        app.shading = crate::render::Shading::Material;
+                    }
+                }
                 "animal-rig" => {
                     let cubes: Vec<_> = app.scene.objects.iter().filter(|o| o.mesh().is_some()).map(|o| o.id).collect();
                     app.scene.remove(&cubes);

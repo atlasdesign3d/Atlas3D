@@ -116,6 +116,8 @@ pub(crate) fn add_menu_items(ui: &mut egui::Ui, app: &mut App) {
                 Act::AddAnimalRig,
                 Act::AddLattice,
                 Act::AddMetaball,
+                Act::AddPencil,
+                Act::New2DAnimation,
                 Act::AddVideoPlane,
                 Act::AddInstance,
             ],
@@ -1574,6 +1576,7 @@ fn data_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
             crate::ui_fx::emitter_props(app, ui, id);
         }
         ObjKind::Lattice(l) => lattice_props(app, ui, id, &o, l),
+        ObjKind::Pencil(_) => crate::pencil_tool::props(app, ui, id),
         ObjKind::Meta(mb) => {
             let mut b = mb.clone();
             elastic_scrub(ui, ("meta_r", id), tr("Radius"), &mut b.radius, 0.05, 5.0, 0.02, " m", false);

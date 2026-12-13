@@ -32,6 +32,8 @@ pub enum Mode {
     Sculpt,
     /// Texture paint and vertex paint (see `paint_tool`).
     Paint,
+    /// Drawing strokes on a pencil object (see `pencil_tool`).
+    Draw,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
@@ -530,6 +532,7 @@ pub struct App {
     pub sculpt_stroke: Option<crate::sculpt_tool::SculptStroke>,
     pub sculpt_ring: Option<(egui::Pos2, f32)>,
     pub paint: crate::paint_tool::PaintState,
+    pub pencil: crate::pencil_tool::PencilUi,
     /// (mesh identity, mask hash, overlay mesh) for the sculpt mask tint.
     pub sculpt_tint: Option<SculptTintCache>,
     frames: u64,
@@ -703,6 +706,7 @@ impl App {
             sculpt_stroke: None,
             sculpt_ring: None,
             paint: crate::paint_tool::PaintState::default(),
+            pencil: Default::default(),
             sculpt_tint: None,
             frames: 0,
             health: crate::stability::Health::default(),
@@ -2076,6 +2080,8 @@ impl App {
             if self.mode == Mode::Paint {
                 crate::paint_tool::leave(self);
             }
+            self.pencil.live = None;
+            self.pencil.erasing = false;
             self.mode = Mode::Object;
             self.knife_active = false;
             self.knife_start = None;
@@ -3643,6 +3649,11 @@ impl App {
         let mut hi = Vec3::splat(f32::MIN);
         for &id in ids {
             let w = self.scene.world_matrix(id);
+            if let Some((a, b)) = self.scene.get(id).and_then(|o| crate::pencil_tool::world_bounds(o, &w)) {
+                lo = lo.min(a);
+                hi = hi.max(b);
+                continue;
+            }
             match self.eval(id).and_then(|(m, _)| m.bounds()) {
                 Some((a, b)) => {
                     for i in 0..8 {
@@ -4404,6 +4415,7 @@ mod fx_generator_tests {
             sculpt_stroke: None,
             sculpt_ring: None,
             paint: crate::paint_tool::PaintState::default(),
+            pencil: Default::default(),
             sculpt_tint: None,
             frames: 0,
             health: crate::stability::Health::default(),

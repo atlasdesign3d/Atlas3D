@@ -39,6 +39,7 @@ pub mod mesh_tools;
 pub mod onion;
 pub mod modifiers;
 pub mod paint;
+pub mod pencil;
 pub mod particles;
 pub mod pattern;
 pub mod perf;

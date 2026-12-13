@@ -112,6 +112,9 @@ pub fn icon_for_act(a: Act) -> Option<Icon> {
         AddArmature => Icon::Rig,
         AddLattice => Icon::Lattice,
         AddMetaball => Icon::Metaball,
+        AddPencil | New2DAnimation | ToggleDraw | PenDraw => Icon::Curve,
+        PenFill => Icon::Droplet,
+        PenErase | PenEraseStroke => Icon::Close,
         AddInstance => Icon::Instance,
         AddEffect(_) => Icon::Emitter,
         AddWater(_) | AddTerrain(_) => Icon::World,
@@ -402,6 +405,9 @@ fn switch_desktop_mode(app: &mut App, ctx: &egui::Context, idx: usize) {
                 Act::TogglePaintTexture.run(app, ctx);
             }
         }
+        5 if app.mode != Mode::Draw => {
+            Act::ToggleDraw.run(app, ctx);
+        }
         4 if app.mode != Mode::Pose => {
             if app.mode != Mode::Object {
                 app.set_object_mode();
@@ -572,12 +578,14 @@ pub fn show_desktop(
                 // Center-left: Connected segmented Mode Switcher (contextual enablement)
                 let has_mesh = app.active_object().is_some_and(|o| o.mesh().is_some());
                 let has_arm = app.active_armature_id().is_some();
+                let has_pen = app.active_pencil().is_some();
                 let mode_enabled = [
                     true,
                     has_mesh || has_arm || app.mode == Mode::Edit,
                     has_mesh || app.mode == Mode::Sculpt,
                     has_mesh || app.mode == Mode::Paint,
                     has_arm || app.mode == Mode::Pose,
+                    has_pen || app.mode == Mode::Draw,
                 ];
                 let mut mode_idx = match app.mode {
                     Mode::Object => 0,
@@ -585,6 +593,7 @@ pub fn show_desktop(
                     Mode::Sculpt => 2,
                     Mode::Paint => 3,
                     Mode::Pose => 4,
+                    Mode::Draw => 5,
                 };
                 let mode_labels = [
                     tr("Object"),
@@ -592,6 +601,7 @@ pub fn show_desktop(
                     tr("Sculpt"),
                     tr("Paint"),
                     tr("Pose"),
+                    tr("Draw"),
                 ];
                 if segmented_bar_enabled(
                     ui,

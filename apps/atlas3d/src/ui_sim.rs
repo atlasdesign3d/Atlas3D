@@ -232,7 +232,7 @@ pub fn draw_fluid(o: &Object, frame: f32, eye: &Eye, particles: &mut Vec<Particl
             data.extend_from_slice(&[quad[i].x, quad[i].y, quad[i].z, v.color[0], v.color[1], v.color[2], v.color[3], uvs[i].0, uvs[i].1, tex]);
         }
     }
-    particles.push(ParticleDraw { data, additive: false });
+    particles.push(ParticleDraw { data, additive: false, keep: false });
 }
 
 // ------------------------------------------------------------------- panels

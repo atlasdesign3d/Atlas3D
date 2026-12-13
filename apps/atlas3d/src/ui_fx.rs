@@ -245,10 +245,10 @@ pub fn draw_emitter(app: &mut App, id: ObjId, d: EmitterDraw) {
     alpha.sort_by(|a, b| b.0.total_cmp(&a.0));
     if !alpha.is_empty() {
         let list: Vec<ParticleView> = alpha.into_iter().map(|(_, v)| v).collect();
-        d.particles.push(ParticleDraw { data: quads(&list, right, up, fwd), additive: false });
+        d.particles.push(ParticleDraw { data: quads(&list, right, up, fwd), additive: false, keep: false });
     }
     if !add.is_empty() {
-        d.particles.push(ParticleDraw { data: quads(&add, right, up, fwd), additive: true });
+        d.particles.push(ParticleDraw { data: quads(&add, right, up, fwd), additive: true, keep: false });
     }
 }
 
