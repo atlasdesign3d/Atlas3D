@@ -29,6 +29,8 @@ pub enum Act {
     Library,
     SaveToLibrary,
     Downloads,
+    Sketchfab,
+    Sfmlab,
     ExportBackup,
     BatchBackup,
     ImportBackup,
@@ -348,6 +350,8 @@ pub enum Act {
     ApplyLook(LookPreset),
     ToggleLook,
     LoadPanorama,
+    HomeBackground,
+    ClearHomeBackground,
     SaveLook,
     LookSettings,
     FixRealism,
@@ -361,6 +365,7 @@ pub enum Act {
     ToggleLanguage,
     ReportBug,
     ToggleStats,
+    ToggleToaster,
     FreeMemory,
     ObjectMode,
     PieMain,
@@ -404,7 +409,7 @@ impl Act {
     pub fn all() -> Vec<Act> {
         use Act::*;
         let mut v = vec![
-            ImportUnity, Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, ExportBackup, BatchBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
+            ImportUnity, Home, SaveVersion, Versions, Library, SaveToLibrary, Downloads, Sketchfab, Sfmlab, ExportBackup, BatchBackup, ImportBackup, New, Open, Save, SaveAs, Import, ImportPcf, ExportGlb, ExportObj, ExportStl, ExportPly, ExportFbx, ExportUsd, ExportUsdz, Quit, Undo, Redo, Search, Preferences,
             SelectAll, SelectNone, SelectInvert, SelectionTools, SelectSameKind, SelectSameColor, SelectByName, IsolateToggle, SaveSelectionSet, DropToSurface, MaskSmooth, SelectLinked, SelectParent, SelectChildren, SelectDescendants, Duplicate, DuplicateLinked, MakeSingleUser, AddInstance, Delete, DeleteMenu, Rename, MoveToCollection, NewCollection, Hide, UnhideAll, Join,
             ApplyTransform, ApplyLocation, ApplyRotation, ApplyScale, ApplyAllTransforms, OriginToGeometry, OriginToBottom, OriginToCursor, ShadeSmooth, ShadeFlat, ApplyModifiers, Parent, ClearParent, ClearConstraints,
             SetActiveCamera, AlignCameraToView, ClearLocation, ClearRotation, ClearScale, CursorToSelected, SelectionToCursor,
@@ -457,14 +462,14 @@ impl Act {
             RenderAnimation, RenderGif, RenderMp4, RenderWebm, RenderQueue, Shortcuts, Help, ToggleSimpleUi, About, Welcome, PlayIntro, ToggleLanguage, ObjectMode,
             ToggleOnion, GraphEditor, GraphFrameAll, GraphFrameSelected, GraphSelectAll, GraphDeleteKeys, GraphAutoHandles,
             DopeSheet, DopeFrameAll, DopeSelectAll, DopeGrab, DopeScale, DopeDuplicate, AddMarker, DeleteMarker, RenameMarker, BindCameraToMarker, UnbindCameraFromMarker, PrevMarker, NextMarker, TogglePreviewRange, ToggleMotionPaths,
-            ReportBug, ToggleStats, FreeMemory,
+            ReportBug, ToggleStats, ToggleToaster, FreeMemory,
             PieMain, PieMode, PieShading, PieView, Favorites, UndoHistory,
             ToggleFaceOrientation, ToggleWireOnTop, CycleMatcap, ToolRuler, ToolAnnotate, ClearAnnotations,
             ScriptEditor, ScriptConsole, RunScript, Addons, ReloadAddons,
         ]);
         v.extend(Ws::ALL.iter().map(|w| Workspace(*w)));
         v.extend(LookPreset::ALL.iter().map(|p| ApplyLook(*p)));
-        v.extend([LoadPanorama, ToggleLook, SaveLook, LookSettings, FixRealism, FocusOnSelected]);
+        v.extend([HomeBackground, ClearHomeBackground, LoadPanorama, ToggleLook, SaveLook, LookSettings, FixRealism, FocusOnSelected]);
         v.extend(Interp::ALL.iter().map(|i| GraphInterp(*i)));
         v
     }
@@ -498,6 +503,8 @@ impl Act {
             Library => "Model Library",
             SaveToLibrary => "Save to My Models",
             Downloads => "Direct Downloads",
+            Sketchfab => "Sketchfab…",
+            Sfmlab => "SFMLab…",
             ExportBackup => "Export Project Backup…",
             BatchBackup => "Batch Backup…",
             ImportBackup => "Import Project Backup…",
@@ -869,6 +876,8 @@ impl Act {
             },
             ToggleLook => "Look Effects On/Off",
             LoadPanorama => "Load panorama…",
+            HomeBackground => "Start Screen Background Image…",
+            ClearHomeBackground => "Remove Start Screen Background",
             SaveLook => "Save Look…",
             LookSettings => "Look Settings",
             FixRealism => "Make Scene More Realistic",
@@ -882,6 +891,7 @@ impl Act {
             ToggleLanguage => "Language: English / Español",
             ReportBug => "Report a Bug…",
             ToggleStats => "Statistics Overlay",
+            ToggleToaster => "Toaster Mode (low-end phone)",
             FreeMemory => "Free Memory",
             ObjectMode => "Object Mode",
             PieMain => "Quick Menu (Pie)",
@@ -1048,6 +1058,7 @@ impl Act {
             RenderMp4 => "🎥",
             RenderWebm => "🎥",
             RenderQueue => "📷",
+            HomeBackground | ClearHomeBackground => "🖼",
             ApplyLook(_) | ToggleLook | LoadPanorama | SaveLook | LookSettings | FixRealism => crate::ui_look::ICON,
             FocusOnSelected => "◎",
             Shortcuts | Help | About | Welcome => "❓",
@@ -1056,6 +1067,7 @@ impl Act {
             ToggleLanguage => "🌐",
             ReportBug => "🐞",
             ToggleStats => "📊",
+            ToggleToaster => "🍞",
             CleanView => "⛶",
             ShowAllPanels => "▦",
             FreeMemory => "⌧",
@@ -1493,6 +1505,11 @@ impl Act {
             Versions => app.ui_state.versions_open = true,
             Library => app.ui_state.library_open = true,
             Downloads => app.ui_state.downloads_open = true,
+            Sketchfab => {
+                let token = app.prefs.sketchfab_token.clone();
+                app.store.open_site(crate::ui_store::Site::Sketchfab, &token);
+            }
+            Sfmlab => app.store.open_site(crate::ui_store::Site::Sfmlab, ""),
             SaveToLibrary => { if let Some(o) = app.active_object() { app.ui_state.save_to_library_dialog = Some((o.id, o.name.clone())); } },
             ExportBackup => crate::file_dialog::request_backup(app, true),
             BatchBackup => crate::ui_batch_backup::open(app),
@@ -1925,6 +1942,13 @@ impl Act {
             ApplyLook(p) => app.apply_look(p),
             ToggleLook => app.toggle_look(),
             LoadPanorama => crate::file_dialog::request_panorama(app),
+            HomeBackground => crate::file_dialog::request_home_background(app),
+            ClearHomeBackground => {
+                if !app.prefs.home_bg.is_empty() {
+                    let _ = std::fs::remove_file(&app.prefs.home_bg);
+                    app.prefs.home_bg.clear();
+                }
+            }
             SaveLook => crate::ui_look::ask_save(app, ctx),
             LookSettings => crate::ui_look::open_settings(app),
             FixRealism => app.fix_realism(None),
@@ -1953,9 +1977,17 @@ impl Act {
                 let next = app.prefs.lang.next();
                 app.prefs.lang = next;
                 atlas_core::i18n::set_lang(next);
+                app.prefs_dirty = true;
             }
             ReportBug => app.open_bug_report(ctx),
             ToggleStats => app.prefs.show_stats = !app.prefs.show_stats,
+            ToggleToaster => {
+                use atlas_core::perf::Profile;
+                let on = app.prefs.quality == Some(Profile::Toaster);
+                app.prefs.quality_auto = false;
+                crate::stability::apply_profile(app, if on { Profile::Balanced } else { Profile::Toaster });
+                app.toast(tr(if on { "Toaster mode off." } else { "Toaster mode on: lower resolution and effects in the view, no shadows, small textures and 30 FPS. The final render keeps full quality." }));
+            }
             FreeMemory => {
                 crate::stability::free_memory(app, ctx);
                 app.toast(tr("Memory freed. Your work was auto-saved."));

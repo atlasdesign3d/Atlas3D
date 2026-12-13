@@ -415,13 +415,24 @@ impl App {
             match h {
                 Handle::Axis(k, i) => {
                     let col = if hover { Color32::from_rgb(255, 235, 120) } else { AXIS_COLORS[*i] };
-                    let pts: Vec<Pos2> = poly.iter().map(|v| p2(*v)).collect();
-                    painter.add(egui::Shape::line(pts.clone(), Stroke::new(w, col)));
+                    let mut pts: Vec<Pos2> = poly.iter().map(|v| p2(*v)).collect();
+                    // Move: a pointed arrow (the line stops where the tip begins).
+                    let tip = (*k == XKind::Move && pts.len() >= 2).then(|| {
+                        let end = pts[pts.len() - 1];
+                        let dir = (end - pts[0]).normalized();
+                        let len = (w * 4.5_f32).min((end - pts[0]).length() * 0.6);
+                        let base = end - dir * len;
+                        let side = egui::vec2(-dir.y, dir.x) * w * 2.0;
+                        *pts.last_mut().unwrap() = base;
+                        [end, base + side, base - side]
+                    });
+                    painter.add(egui::Shape::line(pts.clone(), Stroke::new(w * 0.75, col)));
+                    if let Some(tri) = tip {
+                        painter.add(egui::Shape::convex_polygon(tri.to_vec(), col, Stroke::NONE));
+                    }
                     if let Some(end) = pts.last() {
                         match k {
-                            XKind::Move => {
-                                painter.circle_filled(*end, w * 2.4, col);
-                            }
+                            XKind::Move => {}
                             XKind::Scale => {
                                 painter.rect_filled(Rect::from_center_size(*end, egui::vec2(w * 4.0, w * 4.0)), 1.0, col);
                             }
@@ -431,7 +442,9 @@ impl App {
                 }
                 Handle::Center(_) => {
                     let hc = self.gizmo_hover == Some(*h);
-                    painter.circle_stroke(p2(c), 7.0, Stroke::new(2.0, if hc { Color32::from_rgb(255, 235, 120) } else { Color32::WHITE }));
+                    // White ring with an orange dot, as in the Godot ATLAS.
+                    painter.circle_stroke(p2(c), 9.0, Stroke::new(2.0, if hc { Color32::from_rgb(255, 235, 120) } else { Color32::WHITE }));
+                    painter.circle_filled(p2(c), 3.0, Color32::from_rgb(0xF2, 0x8C, 0x28));
                 }
             }
         }
@@ -444,7 +457,9 @@ impl App {
             .scene
             .objects
             .iter()
-            .filter(|o| self.scene.is_obj_visible(o) && !o.locked)
+            // Imported joint helpers are invisible: tapping a joint picked
+            // them instead of the bone (a «duplicate bone» that moved nothing).
+            .filter(|o| self.scene.is_obj_visible(o) && !o.locked && !o.import_helper)
             .map(|o| (o.id, if o.has_surface() { 0 } else if o.armature().is_some() { 1 } else { 2 }))
             .collect();
         for (id, tag) in ids {
@@ -678,7 +693,7 @@ impl App {
             }
             return;
         }
-        let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| self.scene.is_obj_visible(o) && !o.locked).map(|o| o.id).collect();
+        let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| self.scene.is_obj_visible(o) && !o.locked && !o.import_helper).map(|o| o.id).collect();
         let mut hits = std::collections::HashSet::new();
         for id in ids {
             let w = self.scene.world_matrix(id);
@@ -1174,7 +1189,7 @@ impl App {
                     }
                 }
                 ObjKind::Empty => {
-                    if !for_render {
+                    if !for_render && !(o.import_helper && selected == 0) {
                         let c = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
                         if o.sim.is_empty() {
                             for a in Vec3::AXES {
@@ -1267,7 +1282,7 @@ impl App {
             // The view never pays for more than the quality profile allows.
             perf.limit_look(&mut lighting);
         }
-        let lod_budget = if !for_render && self.mode == Mode::Object && self.camera_moving() { perf.moving_tris } else { 0 };
+        let lod_budget = if !for_render && self.mode == Mode::Object && self.camera_moving() && !self.prefs.sharp_moving { perf.moving_tris } else { 0 };
         let mut tint = Vec::new();
         if !for_render && self.mode == Mode::Edit && !self.rig_ui.painting {
             if let Some((e, p, t)) = self.edit_overlay() {
@@ -1567,8 +1582,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     Handle::Center(k) => (k, None),
                 };
                 app.begin_xform(kind, axis, start, true);
+                // Right after Extrude (touch): moving goes along the faces' normal.
+                let along = match &app.extrude_axis {
+                    Some((a, sel)) if kind == XKind::Move && app.mode == Mode::Edit && *sel == app.edit_sel => Some(*a),
+                    _ => None,
+                };
+                if along.is_none() && kind == XKind::Move {
+                    app.extrude_axis = None;
+                }
                 if let Some(x) = app.xform.as_mut() {
                     x.mouse = mouse.unwrap_or(start);
+                    if let Some(a) = along {
+                        x.custom_axis = Some(a);
+                        x.axis = None;
+                    }
                 }
                 app.update_xform(app.snap ^ (mods.command || mods.ctrl));
                 ctx.request_repaint();
@@ -1743,7 +1770,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 } else {
                     match app.pick_object(&eye, m) {
                         Some(id) if mods.shift || app.multi_select => app.toggle_select(id),
-                        Some(id) => app.select_only(id),
+                        Some(id) => app.select_model(id),
                         None if !(mods.shift || app.multi_select) => app.selection.clear(),
                         None => {}
                     }
@@ -2163,11 +2190,9 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactiv
     let axis_cols = [t.ax_x, t.ax_y, t.ax_z];
     let mut axes: Vec<(f32, Pos2, usize, bool)> = Vec::new();
     for i in 0..3 {
-        for neg in [false, true] {
-            let a = if neg { -Vec3::AXES[i] } else { Vec3::AXES[i] };
-            let v = rot.transform_vector3(a);
-            axes.push((v.z, center + egui::vec2(v.x, -v.y) * (r - 10.0 * scale), i, neg));
-        }
+        // Only the positive axes: the faded negative balls were clutter.
+        let v = rot.transform_vector3(Vec3::AXES[i]);
+        axes.push((v.z, center + egui::vec2(v.x, -v.y) * (r - 10.0 * scale), i, false));
     }
     axes.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mouse = ui.ctx().pointer_latest_pos();
@@ -2175,14 +2200,10 @@ fn nav_gizmo(app: &mut App, ui: &mut egui::Ui, rect: Rect, eye: &Eye, interactiv
     for (_, p, i, neg) in &axes {
         let col = axis_cols[*i];
         let hot = mouse.is_some_and(|m| m.distance(*p) < 9.0 * scale);
-        if !neg {
-            painter.line_segment([center, *p], Stroke::new(2.0, col));
-            painter.circle_filled(*p, 8.0 * scale, if hot { t.ink_primary } else { col });
-            let label_ink = if t.dark { t.bg_deep } else { Color32::WHITE };
-            painter.text(*p, egui::Align2::CENTER_CENTER, ["X", "Y", "Z"][*i], egui::FontId::proportional(10.0 * scale), label_ink);
-        } else {
-            painter.circle(*p, 6.5 * scale, if hot { t.ink_primary } else { col.gamma_multiply(0.35) }, Stroke::new(1.0, col));
-        }
+        painter.line_segment([center, *p], Stroke::new(2.0, col));
+        painter.circle_filled(*p, 8.0 * scale, if hot { t.ink_primary } else { col });
+        let label_ink = if t.dark { t.bg_deep } else { Color32::WHITE };
+        painter.text(*p, egui::Align2::CENTER_CENTER, ["X", "Y", "Z"][*i], egui::FontId::proportional(10.0 * scale), label_ink);
         if interactive && hot && resp.clicked() {
             clicked_axis = Some((*i, *neg));
         }

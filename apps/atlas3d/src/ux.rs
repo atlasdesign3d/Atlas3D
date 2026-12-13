@@ -97,6 +97,7 @@ pub fn act_active(app: &App, a: Act) -> bool {
         ToggleWireOnTop => app.prefs.overlays.wire_on_top,
         ToggleFaceOrientation => app.prefs.overlays.face_orientation,
         ToggleStats => app.prefs.overlays.stats,
+        ToggleToaster => app.prefs.quality == Some(atlas_core::perf::Profile::Toaster),
         CycleMatcap => app.prefs.overlays.matcap > 0,
         ToolRuler => app.ui_state.ux.tool == DrawTool::Ruler,
         ToolAnnotate => app.ui_state.ux.tool == DrawTool::Annotate,
@@ -578,31 +579,6 @@ fn capture_step(app: &mut App, ctx: &egui::Context) {
             assign_shortcut(app, a, Shortcut { mods, key });
         }
     }
-}
-
-/// Tabs of the Preferences window: General, Favorites, and (on Desktop) Shortcuts.
-pub fn prefs_tabs(app: &mut App, ui: &mut egui::Ui) -> u8 {
-    let is_touch = crate::ui::shell::is_touch_ui(ui.ctx());
-    if is_touch && app.ui_state.ux.prefs_tab == 2 {
-        app.ui_state.ux.prefs_tab = 0;
-    }
-    ui.horizontal_wrapped(|ui| {
-        let tabs: &[(u8, &str)] = if is_touch {
-            &[(0, "General"), (1, "Favorites")]
-        } else {
-            &[(0, "General"), (1, "Favorites"), (2, "Keyboard shortcuts")]
-        };
-        for &(i, label) in tabs {
-            if ui.add(egui::Button::selectable(app.ui_state.ux.prefs_tab == i, tr(label))).clicked() {
-                app.ui_state.ux.prefs_tab = i;
-            }
-        }
-    });
-    ui.separator();
-    if app.ui_state.ux.prefs_tab != 2 {
-        app.ui_state.ux.capture = None;
-    }
-    app.ui_state.ux.prefs_tab
 }
 
 fn add_suggested(app: &mut App) {

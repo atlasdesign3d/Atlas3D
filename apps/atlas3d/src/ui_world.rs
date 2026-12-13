@@ -301,7 +301,7 @@ fn terrain_ui(app: &mut App, ui: &mut egui::Ui, id: ObjId, t: TerrainParams) {
         num_f32(ui, "Height", &mut n.amount, 0.1, 4.0);
         ui.label(tr("Seed"));
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(&mut n.seed).range(1..=99999));
+            ui.add(egui::DragValue::new(&mut n.seed).update_while_editing(false).range(1..=99999));
             if ui.button(format!("🎲 {}", tr("New"))).clicked() {
                 n.seed = n.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 99_999 + 1;
             }

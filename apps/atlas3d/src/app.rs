@@ -61,6 +61,10 @@ pub enum PropsTab {
     Render,
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -112,6 +116,11 @@ pub struct Prefs {
     pub view_res: f32,
     /// The view gets smaller by itself when it runs under ~24 FPS.
     pub auto_res: bool,
+    /// Keep the view sharp (full resolution and detail) while the camera
+    /// moves. Users found the blur while orbiting / panning annoying; a slow
+    /// device still gets help from `auto_res`.
+    #[serde(default = "yes")]
+    pub sharp_moving: bool,
     /// Redraw a playing animation only as often as its own frame rate.
     pub save_battery: bool,
     /// Particles are drawn in the view (renders always draw them).
@@ -119,8 +128,12 @@ pub struct Prefs {
     pub show_stats: bool,
     /// Logo animation when the app starts (`intro.rs`).
     pub show_intro: bool,
+    /// Picture behind the start screen (a copy in app storage; empty = none).
+    pub home_bg: String,
     /// Desktop: bring in models the web browser downloads (off by default).
     pub catch_downloads: bool,
+    /// Sketchfab API token (only on this device), to download from the store.
+    pub sketchfab_token: String,
     /// Batch backup folder (empty = the default "Copias" folder) and copies to keep per project (0 = all).
     pub backup_dir: String,
     pub backup_keep: u32,
@@ -177,11 +190,14 @@ impl Default for Prefs {
             fps_cap: 0,
             view_res: 1.0,
             auto_res: crate::platform::is_mobile(),
+            sharp_moving: true,
             save_battery: true,
             view_effects: true,
             show_stats: false,
             show_intro: true,
+            home_bg: String::new(),
             catch_downloads: false,
+            sketchfab_token: String::new(),
             backup_dir: String::new(),
             backup_keep: 0,
             favorites: Vec::new(),
@@ -415,6 +431,12 @@ pub struct App {
     /// Touch flow: a tap on the ground puts the active object there.
     pub place_on_tap: bool,
     pub knife_active: bool,
+    /// Preferences changed (language…): saved within seconds instead of the
+    /// usual 30 s, because Android often closes the app without warning.
+    pub prefs_dirty: bool,
+    /// Touch: after Extrude, the gizmo moves the new faces only along their
+    /// normal (as in Blender), while the same elements stay selected.
+    pub extrude_axis: Option<(Vec3, HashSet<u32>)>,
     pub knife_start: Option<egui::Pos2>,
     pub delete_menu: bool,
     pub view: ViewCam,
@@ -477,6 +499,8 @@ pub struct App {
     pub download_watcher: atlas_core::incoming::DownloadWatcher,
     pub batch_backup: crate::ui_batch_backup::BatchBackupUi,
     pub download_thread: Option<std::sync::mpsc::Receiver<Result<(String, PathBuf), String>>>,
+    /// Sketchfab / SFMLab windows (`ui_store.rs`).
+    pub store: crate::ui_store::Store,
     pub play_clock: Option<f64>,
     pub time: f64,
     pub gizmo_hover: Option<crate::viewport::Handle>,
@@ -546,6 +570,8 @@ impl App {
             multi_select: false,
             place_on_tap: false,
             knife_active: false,
+            prefs_dirty: false,
+            extrude_axis: None,
             knife_start: None,
             delete_menu: false,
             view,
@@ -650,6 +676,7 @@ impl App {
             download_watcher: Default::default(),
             batch_backup: Default::default(),
             download_thread: None,
+            store: Default::default(),
             play_clock: None,
             time: 0.0,
             gizmo_hover: None,
@@ -719,6 +746,27 @@ impl App {
 
     pub fn frames_seen(&self) -> u64 {
         self.frames
+    }
+
+    /// Copies `path` into app storage and shows it behind the start screen.
+    /// The picture stays on the device; only its path goes in the settings.
+    pub fn set_home_background(&mut self, path: &std::path::Path) {
+        let ok = std::fs::read(path).ok().filter(|b| image::load_from_memory(b).is_ok());
+        let (Some(bytes), Some(dir)) = (ok, crate::platform::storage_dir()) else {
+            self.toast(tr("Could not open this image."));
+            return;
+        };
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("png").to_ascii_lowercase();
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let dest = dir.join(format!("home-background-{stamp}.{ext}"));
+        if std::fs::create_dir_all(&dir).is_err() || std::fs::write(&dest, bytes).is_err() {
+            self.toast(tr("Could not open this image."));
+            return;
+        }
+        if !self.prefs.home_bg.is_empty() {
+            let _ = std::fs::remove_file(&self.prefs.home_bg);
+        }
+        self.prefs.home_bg = dest.to_string_lossy().into_owned();
     }
 
     pub fn toast(&mut self, msg: impl Into<String>) {
@@ -1574,6 +1622,10 @@ impl App {
     }
 
     pub fn import_path(&mut self, p: &std::path::Path) {
+        if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+            self.import_zip_model(p);
+            return;
+        }
         if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pcf")) {
             self.import_pcf(p);
             return;
@@ -1869,6 +1921,48 @@ impl App {
         }
     }
 
+    /// A tap on the view: selects the whole model the touched part belongs
+    /// to (its top parent and everything under it), as in the Godot ATLAS,
+    /// so a character moves and animates as one. The armature, if there is
+    /// one, becomes the active object (double tap → Pose mode); otherwise
+    /// the touched part stays active (double tap → Edit mode). Single parts
+    /// can still be picked in the Scene list.
+    pub fn select_model(&mut self, id: ObjId) {
+        let top = |mut x: ObjId| {
+            for _ in 0..self.scene.objects.len() {
+                match self.scene.get(x).and_then(|o| o.parent) {
+                    Some(p) if self.scene.get(p).is_some() => x = p,
+                    _ => break,
+                }
+            }
+            x
+        };
+        let root = top(id);
+        let mut all: Vec<ObjId> = std::iter::once(root).chain(self.scene.descendants(root)).collect();
+        // The skeleton that deforms the meshes goes with them, even when the
+        // file keeps it outside the model's tree.
+        let arms: Vec<ObjId> = all.iter().filter_map(|&x| self.scene.get(x)?.skin.as_ref().map(|s| s.armature)).collect();
+        for arm in arms {
+            let r = top(arm);
+            if !all.contains(&r) {
+                all.push(r);
+                all.extend(self.scene.descendants(r));
+            }
+        }
+        all.sort_unstable();
+        all.dedup();
+        if all.len() <= 1 {
+            self.select_only(id);
+            return;
+        }
+        let mut list: Vec<ObjId> = all.into_iter().filter(|&x| x == id || self.scene.get(x).is_some_and(|o| o.visible && !o.locked)).collect();
+        let armature = list.iter().copied().find(|&x| self.scene.get(x).is_some_and(|o| o.armature().is_some()));
+        let active = armature.unwrap_or(id);
+        list.retain(|&x| x != active);
+        list.push(active);
+        self.selection = list;
+    }
+
     pub fn toggle_select(&mut self, id: ObjId) {
         let group = self.scene.get(id).map(|o| o.group.clone()).unwrap_or_default();
         let target_ids: Vec<ObjId> = if !group.is_empty() {
@@ -2095,6 +2189,13 @@ impl App {
         self.edit_op("Extrude", |m, sel| *sel = m.extrude(sel));
         let w = self.scene.world_matrix(id);
         let axis = normal.map(|n| w.transform_vector3(n).normalize_or_zero()).filter(|n| n.length() > 0.5);
+        if crate::ui::shell::is_touch_ui(ctx) {
+            // On a touch screen the next tap would confirm a finger-following
+            // move at once. The new faces wait instead, and the gizmo (arrows
+            // or centre) pushes them straight out along their normal.
+            self.extrude_axis = axis.map(|a| (a, self.edit_sel.clone()));
+            return;
+        }
         self.start_modal(XKind::Move, ctx);
         if let (Some(x), Some(a)) = (self.xform.as_mut(), axis) {
             x.custom_axis = Some(a);
@@ -3905,6 +4006,7 @@ impl eframe::App for App {
         self.poll_projects(&ctx);
         crate::panels::show(self, ui);
         crate::ui_projects::show(self, &ctx);
+        crate::ui_store::show(self, &ctx);
         crate::intro::show(self, &ctx);
 
         // Android: in-app file browser on top of everything else.
@@ -3968,12 +4070,17 @@ impl eframe::App for App {
         }
     }
 
+    fn auto_save_interval(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(if self.prefs_dirty { 1 } else { 30 })
+    }
+
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if std::env::var_os("ATLAS_SHOT").is_some() {
             return; // self-check runs must not change the user's settings
         }
         eframe::set_value(storage, "prefs", &self.prefs);
         eframe::set_value(storage, "view", &self.view);
+        self.prefs_dirty = false;
         // Android / pause safety: submit unrecorded edits and ALWAYS flush if any
         // recovery or project save job is queued or in-flight before suspension.
         if self.edit_generation > 0 && self.edit_generation != self.last_recovery_gen {
@@ -4147,6 +4254,8 @@ mod fx_generator_tests {
             multi_select: false,
             place_on_tap: false,
             knife_active: false,
+            prefs_dirty: false,
+            extrude_axis: None,
             knife_start: None,
             delete_menu: false,
             view: ViewCam::default(),
@@ -4251,6 +4360,7 @@ mod fx_generator_tests {
             download_watcher: Default::default(),
             batch_backup: Default::default(),
             download_thread: None,
+            store: Default::default(),
             play_clock: None,
             time: 0.0,
             gizmo_hover: None,
@@ -4441,5 +4551,68 @@ mod fx_generator_tests {
         // Verify Wave B shortcuts.
         assert_eq!(crate::actions::Act::IsolateToggle.shortcut_text(), "/");
         assert_eq!(crate::actions::Act::AlignCameraToView.shortcut_text(), "Ctrl+Alt+0");
+    }
+}
+
+#[cfg(test)]
+mod select_model_tests {
+    use super::*;
+    use atlas_core::mesh::{Mesh, MeshRef};
+
+    #[test]
+    fn tap_selects_the_whole_character_with_its_skeleton() {
+        let mut app = test_app_empty();
+        let root = app.scene.add(Object::new(0, "Root", ObjKind::Empty));
+        let mut body = Object::new(0, "Body", ObjKind::Mesh(MeshRef::new(Mesh::default())));
+        body.parent = Some(root);
+        let arm = app.scene.add(Object::new(0, "Rig", ObjKind::Armature(Default::default())));
+        body.skin = Some(atlas_core::rig::Skin { armature: arm, weights: Default::default(), inverse_bind: Vec::new() });
+        let body = app.scene.add(body);
+        let mut head = Object::new(0, "Head", ObjKind::Mesh(MeshRef::new(Mesh::default())));
+        head.parent = Some(root);
+        let head = app.scene.add(head);
+        let lone = app.scene.add(Object::new(0, "Cube", ObjKind::Mesh(MeshRef::new(Mesh::default()))));
+
+        app.select_model(head);
+        let mut got = app.selection.clone();
+        assert_eq!(app.active(), Some(arm), "the skeleton is active, ready to pose");
+        got.sort_unstable();
+        let mut want = vec![root, body, head, arm];
+        want.sort_unstable();
+        assert_eq!(got, want);
+
+        // A loose object is selected alone, as before.
+        app.select_model(lone);
+        assert_eq!(app.selection, vec![lone]);
+    }
+}
+
+#[cfg(test)]
+mod pose_rotate_tests {
+    use super::*;
+    use atlas_core::glam::{Mat4, Quat, Vec3};
+    use atlas_core::rig::{Armature, Bone};
+
+    /// Upper arm + forearm both selected and turned 30°: the forearm must
+    /// follow its parent, not turn another 30° on top (the arm «broke»).
+    #[test]
+    fn rotating_a_chain_does_not_bend_it_twice() {
+        let mut app = test_app_empty();
+        let mut a = Armature::new();
+        a.bones.clear();
+        a.bones.push(Bone::new("upper", Vec3::ZERO, Vec3::X));
+        let mut fore = Bone::new("fore", Vec3::X, Vec3::X * 2.0);
+        fore.parent = Some(0);
+        a.bones.push(fore);
+        let arm = app.scene.add(Object::new(0, "Rig", ObjKind::Armature(a)));
+        let start = vec![(Vec3::ZERO, Quat::IDENTITY, Vec3::ONE); 2];
+        let d = Mat4::from_quat(Quat::from_rotation_z(30f32.to_radians()));
+        // Several drag frames with the same total rotation: no build-up either.
+        for _ in 0..3 {
+            app.pose_bones(crate::viewport::XKind::Rotate, arm, &[0, 1], &start, d);
+        }
+        let a = app.scene.get(arm).unwrap().armature().unwrap();
+        assert!(a.bones[1].quat().angle_between(Quat::IDENTITY) < 1e-4, "forearm keeps its own pose");
+        assert!((a.bones[0].quat().angle_between(Quat::IDENTITY) - 30f32.to_radians()).abs() < 1e-3);
     }
 }

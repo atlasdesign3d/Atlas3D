@@ -747,7 +747,7 @@ fn modifier_props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     elastic_scrub(ui, ("mod_disp_sc", id, i), tr("Noise size"), scale, 0.1, 10.0, 0.1, "", false);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(tr("Seed")).color(t.ink_secondary));
-                        ui.add(egui::DragValue::new(seed));
+                        ui.add(egui::DragValue::new(seed).update_while_editing(false));
                     });
                 }
                 ModKind::Wave { height, width, speed } => {
@@ -1607,7 +1607,7 @@ fn lattice_props(app: &mut App, ui: &mut egui::Ui, id: ObjId, o: &Object, l: &at
         ui.label(RichText::new(tr("Points")).color(t.ink_secondary));
         for (a, n) in ["U", "V", "W"].iter().enumerate() {
             ui.label(*n);
-            ui.add(egui::DragValue::new(&mut res[a]).range(2..=atlas_core::deform::Lattice::MAX_RES));
+            ui.add(egui::DragValue::new(&mut res[a]).update_while_editing(false).range(2..=atlas_core::deform::Lattice::MAX_RES));
         }
     });
     if res != l.res {
@@ -1681,10 +1681,10 @@ fn scene_props(app: &mut App, ui: &mut egui::Ui) {
     let mut s = app.scene.clone();
     egui::Grid::new("scene").num_columns(2).spacing([space::SM, space::XS]).show(ui, |ui| {
         ui.label(RichText::new(tr("Start frame")).color(t.ink_secondary));
-        ui.add(egui::DragValue::new(&mut s.frame_start).range(-10000..=s.frame_end));
+        ui.add(egui::DragValue::new(&mut s.frame_start).update_while_editing(false).range(-10000..=s.frame_end));
         ui.end_row();
         ui.label(RichText::new(tr("End frame")).color(t.ink_secondary));
-        ui.add(egui::DragValue::new(&mut s.frame_end).range(s.frame_start..=100000));
+        ui.add(egui::DragValue::new(&mut s.frame_end).update_while_editing(false).range(s.frame_start..=100000));
         ui.end_row();
         ui.label(RichText::new(tr("Frame rate")).color(t.ink_secondary));
         egui::ComboBox::from_id_salt("fps").selected_text(format!("{} fps", s.fps)).show_ui(ui, |ui| {
@@ -1912,10 +1912,10 @@ fn render_props(app: &mut App, ui: &mut egui::Ui) {
             let mut h = cur_h;
             ui.horizontal(|ui| {
                 ui.label(RichText::new(tr("Width")).color(t.ink_secondary));
-                ui.add(egui::DragValue::new(&mut w).range(atlas_core::cam_format::MIN_SIDE..=atlas_core::cam_format::MAX_SIDE).suffix(" px"));
+                ui.add(egui::DragValue::new(&mut w).update_while_editing(false).range(atlas_core::cam_format::MIN_SIDE..=atlas_core::cam_format::MAX_SIDE).suffix(" px"));
                 ui.label("x");
                 ui.label(RichText::new(tr("Height")).color(t.ink_secondary));
-                ui.add(egui::DragValue::new(&mut h).range(atlas_core::cam_format::MIN_SIDE..=atlas_core::cam_format::MAX_SIDE).suffix(" px"));
+                ui.add(egui::DragValue::new(&mut h).update_while_editing(false).range(atlas_core::cam_format::MIN_SIDE..=atlas_core::cam_format::MAX_SIDE).suffix(" px"));
             });
             if (w, h) != (cur_w, cur_h) {
                 set_wh = Some((w, h));
@@ -2035,17 +2035,7 @@ fn windows(app: &mut App, ctx: &egui::Context) {
         export_options_window(app, ctx);
     }
 
-    if app.ui_state.prefs_open {
-        let mut open = true;
-        let max_h = (crate::ui::shell::safe_rect(ctx).height() - 80.0).max(120.0);
-        let win = egui::Window::new(tr("Preferences"))
-            .open(&mut open)
-            .resizable(false)
-            .collapsible(false);
-        crate::ui::shell::mobile_constrain_window(ctx, win)
-            .show(ctx, |ui| egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| prefs_ui(app, ui)));
-        app.ui_state.prefs_open = open;
-    }
+    crate::ui::prefs_window::show(app, ctx);
 
     if app.ui_state.help_open {
         let mut open = true;
@@ -2074,56 +2064,39 @@ fn windows(app: &mut App, ctx: &egui::Context) {
     if app.ui_state.render_view {
         let mut open = true;
         let win = egui::Window::new(tr("Render Result")).open(&mut open).default_size([720.0, 460.0]);
-        crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if crate::ui::primitives::primary_cta(ui, Some(Icon::Save), tr("Quick Save"), egui::Vec2::ZERO)
-                    .on_hover_text(tr("Save immediately into the renders folder"))
-                    .clicked()
-                {
-                    app.quick_save_render();
-                }
-                if crate::ui::primitives::secondary_button(ui, Some(Icon::Save), tr("Save Image..."), egui::Vec2::ZERO).clicked() {
-                    app.save_render();
-                }
-                if crate::ui::primitives::secondary_button(ui, Some(Icon::Render), tr("Render Again"), egui::Vec2::ZERO).clicked() {
-                    app.start_render(false);
-                }
-                if let Some((w, h, _)) = &app.render_image {
-                    ui.label(RichText::new(format!("{w} x {h}")).weak());
-                }
-            });
-            if let Some(tex) = &app.render_tex {
+        // On a phone: a window just the size of the picture and its buttons,
+        // centred in the free part of the screen (a full-screen window left
+        // most of it empty).
+        let touch = crate::ui::shell::is_touch_ui(ctx);
+        let free = crate::ui::shell::editor_free_rect(ctx).shrink(8.0);
+        let win = if touch {
+            win.constrain_to(free)
+                .order(egui::Order::Foreground)
+                .anchor(egui::Align2::CENTER_CENTER, free.center() - ctx.content_rect().center())
+                .movable(false)
+                .collapsible(false)
+                .resizable(false)
+                .max_width(free.width())
+        } else {
+            win
+        };
+        win.show(ctx, |ui| {
+            if touch {
+                // Phone: the picture as big as fits on the left, the buttons
+                // stacked on its right, so the window has no empty space.
+                let col_w = 170.0;
+                let max = egui::vec2((free.width() - col_w - 40.0).max(120.0), (free.height() - 56.0).max(90.0));
+                ui.horizontal_top(|ui| {
+                    render_result_image(ui, app, max);
+                    ui.vertical(|ui| {
+                        ui.set_width(col_w);
+                        render_result_buttons(ui, app, egui::vec2(col_w, 0.0));
+                    });
+                });
+            } else {
+                ui.horizontal_wrapped(|ui| render_result_buttons(ui, app, egui::Vec2::ZERO));
                 let avail = ui.available_size();
-                let s = tex.size_vec2();
-                let k = (avail.x / s.x).min(avail.y / s.y).min(1.0);
-                let sz = s * k;
-                let (rect, _) = ui.allocate_exact_size(sz, egui::Sense::hover());
-                if app.scene.render.transparent {
-                    let cell = 12.0;
-                    let cols = (rect.width() / cell).ceil() as i32;
-                    let rows = (rect.height() / cell).ceil() as i32;
-                    let p = ui.painter_at(rect);
-                    for r in 0..rows {
-                        for c in 0..cols {
-                            let col = if (r + c) % 2 == 0 {
-                                egui::Color32::from_gray(88)
-                            } else {
-                                egui::Color32::from_gray(58)
-                            };
-                            let cr = egui::Rect::from_min_size(
-                                egui::Pos2::new(rect.min.x + c as f32 * cell, rect.min.y + r as f32 * cell),
-                                egui::Vec2::splat(cell),
-                            );
-                            p.rect_filled(cr, 0.0, col);
-                        }
-                    }
-                }
-                ui.painter().image(
-                    tex.id(),
-                    rect,
-                    egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
-                    egui::Color32::WHITE,
-                );
+                render_result_image(ui, app, avail);
             }
         });
         app.ui_state.render_view = open;
@@ -2257,7 +2230,7 @@ fn sounds_window(app: &mut App, ctx: &egui::Context) {
             ui.label(RichText::new(clip.file.clone()).weak().size(11.0));
             ui.horizontal(|ui| {
                 ui.label(tr("Start frame"));
-                if recessed_drag_value(ui, |ui| ui.add(egui::DragValue::new(&mut clip.start))).changed() {
+                if recessed_drag_value(ui, |ui| ui.add(egui::DragValue::new(&mut clip.start).update_while_editing(false))).changed() {
                     changed = true;
                 }
                 if ui.button(tr("Use current frame")).on_hover_text(format!("{} ({cur})", tr("Start the sound on this frame"))).clicked() {
@@ -2283,94 +2256,6 @@ fn sounds_window(app: &mut App, ctx: &egui::Context) {
         app.remove_sound(i);
     }
     app.ui_state.sounds_open = open;
-}
-
-fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
-    let rect = crate::ui::shell::safe_rect(ui.ctx());
-    let max_h = (rect.height() - 120.0).max(120.0);
-    let min_w = if crate::ui::shell::is_touch_ui(ui.ctx()) {
-        (rect.width() - 36.0).max(180.0)
-    } else {
-        440.0f32.min(rect.width() - 60.0)
-    };
-    ui.set_min_width(min_w);
-    match crate::ux::prefs_tabs(app, ui) {
-        0 => {
-            egui::ScrollArea::vertical().max_height(max_h).auto_shrink([true, true]).show(ui, |ui| prefs_grid(app, ui));
-        }
-        1 => crate::ux::favorites_editor(app, ui, max_h),
-        _ => crate::ux::shortcuts_editor(app, ui, max_h),
-    }
-    crate::theme::apply(ui.ctx(), &app.prefs);
-}
-
-fn prefs_grid(app: &mut App, ui: &mut egui::Ui) {
-    egui::Grid::new("prefs").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-        ui.label(tr("Language"));
-        ui.horizontal_wrapped(|ui| {
-            for l in Lang::ALL {
-                if ui.selectable_label(app.prefs.lang == l, l.native_name()).clicked() {
-                    app.prefs.lang = l;
-                    atlas_core::i18n::set_lang(l);
-                }
-            }
-        });
-        ui.end_row();
-        ui.label(tr("Interface size"));
-        let mut s = app.prefs.ui_scale;
-        if ui.add(egui::Slider::new(&mut s, 0.7..=2.0).step_by(0.05)).changed() {
-            app.prefs.ui_scale = s;
-        }
-        ui.end_row();
-        if app.prefs.touch || cfg!(target_os = "android") {
-            ui.label(tr("Touch button size"));
-            ui.add(egui::Slider::new(&mut app.prefs.touch_button_size, 40.0..=64.0).suffix(" pt"));
-            ui.end_row();
-        }
-        ui.label(tr("Selection outline"));
-        ui.horizontal(|ui| {
-            let mut on = app.prefs.overlays.outline_tenths > 0;
-            if ui.checkbox(&mut on, tr("Show")).changed() {
-                app.prefs.overlays.outline_tenths = if on { 16 } else { 0 };
-            }
-            if on {
-                let mut t = app.prefs.overlays.outline_tenths as f32 / 10.0;
-                if ui.add(egui::Slider::new(&mut t, 0.5..=atlas_core::ux::OUTLINE_MAX as f32 / 10.0).step_by(0.1).suffix(" px")).changed() {
-                    app.prefs.overlays.outline_tenths = (t * 10.0).round() as u8;
-                }
-            }
-        });
-        ui.end_row();
-        ui.label(tr("Start-up animation"));
-        ui.checkbox(&mut app.prefs.show_intro, tr("Show the logo animation when the app starts"));
-        ui.end_row();
-        ui.label(tr("Theme"));
-        ui.horizontal(|ui| {
-            ui.selectable_value(&mut app.prefs.dark, true, tr("Dark"));
-            ui.selectable_value(&mut app.prefs.dark, false, tr("Light"));
-        });
-        ui.end_row();
-        ui.label(tr("Interface style"));
-        crate::ui::shell::style_picker(app, ui);
-        ui.end_row();
-        ui.label(tr("Touch mode"));
-        ui.checkbox(&mut app.prefs.touch, tr("Bigger handles, one-finger drag orbits"));
-        ui.end_row();
-        ui.label(tr("Button names in toolbar"));
-        ui.checkbox(&mut app.prefs.toolbar_labels, "");
-        ui.end_row();
-        ui.label(tr("Undo steps"));
-        if ui.add(egui::Slider::new(&mut app.prefs.undo_steps, 8..=256)).changed() {
-            app.history.set_limit(app.prefs.undo_steps);
-        }
-        ui.end_row();
-        ui.label(tr("Auto-save every"));
-        ui.add(egui::Slider::new(&mut app.prefs.autosave_min, 0..=30).suffix(" min")).on_hover_text(tr("0 turns auto-save off"));
-        ui.end_row();
-    });
-    crate::stability::prefs_ui(app, ui);
-    crate::ui_script::prefs_section(app, ui);
-    crate::theme::apply(ui.ctx(), &app.prefs);
 }
 
 fn palette(app: &mut App, ctx: &egui::Context) {
@@ -2505,7 +2390,7 @@ fn export_options_window(app: &mut App, ctx: &egui::Context) {
         ui.horizontal(|ui| {
             ui.label(tr("Scale"));
             recessed_drag_value(ui, |ui| {
-                ui.add(egui::DragValue::new(&mut o.scale).speed(0.01).range(0.0001..=10000.0))
+                ui.add(egui::DragValue::new(&mut o.scale).update_while_editing(false).speed(0.01).range(0.0001..=10000.0))
             });
         });
         ui.horizontal(|ui| {
@@ -2546,10 +2431,10 @@ fn glb_export_window(app: &mut App, ctx: &egui::Context) {
             ui.horizontal(|ui| {
                 ui.label(tr("Frame range"));
                 recessed_drag_value(ui, |ui| {
-                    ui.add(egui::DragValue::new(&mut o.frame_start).prefix(format!("{} ", tr("Start"))))
+                    ui.add(egui::DragValue::new(&mut o.frame_start).update_while_editing(false).prefix(format!("{} ", tr("Start"))))
                 });
                 recessed_drag_value(ui, |ui| {
-                    ui.add(egui::DragValue::new(&mut o.frame_end).prefix(format!("{} ", tr("End"))))
+                    ui.add(egui::DragValue::new(&mut o.frame_end).update_while_editing(false).prefix(format!("{} ", tr("End"))))
                 });
             });
         });
@@ -2692,4 +2577,49 @@ fn shortcut_list(app: &mut App, ui: &mut egui::Ui) {
             }
         });
     });
+}
+
+/// «Quick Save», «Save Image…», «Render Again» and the picture size.
+fn render_result_buttons(ui: &mut egui::Ui, app: &mut App, size: egui::Vec2) {
+    if crate::ui::primitives::primary_cta(ui, Some(Icon::Save), tr("Quick Save"), size)
+        .on_hover_text(tr("Save immediately into the renders folder"))
+        .clicked()
+    {
+        app.quick_save_render();
+    }
+    if crate::ui::primitives::secondary_button(ui, Some(Icon::Save), tr("Save Image..."), size).clicked() {
+        app.save_render();
+    }
+    if crate::ui::primitives::secondary_button(ui, Some(Icon::Render), tr("Render Again"), size).clicked() {
+        app.start_render(false);
+    }
+    if let Some((w, h, _)) = &app.render_image {
+        ui.label(RichText::new(format!("{w} x {h}")).weak());
+    }
+}
+
+/// The rendered picture, as large as fits in `max` (never upscaled), with a
+/// checkerboard behind it when the render is transparent.
+fn render_result_image(ui: &mut egui::Ui, app: &App, max: egui::Vec2) {
+    let Some(tex) = &app.render_tex else { return };
+    let s = tex.size_vec2();
+    let k = (max.x / s.x).min(max.y / s.y).min(1.0);
+    let (rect, _) = ui.allocate_exact_size(s * k, egui::Sense::hover());
+    if app.scene.render.transparent {
+        let cell = 12.0;
+        let cols = (rect.width() / cell).ceil() as i32;
+        let rows = (rect.height() / cell).ceil() as i32;
+        let p = ui.painter_at(rect);
+        for r in 0..rows {
+            for c in 0..cols {
+                let col = if (r + c) % 2 == 0 { egui::Color32::from_gray(88) } else { egui::Color32::from_gray(58) };
+                let cr = egui::Rect::from_min_size(
+                    egui::Pos2::new(rect.min.x + c as f32 * cell, rect.min.y + r as f32 * cell),
+                    egui::Vec2::splat(cell),
+                );
+                p.rect_filled(cr, 0.0, col);
+            }
+        }
+    }
+    ui.painter().image(tex.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)), egui::Color32::WHITE);
 }

@@ -62,6 +62,20 @@ pub fn is_mobile() -> bool {
     cfg!(target_os = "android")
 }
 
+/// Opens a web page in the system browser (Android: an `ACTION_VIEW` intent,
+/// since the window toolkit has no browser of its own there).
+pub fn open_url(ctx: &eframe::egui::Context, url: &str) {
+    #[cfg(target_os = "android")]
+    {
+        let _ = ctx;
+        if let Err(e) = crate::android::open_url(url) {
+            log::warn!("cannot open {url}: {e}");
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    ctx.open_url(eframe::egui::OpenUrl::new_tab(url));
+}
+
 /// A folder the user can reach with a file manager (saved reports):
 /// the app's folder on shared storage on Android, the data folder elsewhere.
 pub fn user_files_dir() -> Option<PathBuf> {

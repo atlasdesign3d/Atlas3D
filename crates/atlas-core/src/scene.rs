@@ -212,6 +212,11 @@ pub struct Object {
     pub id: ObjId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exchange_node: Option<u64>,
+    /// An empty made by a model import only to hold the file's node tree
+    /// (bones, groups). It is not drawn unless selected, so imported
+    /// characters do not show a black cross on every joint.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub import_helper: bool,
     pub name: String,
     pub kind: ObjKind,
     pub location: Vec3,
@@ -342,6 +347,7 @@ impl Object {
             multires: Default::default(),
             id,
             exchange_node: None,
+            import_helper: false,
             name: name.into(),
             kind,
             location: Vec3::ZERO,

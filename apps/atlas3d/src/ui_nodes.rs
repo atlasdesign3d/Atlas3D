@@ -984,7 +984,7 @@ fn side(st: &mut NodeEditor, ui: &mut egui::Ui, g: &mut NodeGraph) {
                     ui.add(egui::Slider::new(&mut v[0], 0.0..=1.0).text(tr(d.name)));
                 } else {
                     ui.horizontal(|ui| {
-                        ui.add(egui::DragValue::new(&mut v[0]).speed(0.05));
+                        ui.add(egui::DragValue::new(&mut v[0]).update_while_editing(false).speed(0.05));
                         ui.label(tr(d.name));
                     });
                 }
@@ -1002,7 +1002,7 @@ fn side(st: &mut NodeEditor, ui: &mut egui::Ui, g: &mut NodeGraph) {
                 ui.label(tr(d.name));
                 ui.horizontal(|ui| {
                     for x in v.iter_mut().take(3) {
-                        ui.add(egui::DragValue::new(x).speed(0.05));
+                        ui.add(egui::DragValue::new(x).update_while_editing(false).speed(0.05));
                     }
                 });
             }
@@ -1021,7 +1021,7 @@ fn ramp_editor(ui: &mut egui::Ui, n: &mut atlas_core::nodes::Node) {
     let mut remove = None;
     for (i, (pos, col)) in n.ramp.iter_mut().enumerate() {
         ui.horizontal(|ui| {
-            ui.add(egui::DragValue::new(pos).speed(0.01).range(0.0..=1.0));
+            ui.add(egui::DragValue::new(pos).update_while_editing(false).speed(0.01).range(0.0..=1.0));
             let mut c = [col[0], col[1], col[2]];
             if ui.color_edit_button_rgb(&mut c).changed() {
                 col[..3].copy_from_slice(&c);

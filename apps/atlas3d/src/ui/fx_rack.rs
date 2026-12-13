@@ -1660,9 +1660,9 @@ pub fn maker_window(app: &mut App, ctx: &egui::Context) {
                         if matches!(knob.kind, KnobKind::Float | KnobKind::Int) {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new(tr("Min")).color(t.ink_secondary));
-                                let lo_ch = ui.add(egui::DragValue::new(&mut knob.soft_min).speed(0.05)).changed();
+                                let lo_ch = ui.add(egui::DragValue::new(&mut knob.soft_min).update_while_editing(false).speed(0.05)).changed();
                                 ui.label(RichText::new(tr("Max")).color(t.ink_secondary));
-                                let hi_ch = ui.add(egui::DragValue::new(&mut knob.soft_max).speed(0.05)).changed();
+                                let hi_ch = ui.add(egui::DragValue::new(&mut knob.soft_max).update_while_editing(false).speed(0.05)).changed();
                                 ui.checkbox(&mut knob.allow_unclamped, tr("Unclamped"));
                                 if lo_ch || hi_ch {
                                     if knob.soft_max <= knob.soft_min {

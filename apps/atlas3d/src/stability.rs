@@ -184,7 +184,7 @@ impl Default for Health {
 /// camera moves (the view comes back to full sharpness right after).
 pub fn view_scale(app: &App) -> f32 {
     let auto = if app.prefs.auto_res { app.health.auto.scale() } else { 1.0 };
-    let moving = if app.camera_moving() { app.perf().moving_scale } else { 1.0 };
+    let moving = if app.camera_moving() && !app.prefs.sharp_moving { app.perf().moving_scale } else { 1.0 };
     perf::view_scale(app.prefs.view_res * moving, auto)
 }
 
@@ -209,7 +209,7 @@ impl App {
             }
             self.health.last_view = view;
         }
-        if self.camera_moving() && (self.perf().moving_scale < 1.0 || self.perf().moving_tris > 0) {
+        if self.camera_moving() && !self.prefs.sharp_moving && (self.perf().moving_scale < 1.0 || self.perf().moving_tris > 0) {
             ctx.request_repaint_after(std::time::Duration::from_millis(280));
         }
     }
@@ -447,67 +447,21 @@ pub fn choose_first_profile(app: &mut App) {
 }
 
 /// The «Performance» part of the preferences window.
-pub fn prefs_ui(app: &mut App, ui: &mut egui::Ui) {
-    ui.separator();
-    let heading = ui.label(RichText::new(tr("Performance")).strong());
-    if crate::selftest::SCROLL_TO_PERFORMANCE.load(std::sync::atomic::Ordering::Relaxed) {
-        heading.scroll_to_me(Some(egui::Align::TOP));
-    }
-    let touch_h = if app.prefs.touch { app.prefs.touch_button_size } else { 0.0 };
-    ui.label(tr("Quality profile"));
-    ui.horizontal_wrapped(|ui| {
-        let auto = app.prefs.quality_auto;
-        if ui.add(egui::Button::selectable(auto, tr("Automatic")).min_size(egui::vec2(0.0, touch_h))).on_hover_text(tr("Picks the quality that suits this computer and lowers it if it runs slowly")).clicked() {
-            app.prefs.quality_auto = true;
-            app.health.detected = false;
-        }
-        for p in Profile::ALL {
-            let on = !auto && app.prefs.quality == Some(p);
-            if ui.add(egui::Button::selectable(on, tr(p.name())).min_size(egui::vec2(0.0, touch_h))).clicked() {
-                app.prefs.quality_auto = false;
-                apply_profile(app, p);
-            }
-        }
-    });
-    let now = app.prefs.quality.unwrap_or(Profile::Balanced);
-    if app.prefs.quality_auto {
-        ui.label(RichText::new(format!("{}: {}", tr("Now using"), tr(now.name()))).size(12.0));
-    }
-    ui.label(RichText::new(tr("Toaster: very simple computers and phones (small view, no shadows or effects). Lightweight: smaller view and simple shadows. Balanced: everything. Advanced: no automatic limits. Renders always come out at full quality.")).weak().size(12.0));
-    if now.settings().window_msaa != crate::platform::startup_window_msaa() {
-        ui.label(RichText::new(tr("The smoothing of the window edges changes the next time ATLAS 3D starts.")).weak().size(12.0));
-    }
-    egui::Grid::new("perf_prefs").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-        ui.label(tr("View resolution"));
-        ui.add(egui::Slider::new(&mut app.prefs.view_res, 0.5..=1.0).custom_formatter(|v, _| format!("{:.0}%", v * 100.0)).custom_parser(|s| s.trim_end_matches('%').trim().parse::<f64>().ok().map(|v| v / 100.0)));
-        ui.end_row();
-        ui.label(tr("Automatic resolution"));
-        ui.checkbox(&mut app.prefs.auto_res, tr("Smaller view if it runs under 24 FPS"));
-        ui.end_row();
-        ui.label(tr("Save battery"));
-        ui.checkbox(&mut app.prefs.save_battery, tr("Redraw only as often as the animation needs"));
-        ui.end_row();
-        ui.label(tr("Frame rate limit"));
-        ui.horizontal(|ui| {
-            for (cap, label) in [(0u32, tr("No limit").to_string()), (30, "30 FPS".to_string()), (60, "60 FPS".to_string())] {
-                if ui.add(egui::Button::selectable(app.prefs.fps_cap == cap, label).min_size(egui::vec2(0.0, touch_h))).clicked() {
-                    app.prefs.fps_cap = cap;
-                }
-            }
-        });
-        ui.end_row();
-        ui.label(tr("Effects in the view"));
-        ui.checkbox(&mut app.prefs.view_effects, tr("Show particles while editing (renders always show them)"));
-        ui.end_row();
-        ui.label(tr("Statistics"));
-        ui.checkbox(&mut app.prefs.show_stats, tr("Show FPS, memory and triangles over the view"));
-        ui.end_row();
-    });
+/// "Device: os arch · cores N · RAM x" for the Performance preferences.
+pub fn device_line() -> String {
     let ram = stability::system_memory().map(|m| stats::kb_text(m.total_kb)).unwrap_or_else(|| tr("not available on this system").to_string());
-    ui.label(RichText::new(format!("{}: {} {} · {} {} · {}: {}", tr("Device"), std::env::consts::OS, std::env::consts::ARCH, tr("cores"), std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1), tr("RAM"), ram)).weak().size(12.0));
-    if let Some(p) = stability::with_log(|l| l.path().map(|p| p.display().to_string())).flatten() {
-        ui.label(RichText::new(format!("{}: {p}", tr("Error log"))).weak().size(12.0));
-    }
+    format!("{}: {} {} · {} {} · {}: {}", tr("Device"), std::env::consts::OS, std::env::consts::ARCH, tr("cores"), std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1), tr("RAM"), ram)
+}
+
+/// Back to the automatic profile; it is detected again on the next frame.
+pub fn redetect(app: &mut App) {
+    app.prefs.quality_auto = true;
+    app.health.detected = false;
+}
+
+/// Where the error log is written, if there is one.
+pub fn error_log_path() -> Option<String> {
+    stability::with_log(|l| l.path().map(|p| p.display().to_string())).flatten()
 }
 
 // ------------------------------------------------------------------ bug report

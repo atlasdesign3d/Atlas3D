@@ -399,7 +399,7 @@ fn backup_tab(app: &mut App, ui: &mut egui::Ui, screen: egui::Rect, row_h: f32, 
                 });
                 ui.add_enabled_ui(!running, |ui| {
                     ui.label(tr("Keep newest copies per project (0 = all):"));
-                    ui.add(egui::DragValue::new(&mut app.prefs.backup_keep).range(0..=99));
+                    ui.add(egui::DragValue::new(&mut app.prefs.backup_keep).update_while_editing(false).range(0..=99));
                 });
             });
             ui.add_space(6.0);

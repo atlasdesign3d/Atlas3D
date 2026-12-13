@@ -30,6 +30,7 @@ pub mod lens;
 pub mod look;
 pub mod material_lib;
 pub mod metaball;
+pub mod model_zip;
 pub mod nodes;
 pub mod joints;
 pub mod mesh;

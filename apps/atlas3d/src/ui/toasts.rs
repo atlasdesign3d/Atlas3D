@@ -17,8 +17,16 @@ pub fn show(app: &App, ctx: &egui::Context) {
         .unwrap_or(space::HEADER_DESKTOP + space::SM);
     let max_w = (ctx.content_rect().width() - 32.0).clamp(160.0, 420.0);
 
+    // Preferences covers the whole screen height: a toast would hide its
+    // title or its Close button, so it waits until the window closes.
+    if app.ui_state.prefs_open {
+        return;
+    }
+    // On the start screen the top holds the logo and title: toasts go below.
+    let home = app.ui_state.welcome || app.ui_state.home_open;
+    let (align, off) = if home { (Align2::CENTER_BOTTOM, Vec2::new(0.0, -space::LG)) } else { (Align2::CENTER_TOP, Vec2::new(0.0, top_y)) };
     egui::Area::new(egui::Id::unique("atlas_toast_area"))
-        .anchor(Align2::CENTER_TOP, Vec2::new(0.0, top_y))
+        .anchor(align, off)
         .order(egui::Order::Tooltip)
         .interactable(false)
         .show(ctx, |ui| {

@@ -858,13 +858,44 @@ impl App {
     /// Apply a modal transform matrix (world space) to posed bones.
     pub fn pose_bones(&mut self, kind: XKind, arm: ObjId, bones: &[usize], start: &[(Vec3, Quat, Vec3)], d: Mat4) {
         let arm_world = self.scene.world_matrix(arm);
-        let Some(a) = self.scene.get(arm).and_then(|o| o.armature()).cloned() else { return };
+        let Some(mut a) = self.scene.get(arm).and_then(|o| o.armature()).cloned() else { return };
+        // Frames from the pose when the drag began: measured from the pose
+        // already changed by this drag, the rotation was added again every
+        // frame and the bones twisted more and more.
+        for (n, &b) in bones.iter().enumerate() {
+            if let (Some(bone), Some(&(l, q, sc))) = (a.bones.get_mut(b), start.get(n)) {
+                bone.loc = l;
+                bone.set_quat(q);
+                bone.scale = sc;
+            }
+        }
         let globals = a.pose_globals();
         let pose_frame = |b: usize| arm_world * a.pose_frame(b, &globals);
+        // A bone whose parent (or grand-parent…) is also selected already
+        // follows it: turning it too bent the arm twice as much («broken» bone).
+        let has_selected_ancestor = |b: usize| {
+            let mut p = a.bones.get(b).and_then(|x| x.parent);
+            let mut guard = 0;
+            while let Some(i) = p {
+                if bones.contains(&i) {
+                    return true;
+                }
+                guard += 1;
+                if guard > a.bones.len() {
+                    break;
+                }
+                p = a.bones.get(i).and_then(|x| x.parent);
+            }
+            false
+        };
+        let skip: Vec<bool> = bones.iter().map(|&b| has_selected_ancestor(b)).collect();
         let bones = bones.to_vec();
         let start = start.to_vec();
         let Some(am) = self.scene.get_mut(arm).and_then(|o| o.armature_mut()) else { return };
         for (n, &b) in bones.iter().enumerate() {
+            if skip[n] {
+                continue;
+            }
             let Some(bone) = am.bones.get_mut(b) else { continue };
             let (ls, qs, ss) = start[n];
             match kind {
@@ -912,10 +943,11 @@ impl App {
         let joint: [f32; 4] = [0.15, 0.3, 0.9, 1.0];
         let mut lines = Batch { depth_test: false, ..Batch::lines() };
         let pt = if self.prefs.touch { 9.0 } else { 6.0 };
-        let mut points = Batch { points: true, point_size: pt, depth_test: false, ..Default::default() };
-        let mut sel_points = Batch { points: true, point_size: pt + 3.0, depth_test: false, ..Default::default() };
+        let mut batches_pts: Vec<Batch> = Vec::new();
         let ids: Vec<ObjId> = self.scene.objects.iter().filter(|o| o.visible && o.armature().is_some()).map(|o| o.id).collect();
         for arm_id in ids {
+            let mut points = Batch { points: true, point_size: pt, depth_test: false, ..Default::default() };
+            let mut sel_points = Batch { points: true, point_size: pt + 3.0, depth_test: false, ..Default::default() };
             let o = self.scene.get(arm_id).unwrap().clone();
             let a = o.armature().unwrap();
             let w = self.scene.world_matrix(arm_id);
@@ -925,6 +957,33 @@ impl App {
             } else {
                 atlas_core::secondary::spring_pose(&self.scene, arm_id, self.frame).unwrap_or_else(|_|a.clone()).solved_endpoints()
             };
+            // Joint dots shrink with the rig on screen: at a fixed size a far
+            // (or small-boned) character turned into one blue blob.
+            if let Some(eye) = self.last_eye {
+                let mut lens: Vec<f32> = ends
+                    .iter()
+                    .map(|(h, t)| {
+                        let (h, t) = (w.transform_point3(*h), w.transform_point3(*t));
+                        h.distance(t) / eye.units_per_px((h + t) * 0.5).max(1e-9)
+                    })
+                    .filter(|l| l.is_finite() && *l > 0.0)
+                    .collect();
+                lens.sort_by(f32::total_cmp);
+                if let Some(&median) = lens.get(lens.len() / 2) {
+                    let size = (median * 0.35).clamp(3.0, pt);
+                    points.point_size = size;
+                    sel_points.point_size = size + 3.0;
+                }
+            }
+            // A tail that is a child's head is drawn once (by the child).
+            let mut tail_joint = vec![false; a.bones.len()];
+            for (c, cb) in a.bones.iter().enumerate() {
+                if let (Some(p), Some(e)) = (cb.parent, ends.get(c)) {
+                    if ends.get(p).is_some_and(|pe| pe.1.distance(e.0) < 1e-4) && p < tail_joint.len() {
+                        tail_joint[p] = true;
+                    }
+                }
+            }
             let is_active = Some(arm_id) == self.active();
             let painted_bone = if self.rig_ui.painting {
                 self.active()
@@ -960,12 +1019,17 @@ impl App {
                         }
                     }
                 }
+                let tail_is_joint = tail_joint.get(i).copied().unwrap_or(false);
                 if selected || is_painted {
                     sel_points.point(h, col);
-                    sel_points.point(t, col);
+                    if !tail_is_joint {
+                        sel_points.point(t, col);
+                    }
                 } else {
                     points.point(h, joint);
-                    points.point(t, joint);
+                    if !tail_is_joint {
+                        points.point(t, joint);
+                    }
                 }
             }
             for c in &a.ik {
@@ -993,8 +1057,11 @@ impl App {
                     }
                 }
             }
+            batches_pts.push(points);
+            batches_pts.push(sel_points);
         }
-        let mut batches = vec![lines, points, sel_points];
+        let mut batches = vec![lines];
+        batches.extend(batches_pts);
         if !self.rig_ui.painting {
             batches.extend(self.weight_dots());
         }

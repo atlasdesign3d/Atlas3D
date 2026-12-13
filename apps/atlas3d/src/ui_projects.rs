@@ -6,8 +6,8 @@ use crate::app::App;
 use crate::tr;
 use crate::ui::icons::{self, Icon};
 use crate::ui::primitives::{
-    hairline_sep, icon_button, icon_button_r, menu_row, paint_top_edge_line, popup_frame,
-    primary_cta, secondary_button, segmented_bar_full, show_card,
+    hairline_sep, icon_button, icon_button_r, menu_row, popup_frame,
+    secondary_button, show_card,
 };
 use crate::ui::shell;
 use crate::ui::tokens::{self, radius, space, type_scale};
@@ -179,169 +179,107 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
     let safe = shell::safe_rect(ctx);
     let touch = shell::is_touch_ui(ctx);
     let narrow = safe.width() < 560.0;
-    let margin = if narrow { 8.0 } else { 24.0 };
-    let pad = if narrow { 10i8 } else { 16i8 };
-    let modal_w = (safe.width() - margin * 2.0).clamp(260.0, 960.0);
-    let modal_h = (safe.height() - margin * 2.0).clamp(240.0, 720.0);
-    let inner_w = (modal_w - f32::from(pad) * 2.0).max(220.0);
-    let inner_h = (modal_h - f32::from(pad) * 2.0).max(200.0);
+    let short = safe.height() < 480.0;
+    // Full screen (like the original ATLAS start screen), inside the safe
+    // area of the phone (notch, rounded corners).
+    // ATLAS 2.3: the logo sits ~58 pt from the left edge and ~28 pt from the top.
+    let pad_x = if narrow { 14.0 } else { (58.0 - (safe.left() - ctx.content_rect().left())).max(16.0) };
+    let pad_y = if short { (28.0 - (safe.top() - ctx.content_rect().top())).max(4.0) } else { 28.0 };
+    let inner_w = (safe.width() - pad_x * 2.0).max(220.0);
+    let inner_h = (safe.height() - pad_y * 2.0).max(200.0);
     let row_h = if touch { space::ROW_TOUCH } else { 32.0 };
-    let x = safe.center().x - modal_w * 0.5;
-    let y = safe.center().y - modal_h * 0.5;
+    let content = ctx.content_rect();
 
     let modal = egui::Modal::new(egui::Id::unique("home_screen"))
         .area(
             egui::Area::new(egui::Id::unique("home_screen_area"))
-                .fixed_pos(Pos2::new(x, y))
-                .constrain_to(safe.shrink(4.0))
+                .fixed_pos(Pos2::new(safe.left() + pad_x, safe.top() + pad_y))
                 .order(egui::Order::Middle),
         )
-        .frame(popup_frame(&t, radius::CAPSULE, Margin::same(pad)))
-        .backdrop_color(Color32::from_black_alpha(if t.dark { 148 } else { 96 }))
+        .frame(egui::Frame::NONE)
+        // Solid start screen: the 3D view does not show through.
+        .backdrop_color(t.bg_deep)
         .show(ctx, |ui| {
+            paint_home_background(app, ui, content);
             ui.set_min_size(Vec2::new(inner_w, inner_h));
             ui.set_max_size(Vec2::new(inner_w, inner_h));
-            ui.spacing_mut().item_spacing.y = space::SM;
+            ui.spacing_mut().item_spacing.y = if short { space::SM } else { space::MD };
+            let _ = content;
 
-            // Top bar: Wordmark + 3 top-level actions (New Project, Import, More) + Close.
+            // Header: logo, «ATLAS 3D» and «3D creation studio · version …».
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::XS;
-                ui.label(
-                    RichText::new("ATLAS 3D")
-                        .font(tokens::font_semibold(if narrow { 18.0 } else { 22.0 }))
-                        .color(t.accent),
-                );
-                ui.label(
-                    RichText::new(format!("v{}", crate::app::VERSION))
-                        .font(egui::FontId::monospace(type_scale::META))
-                        .color(t.ink_muted),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = space::XS;
-                    if icon_button(ui, Some(Icon::Close), "", false, Vec2::splat(row_h))
-                        .on_hover_text(tr("Close"))
-                        .clicked()
-                    {
-                        close = true;
-                    }
-                    let more_btn = icon_button(
-                        ui,
-                        Some(Icon::More),
-                        "",
-                        matches!(
-                            app.projects_cache.touch_menu,
-                            Some(HomeTouchMenu::More | HomeTouchMenu::Language)
-                        ),
-                        Vec2::splat(row_h),
-                    )
-                    .on_hover_text(tr("More"));
-                    if touch {
-                        if more_btn.clicked() {
-                            app.projects_cache.touch_menu = Some(HomeTouchMenu::More);
-                        }
-                    } else {
-                        egui::Popup::menu(&more_btn).show(|ui| {
-                            ui.set_min_width(210.0);
-                            home_more_menu_desktop(ui, app, ctx, &mut close);
-                        });
-                    }
-                    if !narrow {
-                        if secondary_button(
-                            ui,
-                            Some(Icon::FolderPlus),
-                            tr("Import"),
-                            Vec2::new(0.0, row_h),
-                        )
-                        .clicked()
-                        {
-                            Act::Import.run(app, ctx);
-                            close = true;
-                        }
-                        if primary_cta(
-                            ui,
-                            Some(Icon::Plus),
-                            tr("New Project"),
-                            Vec2::new(0.0, row_h),
-                        )
-                        .clicked()
-                        {
-                            create_and_open_new_project(app, &root);
-                            close = true;
-                        }
-                    }
+                let logo_sz = if narrow { 56.0 } else { 74.0 };
+                paint_home_logo(ui, logo_sz, &t);
+                ui.add_space(space::SM);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 2.0;
+                    ui.label(
+                        RichText::new("ATLAS 3D")
+                            .font(tokens::font_semibold(if narrow { 24.0 } else { 28.0 }))
+                            .color(Color32::WHITE),
+                    );
+                    ui.label(
+                        RichText::new(format!(
+                            "{} · {} {}",
+                            tr("3D creation studio"),
+                            tr("version"),
+                            crate::app::VERSION
+                        ))
+                        .size(type_scale::BODY)
+                        .color(t.ink_secondary),
+                    );
                 });
             });
 
-            if narrow {
-                // Mobile / narrow phones: full-width 2-button primary CTA strip (no clipped borders).
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = space::XS;
-                    let half = ((ui.available_width() - space::XS) * 0.5).max(100.0);
-                    if primary_cta(
-                        ui,
-                        Some(Icon::Plus),
-                        tr("New Project"),
-                        Vec2::new(half, row_h),
-                    )
-                    .clicked()
-                    {
-                        create_and_open_new_project(app, &root);
-                        close = true;
+            // The ATLAS 2.3 start buttons: each as wide as its text, 48 pt
+            // tall, wrapping onto a second row on a phone.
+            ui.add_space(if short { 4.0 } else { 8.0 });
+            let btn_h = if short { 46.0 } else { 48.0 };
+            let font_pt = 15.0;
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique("home_btn_pt"), font_pt));
+            let buttons = [
+                (HomeGlyph::Plus, tr("New Project"), true),
+                (HomeGlyph::Folder, tr("Open Project"), false),
+                (HomeGlyph::Toaster, tr("Toaster Mode"), false),
+                (HomeGlyph::Sun, tr("Preferences"), false),
+                (HomeGlyph::Info, tr("About"), false),
+            ];
+            let mut clicked = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(12.0, 10.0);
+                for (i, (glyph, label, primary)) in buttons.iter().enumerate() {
+                    let text_w = ui.fonts_mut(|f| f.layout_no_wrap(label.to_string(), egui::FontId::proportional(font_pt), Color32::WHITE).size().x);
+                    let w = (14.0 + 20.0 + 9.0 + text_w + 13.0).ceil().min(ui.available_width().max(120.0));
+                    if home_button(ui, *glyph, label, Vec2::new(w, btn_h), *primary).clicked() {
+                        clicked = Some(i);
                     }
-                    if secondary_button(
-                        ui,
-                        Some(Icon::FolderPlus),
-                        tr("Import"),
-                        Vec2::new(half, row_h),
-                    )
-                    .clicked()
-                    {
-                        Act::Import.run(app, ctx);
-                        close = true;
-                    }
-                });
+                }
+            });
+            match clicked {
+                Some(0) => {
+                    create_and_open_new_project(app, &root);
+                    close = true;
+                }
+                // Straight to the phone's folders: a project (.atlas), a
+                // backup (.zip) or any model opens as a project.
+                Some(1) => Act::Import.run(app, ctx),
+                Some(2) => Act::ToggleToaster.run(app, ctx),
+                Some(3) => Act::Preferences.run(app, ctx),
+                Some(4) => Act::About.run(app, ctx),
+                _ => {}
             }
+            ui.add_space(if short { 6.0 } else { 18.0 });
 
             if app.pending_recovery.is_some() {
                 recovery_banner_card(app, ui, &mut close);
             }
 
-            hairline_sep(ui);
-
-            // Search + sort segmented control + refresh row.
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = space::XS;
-                let (ic_r, _) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::hover());
-                icons::paint(ui.painter(), ic_r, Icon::Search, t.ink_muted);
-
-                let sort_w = if narrow { 116.0 } else { 148.0 };
-                let search_w = (ui.available_width() - sort_w - row_h - space::XS * 3.0).max(80.0);
-                ui.add_sized(
-                    Vec2::new(search_w, row_h),
-                    egui::TextEdit::singleline(&mut app.ui_state.home_filter)
-                        .hint_text(tr("Search projects...")),
-                );
-
-                let mut ord_idx = usize::from(app.ui_state.home_order == 1);
-                let labels = [tr("Recent"), tr("Name")];
-                ui.allocate_ui_with_layout(
-                    Vec2::new(sort_w, row_h),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        if segmented_bar_full(ui, "home_sort_seg", &labels, &mut ord_idx, row_h) {
-                            app.ui_state.home_order = ord_idx;
-                        }
-                    },
-                );
-
-                if icon_button(ui, Some(Icon::Reset), "", false, Vec2::splat(row_h))
-                    .on_hover_text(tr("Refresh"))
-                    .clicked()
-                {
-                    app.projects_cache.invalidate();
-                    app.project_thumbnails.clear();
-                }
-            });
+            // «RECENT PROJECTS», then the cards.
+            ui.label(
+                RichText::new(tr("Recent Projects").to_uppercase())
+                    .font(tokens::font_semibold(type_scale::META))
+                    .color(t.ink_muted),
+            );
 
             // Responsive Projects Grid.
             let scroll_h = ui.available_height().max(96.0);
@@ -359,18 +297,6 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                                         .color(t.ink_muted)
                                         .size(type_scale::TITLE),
                                 );
-                                ui.add_space(space::SM);
-                                if primary_cta(
-                                    ui,
-                                    Some(Icon::Plus),
-                                    tr("New Project"),
-                                    Vec2::new(180.0, row_h),
-                                )
-                                .clicked()
-                                {
-                                    create_and_open_new_project(app, &root);
-                                    close = true;
-                                }
                             } else {
                                 ui.label(
                                     RichText::new(tr("No projects match the search."))
@@ -381,21 +307,16 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                         });
                     } else {
                         let avail = ui.available_width().max(200.0);
-                        let cols = if touch || narrow {
-                            if avail < 310.0 { 1 } else { 2 }
-                        } else if avail >= 860.0 {
-                            4
-                        } else if avail >= 580.0 {
-                            3
-                        } else {
-                            2
-                        };
-                        let gap = space::SM;
-                        let card_w =
-                            ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor().max(120.0);
+                        // Cards of a fixed size, as in the classic screen: four
+                        // fit a phone on its side and the rest of the row stays free.
+                        let gap = 12.0;
+                        let card_w = HOME_CARD_W.min(avail);
+                        let cols = (((avail + gap) / (card_w + gap)).floor() as usize).clamp(1, 8);
+                        let _ = touch;
 
                         for chunk in projects.chunks(cols) {
-                            ui.horizontal(|ui| {
+                            // Cards of a row aligned at the top.
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                                 ui.spacing_mut().item_spacing.x = gap;
                                 for proj in chunk {
                                     render_project_card(
@@ -454,15 +375,7 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
                 });
         });
 
-    let r = modal.response.rect;
-    paint_top_edge_line(
-        &ctx.layer_painter(modal.response.layer_id),
-        r,
-        radius::CAPSULE,
-        radius::CAPSULE,
-        1.5,
-        t.shine_top,
-    );
+    let _ = modal;
 
     if app.projects_cache.touch_menu.is_some() {
         home_touch_sheet(app, ctx, &mut close);
@@ -476,73 +389,6 @@ fn home_screen(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-fn home_more_menu_desktop(
-    ui: &mut egui::Ui,
-    app: &mut App,
-    ctx: &egui::Context,
-    close: &mut bool,
-) {
-    if menu_row(ui, Some(Icon::Folder), tr("Open"), "", false, true).clicked() {
-        Act::Open.run(app, ctx);
-        *close = true;
-        ui.close();
-    }
-    if menu_row(ui, Some(Icon::FolderPlus), tr("Model Library"), "", false, true).clicked() {
-        Act::Library.run(app, ctx);
-        ui.close();
-    }
-    if menu_row(ui, Some(Icon::ArrowRight), tr("Direct Downloads"), "", false, true).clicked() {
-        Act::Downloads.run(app, ctx);
-        ui.close();
-    }
-    hairline_sep(ui);
-    if menu_row(ui, Some(Icon::Save), tr("Batch Backup"), "", false, true).clicked() {
-        Act::BatchBackup.run(app, ctx);
-        ui.close();
-    }
-    if menu_row(ui, Some(Icon::FolderPlus), tr("Import Project Backup..."), "", false, true)
-        .clicked()
-    {
-        Act::ImportBackup.run(app, ctx);
-        *close = true;
-        ui.close();
-    }
-    if menu_row(ui, Some(Icon::Mesh), tr("Import Unity Project..."), "", false, true).clicked() {
-        Act::ImportUnity.run(app, ctx);
-        ui.close();
-    }
-    hairline_sep(ui);
-    ui.menu_button(tr("Language"), |ui| {
-        for l in atlas_core::i18n::Lang::ALL {
-            if menu_row(ui, None, l.native_name(), "", app.prefs.lang == l, true).clicked() {
-                app.prefs.lang = l;
-                atlas_core::i18n::set_lang(l);
-                ui.close();
-            }
-        }
-    });
-    if menu_row(ui, Some(Icon::Settings), tr("Preferences"), "", false, true).clicked() {
-        Act::Preferences.run(app, ctx);
-        ui.close();
-    }
-    if menu_row(ui, Some(Icon::Sliders), tr("About"), "", false, true).clicked() {
-        Act::About.run(app, ctx);
-        ui.close();
-    }
-    if let Some(path) = App::autosave_path() {
-        hairline_sep(ui);
-        if menu_row(ui, Some(Icon::Undo), tr("Recover Last Session"), "", false, true).clicked() {
-            if app.is_dirty() {
-                app.ui_state.confirm = Some(crate::app::Confirm::OpenPath(path));
-            } else {
-                app.load_path(path);
-                app.file = None;
-            }
-            *close = true;
-            ui.close();
-        }
-    }
-}
 
 fn home_touch_sheet(app: &mut App, ctx: &egui::Context, close_home: &mut bool) {
     let Some(menu) = app.projects_cache.touch_menu.clone() else {
@@ -758,6 +604,7 @@ fn home_touch_sheet(app: &mut App, ctx: &egui::Context, close_home: &mut bool) {
                                 {
                                     app.prefs.lang = l;
                                     atlas_core::i18n::set_lang(l);
+                                    app.prefs_dirty = true;
                                     dismiss = true;
                                 }
                             }
@@ -889,6 +736,9 @@ fn paint_neutral_project_placeholder(
     );
 }
 
+/// Width of a project card on the start screen.
+const HOME_CARD_W: f32 = 160.0;
+
 fn render_project_card(
     ui: &mut egui::Ui,
     app: &mut App,
@@ -900,11 +750,16 @@ fn render_project_card(
     let t = tokens::of(ui);
     let name = proj.name.clone();
     let inner_w = (card_w - space::SM * 2.0).max(96.0);
-    let thumb_h = (inner_w * 0.58).clamp(68.0, 126.0);
+    // Short screens (a phone on its side): a lower picture so the whole card,
+    // name included, fits without scrolling.
+    let max_thumb = if shell::safe_rect(ui.ctx()).height() < 480.0 { 92.0 } else { 126.0 };
+    let thumb_h = (inner_w * 0.58).clamp(60.0, max_thumb);
     let menu_btn_sz = if touch { Vec2::splat(36.0) } else { Vec2::splat(24.0) };
 
-    ui.allocate_ui(Vec2::new(card_w, thumb_h + 62.0), |ui| {
-        show_card(ui, &t, |ui| {
+    // Top to bottom inside the card (the row of cards is horizontal, and the
+    // card used to inherit it: the name ended up squeezed beside the picture).
+    ui.allocate_ui_with_layout(Vec2::new(card_w, thumb_h + 62.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+        show_card(ui, &t, |ui| ui.vertical(|ui| {
             ui.set_width(inner_w);
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(inner_w, thumb_h), Sense::click());
 
@@ -958,64 +813,17 @@ fn render_project_card(
 
             ui.add_space(space::XS);
 
-            // Footer: Name + relative time on left, compact `...` menu on right.
+            // Footer: name + relative time on the left (with a real width: inside
+            // a right-to-left row they used to get almost none and broke into
+            // «…», «1», «m»), compact `...` menu on the right.
+            let text_w = (inner_w - menu_btn_sz.x - space::XS).max(40.0);
             ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let more_btn = icon_button(ui, Some(Icon::More), "", false, menu_btn_sz)
-                        .on_hover_text(tr("More"));
-                    if touch {
-                        if more_btn.clicked() {
-                            app.projects_cache.touch_menu = Some(HomeTouchMenu::Card(name.clone()));
-                        }
-                    } else {
-                        egui::Popup::menu(&more_btn).show(|ui| {
-                            ui.set_min_width(172.0);
-                            if menu_row(ui, Some(Icon::Folder), tr("Open"), "", false, true)
-                                .clicked()
-                            {
-                                app.open_project(&name);
-                                *close = true;
-                                ui.close();
-                            }
-                            if menu_row(ui, Some(Icon::Edit), tr("Rename"), "", false, true)
-                                .clicked()
-                            {
-                                app.ui_state.rename_project_dialog =
-                                    Some((name.clone(), name.clone()));
-                                ui.close();
-                            }
-                            if menu_row(ui, Some(Icon::Duplicate), tr("Duplicate"), "", false, true)
-                                .clicked()
-                            {
-                                duplicate_project_action(app, &name);
-                                ui.close();
-                            }
-                            if menu_row(
-                                ui,
-                                Some(Icon::Save),
-                                tr("Export Project Backup..."),
-                                "",
-                                false,
-                                true,
-                            )
-                            .clicked()
-                            {
-                                app.open_project(&name);
-                                Act::ExportBackup.run(app, ui.ctx());
-                                *close = true;
-                                ui.close();
-                            }
-                            hairline_sep(ui);
-                            if menu_row(ui, Some(Icon::Trash), tr("Delete"), "", false, true)
-                                .clicked()
-                            {
-                                app.ui_state.delete_project_dialog = Some(name.clone());
-                                ui.close();
-                            }
-                        });
-                    }
-
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.spacing_mut().item_spacing.x = space::XS;
+                ui.allocate_ui_with_layout(
+                    Vec2::new(text_w, menu_btn_sz.y),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(text_w);
                         ui.spacing_mut().item_spacing.y = 1.0;
                         let title = ui.add(
                             egui::Label::new(
@@ -1030,16 +838,161 @@ fn render_project_card(
                             app.open_project(&name);
                             *close = true;
                         }
-                        ui.label(
-                            RichText::new(format_relative_time(proj.modified))
-                                .size(type_scale::META)
-                                .color(t.ink_muted),
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format_relative_time(proj.modified))
+                                    .size(type_scale::META)
+                                    .color(t.ink_muted),
+                            )
+                            .truncate(),
                         );
+                    },
+                );
+                let more_btn = icon_button(ui, Some(Icon::More), "", false, menu_btn_sz)
+                    .on_hover_text(tr("More"));
+                if touch {
+                    if more_btn.clicked() {
+                        app.projects_cache.touch_menu = Some(HomeTouchMenu::Card(name.clone()));
+                    }
+                } else {
+                    egui::Popup::menu(&more_btn).show(|ui| {
+                        ui.set_min_width(172.0);
+                        if menu_row(ui, Some(Icon::Folder), tr("Open"), "", false, true).clicked() {
+                            app.open_project(&name);
+                            *close = true;
+                            ui.close();
+                        }
+                        if menu_row(ui, Some(Icon::Edit), tr("Rename"), "", false, true).clicked() {
+                            app.ui_state.rename_project_dialog = Some((name.clone(), name.clone()));
+                            ui.close();
+                        }
+                        if menu_row(ui, Some(Icon::Duplicate), tr("Duplicate"), "", false, true).clicked() {
+                            duplicate_project_action(app, &name);
+                            ui.close();
+                        }
+                        if menu_row(ui, Some(Icon::Save), tr("Export Project Backup..."), "", false, true).clicked() {
+                            app.open_project(&name);
+                            Act::ExportBackup.run(app, ui.ctx());
+                            *close = true;
+                            ui.close();
+                        }
+                        hairline_sep(ui);
+                        if menu_row(ui, Some(Icon::Trash), tr("Delete"), "", false, true).clicked() {
+                            app.ui_state.delete_project_dialog = Some(name.clone());
+                            ui.close();
+                        }
                     });
-                });
+                }
             });
-        });
+        }));
     });
+}
+
+/// Glyphs of the start screen buttons (as in the original ATLAS start screen).
+#[derive(Clone, Copy)]
+enum HomeGlyph {
+    Plus,
+    Folder,
+    Toaster,
+    Sun,
+    Info,
+}
+
+/// A big start screen button: icon and text on the left, solid fill (the
+/// main one in the accent purple, the others dark).
+fn home_button(ui: &mut egui::Ui, glyph: HomeGlyph, label: &str, size: Vec2, primary: bool) -> egui::Response {
+    let t = tokens::of(ui);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let hovered = resp.hovered();
+    let down = resp.is_pointer_button_down_on();
+    // Colours sampled from ATLAS 2.3.
+    let base = if primary { Color32::from_rgb(0x6C, 0x30, 0xC4) } else { Color32::from_rgb(0x26, 0x2A, 0x33) };
+    let fill = if down {
+        base.gamma_multiply(0.85)
+    } else if hovered {
+        if primary { Color32::from_rgb(0x7C, 0x3E, 0xD8) } else { Color32::from_rgb(0x30, 0x34, 0x3E) }
+    } else {
+        base
+    };
+    let cr = CornerRadius::same(8);
+    ui.painter().rect_filled(rect, cr, fill);
+    if !primary {
+        ui.painter().rect_stroke(rect, cr, Stroke::new(1.0, Color32::from_rgb(0x32, 0x36, 0x40)), egui::StrokeKind::Inside);
+    }
+    let ink = Color32::WHITE;
+    let gx = rect.left() + 14.0;
+    let gc = Pos2::new(gx + 10.0, rect.center().y);
+    let st = Stroke::new(1.7, ink);
+    let p = ui.painter();
+    match glyph {
+        HomeGlyph::Plus => {
+            p.line_segment([gc - Vec2::new(8.5, 0.0), gc + Vec2::new(8.5, 0.0)], st);
+            p.line_segment([gc - Vec2::new(0.0, 8.5), gc + Vec2::new(0.0, 8.5)], st);
+        }
+        HomeGlyph::Folder => {
+            let pts = vec![
+                gc + Vec2::new(-10.0, -6.5),
+                gc + Vec2::new(-3.5, -6.5),
+                gc + Vec2::new(-1.5, -4.0),
+                gc + Vec2::new(10.0, -4.0),
+                gc + Vec2::new(10.0, 7.5),
+                gc + Vec2::new(-10.0, 7.5),
+                gc + Vec2::new(-10.0, -6.5),
+            ];
+            p.line(pts, st);
+        }
+        HomeGlyph::Toaster => {
+            let body = Rect::from_center_size(gc + Vec2::new(0.0, 1.5), Vec2::new(20.0, 13.0));
+            p.rect_stroke(body, CornerRadius::same(4), st, egui::StrokeKind::Middle);
+            p.line_segment([body.left_top() + Vec2::new(5.0, 3.5), body.right_top() + Vec2::new(-5.0, 3.5)], st);
+            p.line_segment([body.center_top() + Vec2::new(-3.0, 0.0), body.center_top() + Vec2::new(-3.0, -4.0)], st);
+            p.line_segment([body.center_top() + Vec2::new(3.0, 0.0), body.center_top() + Vec2::new(3.0, -4.0)], st);
+        }
+        HomeGlyph::Sun => {
+            icons::paint(p, Rect::from_center_size(gc, Vec2::splat(21.0)), Icon::Sun, ink);
+        }
+        HomeGlyph::Info => {
+            p.circle_stroke(gc, 9.5, st);
+            p.line_segment([gc + Vec2::new(0.0, -1.0), gc + Vec2::new(0.0, 5.0)], st);
+            p.circle_filled(gc + Vec2::new(0.0, -4.5), 1.3, ink);
+        }
+    }
+    let _ = t;
+    // One line, never a word cut in two: a smaller size when it does not fit,
+    // and «…» as the last resort.
+    let text_x = gx + 20.0 + 9.0;
+    let max_w = (rect.right() - text_x - 6.0).max(20.0);
+    let mut size_pt = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("home_btn_pt"))).unwrap_or(type_scale::BODY + 2.0);
+    let mut galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(size_pt), ink);
+    while galley.size().x > max_w && size_pt > type_scale::META - 1.0 {
+        size_pt -= 0.5;
+        galley = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(size_pt), ink);
+    }
+    if galley.size().x > max_w {
+        let mut job = egui::text::LayoutJob::simple_singleline(label.to_string(), egui::FontId::proportional(size_pt), ink);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(max_w);
+        galley = ui.painter().layout_job(job);
+    }
+    ui.painter().galley(Pos2::new(text_x, rect.center().y - galley.size().y * 0.5), galley, ink);
+    resp
+}
+
+/// The ATLAS logo (the app icon), with rounded corners and a purple glow.
+fn paint_home_logo(ui: &mut egui::Ui, size: f32, t: &tokens::Tokens) {
+    let id = egui::Id::unique("atlas_home_logo_tex");
+    let tex = ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(id)).or_else(|| {
+        let img = image::load_from_memory(include_bytes!("../../../docs/icon.png")).ok()?.to_rgba8();
+        let size = [img.width() as usize, img.height() as usize];
+        let h = ui.ctx().load_texture("atlas_home_logo", egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw()), egui::TextureOptions::LINEAR);
+        ui.ctx().data_mut(|d| d.insert_temp(id, h.clone()));
+        Some(h)
+    });
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    let cr = CornerRadius::same((size * 0.2) as u8);
+    ui.painter().rect_filled(rect.expand(3.0), cr, t.accent.gamma_multiply(0.18));
+    if let Some(tex) = tex {
+        egui::Image::new((tex.id(), Vec2::splat(size))).corner_radius(cr).paint_at(ui, rect);
+    }
 }
 
 fn format_relative_time(timestamp: u64) -> String {
@@ -1688,7 +1641,20 @@ fn downloads_dialog(app: &mut App, ctx: &egui::Context) {
         .default_size([560.0, 440.0])
         .collapsible(false);
     crate::ui::shell::mobile_constrain_window(ctx, win).show(ctx, |ui| {
-            ui.label(RichText::new(tr("Paste a direct HTTP or HTTPS link to a 3D model.")).weak());
+            // Model stores inside ATLAS.
+            ui.horizontal(|ui| {
+                let w = ((ui.available_width() - 8.0) / 2.0).max(80.0);
+                if ui.add(egui::Button::new(RichText::new("Sketchfab").strong()).min_size(Vec2::new(w, 40.0))).clicked() {
+                    Act::Sketchfab.run(app, ctx);
+                    app.ui_state.downloads_open = false;
+                }
+                if ui.add(egui::Button::new(RichText::new("SFMLab").strong()).min_size(Vec2::new(w, 40.0))).clicked() {
+                    Act::Sfmlab.run(app, ctx);
+                    app.ui_state.downloads_open = false;
+                }
+            });
+            ui.add_space(8.0);
+            ui.label(RichText::new(tr("Paste a direct link to a model, or a Google Drive or Dropbox link.")).weak());
             ui.add_space(8.0);
 
             // URL input & download trigger
@@ -1794,4 +1760,41 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+/// The user's picture behind the start screen, filling it like a wallpaper
+/// (cropped, never stretched). Decoded once and kept as a texture.
+fn paint_home_background(app: &App, ui: &egui::Ui, screen: Rect) {
+    if app.prefs.home_bg.is_empty() {
+        return;
+    }
+    let key = egui::Id::unique(("home_bg_tex", app.prefs.home_bg.as_str()));
+    let tex = ui.ctx().data(|d| d.get_temp::<Option<egui::TextureHandle>>(key));
+    let tex = match tex {
+        Some(t) => t,
+        None => {
+            let loaded = std::fs::read(&app.prefs.home_bg).ok().and_then(|b| image::load_from_memory(&b).ok()).map(|img| {
+                // Big photos are scaled down: the screen never needs more.
+                let img = if img.width().max(img.height()) > 2048 { img.thumbnail(2048, 2048) } else { img };
+                let rgba = img.to_rgba8();
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                ui.ctx().load_texture("home_bg", egui::ColorImage::from_rgba_unmultiplied(size, &rgba), egui::TextureOptions::LINEAR)
+            });
+            ui.ctx().data_mut(|d| d.insert_temp(key, loaded.clone()));
+            loaded
+        }
+    };
+    let Some(tex) = tex else { return };
+    let [w, h] = tex.size().map(|v| v as f32);
+    // «Cover»: fill the screen, crop what is left over at the sides.
+    let (sa, ia) = (screen.width() / screen.height(), w / h);
+    let uv = if ia > sa {
+        let f = sa / ia;
+        Rect::from_min_max(Pos2::new((1.0 - f) * 0.5, 0.0), Pos2::new((1.0 + f) * 0.5, 1.0))
+    } else {
+        let f = ia / sa;
+        Rect::from_min_max(Pos2::new(0.0, (1.0 - f) * 0.5), Pos2::new(1.0, (1.0 + f) * 0.5))
+    };
+    let painter = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(screen);
+    painter.image(tex.id(), screen, uv, Color32::WHITE);
 }

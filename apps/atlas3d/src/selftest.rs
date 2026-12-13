@@ -7,9 +7,6 @@ use eframe::egui;
 
 /// `ATLAS_SIZE=900x412` pretends the screen is that big (a landscape phone),
 /// whatever the window manager does with the real window.
-/// `ATLAS_SETUP=prefsperf`: the preferences window opens scrolled to «Performance».
-pub static SCROLL_TO_PERFORMANCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 pub fn forced_screen() -> Option<egui::Vec2> {
     std::env::var("ATLAS_SHOT").ok()?;
     let v = std::env::var("ATLAS_SIZE").ok()?;
@@ -242,6 +239,14 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                         app.batch_restore_selftest(part == "batchrestore-done");
                     }
                     eprintln!("SELFTEST batch backup window ready ({part})");
+                }
+                "store-sketchfab" | "store-sfmlab" => {
+                    let site = if part == "store-sketchfab" { crate::ui_store::Site::Sketchfab } else { crate::ui_store::Site::Sfmlab };
+                    app.store.open_site(site, "");
+                    if std::env::var_os("ATLAS_STORE_SAMPLE").is_some() {
+                        app.store.selftest_fill();
+                    }
+                    eprintln!("SELFTEST store window open ({part})");
                 }
                 "projects" | "versions" | "library" | "downloads" => {
                     let root = crate::platform::projects_dir();
@@ -901,6 +906,13 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     crate::actions::Act::Favorites.run(app, ctx);
                 }
                 "favempty" => crate::actions::Act::Favorites.run(app, ctx),
+                "homebg" => app.prefs.home_bg = std::env::var("ATLAS_BG").unwrap_or_default(),
+                "mainmenu" => crate::ui::mobile_menu::open(ctx, crate::ui::mobile_menu::MenuKind::Main),
+                "lowview" => {
+                    // Low camera over the floor: checks the grid towards the horizon.
+                    app.view.pitch = std::env::var("ATLAS_PITCH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.12);
+                    app.view.dist = std::env::var("ATLAS_DIST").ok().and_then(|v| v.parse().ok()).unwrap_or(18.0);
+                }
                 "history" => {
                     for (i, l) in ["Move", "Rotate", "Scale", "Duplicate"].iter().enumerate() {
                         app.selection = vec![app.scene.objects[0].id];
@@ -911,9 +923,8 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.undo();
                     app.ui_state.ux.history_open = true;
                 }
-                "prefs" | "prefsfav" | "prefskeys" | "prefsperf" => {
+                "prefs" | "prefsfav" | "prefskeys" | "prefsperf" | "prefssave" | "prefsview" => {
                     app.ui_state.prefs_open = true;
-                    SCROLL_TO_PERFORMANCE.store(part == "prefsperf", std::sync::atomic::Ordering::Relaxed);
                     app.prefs.addons_on.push("row_of_cubes".into());
                     if let Some(d) = crate::ui_script::addons_dir() {
                         let _ = std::fs::create_dir_all(&d);
@@ -921,7 +932,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                         let _ = std::fs::write(d.join("export_notes.rhai"), "// name: Export Notes\n// description: Writes the object names to a file.\n// permissions: files\n");
                     }
                     crate::ui_script::reload(app);
-                    app.ui_state.ux.prefs_tab = if setup.contains("prefskeys") { 2 } else if setup.contains("prefsfav") { 1 } else { 0 };
+                    app.ui_state.ux.prefs_tab = if setup.contains("prefskeys") { 5 } else if setup.contains("prefsfav") { 4 } else if setup.contains("prefsperf") { 2 } else if setup.contains("prefssave") { 3 } else if setup.contains("prefsview") { 1 } else { 0 };
                     app.prefs.favorites = ["Duplicate", "Extrude", "FrameSelected"].map(String::from).to_vec();
                     app.prefs.keymap.set("Duplicate", &atlas_core::ux::Combo::new(false, true, false, "C"));
                     crate::actions::set_keymap(&app.prefs.keymap);
@@ -1466,7 +1477,9 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
         app.scene.get_mut(id).unwrap().opacity = opacity;
         eprintln!("SELFTEST materials: opacity zero excluded from final render; restored {} meshes", before);
     }
-    if frame == 30 {
+    // Windows that wait for the network can ask for a later picture.
+    let shot_at = std::env::var("ATLAS_SHOT_AT").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(30);
+    if frame == shot_at {
         let p = shot.clone().unwrap_or_else(|| "/tmp/atlas-ux.png".to_string());
         let crop = forced_screen().map(|v| egui::Rect::from_min_size(egui::Pos2::ZERO, v));
         let ppp = ctx.pixels_per_point();
@@ -1477,7 +1490,7 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
             let _ = image::save_buffer(&p, &px, w as u32, h as u32, image::ExtendedColorType::Rgba8);
         });
     }
-    if frame == 40 && !bench {
+    if frame == shot_at + 10 && !bench {
         app.saved_marker();
         app.ui_state.allow_close = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);

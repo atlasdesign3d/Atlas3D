@@ -170,16 +170,16 @@ pub fn auto_rig_panel(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                 ui.label(tr(name));
                 let mut a = p.to_array();
                 for v in a.iter_mut() {
-                    changed |= ui.add(egui::DragValue::new(v).speed(0.005).max_decimals(3)).changed();
+                    changed |= ui.add(egui::DragValue::new(v).update_while_editing(false).speed(0.005).max_decimals(3)).changed();
                 }
                 *p = Vec3::from_array(a);
             });
         }
         ui.horizontal(|ui| {
             ui.label(tr("Floor"));
-            changed |= ui.add(egui::DragValue::new(&mut m.floor).speed(0.005).max_decimals(3)).changed();
+            changed |= ui.add(egui::DragValue::new(&mut m.floor).update_while_editing(false).speed(0.005).max_decimals(3)).changed();
             ui.label(tr("Head top"));
-            changed |= ui.add(egui::DragValue::new(&mut m.top).speed(0.005).max_decimals(3)).changed();
+            changed |= ui.add(egui::DragValue::new(&mut m.top).update_while_editing(false).speed(0.005).max_decimals(3)).changed();
         });
         if changed {
             m.sanitize();

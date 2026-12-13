@@ -44,6 +44,7 @@ mod ui_format;
 mod ui_look;
 mod ui_outliner;
 mod ui_projects;
+mod ui_store;
 mod ui_batch_backup;
 mod ui_quickchar;
 mod ui_autorig;
@@ -173,6 +174,7 @@ mod tests {
             include_str!("viewport.rs"),
             include_str!("ui_uv.rs"),
             include_str!("ui_projects.rs"),
+            include_str!("ui_store.rs"),
             include_str!("project_workflows.rs"),
             include_str!("ui_material.rs"),
             include_str!("ui_fx.rs"),
@@ -247,6 +249,7 @@ mod tests {
         keys.extend(atlas_core::nodes::NodeKind::texts().iter().map(|s| s.to_string()));
         keys.extend(atlas_core::fx_macro::FxCategory::ALL.iter().map(|c| c.name().to_string()));
         keys.extend(["Down", "Up", "Emitter"].iter().map(|s| s.to_string()));
+        keys.extend(crate::ui_store::texts().iter().map(|s| s.to_string()));
         keys.retain(|k| k.chars().any(|c| c.is_ascii_alphabetic()) && !k.contains('{'));
         keys.sort();
         keys.dedup();

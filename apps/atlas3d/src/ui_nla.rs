@@ -136,12 +136,12 @@ pub fn props(app: &mut App, ui: &mut egui::Ui, id: ObjId) {
                     ] {
                         ui.horizontal(|ui| {
                             ui.label(label);
-                            ui.add(DragValue::new(value).range(range).speed(0.1));
+                            ui.add(DragValue::new(value).update_while_editing(false).range(range).speed(0.1));
                         });
                     }
                     ui.horizontal(|ui| {
                         ui.label(tr("Repeats"));
-                        ui.add(DragValue::new(&mut strip.repeat).range(1..=10000));
+                        ui.add(DragValue::new(&mut strip.repeat).update_while_editing(false).range(1..=10000));
                     });
                     ui.horizontal_wrapped(|ui| {
                         if secondary_button(ui, None, tr("Move to Current Frame"), Vec2::ZERO).clicked() {

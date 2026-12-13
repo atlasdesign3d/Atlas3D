@@ -621,9 +621,8 @@ pub struct Renderer {
     batch_vbo: glow::Buffer,
     part_vao: glow::VertexArray,
     part_vbo: glow::Buffer,
-    grid_vao: glow::VertexArray,
-    grid_vbo: glow::Buffer,
-    grid_count: i32,
+    /// Floor grid drawn in a shader (anti-aliased, no shimmer when moving).
+    grid_prog: glow::Program,
     frame: u64,
     embedded: bool,
     /// HDR mode for the next scene pass: 0 display, 1 float, 2 encoded.
@@ -687,9 +686,16 @@ struct ScaleTarget {
     fb: glow::Framebuffer,
     color: glow::Texture,
     depth: glow::Renderbuffer,
+    /// Smoothed edges: the scene is drawn into these multisampled buffers
+    /// and then resolved into `color` (none when the GPU has no MSAA).
+    msaa: Option<(glow::Framebuffer, glow::Renderbuffer, glow::Renderbuffer)>,
     w: i32,
     h: i32,
 }
+
+/// Samples per pixel of the reduced-resolution view: without them the edges
+/// of a view drawn small and stretched look pixelated.
+const SCALE_MSAA: i32 = 4;
 
 /// How a view frame is placed on screen.
 #[derive(Clone, Copy)]
@@ -1302,6 +1308,56 @@ void main() {
 }
 "#;
 
+const GRID_VS: &str = r#"
+uniform mat4 u_vp;
+uniform vec3 u_campos;
+uniform float u_far;
+out vec3 v_wpos;
+void main() {
+    vec2 c[6] = vec2[6](vec2(-1.0, -1.0), vec2(1.0, -1.0), vec2(1.0, 1.0),
+                        vec2(-1.0, -1.0), vec2(1.0, 1.0), vec2(-1.0, 1.0));
+    v_wpos = vec3(u_campos.xy + c[gl_VertexID] * u_far, 0.0);
+    gl_Position = u_vp * vec4(v_wpos, 1.0);
+}
+"#;
+
+const GRID_FS: &str = r#"
+precision highp float;
+in vec3 v_wpos;
+uniform vec3 u_campos;
+uniform float u_far;
+out vec4 o_color;
+// Coverage (0..1) of the lines every `cell` units, about one pixel wide.
+float lines(vec2 p, float cell, vec2 fw) {
+    vec2 g = abs(fract(p / cell - 0.5) - 0.5) * cell / fw;
+    return 1.0 - clamp(min(g.x, g.y) - 0.25, 0.0, 1.0);
+}
+void main() {
+    vec2 p = v_wpos.xy;
+    vec2 fw = max(fwidth(p), vec2(1e-6));
+    // Level of detail from the pixel size: cells never get under ~8 px.
+    float lod = log(max(fw.x, fw.y) * 8.0) / log(10.0);
+    float lf = floor(lod);
+    float t = lod - lf;
+    float c0 = pow(10.0, lf);
+    float minor = max(lines(p, c0, fw) * (1.0 - t), lines(p, c0 * 10.0, fw));
+    float major = max(lines(p, c0 * 100.0, fw) * (1.0 - t), lines(p, c0 * 1000.0, fw));
+    float a = max(minor * 0.8, major);
+    vec3 col = mix(vec3(0.33), vec3(0.42), step(minor * 0.8, major));
+    // X axis (y = 0) red, Y axis (x = 0) green.
+    float ax = 1.0 - clamp(abs(p.y) / (fw.y * 1.5), 0.0, 1.0);
+    float ay = 1.0 - clamp(abs(p.x) / (fw.x * 1.5), 0.0, 1.0);
+    if (ax > 0.0) { col = mix(col, vec3(0.85, 0.24, 0.27), ax); a = max(a, ax); }
+    if (ay > 0.0) { col = mix(col, vec3(0.45, 0.72, 0.15), ay); a = max(a, ay); }
+    // Fade far away (and at grazing angles), where lines would crowd.
+    float d = length(p - u_campos.xy);
+    a *= 1.0 - smoothstep(0.35 * u_far, u_far, d);
+    a *= clamp(1.6 - max(fw.x, fw.y) / max(abs(u_campos.z), 1e-3) * 12.0, 0.0, 1.0);
+    if (a < 0.003) discard;
+    o_color = vec4(col, a);
+}
+"#;
+
 const PART_VS: &str = r#"
 layout(location = 0) in vec3 a_pos;
 layout(location = 1) in vec4 a_col;
@@ -1499,18 +1555,7 @@ impl Renderer {
             let stretch_vao = gl.create_vertex_array()?;
             let (batch_vao, batch_vbo) = upload(gl, &[], &LINE_LAYOUT)?;
             let (part_vao, part_vbo) = upload(gl, &[], &PART_LAYOUT)?;
-            let mut grid = Batch::lines();
-            let n = 60;
-            for i in -n..=n {
-                let f = i as f32;
-                let major = i % 10 == 0;
-                let c = if major { [0.36, 0.36, 0.36, 0.9] } else { [0.28, 0.28, 0.28, 0.7] };
-                let cx = if i == 0 { [0.85, 0.24, 0.27, 1.0] } else { c };
-                let cy = if i == 0 { [0.45, 0.72, 0.15, 1.0] } else { c };
-                grid.line(Vec3::new(-n as f32, f, 0.0), Vec3::new(n as f32, f, 0.0), cx); // along X (y = f)
-                grid.line(Vec3::new(f, -n as f32, 0.0), Vec3::new(f, n as f32, 0.0), cy);
-            }
-            let (grid_vao, grid_vbo) = upload(gl, &grid.data, &LINE_LAYOUT)?;
+            let grid_prog = compile(gl, embedded, GRID_VS, GRID_FS)?;
             let (box_vao, box_vbo) = upload(gl, &unit_box(), &MESH_LAYOUT)?;
             Ok(Self {
                 stats: RenderStats::default(),
@@ -1530,9 +1575,7 @@ impl Renderer {
                 batch_vbo,
                 part_vao,
                 part_vbo,
-                grid_vao,
-                grid_vbo,
-                grid_count: (grid.data.len() / 7) as i32,
+                grid_prog,
                 frame: 0,
                 embedded,
                 hdr: (0, 0, 1.0),
@@ -1584,8 +1627,7 @@ impl Renderer {
             gl.delete_buffer(self.batch_vbo);
             gl.delete_vertex_array(self.part_vao);
             gl.delete_buffer(self.part_vbo);
-            gl.delete_vertex_array(self.grid_vao);
-            gl.delete_buffer(self.grid_vbo);
+            gl.delete_program(self.grid_prog);
             gl.delete_vertex_array(self.box_vao);
             gl.delete_buffer(self.box_vbo);
         }
@@ -2180,17 +2222,23 @@ impl Renderer {
             let size = [(vp_px[0] * o.scale).round() as i32, (vp_px[1] * o.scale).round() as i32];
             let target = if o.scale < 0.999 && size[0] >= 16 && size[1] >= 16 { self.scale_target(gl, size[0], size[1]) } else { None };
             if let Some((fb, tex, tw, th)) = target {
-                // Draw small, then stretch onto the view.
+                // Draw small (with smoothed edges), then stretch onto the view.
                 let prev_fb = gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING);
                 let mut prev_vp = [0i32; 4];
                 gl.get_parameter_i32_slice(glow::VIEWPORT, &mut prev_vp);
                 let scissor = gl.is_enabled(glow::SCISSOR_TEST);
-                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+                let msaa_fb = self.scale_target.as_ref().and_then(|t| t.msaa.map(|m| m.0));
+                gl.bind_framebuffer(glow::FRAMEBUFFER, Some(msaa_fb.unwrap_or(fb)));
                 gl.disable(glow::SCISSOR_TEST);
                 gl.viewport(0, 0, tw, th);
                 self.clear_view(gl, d);
                 self.draw_scene(gl, d, [tw as f32, th as f32], true, true);
                 self.restore(gl);
+                if let Some(m) = msaa_fb {
+                    gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(m));
+                    gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(fb));
+                    gl.blit_framebuffer(0, 0, tw, th, 0, 0, tw, th, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+                }
                 gl.bind_framebuffer(glow::FRAMEBUFFER, prev_fb);
                 if scissor {
                     gl.enable(glow::SCISSOR_TEST);
@@ -2310,8 +2358,47 @@ impl Renderer {
             gl.delete_renderbuffer(depth);
             return None;
         }
-        self.scale_target = Some(ScaleTarget { fb, color, depth, w, h });
+        let msaa = Self::scale_msaa(gl, w, h);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, prev_fb);
+        self.scale_target = Some(ScaleTarget { fb, color, depth, msaa, w, h });
         Some((fb, color, w, h))
+    }
+
+    /// Multisampled color and depth for the reduced-resolution view, or
+    /// `None` when the GPU cannot (the view is then drawn without them).
+    unsafe fn scale_msaa(gl: &glow::Context, w: i32, h: i32) -> Option<(glow::Framebuffer, glow::Renderbuffer, glow::Renderbuffer)> {
+        let samples = SCALE_MSAA.min(gl.get_parameter_i32(glow::MAX_SAMPLES));
+        if samples < 2 {
+            return None;
+        }
+        let fb = gl.create_framebuffer().ok()?;
+        let (color, depth) = match (gl.create_renderbuffer(), gl.create_renderbuffer()) {
+            (Ok(c), Ok(d)) => (c, d),
+            (c, d) => {
+                gl.delete_framebuffer(fb);
+                if let Ok(c) = c { gl.delete_renderbuffer(c); }
+                if let Ok(d) = d { gl.delete_renderbuffer(d); }
+                return None;
+            }
+        };
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(fb));
+        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(color));
+        gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, samples, glow::RGBA8, w, h);
+        gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::RENDERBUFFER, Some(color));
+        gl.bind_renderbuffer(glow::RENDERBUFFER, Some(depth));
+        gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, samples, glow::DEPTH24_STENCIL8, w, h);
+        gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, glow::DEPTH_STENCIL_ATTACHMENT, glow::RENDERBUFFER, Some(depth));
+        gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+        let ok = gl.check_framebuffer_status(glow::FRAMEBUFFER) == glow::FRAMEBUFFER_COMPLETE;
+        // Some drivers report an error instead of an incomplete framebuffer.
+        let err = gl.get_error() != glow::NO_ERROR;
+        if !ok || err {
+            gl.delete_framebuffer(fb);
+            gl.delete_renderbuffer(color);
+            gl.delete_renderbuffer(depth);
+            return None;
+        }
+        Some((fb, color, depth))
     }
 
     unsafe fn free_scale_target(&mut self, gl: &glow::Context) {
@@ -2319,6 +2406,11 @@ impl Renderer {
             gl.delete_framebuffer(t.fb);
             gl.delete_texture(t.color);
             gl.delete_renderbuffer(t.depth);
+            if let Some((fb, c, d)) = t.msaa {
+                gl.delete_framebuffer(fb);
+                gl.delete_renderbuffer(c);
+                gl.delete_renderbuffer(d);
+            }
         }
     }
 
@@ -2581,7 +2673,7 @@ impl Renderer {
         }
 
         if overlays && d.grid {
-            self.draw_lines(gl, self.grid_vao, self.grid_count, vp, Mat4::from_scale(Vec3::splat(d.grid_scale)), false, 1.0, d.cam_pos, 0.0);
+            self.draw_grid(gl, vp, d.cam_pos, 60.0 * d.grid_scale);
         }
 
         // --- meshes
@@ -2980,6 +3072,21 @@ impl Renderer {
         gl.depth_mask(false);
         gl.bind_vertex_array(Some(vao));
         gl.draw_arrays(glow::LINES, 0, count);
+        gl.depth_mask(true);
+    }
+
+    /// The floor grid: one big quad on Z = 0 around the camera. The shader
+    /// keeps lines at least ~8 px apart, blends the levels while zooming and
+    /// fades towards the horizon, so the floor does not flicker.
+    unsafe fn draw_grid(&self, gl: &glow::Context, vp: Mat4, cam: Vec3, far: f32) {
+        let p = self.grid_prog;
+        gl.use_program(Some(p));
+        gl.uniform_matrix_4_f32_slice(gl.get_uniform_location(p, "u_vp").as_ref(), false, &vp.to_cols_array());
+        gl.uniform_3_f32_slice(gl.get_uniform_location(p, "u_campos").as_ref(), &cam.to_array());
+        gl.uniform_1_f32(gl.get_uniform_location(p, "u_far").as_ref(), far.max(1.0));
+        gl.depth_mask(false);
+        gl.bind_vertex_array(Some(self.stretch_vao));
+        gl.draw_arrays(glow::TRIANGLES, 0, 6);
         gl.depth_mask(true);
     }
 

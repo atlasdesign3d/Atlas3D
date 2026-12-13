@@ -768,6 +768,47 @@ impl Mesh {
         }
         let has_uv = !self.uvs.is_empty();
         let has_fm = self.has_face_materials();
+        // A loose sheet (a plane, a grid, a lid cut off): every border edge of
+        // the region is also an open edge of the whole mesh. Extruding it must
+        // give a closed solid, so the original faces stay as the bottom,
+        // facing the other way (otherwise one side is left as a hole).
+        let keep_bottom = {
+            let mut used: FastHashMap<(u32, u32), u32> = fast_map_with_capacity(self.faces.len().saturating_mul(2));
+            for f in &self.faces {
+                let n = f.len();
+                for i in 0..n {
+                    *used.entry(ekey(f[i], f[if i + 1 < n { i + 1 } else { 0 }])).or_insert(0) += 1;
+                }
+            }
+            let mut any = false;
+            let mut all_open = true;
+            for (k, (n, _, _)) in &count {
+                if *n == 1 {
+                    any = true;
+                    if used.get(k).copied().unwrap_or(0) != 1 {
+                        all_open = false;
+                    }
+                }
+            }
+            any && all_open
+        };
+        let bottoms: Vec<(Vec<u32>, Option<Vec<Vec2>>, u16)> = if keep_bottom {
+            faces
+                .iter()
+                .map(|&fi| {
+                    let mut f = self.faces[fi].clone();
+                    f.reverse();
+                    let uv = if has_uv {
+                        self.uvs.get(fi).filter(|u| u.len() == f.len()).map(|u| u.iter().rev().copied().collect())
+                    } else {
+                        None
+                    };
+                    (f, uv, self.face_material(fi))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut map: FastHashMap<u32, u32> = fast_map_with_capacity(sel.len());
         // Corner UVs of the region boundary, before the cap faces are remapped.
         let edge_uv = if has_uv { Some(self.ordered_edge_uvs(&faces)) } else { None };
@@ -794,6 +835,15 @@ impl Mesh {
                 if has_fm {
                     self.push_face_material(mat);
                 }
+            }
+        }
+        for (f, uv, mat) in bottoms {
+            self.faces.push(f);
+            if has_uv {
+                self.push_face_uv(uv.unwrap_or_default());
+            }
+            if has_fm {
+                self.push_face_material(mat);
             }
         }
         map.values().copied().collect()
@@ -2006,8 +2056,31 @@ mod tests {
         let sel: HashSet<u32> = (0..4).collect();
         let new_sel = p.extrude(&sel);
         assert_eq!(new_sel.len(), 4);
-        assert_eq!(p.faces.len(), 5);
+        // Top, four walls and the kept bottom: a closed box, no hole.
+        assert_eq!(p.faces.len(), 6);
         assert_eq!(p.verts.len(), 8);
+        let mut used: HashMap<(u32, u32), u32> = HashMap::new();
+        for f in &p.faces {
+            for i in 0..f.len() {
+                *used.entry(ekey(f[i], f[(i + 1) % f.len()])).or_insert(0) += 1;
+            }
+        }
+        assert!(used.values().all(|&n| n == 2), "extruded plane must be closed");
+        // The bottom faces down, the top up.
+        let down = p.faces.iter().filter(|f| p.face_normal(f).z < -0.9).count();
+        let up = p.faces.iter().filter(|f| p.face_normal(f).z > 0.9).count();
+        assert_eq!((down, up), (1, 1));
+    }
+
+    #[test]
+    fn extrude_face_of_closed_mesh_adds_no_bottom() {
+        // A face of a cube is not a loose sheet: only the walls are added.
+        let mut c = primitives::cube(1.0);
+        let f0 = c.faces[0].clone();
+        let sel: HashSet<u32> = f0.iter().copied().collect();
+        let before = c.faces.len();
+        c.extrude(&sel);
+        assert_eq!(c.faces.len(), before + f0.len());
     }
 
     #[test]

@@ -100,6 +100,7 @@ pub enum BrowserKind {
     Backup { export: bool },
     OpenScene,
     Panorama,
+    HomeBackground,
     Unity,
     Texture { object: atlas_core::scene::ObjId, tag: &'static str },
     SaveScene { suggested: String },
@@ -127,7 +128,7 @@ impl BrowserKind {
                 MediaFile::Gif => tr("Render Animation as GIF…"),
                 MediaFile::Mp4 => tr("Render Animation as MP4…"),
             }.into(),
-            BrowserKind::Panorama | BrowserKind::Texture { .. } => tr("Choose image…").into(),
+            BrowserKind::Panorama | BrowserKind::HomeBackground | BrowserKind::Texture { .. } => tr("Choose image…").into(),
             BrowserKind::SaveScene { .. } => tr("Save scene").into(),
             BrowserKind::Import => tr("Import model").into(),
             BrowserKind::ImportPcf => tr("SFM particles").into(),
@@ -159,6 +160,7 @@ impl BrowserKind {
             BrowserKind::Backup { .. } => ext.eq_ignore_ascii_case("zip"),
             BrowserKind::Unity => path.file_name().is_some_and(|s| s == "scene.json"),
             BrowserKind::OpenScene => ext.eq_ignore_ascii_case("atlas"),
+            BrowserKind::HomeBackground => ["png", "jpg", "jpeg", "gif"].iter().any(|e| ext.eq_ignore_ascii_case(e)),
             BrowserKind::Panorama | BrowserKind::Texture { .. } => ["png", "jpg", "jpeg", "hdr"].iter().any(|e| ext.eq_ignore_ascii_case(e)),
             BrowserKind::ImportPcf => ext.eq_ignore_ascii_case("pcf"),
             BrowserKind::Media { file, .. } => {
@@ -193,6 +195,7 @@ impl BrowserKind {
             BrowserKind::Backup { export } => if *export { app.export_backup(&path); } else { app.import_backup(&path); },
             BrowserKind::Unity => { if let Some(dir) = path.parent() { app.import_unity(dir); } },
             BrowserKind::OpenScene => app.load_path(path),
+            BrowserKind::HomeBackground => app.set_home_background(&path),
             BrowserKind::Panorama => {
                 if crate::textures::TextureCache::load_slot(&mut app.scene.look.panorama,&path).is_some() { app.label("Look"); }
             }
@@ -552,9 +555,20 @@ pub fn request_save_scene(app: &mut App) {
     app.file_browser = Some(FileBrowser::new(BrowserKind::SaveScene { suggested }));
 }
 
+/// Goes straight to the phone's folders (system picker); the in-app
+/// browser is only the fallback when the system picker can't start.
+#[cfg(target_os = "android")]
+fn open_system_first(app: &mut App, kind: BrowserKind) {
+    if kind.system_open() && crate::android_saf::pick(matches!(kind, BrowserKind::Import), &[]).is_ok() {
+        *SAF_PENDING.lock().unwrap() = Some(SafPending::Open(kind));
+        return;
+    }
+    app.file_browser = Some(FileBrowser::new(kind));
+}
+
 #[cfg(target_os = "android")]
 pub fn request_import(app: &mut App) {
-    app.file_browser = Some(FileBrowser::new(BrowserKind::Import));
+    open_system_first(app, BrowserKind::Import);
 }
 
 #[cfg(target_os = "android")]
@@ -608,7 +622,7 @@ pub fn request_texture(app: &mut App, object: atlas_core::scene::ObjId, tag: &'s
 
 #[cfg(target_os = "android")]
 pub fn request_import_pcf(app: &mut App) {
-    app.file_browser = Some(FileBrowser::new(BrowserKind::ImportPcf));
+    open_system_first(app, BrowserKind::ImportPcf);
 }
 
 #[cfg(target_os = "android")]
@@ -631,7 +645,21 @@ pub fn request_backup(app: &mut App, export: bool) {
 }
 #[cfg(target_os = "android")]
 pub fn request_backup(app: &mut App, export: bool) {
-    app.file_browser = Some(FileBrowser::new(BrowserKind::Backup { export }));
+    if export {
+        app.file_browser = Some(FileBrowser::new(BrowserKind::Backup { export }));
+    } else {
+        open_system_first(app, BrowserKind::Backup { export });
+    }
+}
+
+/// Picks the picture shown behind the start screen.
+pub fn request_home_background(app: &mut App) {
+    #[cfg(not(target_os = "android"))]
+    if let Some(p) = rfd::FileDialog::new().add_filter(crate::tr("Images"), &["png", "jpg", "jpeg", "gif"]).pick_file() {
+        app.set_home_background(&p);
+    }
+    #[cfg(target_os = "android")]
+    { open_system_first(app, BrowserKind::HomeBackground); }
 }
 
 /// Same image loader and platform picker as material textures.

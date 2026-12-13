@@ -68,6 +68,22 @@ pub fn safe_insets(ctx: &egui::Context) -> SafeInsets {
     }
 }
 
+/// Top edge for the floating top bar and mode pill: only the real status
+/// bar / notch inset, without the 28pt safety floor of [`safe_insets`].
+pub fn bar_top(ctx: &egui::Context) -> f32 {
+    let content = ctx.content_rect();
+    #[cfg(target_os = "android")]
+    {
+        let ppp = ctx.pixels_per_point().max(1.0);
+        let px = crate::android::safe_insets_px();
+        content.top() + (px[0] / ppp).min(content.height() * 0.25)
+    }
+    #[cfg(not(target_os = "android"))]
+    {
+        content.top() + safe_insets(ctx).top.min(4.0)
+    }
+}
+
 /// Viewport rectangle inset by [`safe_insets`], guaranteed non-degenerate.
 pub fn safe_rect(ctx: &egui::Context) -> Rect {
     let content = ctx.content_rect();
@@ -83,6 +99,21 @@ pub fn safe_rect(ctx: &egui::Context) -> Rect {
     Rect::from_min_max(min, max)
 }
 
+/// The part of the screen the editor's own buttons leave free: right of the
+/// tool rail and under the top bar (the whole safe area on the start screen).
+/// Full-size windows go here so the rail and the bar never cover them.
+pub fn editor_free_rect(ctx: &egui::Context) -> Rect {
+    let sr = safe_rect(ctx);
+    let top = ctx.data(|d| d.get_temp::<f32>(egui::Id::unique("mobile_top_inset"))).unwrap_or(0.0);
+    if top <= 0.0 {
+        return sr;
+    }
+    let content = ctx.content_rect();
+    let left = (sr.left() + crate::ui::godot_shell::RAIL_W).min(sr.right() - 160.0);
+    let top = (content.top() + top).max(sr.top()).min(sr.bottom() - 160.0);
+    Rect::from_min_max(Pos2::new(left, top), sr.max)
+}
+
 /// Pin a secondary `egui::Window` cleanly inside `safe_rect` on Mobile so dialogs
 /// never overflow phone edges; leaves Desktop windows untouched.
 pub fn mobile_constrain_window<'a>(
@@ -92,10 +123,12 @@ pub fn mobile_constrain_window<'a>(
     if !is_touch_ui(ctx) {
         return win;
     }
-    let sr = safe_rect(ctx).shrink(8.0);
+    let sr = editor_free_rect(ctx).shrink(8.0);
     let w = sr.width().max(160.0);
     let h = sr.height().max(160.0);
+    // Above the floating buttons of the editor (Scene, bottom deck…).
     win.constrain_to(sr)
+        .order(egui::Order::Foreground)
         .movable(false)
         .collapsible(false)
         .resizable(false)
@@ -114,10 +147,11 @@ pub fn mobile_constrain_compact_dialog<'a>(
     if !is_touch_ui(ctx) {
         return win;
     }
-    let sr = safe_rect(ctx).shrink(12.0);
+    let sr = editor_free_rect(ctx).shrink(12.0);
     let max_w = sr.width().clamp(180.0, 360.0);
     let max_h = (sr.height() * 0.78).max(140.0);
     win.constrain_to(sr)
+        .order(egui::Order::Foreground)
         .movable(false)
         .collapsible(false)
         .resizable(false)
@@ -148,29 +182,6 @@ impl UiStyle {
             UiStyle::Desktop => "Desktop",
         }
     }
-}
-
-/// "Interface style" selector for Preferences.
-pub fn style_picker(app: &mut App, ui: &mut egui::Ui) {
-    ui.checkbox(&mut app.prefs.panels_left, tr("Dock panels on the left"));
-    ui.horizontal_wrapped(|ui| {
-        for s in UiStyle::ALL {
-            let b = if app.prefs.touch {
-                app.prefs.touch_button_size
-            } else {
-                0.0
-            };
-            if ui
-                .add(
-                    egui::Button::selectable(app.prefs.ui_style == s, tr(s.name()))
-                        .min_size(Vec2::new(0.0, b)),
-                )
-                .clicked()
-            {
-                app.prefs.ui_style = s;
-            }
-        }
-    });
 }
 
 /// Shared contents for docked Desktop sidebar (Wide split / Regular 2-segment)
@@ -569,6 +580,17 @@ fn show_mobile(
     let portrait_sheet_open = !is_landscape && side.is_some();
     let landscape_drawer_open = is_landscape && side.is_some();
 
+    // Godot layout: the tool rail keeps its own strip on the left, so the
+    // 3D view (and its gizmos) and the timeline start to the right of it.
+    let home_open_now = app.ui_state.welcome || app.ui_state.home_open;
+    if !home_open_now {
+        egui::Panel::left("atlas_godot_rail_reserve")
+            .resizable(false)
+            .exact_size(ins.left + crate::ui::godot_shell::RAIL_W)
+            .frame(egui::Frame::NONE)
+            .show(ui, |_| {});
+    }
+
     // Portrait Deep Sheet reserves viewport height minus the 18pt rounded top overlap
     // so the 3D scene centers cleanly in the upper half AND bleeds behind the 18pt curved corners!
     let portrait_sheet_h = if portrait_sheet_open {
@@ -612,7 +634,6 @@ fn show_mobile(
         d.insert_temp(egui::Id::unique("right_drawer_inset"), expected_drawer_w);
     });
 
-    // 100% full-bleed 3D Viewport (ZERO permanent left rail in Portrait OR Landscape!)
     let mut view = Rect::NOTHING;
     egui::CentralPanel::no_frame().show(ui, |ui| {
         crate::viewport::show(app, ui);
@@ -643,16 +664,36 @@ fn show_mobile(
         Pos2::new(safe_right.max(safe.left() + 120.0), safe_bottom.max(safe.top() + 120.0)),
     );
 
+    // The projects screen covers the whole view: the floating buttons of the
+    // editor (mode, add, undo / redo / menu, Scene…) must not be drawn on top
+    // of it (they hid its title and buttons on phones).
+    let home_open = app.ui_state.welcome || app.ui_state.home_open;
+    if home_open {
+        ctx.data_mut(|d| {
+            d.insert_temp(egui::Id::unique("mobile_top_inset"), 0.0_f32);
+            d.insert_temp(egui::Id::unique("mobile_bottom_inset"), 0.0_f32);
+            d.insert_temp(egui::Id::unique("right_drawer_inset"), drawer_w);
+            d.insert_temp(egui::Id::unique("atlas_toast_top"), space::SM);
+        });
+        return;
+    }
+
     // Always-visible Mobile Top Corners ([Mode v][+] left, [Undo][Redo][...] right).
     // Keep [Undo | Redo | Menu] visible even when Landscape drawer is open (anchored inside open_safe).
-    let top_inset = mobile_deck::show_top_corners(
-        app,
-        &ctx,
-        open_safe,
-        timeline_open,
-        side,
-        open_safe.width() < 260.0,
-    );
+    // Godot layout: tool rail (left), mode pill (top left), floating bar (top right).
+    crate::ui::godot_shell::show_rail(app, &ctx, safe);
+    let view_safe = Rect::from_min_max(Pos2::new(view.left().max(open_safe.left()), open_safe.top()), open_safe.max);
+    let bar_bottom = crate::ui::godot_shell::show_top_bar(app, &ctx, view_safe, timeline_open, side);
+    let bar_w = ctx.memory(|m| m.area_rect(egui::Id::unique("godot_top_bar"))).map_or(560.0, |r| r.width());
+    let room = view_safe.width() - bar_w - space::SM * 3.0;
+    // Too narrow for both side by side: the pill goes under the bar.
+    let pill_view = if room < 130.0 {
+        Rect::from_min_max(Pos2::new(view_safe.left(), bar_bottom), view_safe.max)
+    } else {
+        view_safe
+    };
+    let pill_bottom = crate::ui::godot_shell::show_mode_pill(app, &ctx, pill_view, if room < 130.0 { view_safe.width() - 16.0 } else { room });
+    let top_inset = (bar_bottom.max(pill_bottom) - content.top()).max(0.0);
 
     // Tap-to-place hint banner if placing a newly added object
     if app.mode != Mode::Object || app.active().is_none() {
@@ -680,7 +721,7 @@ fn show_mobile(
         show_contextual_elastic_rails(
             app,
             &ctx,
-            open_safe,
+            view_safe,
             rail_top,
             rail_bot,
             is_landscape,

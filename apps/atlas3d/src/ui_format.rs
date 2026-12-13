@@ -30,9 +30,9 @@ pub fn edit_format(ui: &mut egui::Ui, f: &mut CameraFormat) -> bool {
     });
     let (mut w, mut h) = (f.width, f.height);
     ui.horizontal(|ui| {
-        ui.add(egui::DragValue::new(&mut w).range(cf::MIN_SIDE..=cf::MAX_SIDE).suffix(" px"));
+        ui.add(egui::DragValue::new(&mut w).update_while_editing(false).range(cf::MIN_SIDE..=cf::MAX_SIDE).suffix(" px"));
         ui.label("×");
-        ui.add(egui::DragValue::new(&mut h).range(cf::MIN_SIDE..=cf::MAX_SIDE).suffix(" px"));
+        ui.add(egui::DragValue::new(&mut h).update_while_editing(false).range(cf::MIN_SIDE..=cf::MAX_SIDE).suffix(" px"));
     });
     if (w, h) != (f.width, f.height) {
         // A ratio preset stays locked to its ratio: editing one side moves the other.

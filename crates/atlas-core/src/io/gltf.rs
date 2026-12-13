@@ -1546,7 +1546,7 @@ mod scene_exchange {
     use crate::texture::TextureSlot;
     use glam::{Mat4, Quat, Vec3};
     use serde_json::{json, Value};
-    use std::collections::{BTreeSet, HashMap};
+    use std::collections::{BTreeMap, BTreeSet, HashMap};
     use std::f32::consts::PI;
     use std::path::Path;
 
@@ -2521,7 +2521,10 @@ mod scene_exchange {
         let raw_index: HashMap<usize, usize> = node_ids.iter().enumerate().map(|(i, &n)| (n, i)).collect();
         let object_index: HashMap<ObjId, usize> = objects.iter().enumerate().map(|(i, o)| (o.id, i)).collect();
         for (i, object) in objects.iter_mut().enumerate() {
-            object.exchange_node = Some(doc["nodes"][node_ids[i]]["extras"]["atlasNodeId"].as_u64().unwrap_or(node_ids[i] as u64));
+            let atlas_id = doc["nodes"][node_ids[i]]["extras"]["atlasNodeId"].as_u64();
+            object.exchange_node = Some(atlas_id.unwrap_or(node_ids[i] as u64));
+            // Bare nodes of other programs' files (bones, groups) only hold the tree.
+            object.import_helper = atlas_id.is_none() && matches!(object.kind, ObjKind::Empty);
             object.parent = object.parent.map(|p| object_index[&p] as ObjId);
             object.action = Default::default();
         }
@@ -2534,6 +2537,97 @@ mod scene_exchange {
             prefixes: Vec<String>,
         }
         let mut rig_maps: Vec<RigMap> = Vec::new();
+        // One armature per skeleton, not per mesh: pieces of a character
+        // (body, head, hands…) are separate meshes, often with a skin each
+        // over the same joints. An armature per piece gave stacked copies of
+        // the skeleton, and posing one moved only its piece («detached»).
+        // Skins that share a joint node are grouped into one armature.
+        let mut skin_sets: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        for &raw in &node_ids {
+            let node = &doc["nodes"][raw];
+            if node["mesh"].as_u64().is_none() { continue; }
+            let Some(si) = node["skin"].as_u64().map(|s| s as usize) else { continue };
+            if skin_sets.contains_key(&si) { continue; }
+            let skin_doc = doc["skins"].get(si).ok_or("missing skin")?;
+            let mut set = BTreeSet::new();
+            for joint in skin_doc["joints"].as_array().ok_or("missing joints")? {
+                let raw_joint = joint.as_u64().ok_or("invalid joint")? as usize;
+                // Include non-joint ancestors, so animation on intermediate nodes is retained.
+                let mut cur = Some(*raw_index.get(&raw_joint).ok_or("joint outside imported hierarchy")?);
+                for _ in 0..65 {
+                    let Some(i) = cur else { break };
+                    set.insert(i);
+                    cur = objects[i].parent.map(|p| p as usize);
+                }
+            }
+            skin_sets.insert(si, set);
+        }
+        let skin_ids: Vec<usize> = skin_sets.keys().copied().collect();
+        let mut group_of: Vec<usize> = (0..skin_ids.len()).collect();
+        fn root(g: &mut [usize], mut i: usize) -> usize {
+            while g[i] != i { g[i] = g[g[i]]; i = g[i]; }
+            i
+        }
+        let joints_of = |si: usize| -> Vec<usize> {
+            doc["skins"][si]["joints"].as_array().into_iter().flatten().filter_map(|j| j.as_u64()).filter_map(|j| raw_index.get(&(j as usize)).copied()).collect()
+        };
+        let joint_lists: Vec<Vec<usize>> = skin_ids.iter().map(|&si| joints_of(si)).collect();
+        // Some exporters (ATLAS's own included) write a copy of the joints
+        // for every piece («Body / Hips», «Head / Hips»…). A copy with the
+        // same bone names at the same places is the same skeleton: its
+        // joints stand for the first one's.
+        let tail = |i: usize| -> String {
+            let n = &objects[i].name;
+            n.rsplit(" / ").next().unwrap_or(n).to_string()
+        };
+        let rest_pos = |i: usize| rest_scene.world_matrix(rest_scene.objects[i].id).transform_point3(Vec3::ZERO);
+        let mut canon: HashMap<usize, usize> = HashMap::new();
+        for a in 0..skin_ids.len() {
+            for b in a + 1..skin_ids.len() {
+                let (ja, jb) = (&joint_lists[a], &joint_lists[b]);
+                let copy = ja.len() == jb.len()
+                    && ja.iter().zip(jb).any(|(x, y)| x != y)
+                    && ja.iter().zip(jb).all(|(&x, &y)| x == y || (tail(x) == tail(y) && rest_pos(x).distance(rest_pos(y)) < 1e-3));
+                if copy {
+                    for (&x, &y) in ja.iter().zip(jb) {
+                        if x != y {
+                            let target = canon.get(&x).copied().unwrap_or(x);
+                            canon.entry(y).or_insert(target);
+                        }
+                    }
+                }
+            }
+        }
+        let canon_of = |i: usize| canon.get(&i).copied().unwrap_or(i);
+        // A copied joint's own ancestors («Body / …» groups) stay out of the skeleton.
+        for (k, &si) in skin_ids.iter().enumerate() {
+            if joint_lists[k].iter().any(|j| canon.contains_key(j)) {
+                let mapped: BTreeSet<usize> = joint_lists[k].iter().map(|&j| canon_of(j)).collect();
+                let original = (0..k).find(|&a| joint_lists[a].iter().copied().collect::<BTreeSet<_>>() == mapped);
+                if let Some(a) = original {
+                    let set = skin_sets[&skin_ids[a]].clone();
+                    skin_sets.insert(si, set);
+                }
+            }
+        }
+        let joint_sets: Vec<BTreeSet<usize>> = joint_lists.iter().map(|l| l.iter().map(|&j| canon_of(j)).collect()).collect();
+        for a in 0..skin_ids.len() {
+            for b in a + 1..skin_ids.len() {
+                // The same joint node in both skins: one skeleton.
+                if !joint_sets[a].is_disjoint(&joint_sets[b]) {
+                    let (ra, rb) = (root(&mut group_of, a), root(&mut group_of, b));
+                    group_of[rb] = ra;
+                }
+            }
+        }
+        // skin -> (group source, slots, armature index once created)
+        let mut group_source: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+        for (k, &si) in skin_ids.iter().enumerate() {
+            let r = root(&mut group_of, k);
+            group_source.entry(r).or_default().extend(skin_sets[&si].iter().copied());
+        }
+        let skin_group: HashMap<usize, usize> = skin_ids.iter().enumerate().map(|(k, &si)| (si, root(&mut group_of, k))).collect();
+        let mut group_rig: HashMap<usize, usize> = HashMap::new();
         for (oi, &raw) in node_ids.iter().enumerate() {
             let node = &doc["nodes"][raw];
             let Some(mi) = node["mesh"].as_u64() else { continue };
@@ -2582,29 +2676,40 @@ mod scene_exchange {
             let skin_doc = doc["skins"].get(si as usize).ok_or("missing skin")?;
             let raw_joints: Vec<usize> = skin_doc["joints"].as_array().ok_or("missing joints")?.iter().map(|v| v.as_u64().map(|v| v as usize).ok_or("invalid joint")).collect::<Result<_, _>>()?;
             if raw_joints.is_empty() || raw_joints.len() > u16::MAX as usize { return Err("invalid joint count".into()); }
-            // Include non-joint ancestors, so animation on intermediate nodes is retained.
-            let mut ancestors = BTreeSet::new();
-            for raw_joint in &raw_joints {
-                let mut cur = Some(*raw_index.get(raw_joint).ok_or("joint outside imported hierarchy")?);
-                for _ in 0..65 {
-                    let Some(i) = cur else { break };
-                    ancestors.insert(i);
-                    cur = objects[i].parent.map(|p| p as usize);
-                }
-            }
-            let source: Vec<usize> = ancestors.into_iter().collect();
+            let group = skin_group[&(si as usize)];
+            let source: Vec<usize> = group_source[&group].iter().copied().collect();
             let slots: HashMap<usize, usize> = source.iter().enumerate().map(|(b, &o)| (o, b)).collect();
-            let mut arm = Armature { bones: Vec::with_capacity(source.len()), ik: Vec::new() };
-            for &i in &source {
-                let world = rest_scene.world_matrix(rest_scene.objects[i].id);
-                let head = world.transform_point3(Vec3::ZERO);
-                let name = arm.unique_bone_name(&objects[i].name);
-                let mut bone = Bone::new(name, head, head + world.transform_vector3(Vec3::Y) * 0.1);
-                bone.parent = objects[i].parent.and_then(|p| slots.get(&(p as usize)).copied());
-                bone.rest_matrix = Some(world);
-                arm.bones.push(bone);
-            }
-            let joint_slots: Vec<usize> = raw_joints.iter().map(|j| slots[&raw_index[j]]).collect();
+            let rig_index = match group_rig.get(&group) {
+                Some(&r) => r,
+                None => {
+                    let mut arm = Armature { bones: Vec::with_capacity(source.len()), ik: Vec::new() };
+                    for &i in &source {
+                        let world = rest_scene.world_matrix(rest_scene.objects[i].id);
+                        let head = world.transform_point3(Vec3::ZERO);
+                        // «Body / Neck» (a per-piece joint copy) is just «Neck».
+                        let full = &objects[i].name;
+                        let name = arm.unique_bone_name(full.rsplit(" / ").next().unwrap_or(full));
+                        let mut bone = Bone::new(name, head, head + world.transform_vector3(Vec3::Y) * 0.1);
+                        bone.parent = objects[i].parent.and_then(|p| slots.get(&(p as usize)).copied());
+                        bone.rest_matrix = Some(world);
+                        arm.bones.push(bone);
+                    }
+                    let rest_globals: Vec<Mat4> = (0..arm.bones.len()).map(|bi| arm.rest_global(bi)).collect();
+                    let rest_inv: Vec<Mat4> = arm.bones.iter().enumerate().map(|(bi, bone)| {
+                        let rest = bone.parent.map_or(rest_globals[bi], |p| rest_globals[p].inverse() * rest_globals[bi]);
+                        rest.inverse()
+                    }).collect();
+                    let prefixes: Vec<String> = (0..arm.bones.len()).map(|bi| format!("bone.{bi}.")).collect();
+                    let ai = objects.len();
+                    objects.push(Object::new(0, format!("{} Rig", objects[oi].name), ObjKind::Armature(arm)));
+                    rig_maps.push(RigMap { ai, source: source.clone(), rest_inv, prefixes });
+                    group_rig.insert(group, rig_maps.len() - 1);
+                    rig_maps.len() - 1
+                }
+            };
+            let ai = rig_maps[rig_index].ai;
+            let arm = objects[ai].armature().ok_or("missing armature")?.clone();
+            let joint_slots: Vec<usize> = raw_joints.iter().map(|j| slots[&canon_of(raw_index[j])]).collect();
             for row in &mut rows { for (j, _) in row {
                 *j = *joint_slots.get(*j).ok_or("skin joint index out of range")?;
             } }
@@ -2619,16 +2724,30 @@ mod scene_exchange {
             if raw_bind.len() != raw_joints.len() * 16 { return Err("inverse bind count mismatch".into()); }
             let mut inverse_bind = vec![Mat4::IDENTITY; source.len()];
             for (j, &slot) in joint_slots.iter().enumerate() { inverse_bind[slot] = yz * Mat4::from_cols_slice(&raw_bind[j * 16..j * 16 + 16]) * zy; }
-            let rest_globals: Vec<Mat4> = (0..arm.bones.len()).map(|bi| arm.rest_global(bi)).collect();
-            let rest_inv: Vec<Mat4> = arm.bones.iter().enumerate().map(|(bi, bone)| {
-                let rest = bone.parent.map_or(rest_globals[bi], |p| rest_globals[p].inverse() * rest_globals[bi]);
-                rest.inverse()
-            }).collect();
-            let prefixes: Vec<String> = (0..arm.bones.len()).map(|bi| format!("bone.{bi}.")).collect();
-            let ai = objects.len();
             objects[oi].skin = Some(Skin { armature: ai as ObjId, weights: weights.into(), inverse_bind });
-            objects.push(Object::new(0, format!("{} Rig", objects[oi].name), ObjKind::Armature(arm)));
-            rig_maps.push(RigMap { ai, source, rest_inv, prefixes });
+        }
+        // Rigid pieces hung under a joint (a head or a hat without weights)
+        // followed the joint's helper node, not the armature bone: posing
+        // the bone left them behind. They now ride on the bone itself.
+        for oi in 0..objects.len() {
+            if objects[oi].skin.is_some() || !matches!(objects[oi].kind, ObjKind::Mesh(_)) { continue; }
+            let mut cur = objects[oi].parent.map(|p| p as usize);
+            let mut found = None;
+            for _ in 0..65 {
+                let Some(p) = cur else { break };
+                if let Some(rm) = rig_maps.iter().find(|rm| rm.source.contains(&canon_of(p))) {
+                    let bi = rm.source.iter().position(|&x| x == canon_of(p)).unwrap_or(0);
+                    found = Some((rm.ai, bi));
+                    break;
+                }
+                cur = objects[p].parent.map(|q| q as usize);
+            }
+            let Some((ai, bi)) = found else { continue };
+            let Some(arm) = objects[ai].armature() else { continue };
+            let Some(bone) = arm.bones.get(bi) else { continue };
+            let name = bone.name.clone();
+            let offset = arm.rest_global(bi).inverse() * rest_scene.world_matrix(rest_scene.objects[oi].id);
+            objects[oi].attachments = vec![crate::attachments::AnchorEvent { frame: -1.0e6, target: Some(ai as ObjId), bone: Some(name), offset }];
         }
         let mut clips = Vec::with_capacity(validated_clips.len());
         for (clip_name, clip_tracks) in validated_clips {
@@ -2720,6 +2839,49 @@ mod scene_exchange {
                 scene.add_strip(id, index, 1.);
             }
             (scene, mesh_id)
+        }
+
+        /// A character in pieces (body + head) over one skeleton comes back
+        /// with ONE armature: posing a bone moves every piece it drives.
+        #[test]
+        fn pieces_sharing_a_skeleton_import_with_one_armature() {
+            let mut scene = Scene::default();
+            let root = Bone::new("Hips", Vec3::ZERO, Vec3::Z);
+            let mut neck = Bone::new("Neck", Vec3::Z, Vec3::Z * 2.);
+            neck.parent = Some(0);
+            let rig_id = scene.add(Object::new(0, "Rig", ObjKind::Armature(Armature { bones: vec![root, neck], ik: Vec::new() })));
+            let mut pieces = Vec::new();
+            for (name, at) in [("Body", Vec3::Z * 0.5), ("Head", Vec3::Z * 1.8)] {
+                let mesh = crate::primitives::cube(0.2);
+                let n = mesh.verts.len();
+                let mut o = Object::new(0, name, ObjKind::Mesh(MeshRef::new(mesh)));
+                o.location = at;
+                o.skin = Some(Skin { armature: rig_id, weights: BTreeMap::from([("Neck".into(), vec![1.; n])]).into(), inverse_bind: Vec::new() });
+                pieces.push(scene.add(o));
+            }
+            let bytes = try_export_scene(&scene, &pieces, 6., &GlbOptions::for_scene(&scene), &|_| None).unwrap();
+            let imported = read_exchange(&bytes, None, AnimTiming { fps: 24., frame_start: 1. }).unwrap();
+            let mut back = Scene::default();
+            let ids = imported.append(&mut back, Vec3::ZERO);
+            let arms: Vec<ObjId> = ids.iter().copied().filter(|&id| back.get(id).unwrap().armature().is_some()).collect();
+            assert_eq!(arms.len(), 1, "one skeleton, not one per piece");
+            let meshes: Vec<ObjId> = ids.iter().copied().filter(|&id| back.get(id).unwrap().skin.is_some()).collect();
+            assert_eq!(meshes.len(), 2);
+            assert!(meshes.iter().all(|&m| back.get(m).unwrap().skin.as_ref().unwrap().armature == arms[0]));
+            // Turning the neck moves both pieces.
+            let world = |sc: &Scene, id: ObjId| -> Vec<Vec3> {
+                let m = sc.world_matrix(id);
+                sc.evaluated(id, 1.).unwrap().verts.iter().map(|v| m.transform_point3(*v)).collect()
+            };
+            let before: Vec<Vec<Vec3>> = meshes.iter().map(|&m| world(&back, m)).collect();
+            let a = back.get_mut(arms[0]).unwrap().armature_mut().unwrap();
+            let ni = a.find("Neck").unwrap();
+            a.bones[ni].set_quat(glam::Quat::from_rotation_x(1.0));
+            for (k, &m) in meshes.iter().enumerate() {
+                let after = world(&back, m);
+                let moved = before[k].iter().zip(&after).map(|(a, b)| a.distance(*b)).fold(0f32, f32::max);
+                assert!(moved > 0.05, "piece {k} did not follow the bone");
+            }
         }
 
         #[test]

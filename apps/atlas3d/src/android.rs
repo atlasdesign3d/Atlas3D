@@ -199,6 +199,27 @@ pub(crate) fn with_activity<R>(
     }).map_err(|error| error.to_string())
 }
 
+/// Opens `url` in the browser (`Intent.ACTION_VIEW`).
+pub fn open_url(url: &str) -> Result<(), String> {
+    use jni::objects::{JObject, JValue};
+    use jni::{jni_sig, jni_str, Env};
+    let url = url.to_owned();
+    with_activity(move |env: &mut Env<'_>, activity| -> jni::errors::Result<()> {
+        let text = JObject::from(env.new_string(&url)?);
+        let uri = env
+            .call_static_method(jni_str!("android/net/Uri"), jni_str!("parse"), jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"), &[JValue::Object(&text)])?
+            .l()?;
+        let action = JObject::from(env.new_string("android.intent.action.VIEW")?);
+        let intent = env.new_object(
+            jni_str!("android/content/Intent"),
+            jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V"),
+            &[JValue::Object(&action), JValue::Object(&uri)],
+        )?;
+        env.call_method(activity, jni_str!("startActivity"), jni_sig!("(Landroid/content/Intent;)V"), &[JValue::Object(&intent)])?;
+        Ok(())
+    })
+}
+
 /// App-private files directory. Set during startup, before the UI runs.
 pub fn internal_data_dir() -> Option<PathBuf> {
     INTERNAL_DIR.get().cloned()
@@ -232,6 +253,14 @@ fn android_main(app: android_activity::AndroidApp) {
         let _ = std::fs::create_dir_all(dir);
     }
     let _ = EXTERNAL_DIR.set(external);
+    // Android has no LANG / LC_* variables: without this the first start (and
+    // any start without saved preferences) was always in English. The phone's
+    // own language becomes the «system» language.
+    if std::env::var_os("LANG").is_none() {
+        if let Some(code) = app.config().language() {
+            std::env::set_var("LANG", code);
+        }
+    }
     // Error log file + panic capture (chains to the hook above).
     crate::stability::install();
     log::info!("ATLAS 3D starting, files at {}", internal.display());

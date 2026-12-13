@@ -461,7 +461,7 @@ impl App {
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("zip"))
         {
-            self.import_backup(path);
+            self.open_zip(path);
         } else {
             let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Model");
             if let Err(e) = self.prepare_library_project(name) {
@@ -543,6 +543,44 @@ impl App {
         }
     }
 
+    /// A `.zip` from outside: a project backup is restored, anything else is
+    /// a packed model (GLB, FBX, OBJ + textures…) and is imported.
+    pub fn open_zip(&mut self, path: &Path) {
+        let backup = std::fs::read(path).is_ok_and(|b| atlas_core::model_zip::is_project_backup(&b));
+        if backup {
+            self.import_backup(path);
+            return;
+        }
+        let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("Model");
+        if let Err(e) = self.prepare_library_project(name) {
+            self.toast(e);
+            return;
+        }
+        self.import_zip_model(path);
+    }
+
+    /// Unpacks a zipped model into the project folder (so its textures stay
+    /// with the project) and imports the main model inside.
+    pub fn import_zip_model(&mut self, path: &Path) {
+        let bytes = match std::fs::read(path) {
+            Ok(b) => b,
+            Err(e) => return self.toast(format!("{}: {e}", tr("Could not import"))),
+        };
+        if atlas_core::model_zip::is_project_backup(&bytes) {
+            self.import_backup(path);
+            return;
+        }
+        let root = match self.project_dir() {
+            Some(dir) => dir.join("imports"),
+            None => crate::platform::downloads_dir().join("unzipped"),
+        };
+        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("model");
+        match atlas_core::model_zip::unpack(&bytes, &root, stem) {
+            Ok(main) => self.import_path(&main),
+            Err(e) => self.toast(format!("{}: {e}", tr("Could not import"))),
+        }
+    }
+
     pub fn import_backup(&mut self, path: &Path) {
         let result = std::fs::read(path)
             .map_err(|e| e.to_string())
@@ -583,7 +621,7 @@ impl App {
     }
 
     pub fn start_direct_download(&mut self) {
-        let url = self.ui_state.download_url_input.trim().to_owned();
+        let url = direct_link(self.ui_state.download_url_input.trim());
         if !(url.starts_with("https://") || url.starts_with("http://")) {
             self.toast(tr("Use a direct HTTP or HTTPS link"));
             return;
@@ -682,7 +720,7 @@ impl App {
                 }
             }
         } else if ext == "zip" {
-            self.import_backup(path);
+            self.open_zip(path);
         } else {
             // Textures, .mtl and .bin sent with the model: put them where it expects them.
             let fixed = incoming::repair_aux(path);
@@ -722,6 +760,35 @@ impl App {
             self.toast(format!("{} ({caught})", tr("Browser download added to Downloads")));
         }
     }
+}
+
+/// Share links of Google Drive, Dropbox and GitHub turned into links that
+/// give the file itself (they give a web page otherwise).
+pub fn direct_link(url: &str) -> String {
+    let url = url.trim();
+    if url.contains("drive.google.com") {
+        let id = if let Some(i) = url.find("/d/") {
+            url[i + 3..].split(['/', '?']).next().unwrap_or("")
+        } else if let Some(i) = url.find("id=") {
+            url[i + 3..].split('&').next().unwrap_or("")
+        } else {
+            ""
+        };
+        if !id.is_empty() {
+            return format!("https://drive.google.com/uc?export=download&confirm=t&id={id}");
+        }
+    }
+    if url.contains("dropbox.com") {
+        let u = url.replace("?dl=0", "?dl=1").replace("&dl=0", "&dl=1");
+        if u.contains("dl=") {
+            return u;
+        }
+        return format!("{u}{}dl=1", if u.contains('?') { "&" } else { "?" });
+    }
+    if url.contains("://github.com/") && url.contains("/blob/") {
+        return url.replacen("://github.com/", "://raw.githubusercontent.com/", 1).replacen("/blob/", "/", 1);
+    }
+    url.to_owned()
 }
 
 fn download(url: &str, root: &Path) -> Result<(String, PathBuf), String> {
@@ -786,6 +853,25 @@ fn download(url: &str, root: &Path) -> Result<(String, PathBuf), String> {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    #[test]
+    fn share_links_become_file_links() {
+        assert_eq!(
+            direct_link("https://drive.google.com/file/d/AbC_123/view?usp=sharing"),
+            "https://drive.google.com/uc?export=download&confirm=t&id=AbC_123"
+        );
+        assert_eq!(
+            direct_link("https://drive.google.com/open?id=XyZ&usp=x"),
+            "https://drive.google.com/uc?export=download&confirm=t&id=XyZ"
+        );
+        assert_eq!(direct_link("https://www.dropbox.com/s/k/robot.glb?dl=0"), "https://www.dropbox.com/s/k/robot.glb?dl=1");
+        assert_eq!(direct_link("https://www.dropbox.com/scl/fi/k/robot.glb?rlkey=z"), "https://www.dropbox.com/scl/fi/k/robot.glb?rlkey=z&dl=1");
+        assert_eq!(
+            direct_link("https://github.com/a/b/blob/main/m.glb"),
+            "https://raw.githubusercontent.com/a/b/main/m.glb"
+        );
+        assert_eq!(direct_link(" https://x.org/m.glb "), "https://x.org/m.glb");
+    }
 
     #[test]
     fn direct_download_keeps_existing_files_and_rejects_html() {

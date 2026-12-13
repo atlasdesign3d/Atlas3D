@@ -2647,3 +2647,111 @@ UV Efficiency§Eficiencia UV
 Weight Paint§Pintar pesos
 Weights§Pesos
 Weights mirrored across X§Pesos reflejados en X
+While moving the view§Al mover la vista
+Keep full quality (no blur while orbiting or panning)§Mantener la calidad completa (sin borroso al girar o desplazar)
+This object has no UVs yet: unwrap it first (UV › Smart UV Unwrap), or paint on Vertices§Este objeto aún no tiene UV: despliégalas primero (UV › Desplegado UV inteligente) o pinta en Vértices
+Import Model§Importar modelo
+Library§Biblioteca
+3D creation studio§Estudio de creación 3D
+version§versión
+Toaster Mode (low-end phone)§Modo tostadora (móvil de gama baja)
+Toaster mode off.§Modo tostadora desactivado.
+Toaster mode on: lower resolution and effects in the view, no shadows, small textures and 30 FPS. The final render keeps full quality.§Modo tostadora activado: menos resolución y efectos en el visor, sin sombras, texturas pequeñas y 30 FPS. El render final sigue saliendo con toda la calidad.
+Front§Frontal
+Rear§Trasera
+Top§Superior
+Bottom§Inferior
+Viewport Camera§Cámara del visor
+Viewport (does not change the render)§Visor (no cambia el render)
+Render Image or Video…§Renderizar imagen o vídeo…
+Export 3D Model…§Exportar modelo 3D…
+Application§Aplicación
+Performance Monitor§Monitor de rendimiento
+Getting Started Guide§Guía de inicio
+All Commands§Todas las órdenes
+Close Project§Cerrar proyecto
+Toaster Mode§Modo tostadora
+Yes§Sí
+No§No
+Open Project§Abrir proyecto
+Start screen background§Fondo de la pantalla de inicio
+Could not open this image.§No se pudo abrir esta imagen.
+Start Screen Background Image…§Imagen de fondo de la pantalla de inicio…
+Remove Start Screen Background§Quitar el fondo de la pantalla de inicio
+Viewport§Visor
+Saving§Guardado
+Multiplies the scale worked out from the screen density.§Multiplica la escala calculada a partir de la densidad de la pantalla.
+The language changes right away.§El idioma cambia al momento.
+Object, vertex and face counts§Contador de objetos, vértices y caras
+Outline width§Grosor del contorno
+Detect the recommended profile again§Volver a detectar el perfil recomendado
+Automatic recovery save§Guardado automático de recuperación
+The automatic copy is kept apart and doesn't replace your project until you save.§La copia automática se guarda aparte y no sustituye a tu proyecto hasta que guardes.
+Backup copies per scene§Copias de seguridad por escena
+Projects folder§Carpeta de proyectos
+Select an object and press ◆ to save a key here.§Selecciona un objeto y pulsa ◆ para guardar una clave aquí.
+Hide the timeline§Ocultar la línea de tiempo
+Animated§Animado
+Asking Sketchfab for the model…§Pidiendo el modelo a Sketchfab…
+Choose the format to download and import:§Elige el formato para descargar e importar:
+Connected to Sketchfab§Conectado a Sketchfab
+Connected to Sketchfab as§Conectado a Sketchfab como
+Could not reach Sketchfab§No se pudo conectar con Sketchfab
+Could not search (is there internet?)§No se pudo buscar (¿hay internet?)
+Download on SFMLab§Descargar en SFMLab
+If you publish it, credit the author.§Si lo publicas, menciona al autor.
+Licence§Licencia
+Load more§Cargar más
+Loading description…§Cargando descripción…
+Model by§Autor del modelo
+Models from sfmlab.com, without adult content · respect what each author asks.§Modelos de sfmlab.com, sin contenido para adultos · respeta lo que pida cada autor.
+Models from sketchfab.com · respect each one's licence (most ask you to credit the author).§Modelos de sketchfab.com · respeta la licencia de cada uno (la mayoría pide mencionar al autor).
+No description.§Sin descripción.
+No model found. Try other words (English usually finds more).§No se encontró ningún modelo. Prueba otras palabras (en inglés suele haber más).
+Paste a direct link to a model, or a Google Drive or Dropbox link.§Pega un enlace directo a un modelo, o un enlace de Google Drive o Dropbox.
+Paste your Sketchfab API token here§Pega aquí tu clave de API de Sketchfab
+Results for§Resultados para
+SFM models (.mdl inside a .zip) open in ATLAS; .7z or .rar files must be unpacked first.§Los modelos de SFM (.mdl dentro de un .zip) se abren en ATLAS; los .7z o .rar hay que descomprimirlos antes.
+SFMLab…§SFMLab…
+Search SFMLab (characters, weapons, maps…)§Buscar en SFMLab (personajes, armas, mapas…)
+Search downloadable models (robot, car, house…)§Buscar modelos descargables (robot, coche, casa…)
+Searching…§Buscando…
+Sign out§Cerrar sesión
+Sketchfab asks to wait a little before another download.§Sketchfab pide esperar un poco antes de otra descarga.
+Sketchfab does not accept that token. Copy it again from Settings → Password & API.§Sketchfab no acepta esa clave. Cópiala otra vez desde Settings → Password & API.
+Sketchfab does not accept your token. Paste it again.§Sketchfab no acepta tu clave. Vuelve a pegarla.
+Sketchfab gave no file for this model.§Sketchfab no dio ningún archivo para este modelo.
+Sketchfab offers no downloads for this model.§Sketchfab no ofrece descargas de este modelo.
+Sketchfab token saved: you can download.§Clave de Sketchfab guardada: ya puedes descargar.
+Sketchfab…§Sketchfab…
+TRENDING THIS WEEK§TENDENCIAS DE LA SEMANA
+The model's page opens in the browser: sign in with your SFMLab account and download the file. Then open it in ATLAS with Import.§Se abre la página del modelo en el navegador: entra con tu cuenta de SFMLab y descarga el archivo. Después ábrelo en ATLAS con Importar.
+The model's page opens in the browser: sign in with your SFMLab account and download the file. With «Bring in models the browser downloads» on (Downloads), ATLAS brings it in by itself; otherwise open it with Import.§Se abre la página del modelo en el navegador: entra con tu cuenta de SFMLab y descarga el archivo. Con «Traer los modelos que descargue el navegador» activado (Descargas), ATLAS lo trae solo; si no, ábrelo con Importar.
+The original file can come from Blender, 3ds Max, Maya…: if it does not open, use glTF.§El archivo original puede venir de Blender, 3ds Max, Maya…: si no se abre, usa glTF.
+This model cannot be downloaded with your account.§Este modelo no se puede descargar con tu cuenta.
+To download, SFMLab asks you to sign in on its website: «Download» opens the model's page. Then import it in ATLAS (on PC, «Bring in models the browser downloads» in Downloads brings it in by itself).§Para descargar, SFMLab pide entrar con tu cuenta en su web: «Descargar» abre la página del modelo. Luego impórtalo en ATLAS (en PC, «Traer los modelos que descargue el navegador» en Descargas lo trae solo).
+To download, Sketchfab asks for your API token (only once). It is at sketchfab.com → Settings → Password & API and is kept only on this device.§Para descargar, Sketchfab pide tu clave de API (solo una vez). Está en sketchfab.com → Settings → Password & API y se guarda solo en este dispositivo.
+To download, first paste your Sketchfab API token (in the Sketchfab window).§Para descargar, primero pega tu clave de API de Sketchfab (en la ventana de Sketchfab).
+USDZ (Apple's) also exists, but ATLAS does not open it.§USDZ (de Apple) también existe, pero ATLAS no lo abre.
+Where is my token?§¿Dónde está mi clave?
+With bones§Con huesos
+likes§me gusta
+views§visitas
+All§Todos
+Characters§Personajes
+People§Personas
+Vehicles§Vehículos
+Weapons§Armas
+Architecture§Arquitectura
+Nature§Naturaleza
+Furniture§Muebles
+Animals§Animales
+Technology§Tecnología
+Food§Comida
+Places§Lugares
+Popular§Populares
+Most viewed§Más vistos
+With or without bones§Con o sin huesos
+glTF (zip) · recommended§glTF (zip) · recomendado
+GLB (a single file)§GLB (un solo archivo)
+Original file (zip)§Archivo original (zip)

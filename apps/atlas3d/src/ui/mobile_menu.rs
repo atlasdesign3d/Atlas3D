@@ -90,6 +90,11 @@ pub fn open(ctx: &egui::Context, kind: MenuKind) {
     });
 }
 
+/// Opens a menu straight on one of its pages (e.g. the main menu's «Render»).
+pub fn open_page(ctx: &egui::Context, kind: MenuKind, page: &'static str) {
+    ctx.data_mut(|d| d.insert_temp(sheet_id(), MobileMenuSheet { kind: Some(kind), subpage: Some(page) }));
+}
+
 pub fn toggle(ctx: &egui::Context, kind: MenuKind) {
     let cur = current(ctx);
     if cur.kind == Some(kind) {
@@ -217,12 +222,19 @@ pub fn show(
 
     let t = tokens::ctx(ctx);
     let sr = shell::safe_rect(ctx);
-    let sheet_w = (sr.width() - 24.0).clamp(220.0, 380.0);
-    let max_sheet_h = (sr.height() * 0.72).clamp(200.0, 560.0);
-    let body_max_h = (max_sheet_h - space::ROW_TOUCH - 32.0).max(120.0);
-
-    let x = sr.center().x - sheet_w * 0.5;
-    let y = (sr.top() + (sr.height() - max_sheet_h) * 0.35).max(sr.top() + 8.0);
+    // The main menu drops down under the ☰ button as one list with
+    // sections, like the Godot ATLAS; its pages keep the drill-down sheet.
+    let godot = kind == MenuKind::Main && state.subpage.is_none();
+    let (sheet_w, max_sheet_h, body_max_h, x, y) = if godot {
+        let w = (sr.width() * 0.5).clamp(280.0, 420.0);
+        let y = sr.top() + space::ROW_TOUCH + 16.0;
+        let h = (sr.bottom() - y - 8.0).max(160.0);
+        (w, h, h - 20.0, sr.right() - w - 8.0, y)
+    } else {
+        let w = (sr.width() - 24.0).clamp(220.0, 380.0);
+        let h = (sr.height() * 0.72).clamp(200.0, 560.0);
+        (w, h, (h - space::ROW_TOUCH - 32.0).max(120.0), sr.center().x - w * 0.5, (sr.top() + (sr.height() - h) * 0.35).max(sr.top() + 8.0))
+    };
 
     let mut close_now = false;
     let modal = egui::Modal::new(egui::Id::unique("atlas_mobile_menu_modal"))
@@ -233,7 +245,7 @@ pub fn show(
                 .order(egui::Order::Foreground),
         )
         .frame(popup_frame(&t, radius::CAPSULE, Margin::same(10)))
-        .backdrop_color(Color32::from_black_alpha(if t.dark { 118 } else { 76 }))
+        .backdrop_color(Color32::from_black_alpha(if godot { 0 } else if t.dark { 118 } else { 76 }))
         .show(ctx, |ui| {
             ui.set_width((sheet_w - 20.0).max(180.0));
             ui.set_max_height(max_sheet_h);
@@ -241,6 +253,7 @@ pub fn show(
             ui.spacing_mut().item_spacing.y = space::XS;
 
             // Header bar (44pt): optional [< Back] + Title + [X]
+            if !godot {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = space::XS;
                 if let Some(sub) = state.subpage {
@@ -284,6 +297,7 @@ pub fn show(
             });
 
             hairline_sep(ui);
+            }
 
             egui::ScrollArea::vertical()
                 .id_salt(("atlas_mobile_menu_scroll", kind, state.subpage))
@@ -369,7 +383,8 @@ fn body_main(
     timeline_open: &mut bool,
 ) -> bool {
     match *subpage {
-        None => {
+        None => crate::ui::godot_shell::main_menu_list(app, ui, subpage, side, timeline_open),
+        Some("All Commands") => {
             if menu_row(ui, Some(Icon::Sheet), tr("Scene Objects"), "", false, true).clicked() {
                 *side = Some(MobileSide::Objects);
                 *timeline_open = false;
@@ -437,6 +452,8 @@ fn body_main(
                     Act::Library,
                     Act::SaveToLibrary,
                     Act::Downloads,
+                    Act::Sketchfab,
+                    Act::Sfmlab,
                     Act::ExportBackup,
                     Act::BatchBackup,
                     Act::ImportBackup,
@@ -602,6 +619,15 @@ fn body_add(app: &mut App, ui: &mut egui::Ui, subpage: &mut Option<&'static str>
     let before = app.scene.objects.len();
     let ran = match *subpage {
         None => {
+            // Import first: two taps from the editor (+ → Import model),
+            // as in the Godot ATLAS.
+            if app.mode == Mode::Object {
+                section_label(ui, tr("Import"));
+                if leaf_acts(ui, app, &[Act::Import, Act::Library, Act::Downloads, Act::Sketchfab, Act::Sfmlab]) {
+                    return true;
+                }
+                hairline_sep(ui);
+            }
             let mut did = false;
             section_label(ui, tr("Mesh"));
             for p in Primitive::ALL {

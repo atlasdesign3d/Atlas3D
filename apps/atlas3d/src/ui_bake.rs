@@ -276,7 +276,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     if s.kind != BakeKind::Lit {
                         ui.horizontal(|ui| {
                             ui.label(if s.kind == BakeKind::Normals { tr("Projection distance") } else { tr("Distance") });
-                            ui.add(egui::DragValue::new(&mut s.distance).speed(0.01).range(0.0..=1000.0).custom_formatter(|v, _| if v == 0.0 { tr("Auto").to_string() } else { format!("{v:.3}") }))
+                            ui.add(egui::DragValue::new(&mut s.distance).update_while_editing(false).speed(0.01).range(0.0..=1000.0).custom_formatter(|v, _| if v == 0.0 { tr("Auto").to_string() } else { format!("{v:.3}") }))
                                 .on_hover_text(tr("How far to look for occluders or detail. 0 = automatic"));
                         });
                     }
