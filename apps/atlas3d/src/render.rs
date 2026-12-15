@@ -710,6 +710,8 @@ pub struct PaintOpts {
     pub trim: bool,
     /// Measure how long the graphics chip takes (the statistics box is open).
     pub measure: bool,
+    /// Draw with smoothed edges even at full size (the window has no MSAA).
+    pub smooth: bool,
 }
 
 const MESH_VS: &str = r#"
@@ -2219,16 +2221,12 @@ impl Renderer {
             }
         }
         unsafe {
-            gl.clear_color(d.background[0], d.background[1], d.background[2], d.background[3]);
-            gl.clear_depth_f32(1.0);
-            gl.clear_stencil(0);
-            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
-            self.draw_scene(gl, d, vp_px, true, true);
-            self.restore(gl);
-        }
-        unsafe {
             let size = [(vp_px[0] * o.scale).round() as i32, (vp_px[1] * o.scale).round() as i32];
-            let target = if o.scale < 0.999 && size[0] >= 16 && size[1] >= 16 { self.scale_target(gl, size[0], size[1]) } else { None };
+            // Through the smoothed (multisampled) image when the view is
+            // reduced, or when the window itself has no anti-aliasing
+            // (Android): otherwise every edge shows its pixel steps.
+            let offscreen = o.scale < 0.999 || o.smooth;
+            let target = if offscreen && size[0] >= 16 && size[1] >= 16 { self.scale_target(gl, size[0], size[1]) } else { None };
             if let Some((fb, tex, tw, th)) = target {
                 // Draw small (with smoothed edges), then stretch onto the view.
                 let prev_fb = gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING);

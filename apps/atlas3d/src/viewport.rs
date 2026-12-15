@@ -1915,6 +1915,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             dest: [vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px],
             trim: trim.swap(false, std::sync::atomic::Ordering::Relaxed),
             measure,
+            smooth: crate::platform::startup_window_msaa() < 2,
         };
         r.paint(gl, &desc, [vp.width_px as f32, vp.height_px as f32], opts);
         if let Ok(mut s) = stats_slot.try_lock() {

@@ -116,6 +116,11 @@ pub struct Prefs {
     pub fps_cap: u32,
     /// Fraction of the view's pixels drawn (renders ignore it).
     pub view_res: f32,
+    /// The view resolution was put back to 100 % (0.3.37): the light
+    /// profiles drew the view at 55-75 % and stretched it, which looked
+    /// pixelated while animating.
+    #[serde(default)]
+    pub view_res_fixed: bool,
     /// The view gets smaller by itself when it runs under ~24 FPS.
     pub auto_res: bool,
     /// Keep the view sharp (full resolution and detail) while the camera
@@ -191,6 +196,7 @@ impl Default for Prefs {
             quality_auto: true,
             fps_cap: 0,
             view_res: 1.0,
+            view_res_fixed: true,
             auto_res: crate::platform::is_mobile(),
             sharp_moving: true,
             save_battery: true,
@@ -545,7 +551,11 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
+        let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
+        if !prefs.view_res_fixed {
+            prefs.view_res = 1.0;
+            prefs.view_res_fixed = true;
+        }
         i18n::set_lang(prefs.lang);
         crate::actions::set_keymap(&prefs.keymap);
         let view: ViewCam = cc.storage.and_then(|s| eframe::get_value(s, "view")).unwrap_or_default();

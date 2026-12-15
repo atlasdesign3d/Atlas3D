@@ -73,7 +73,7 @@ impl Profile {
     pub fn settings(self) -> ProfileSettings {
         match self {
             Profile::Toaster => ProfileSettings {
-                view_res: 0.55,
+                view_res: 1.0,
                 view_effects: false,
                 auto_res: true,
                 save_battery: true,
@@ -88,7 +88,7 @@ impl Profile {
                 subdiv_faces: 25_000,
             },
             Profile::Light => ProfileSettings {
-                view_res: 0.75,
+                view_res: 1.0,
                 view_effects: true,
                 auto_res: true,
                 save_battery: true,

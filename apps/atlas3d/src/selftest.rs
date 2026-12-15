@@ -548,6 +548,22 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                         app.shading = crate::render::Shading::Material;
                     }
                 }
+                "pose-move" => {
+                    // Rotate the left upper arm in Pose Mode: it must show once.
+                    let cubes: Vec<_> = app.scene.objects.iter().filter(|o| o.mesh().is_some()).map(|o| o.id).collect();
+                    app.scene.remove(&cubes);
+                    app.add_human_rig();
+                    let id = app.active().unwrap();
+                    let mut arm = 0;
+                    if let Some(a) = app.scene.get_mut(id).and_then(|o| o.armature_mut()) {
+                        arm = a.bones.iter().position(|b| b.name == "UpperArm.L").unwrap_or(0);
+                        a.bones[arm].loc = atlas_core::glam::Vec3::new(0.0, 0.15, 0.1);
+                    }
+                    app.toggle_pose();
+                    app.active_bone = Some(arm);
+                    app.pose_sel = [arm].into_iter().collect();
+                    app.frame_selected();
+                }
                 "controls" => {
                     // A bare imported skeleton (Mixamo names, no IK, no shapes).
                     let cubes: Vec<_> = app.scene.objects.iter().filter(|o| o.mesh().is_some()).map(|o| o.id).collect();
