@@ -259,6 +259,11 @@ pub fn show_bottom_deck(
     // Object mode: the tools live in the left rail (Godot layout), so only
     // the [Scene] pill stays at the bottom right.
     if task == MobileTask::Object {
+        // A side panel already open has its own Scene tab and close button:
+        // the pill would only repeat it.
+        if side.is_some() {
+            return 56.0;
+        }
         let rx = (open_safe.right() - content.right()) - 8.0;
         let by = (open_safe.bottom() - content.bottom()) - margin_b;
         let resp = egui::Area::new(egui::Id::unique("mobile_scene_pill"))
@@ -330,7 +335,7 @@ pub fn show_bottom_deck(
                                         }
                                     }
                                     hairline_vsep(ui, 28.0);
-                                    if icon_button_r(
+                                    if side.is_none() && icon_button_r(
                                         ui,
                                         Some(Icon::Sheet),
                                         if wide_enough_for_labels { tr("Scene") } else { "" },
@@ -483,7 +488,7 @@ pub fn show_bottom_deck(
                                         }
                                     }
 
-                                    if icon_button_r(
+                                    if side.is_none() && icon_button_r(
                                         ui,
                                         Some(Icon::Sheet),
                                         if wide_enough_for_labels { tr("Scene") } else { "" },
@@ -646,7 +651,7 @@ pub fn show_bottom_deck(
                                     {
                                         mobile_menu::toggle(ctx, MenuKind::PoseMore);
                                     }
-                                    if icon_button_r(
+                                    if side.is_none() && icon_button_r(
                                         ui,
                                         Some(Icon::Sheet),
                                         if wide_enough_for_labels { tr("Scene") } else { "" },
@@ -696,7 +701,7 @@ pub fn show_bottom_deck(
                                         Act::ViewCamera.run(app, ui.ctx());
                                     }
 
-                                    if icon_button_r(
+                                    if side.is_none() && icon_button_r(
                                         ui,
                                         Some(Icon::Sheet),
                                         if wide_enough_for_labels { tr("Scene") } else { "" },
