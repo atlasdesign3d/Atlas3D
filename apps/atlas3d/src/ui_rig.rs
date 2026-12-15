@@ -857,6 +857,19 @@ impl App {
 impl App {
     // ------------------------------------------------------------ picking
 
+    /// The pose the bones are drawn and picked in: the one the skinned
+    /// meshes use (`Scene::evaluated`). Only spring bones need the secondary
+    /// simulation; without them it re-ran the animation from the first frame
+    /// several times per frame (slow on phones) and drew the keyed pose
+    /// instead of the one being edited, apart from the mesh.
+    pub fn shown_pose(&self, arm_id: ObjId, a: &atlas_core::rig::Armature) -> atlas_core::rig::Armature {
+        if a.bones.iter().any(|b| b.spring.is_some()) {
+            atlas_core::secondary::spring_pose(&self.scene, arm_id, self.frame).unwrap_or_else(|_| a.clone())
+        } else {
+            a.clone()
+        }
+    }
+
     /// Head/tail of every bone in world space (rest pose in Edit Mode so
     /// bones are edited where they are defined, posed elsewhere).
     pub fn bone_world_endpoints(&self, arm_id: ObjId, use_rest: bool) -> Option<Vec<(Vec3, Vec3)>> {
@@ -864,7 +877,7 @@ impl App {
         let a = o.armature()?;
         let w = self.scene.world_matrix(arm_id);
         let ends: Vec<(Vec3, Vec3)> =
-            if use_rest { a.bones.iter().map(|b| (b.head, b.tail)).collect() } else { atlas_core::secondary::spring_pose(&self.scene, arm_id, self.frame).unwrap_or_else(|_|a.clone()).solved_endpoints() };
+            if use_rest { a.bones.iter().map(|b| (b.head, b.tail)).collect() } else { self.shown_pose(arm_id, a).solved_endpoints() };
         Some(ends.into_iter().map(|(h, t)| (w.transform_point3(h), w.transform_point3(t))).collect())
     }
 
@@ -874,7 +887,7 @@ impl App {
         let o = self.scene.get(arm_id)?;
         let a = o.armature()?;
         let w = self.scene.world_matrix(arm_id);
-        let posed = atlas_core::secondary::spring_pose(&self.scene, arm_id, self.frame).unwrap_or_else(|_| a.clone());
+        let posed = self.shown_pose(arm_id, a);
         Some(
             posed
                 .shape_segments()
@@ -1031,7 +1044,7 @@ impl App {
             let a = o.armature().unwrap();
             let w = self.scene.world_matrix(arm_id);
             let use_rest = self.mode == Mode::Edit && Some(arm_id) == self.active();
-            let posed = if use_rest { None } else { Some(atlas_core::secondary::spring_pose(&self.scene, arm_id, self.frame).unwrap_or_else(|_| a.clone())) };
+            let posed = if use_rest { None } else { Some(self.shown_pose(arm_id, a)) };
             let ends: Vec<(Vec3, Vec3)> = match &posed {
                 None => a.bones.iter().map(|b| (b.head, b.tail)).collect(),
                 Some(p) => p.solved_endpoints(),

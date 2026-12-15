@@ -4669,6 +4669,35 @@ mod pose_rotate_tests {
 }
 
 #[cfg(test)]
+mod shown_pose_tests {
+    use super::*;
+
+    /// On an animated skeleton the bones are drawn in the pose being edited
+    /// (the one the skinned mesh follows), not the keyed one.
+    #[test]
+    fn bones_show_the_pose_being_edited_on_an_animated_rig() {
+        let mut app = test_app_empty();
+        app.add_human_rig();
+        let id = app.active().unwrap();
+        app.toggle_pose();
+        let hand = app.scene.get(id).unwrap().armature().unwrap().bones.iter().position(|b| b.name == "Hand.L").unwrap();
+        app.active_bone = Some(hand);
+        app.pose_sel = [hand].into_iter().collect();
+        app.insert_bone_key();
+        app.set_frame(10.0);
+        app.insert_bone_key();
+        let before = app.bone_world_endpoints(id, false).unwrap()[hand];
+        app.scene.get_mut(id).unwrap().armature_mut().unwrap().bones[hand].rot = glam::Vec3::new(0.0, 0.0, 70.0);
+        let after = app.bone_world_endpoints(id, false).unwrap()[hand];
+        assert!(before.1.distance(after.1) > 0.02, "the drawn hand did not follow the edit");
+        let a = app.scene.get(id).unwrap().armature().unwrap().clone();
+        let w = app.scene.world_matrix(id);
+        let mesh_side = w.transform_point3(a.solved_endpoints()[hand].1);
+        assert!(mesh_side.distance(after.1) < 1e-5, "bones and skinned mesh use the same pose");
+    }
+}
+
+#[cfg(test)]
 mod animal_rig_tests {
     use super::*;
 
