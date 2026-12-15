@@ -548,6 +548,35 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                         app.shading = crate::render::Shading::Material;
                     }
                 }
+                "skin-move" => {
+                    // A skinned arm: turning the wrist must not leave a
+                    // second (rest) copy of the hand behind.
+                    use atlas_core::glam::Vec3;
+                    let cube = app.scene.objects.iter().find(|o| o.mesh().is_some()).map(|o| o.id).unwrap();
+                    if let Some(o) = app.scene.get_mut(cube) {
+                        o.location = Vec3::new(0.5, 0.0, 1.38);
+                        o.scale = Vec3::new(0.34, 0.05, 0.05);
+                    }
+                    if let Some(m) = app.scene.get_mut(cube).and_then(|o| o.mesh_mut()) {
+                        *m = atlas_core::primitives::uv_sphere(48, 16, 1.0);
+                    }
+                    app.add_human_rig();
+                    let aid = app.active().unwrap();
+                    app.rig_ui.skin_method = crate::ui_rig::SkinMethod::FastDistance;
+                    app.parent_mesh_to_armature(cube, aid);
+                    app.select_only(aid);
+                    app.toggle_pose();
+                    let mut hand = 0;
+                    if let Some(a) = app.scene.get_mut(aid).and_then(|o| o.armature_mut()) {
+                        let lo = a.bones.iter().position(|b| b.name == "LowerArm.L").unwrap();
+                        hand = a.bones.iter().position(|b| b.name == "Hand.L").unwrap();
+                        a.bones[lo].rot = Vec3::new(0.0, 0.0, 50.0);
+                        a.bones[hand].rot = Vec3::new(0.0, 40.0, 0.0);
+                    }
+                    app.active_bone = Some(hand);
+                    app.pose_sel = [hand].into_iter().collect();
+                    app.frame_selected();
+                }
                 "pose-move" => {
                     // Rotate the left upper arm in Pose Mode: it must show once.
                     let cubes: Vec<_> = app.scene.objects.iter().filter(|o| o.mesh().is_some()).map(|o| o.id).collect();
