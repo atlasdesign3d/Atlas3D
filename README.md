@@ -33,7 +33,10 @@ Material Preview).
 
 Needs the Android SDK (a platform + build-tools), NDK 28, and the
 `aarch64-linux-android` / `armv7-linux-androideabi` Rust targets. CI
-publishes the APK as the `ATLAS3D-Android` artifact. On the phone, files
+builds two APKs: `ATLAS3D-Android-DEBUG-interno` (debuggable, internal tests
+only, never published) and `ATLAS3D-Android-release` (optimized, signed with
+the official key from the repository secrets); see
+[docs/android-release.md](docs/android-release.md). On the phone, files
 live in the app's own storage and are picked with an in-app browser
 (native file dialogs don't exist on Android), so no storage permission
 is needed.

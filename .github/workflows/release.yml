@@ -1,15 +1,25 @@
 name: Release (direct download links)
 
-# Pushing to the «descargas» branch publishes the newest successful CI build
-# in the public downloads-only repository (no source code there), as a
-# release named after the version in Cargo.toml: plain links that download
-# with one tap, while this repository stays private.
-# Needs the secret DESCARGAS_TOKEN (fine-grained token, Contents read/write,
-# only on the downloads repository).
+# Publishes the CI build of ONE exact commit: the head of the «descargas»
+# branch when it is pushed, or the commit given by hand (workflow_dispatch).
+# Only distribution builds are published:
+#   - Android: the «ATLAS3D-Android-release» artifact (release profile, not
+#     debuggable, signed with the official key). It is verified again here
+#     and its certificate must be the one pinned in the repository variable
+#     ANDROID_RELEASE_CERT_SHA256. The internal debug APK
+#     («ATLAS3D-Android-DEBUG-interno») is never used.
+#   - Windows, Linux and macOS from the same CI run.
+# Destination: the public downloads-only repository (secret DESCARGAS_TOKEN:
+# fine-grained token, Contents read/write, only on that repository). Without
+# that token the files go to a «-build» pre-release in this repository.
 on:
   push:
     branches: [descargas]
   workflow_dispatch:
+    inputs:
+      sha:
+        description: Full commit SHA whose CI build is published (default the branch head)
+        required: false
 
 jobs:
   release:
@@ -17,31 +27,75 @@ jobs:
     permissions:
       contents: write
       actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      R: ${{ github.repository }}
+      SHA: ${{ inputs.sha || github.sha }}
+      DEST: ${{ vars.DESCARGAS_REPO || 'Daniel25r/atlas3d-descargas' }}
+      PINNED_CERT: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
     steps:
-      - name: Publish the newest successful build
-        env:
-          GH_TOKEN: ${{ github.token }}
-          R: ${{ github.repository }}
-          DEST: ${{ vars.DESCARGAS_REPO || 'Daniel25r/atlas3d-descargas' }}
-          DEST_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha || github.sha }}
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'build-tools;35.0.0'
+      - name: Find the CI build of this commit
         run: |
-          set -e
-          V=$(gh api "repos/$R/contents/Cargo.toml?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw" | grep -m1 -oE '^version = "[^"]+' | cut -d'"' -f2)
-          TAG="atlas-v$V"
-          [ -n "$DEST_TOKEN" ] || { echo "::error::Falta el secreto DESCARGAS_TOKEN"; exit 1; }
-          echo "Release: $TAG"
-          ID=$(gh run list -R "$R" --workflow ci.yml --status success -L 1 --json databaseId -q '.[0].databaseId')
-          echo "CI run: $ID"
-          gh run download "$ID" -R "$R" -D a
+          set -euo pipefail
+          ID=$(gh api "repos/$R/actions/workflows/ci.yml/runs?head_sha=$SHA&status=success&per_page=1" --jq '.workflow_runs[0].id // empty')
+          [ -n "$ID" ] || { echo "::error::Commit $SHA has no successful CI build: nothing is published"; exit 1; }
+          echo "CI run $ID for $SHA"
+          echo "RUN_ID=$ID" >> "$GITHUB_ENV"
+          V=$(grep -m1 -oE '^version = "[^"]+' Cargo.toml | cut -d'"' -f2)
+          echo "V=$V" >> "$GITHUB_ENV"
+          echo "TAG=atlas-v$V" >> "$GITHUB_ENV"
+      - name: Download the distribution builds only
+        run: |
+          set -euo pipefail
+          for n in ATLAS3D-Android-release ATLAS3D-Windows ATLAS3D-Linux ATLAS3D-macOS; do
+            gh run download "$RUN_ID" -R "$R" -n "$n" -D "a/$n" || {
+              if [ "$n" = ATLAS3D-Android-release ]; then
+                echo "::error::No officially signed Android release in CI run $RUN_ID (the signing secrets are missing, see docs/android-release.md). Nothing is published."
+              else
+                echo "::error::Artifact $n is missing in CI run $RUN_ID"
+              fi
+              exit 1
+            }
+          done
           ls -R a
+      - name: Check the Android release again
+        run: |
+          set -euo pipefail
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          [ -n "$PINNED_CERT" ] || { echo "::error::Set the repository variable ANDROID_RELEASE_CERT_SHA256 (the official certificate SHA-256, printed by the CI step «Verify release APK») before publishing"; exit 1; }
+          APK="a/ATLAS3D-Android-release/ATLAS3D-$V-Android.apk"
+          [ -f "$APK" ] || { echo "::error::$APK not found"; exit 1; }
+          (cd a/ATLAS3D-Android-release && sha256sum -c SHA256SUMS.txt)
+          scripts/verify-apk.sh "$APK" release "$PINNED_CERT"
+      - name: Pack
+        run: |
+          set -euo pipefail
           mkdir out
-          cp a/ATLAS3D-Android/*.apk out/ATLAS3D-Android.apk
+          cp "a/ATLAS3D-Android-release/ATLAS3D-$V-Android.apk" out/ATLAS3D-Android.apk
           (cd a/ATLAS3D-Windows && zip -q ../../out/ATLAS3D-Windows.zip atlas3d.exe)
           chmod +x a/ATLAS3D-Linux/atlas3d a/ATLAS3D-macOS/atlas3d
           tar -czf out/ATLAS3D-Linux.tar.gz -C a/ATLAS3D-Linux atlas3d
           (cd a/ATLAS3D-macOS && zip -q ../../out/ATLAS3D-macOS.zip atlas3d)
-          ls -la out
-          export GH_TOKEN="$DEST_TOKEN"
-          gh release view "$TAG" -R "$DEST" >/dev/null 2>&1 || gh release create "$TAG" -R "$DEST" --title "ATLAS 3D ${V} (nuevo)" --notes "ATLAS 3D ${V}: Android (APK), Windows (ZIP), Linux y macOS (Mac con chip Apple)."
-          gh release upload "$TAG" -R "$DEST" out/* --clobber
-          echo "Enlaces: https://github.com/$DEST/releases/download/$TAG/"
+          (cd out && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+      - name: Publish
+        env:
+          DEST_TOKEN: ${{ secrets.DESCARGAS_TOKEN }}
+        run: |
+          set -euo pipefail
+          NOTES="ATLAS 3D $V: Android (APK release firmado), Windows (ZIP), Linux y macOS (Mac con chip Apple). Commit $SHA."
+          if [ -n "$DEST_TOKEN" ]; then
+            export GH_TOKEN="$DEST_TOKEN"
+            gh release view "$TAG" -R "$DEST" >/dev/null 2>&1 || gh release create "$TAG" -R "$DEST" --title "ATLAS 3D $V (nuevo)" --notes "$NOTES"
+            gh release upload "$TAG" -R "$DEST" out/* --clobber
+            echo "Enlaces: https://github.com/$DEST/releases/download/$TAG/"
+          else
+            echo "::warning::DESCARGAS_TOKEN is not set: the files go to the pre-release $TAG-build of this repository"
+            gh release view "$TAG-build" -R "$R" >/dev/null 2>&1 || gh release create "$TAG-build" -R "$R" --prerelease --target "$SHA" --title "ATLAS 3D $V (build)" --notes "$NOTES"
+            gh release upload "$TAG-build" -R "$R" out/* --clobber
+          fi
