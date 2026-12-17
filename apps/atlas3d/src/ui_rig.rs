@@ -717,9 +717,10 @@ impl App {
     /// Add a skeleton read from a model file: one armature at the 3D
     /// cursor (like the imported meshes), with those meshes parented and
     /// skinned to it. `meshes[i]` is the object made from imported mesh `i`.
-    pub fn add_imported_rig(&mut self, rig: atlas_core::io::rigged::ImportedRig, meshes: &[ObjId]) {
+    /// The new armature object, if the rig has bones.
+    pub fn add_imported_rig(&mut self, rig: atlas_core::io::rigged::ImportedRig, meshes: &[ObjId]) -> Option<ObjId> {
         if rig.armature.bones.is_empty() {
-            return;
+            return None;
         }
         let mut o = Object::new(0, rig.name, ObjKind::Armature(rig.armature));
         o.location = self.scene.cursor;
@@ -736,6 +737,7 @@ impl App {
             }
         }
         self.selection.push(arm);
+        Some(arm)
     }
 
     /// Give the selected vertices (mesh Edit Mode) the chosen weight of the

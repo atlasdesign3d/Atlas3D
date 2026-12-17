@@ -1808,7 +1808,7 @@ pub fn read_rigged(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<Impor
     let scene = build_scene(&parse_doc(bytes)?, dir)?;
     let parts = scene_to_parts(&scene, name)?;
     let rigs = fbx_rig(&scene, &parts, name).into_iter().collect();
-    Ok(ImportedScene { meshes: parts.into_iter().map(|p| p.imported).collect(), rigs })
+    Ok(ImportedScene { meshes: parts.into_iter().map(|p| p.imported).collect(), rigs, ..Default::default() })
 }
 
 /// Read an FBX file into `ImportNode`s where multi-material models stay single

@@ -1723,10 +1723,33 @@ impl App {
                     ids.push(id);
                 }
                 // Skeletons from the file: armature + skinned meshes.
+                let mut arms = Vec::new();
                 for rig in imported.rigs {
-                    self.add_imported_rig(rig, &ids);
+                    arms.push(self.add_imported_rig(rig, &ids));
+                }
+                // Pieces of one model stay together: under its armature, or
+                // under an empty named after the model.
+                let mut roots = Vec::new();
+                for g in imported.groups {
+                    let root = match g.rig.and_then(|r| arms.get(r).copied().flatten()) {
+                        Some(arm) => arm,
+                        None => {
+                            let mut e = Object::new(0, g.name, ObjKind::Empty);
+                            e.location = self.scene.cursor;
+                            self.scene.add(e)
+                        }
+                    };
+                    for i in g.meshes {
+                        if let Some(&id) = ids.get(i) {
+                            if self.scene.get(id).is_some_and(|o| o.parent.is_none()) {
+                                self.scene.set_parent(id, Some(root));
+                            }
+                        }
+                    }
+                    roots.push(root);
                 }
                 self.selection = ids;
+                self.selection.extend(roots);
                 self.label("Import");
                 self.frame_selected();
                 self.show_imported_textures();

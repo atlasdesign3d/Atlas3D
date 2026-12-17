@@ -322,9 +322,12 @@ pub fn show_mode_pill(app: &mut App, ctx: &egui::Context, view: Rect, max_w: f32
                     ui.add(egui::Label::new(RichText::new(info).size(15.0).color(t.ink_primary)).truncate().selectable(false));
                 });
             });
+            // Its own id: `interact` on the area response reused the area's
+            // id with this frame's rect while the area registers last
+            // frame's, which egui reports as «Double use of widget ID».
+            ui.interact(ui.min_rect(), ui.scope_id().with("tap"), Sense::click())
         });
-    let r = resp.response.interact(Sense::click());
-    if r.clicked() {
+    if resp.inner.clicked() {
         mobile_menu::toggle(ctx, MenuKind::Mode);
     }
     resp.response.rect.bottom()

@@ -46,6 +46,8 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.bin }}
+          # Storage quota: test builds are rebuilt by every push anyway.
+          retention-days: 7
 
   # Internal test build: debuggable, quick to compile, signed with the
   # runner's throw-away debug key (a different one on every run, so it can
@@ -84,6 +86,7 @@ jobs:
         with:
           name: ATLAS3D-Android-DEBUG-interno
           path: out/*.apk
+          retention-days: 7
 
   # Distribution build: release profile (opt-level 3, fat LTO, one codegen
   # unit, panic=abort, stripped), not debuggable, signed with the official
@@ -174,6 +177,7 @@ jobs:
         if: env.HAS_OFFICIAL_KEY == 'true'
         with:
           name: ATLAS3D-Android-release
+          retention-days: 14
           path: |
             out/*.apk
             out/SHA256SUMS.txt

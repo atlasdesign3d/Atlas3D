@@ -5,8 +5,8 @@
 //! skinned to it (see [`crate::rig`]). Formats without bone data simply
 //! return no rigs, so [`import_path_rigged`] works for every format.
 //!
-//! Today: FBX (LimbNode bones + skin clusters) and Source `.mdl` (bones +
-//! per-vertex weights). glTF and `.blend` meshes still import unrigged.
+//! Today: FBX (LimbNode bones + skin clusters), Source `.mdl` (bones +
+//! per-vertex weights) and Prisma3D projects (bones + skins + groups). glTF and `.blend` meshes still import unrigged.
 
 use super::{import_path, Imported};
 use crate::rig::{Armature, Bone};
@@ -25,11 +25,23 @@ pub struct ImportedRig {
     pub skins: Vec<(usize, BTreeMap<String, Vec<f32>>)>,
 }
 
+/// Pieces that belong together in the file (one model): the app keeps
+/// them under one parent, the armature `rig` when there is one.
+#[derive(Clone, Debug, Default)]
+pub struct ImportedGroup {
+    pub name: String,
+    /// Indices into the imported meshes.
+    pub meshes: Vec<usize>,
+    /// Index into the rigs.
+    pub rig: Option<usize>,
+}
+
 /// Meshes plus any skeletons found in the file.
 #[derive(Default)]
 pub struct ImportedScene {
     pub meshes: Vec<Imported>,
     pub rigs: Vec<ImportedRig>,
+    pub groups: Vec<ImportedGroup>,
 }
 
 /// Like [`import_path`], also keeping the bones and skin weights.
@@ -39,7 +51,8 @@ pub fn import_path_rigged(path: &std::path::Path) -> Result<ImportedScene, Strin
     let scene = match ext.as_str() {
         "fbx" => super::fbx::read_rigged(&std::fs::read(path).map_err(|e| e.to_string())?, path.parent(), &name)?,
         "mdl" => super::source_mdl::read_rigged(&std::fs::read(path).map_err(|e| e.to_string())?, path.parent(), &name)?,
-        _ => ImportedScene { meshes: import_path(path)?, rigs: Vec::new() },
+        "prisma" | "proj" | "pobject" => super::prisma::read_rigged(&std::fs::read(path).map_err(|e| e.to_string())?, path.parent(), &name)?,
+        _ => ImportedScene { meshes: import_path(path)?, ..Default::default() },
     };
     if scene.meshes.is_empty() {
         return Err("the file has no meshes".into());

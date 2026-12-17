@@ -460,7 +460,7 @@ fn collection_row(app: &mut App, ui: &mut egui::Ui, name: &str, depth: usize, ro
             if old == name {
                 let ren_id = ui.make_persistent_id(("rename_col", name));
                 let r = well_text_edit(ui, ren_id, buf, "", (ui.available_width() - space::XS).max(80.0));
-                r.request_focus();
+                crate::ui::primitives::keep_focus(&r);
                 let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if esc {
                     app.ui_state.rename_col = None;
@@ -699,7 +699,7 @@ fn object_row(
             if *rid == id {
                 let ren_id = ui.make_persistent_id(("rename_obj", id));
                 let r = well_text_edit(ui, ren_id, buf, "", (ui.available_width() - space::XS).max(80.0));
-                r.request_focus();
+                crate::ui::primitives::keep_focus(&r);
                 let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if esc {
                     app.ui_state.rename = None;

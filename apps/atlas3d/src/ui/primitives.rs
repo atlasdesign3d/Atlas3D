@@ -1533,3 +1533,14 @@ mod tests {
         }
     }
 }
+
+/// Keep the keyboard on a text field that is open for typing (rename,
+/// typed values). Asking for focus every frame made egui interrupt the
+/// input method each frame, which on Android hides and shows the on-screen
+/// keyboard again and again; ask only when the field does not have it
+/// (and not on the frame it was given up, so a tap elsewhere still ends it).
+pub fn keep_focus(r: &egui::Response) {
+    if !r.has_focus() && !r.lost_focus() {
+        r.request_focus();
+    }
+}

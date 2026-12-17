@@ -49,9 +49,16 @@ grep -qE 'screenOrientation\(0x0101001e\)=(6|\(type 0x10\)0x6)([^0-9a-fx]|$)' <<
 echo "orientation=sensorLandscape"
 
 certs=$("$apksigner" verify --verbose --print-certs "$apk") || fail "apksigner verify failed"
-grep -E '^Verified using|^Signer #1 certificate (DN|SHA-256)' <<<"$certs"
-cert=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' <<<"$certs" | head -1)
-dn=$(sed -n 's/^Signer #1 certificate DN: //p' <<<"$certs" | head -1)
+# Public data only. apksigner names the signer «Signer #1» or, with v3
+# signing, «Signer (minSdkVersion=…, maxSdkVersion=…)».
+grep -E '^Verified using|^Signer[^:]* certificate (DN|SHA-256 digest):' <<<"$certs" || true
+cert=$(sed -nE 's/^Signer[^:]* certificate SHA-256 digest: *//p' <<<"$certs" | head -1 | tr -d ' :' | tr 'A-F' 'a-f')
+dn=$(sed -nE 's/^Signer[^:]* certificate DN: *//p' <<<"$certs" | head -1)
+signers=$(grep -cE '^Signer[^:]* certificate SHA-256 digest:' <<<"$certs" || true)
+if [ "$(sed -nE 's/^Signer[^:]* certificate SHA-256 digest: *//p' <<<"$certs" | sort -u | wc -l)" -gt 1 ]; then
+  fail "the APK has more than one signing certificate"
+fi
+echo "signer lines=$signers"
 [ -n "$cert" ] || fail "no signer certificate"
 if [ "$kind" = release ]; then
   case "$dn" in *"CN=Android Debug"*) fail "a release APK is signed with the Android debug key" ;; esac

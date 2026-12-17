@@ -733,7 +733,7 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
     crate::ui::shell::mobile_constrain_compact_dialog(ctx, win).show(ctx, |ui| {
             ui.label(tr("Name"));
             let r = ui.text_edit_singleline(&mut name);
-            r.request_focus();
+            crate::ui::primitives::keep_focus(&r);
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.horizontal(|ui| {
                 if ui.button(tr("Save")).clicked() || enter {

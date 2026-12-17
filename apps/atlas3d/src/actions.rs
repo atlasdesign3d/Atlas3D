@@ -2077,7 +2077,6 @@ pub fn shortcut_to_combo(s: &Shortcut) -> Combo {
 /// Run shortcuts for this frame (skipped while typing in a text field).
 pub fn handle_shortcuts(app: &mut App, ctx: &eframe::egui::Context) {
     crate::ux::tab_hold_step(app, ctx);
-    if ctx.input(|i| i.key_pressed(Key::Q)) { eprintln!("DBG q: kb={} x={} pal={} blocked={}", ctx.egui_wants_keyboard_input(), app.xform.is_some(), app.ui_state.palette.is_some(), crate::ux::shortcuts_blocked(app, ctx)); }
     if ctx.egui_wants_keyboard_input() || app.xform.is_some() || app.ui_state.palette.is_some() || crate::ux::shortcuts_blocked(app, ctx) {
         return;
     }
