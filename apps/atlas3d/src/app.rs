@@ -814,7 +814,8 @@ impl App {
         if self.scene != self.last_snapshot {
             let label = self.pending_label.take().unwrap_or_else(|| "Edit".into());
             let prev = std::mem::replace(&mut self.last_snapshot, self.scene.clone());
-            self.history.push(prev, label);
+            // Sculpt / paint strokes keep only the values they changed.
+            self.history.push_change(prev, &self.scene, label);
             self.edit_generation = self.edit_generation.saturating_add(1);
             self.last_commit_at = self.time;
         } else {
@@ -877,12 +878,19 @@ impl App {
         self.commit();
         if let Some((s, l)) = self.history.undo(&self.scene) {
             self.after_history_jump(s, l, true);
+        } else if self.history.can_undo() {
+            self.toast(tr("This step could not be undone safely."));
         }
     }
 
     pub fn redo(&mut self) {
+        // Pending edits are recorded first (and, as a new change, end the
+        // redo list) so a step is never replayed over unrecorded edits.
+        self.commit();
         if let Some((s, l)) = self.history.redo(&self.scene) {
             self.after_history_jump(s, l, false);
+        } else if self.history.can_redo() {
+            self.toast(tr("This step could not be redone safely."));
         }
     }
 

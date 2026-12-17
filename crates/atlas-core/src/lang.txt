@@ -2809,3 +2809,5 @@ The bone names said nothing, so the limbs were found from the skeleton's shape: 
 This model has a skeleton: tap Create Controls (Data tab) to animate it with handles§Este modelo tiene esqueleto: pulsa Crear controles (pestaña Datos) para animarlo con controles
 Adds IK to legs and arms, knee and elbow handles, and shapes you can grab, from the bone names.§Añade IK a piernas y brazos, controles de rodilla y codo, y formas que puedes agarrar, según los nombres de los huesos.
 Create Controls§Crear controles
+This step could not be undone safely.§Este paso no se pudo deshacer con seguridad.
+This step could not be redone safely.§Este paso no se pudo rehacer con seguridad.
