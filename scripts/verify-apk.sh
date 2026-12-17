@@ -48,17 +48,22 @@ grep -E 'screenOrientation\(0x0101001e\)' <<<"$manifest" | sed 's/^ *//' || true
 grep -qE 'screenOrientation\(0x0101001e\)=(6|\(type 0x10\)0x6)([^0-9a-fx]|$)' <<<"$manifest" || fail "the activity is not landscape only (sensorLandscape)"
 echo "orientation=sensorLandscape"
 
-certs=$("$apksigner" verify --verbose --print-certs "$apk") || fail "apksigner verify failed"
-# Public data only. apksigner names the signer «Signer #1» or, with v3
-# signing, «Signer (minSdkVersion=…, maxSdkVersion=…)».
-grep -E '^Verified using|^Signer[^:]* certificate (DN|SHA-256 digest):' <<<"$certs" || true
-cert=$(sed -nE 's/^Signer[^:]* certificate SHA-256 digest: *//p' <<<"$certs" | head -1 | tr -d ' :' | tr 'A-F' 'a-f')
-dn=$(sed -nE 's/^Signer[^:]* certificate DN: *//p' <<<"$certs" | head -1)
-signers=$(grep -cE '^Signer[^:]* certificate SHA-256 digest:' <<<"$certs" || true)
-if [ "$(sed -nE 's/^Signer[^:]* certificate SHA-256 digest: *//p' <<<"$certs" | sort -u | wc -l)" -gt 1 ]; then
+certs=$("$apksigner" verify --verbose --print-certs "$apk" 2>&1) || { grep -v '^WARNING' <<<"$certs" | head -20; fail "apksigner verify failed"; }
+# Public data only (scheme results, certificate subject and digests). The
+# signer is named «Signer #1», «Signer (minSdkVersion=…)» or similar
+# depending on the build-tools version, so match on the field name.
+grep -E '^Verified using' <<<"$certs" || true
+grep -iE 'certificate (DN|SHA-256 digest)' <<<"$certs" | sed 's/^ *//' | sort -u || true
+digests=$(sed -nE 's/.*[Cc]ertificate SHA-256 digest: *//p' <<<"$certs" | tr -d ' :\r' | tr 'A-F' 'a-f' | sort -u)
+cert=$(head -1 <<<"$digests")
+dn=$(sed -nE 's/.*[Cc]ertificate DN: *//p' <<<"$certs" | head -1)
+if [ -n "$digests" ] && [ "$(wc -l <<<"$digests")" -gt 1 ]; then
   fail "the APK has more than one signing certificate"
 fi
-echo "signer lines=$signers"
+if [ -z "$cert" ]; then
+  echo "apksigner output (first lines, public):"
+  grep -v '^WARNING' <<<"$certs" | head -20
+fi
 [ -n "$cert" ] || fail "no signer certificate"
 if [ "$kind" = release ]; then
   case "$dn" in *"CN=Android Debug"*) fail "a release APK is signed with the Android debug key" ;; esac
