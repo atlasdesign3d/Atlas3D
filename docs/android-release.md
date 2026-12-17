@@ -35,7 +35,7 @@ Los dos APK pasan `scripts/verify-apk.sh`, que comprueba:
    - `ANDROID_KEYSTORE_BASE64`: el contenido de `keystore.b64`.
    - `ANDROID_KEYSTORE_PASSWORD`: la contraseña.
 5. **Lanzar CI** (un push o un PR). En el paso «Verify release APK» aparece:
-   `Signer #1 certificate SHA-256 digest: <64 caracteres>`.
+   `certificate SHA-256 digest: <64 caracteres>`.
 6. **Fijar ese valor** como **variable** (no secreto) en la misma página, pestaña **Variables**:
    - `ANDROID_RELEASE_CERT_SHA256`: los 64 caracteres.
 

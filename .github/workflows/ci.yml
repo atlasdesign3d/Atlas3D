@@ -161,7 +161,7 @@ jobs:
           if [ "$HAS_OFFICIAL_KEY" = true ]; then
             scripts/verify-apk.sh target/release/apk/atlas3d.apk release "$EXPECTED_CERT"
             if [ -z "$EXPECTED_CERT" ]; then
-              echo "::warning title=Pin the official certificate::Set the repository variable ANDROID_RELEASE_CERT_SHA256 to the «Signer #1 certificate SHA-256 digest» printed above, so a different key can never be published."
+              echo "::warning title=Pin the official certificate::Set the repository variable ANDROID_RELEASE_CERT_SHA256 to the «certificate SHA-256 digest» line printed above, so a different key can never be published."
             fi
           else
             scripts/verify-apk.sh target/release/apk/atlas3d.apk release
