@@ -1,9 +1,9 @@
 # One-off: creates the official Android signing key on a GitHub runner for
-# an owner who has no computer of their own at hand. The key, its random
-# password and the text to paste into the repository secrets are uploaded as
-# a private artifact that expires after one day; the owner downloads it as
-# the backup and deletes it. Nothing secret is printed in the log, and this
-# runs only on a push to the `crear-llave-android` branch.
+# an owner who has no computer of their own at hand. The password is the
+# owner's (secret ANDROID_KEYSTORE_PASSWORD) and is never written anywhere:
+# the artifact only holds the keystore, which that password encrypts, so it
+# stays protected even though the repository is public. It expires after one
+# day; the owner keeps it as the backup. Nothing secret is printed.
 name: Crear llave Android (una vez)
 
 on:
@@ -18,46 +18,45 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Crear la llave
+        env:
+          PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
           umask 077
+          if [ ${#PW} -lt 12 ]; then
+            echo "::error::Primero crea el secreto ANDROID_KEYSTORE_PASSWORD (12 caracteres o mas) y luego pulsa Re-run jobs."
+            exit 1
+          fi
           mkdir -p llave
           cd llave
-          PW=$(openssl rand -base64 48 | tr -dc 'A-Za-z0-9' | cut -c1-24)
-          echo "::add-mask::$PW"
           keytool -genkeypair -noprompt -keystore atlas3d-rust.keystore -storetype PKCS12 \
             -alias atlas3d -keyalg RSA -keysize 4096 -validity 10000 \
             -storepass "$PW" -keypass "$PW" -dname "CN=ATLAS 3D, O=atlasdesign3d" >/dev/null 2>&1
-          base64 -w0 atlas3d-rust.keystore > 1-ANDROID_KEYSTORE_BASE64.txt
-          printf '%s' "$PW" > 2-ANDROID_KEYSTORE_PASSWORD.txt
+          base64 -w0 atlas3d-rust.keystore > ANDROID_KEYSTORE_BASE64.txt
           CERT=$(keytool -list -v -keystore atlas3d-rust.keystore -storepass "$PW" -alias atlas3d \
             | sed -n 's/^[[:space:]]*SHA256: *//p' | head -1 | tr -d ':' | tr 'A-F' 'a-f')
-          printf '%s' "$CERT" > 3-ANDROID_RELEASE_CERT_SHA256.txt
-          cat > LEEME.txt <<'TXT'
-          LLAVE OFICIAL DE ATLAS 3D PARA ANDROID - PRIVADA
-
-          Guarda este zip entero en un sitio seguro (por ejemplo tu Google Drive).
-          Si lo pierdes no podras volver a publicar actualizaciones de la app.
-          No se lo mandes a nadie ni lo pegues en ningun chat.
-
-          En GitHub > atlasdesign3d/Atlas3D > Settings > Secrets and variables > Actions:
-            Secrets (New repository secret):
-              ANDROID_KEYSTORE_BASE64   = contenido de 1-ANDROID_KEYSTORE_BASE64.txt
-              ANDROID_KEYSTORE_PASSWORD = contenido de 2-ANDROID_KEYSTORE_PASSWORD.txt
-            Variables (New repository variable):
-              ANDROID_RELEASE_CERT_SHA256 = contenido de 3-ANDROID_RELEASE_CERT_SHA256.txt (es publico)
-
-          atlas3d-rust.keystore es la llave en si (contrasena: la del archivo 2).
-          TXT
-          sed -i 's/^          //' LEEME.txt
-          echo "### Llave creada" >> "$GITHUB_STEP_SUMMARY"
-          echo "Certificado (público): \`$CERT\`" >> "$GITHUB_STEP_SUMMARY"
-          echo "Descarga el artefacto **LLAVE-ANDROID-PRIVADA** de abajo, guárdalo y después bórralo." >> "$GITHUB_STEP_SUMMARY"
+          printf '%s' "$CERT" > ANDROID_RELEASE_CERT_SHA256.txt
+          {
+            echo "LLAVE DE ATLAS 3D PARA ANDROID"
+            echo
+            echo "Guarda este zip en tu Google Drive: es la copia de seguridad de la llave."
+            echo "Esta protegida con tu contrasena (el secreto ANDROID_KEYSTORE_PASSWORD)."
+            echo "Si pierdes el zip o la contrasena, no podras publicar actualizaciones."
+            echo
+            echo "GitHub > Atlas3D > Settings > Secrets and variables > Actions > New repository secret:"
+            echo "  Name: ANDROID_KEYSTORE_BASE64"
+            echo "  Secret: todo el texto de ANDROID_KEYSTORE_BASE64.txt"
+          } > LEEME.txt
+          {
+            echo "### Llave creada"
+            echo "Certificado (publico): \`$CERT\`"
+            echo "Descarga **LLAVE-ANDROID** (abajo), guardala en tu Drive y pega el texto de ANDROID_KEYSTORE_BASE64.txt en el secreto ANDROID_KEYSTORE_BASE64."
+          } >> "$GITHUB_STEP_SUMMARY"
           ls -1
 
       - uses: actions/upload-artifact@v4
         with:
-          name: LLAVE-ANDROID-PRIVADA
+          name: LLAVE-ANDROID
           path: llave/
           retention-days: 1
           if-no-files-found: error
