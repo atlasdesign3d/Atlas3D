@@ -291,6 +291,7 @@ Save here§Guardar aquí
 Save scene§Guardar escena
 Save the position, rotation and scale of the selection on this frame (I)§Guarda la posición, rotación y escala de la selección en este fotograma (I)
 Saved§Guardado
+Saved to the Gallery (ATLAS 3D folder)§Guardado en la Galería (carpeta ATLAS 3D)
 Scale§Escalar
 Scale Tool§Herramienta Escalar
 Scene§Escena
@@ -2755,3 +2756,59 @@ With or without bones§Con o sin huesos
 glTF (zip) · recommended§glTF (zip) · recomendado
 GLB (a single file)§GLB (un solo archivo)
 Original file (zip)§Archivo original (zip)
+Control shape§Forma del control
+Box§Caja
+Diamond§Rombo
+Arrows§Flechas
+The shape is shown in Object and Pose Mode; tap it to select the bone.§La forma se ve en modo Objeto y Pose; tócala para seleccionar el hueso.
+Bone Shape§Forma del hueso
+Animal Skeleton (4 legs)§Esqueleto animal (4 patas)
+Add Animal Skeleton§Añadir esqueleto animal
+Animal skeleton fitted to the model: adjust the bones in Edit Mode, then parent the model with automatic weights§Esqueleto animal ajustado al modelo: ajusta los huesos en modo Edición y luego emparenta el modelo con pesos automáticos
+Animal skeleton added: select a model first to fit it to its size§Esqueleto animal añadido: selecciona antes un modelo para ajustarlo a su tamaño
+Add Drawing Layer§Añadir capa de dibujo
+Clear Drawing§Borrar dibujo
+Convert Drawing to Mesh§Convertir dibujo en malla
+Delete Drawing Key§Borrar clave de dibujo
+Draw Mode§Modo Dibujar
+Drawing (2D pencil)§Dibujo (lápiz 2D)
+New 2D Animation§Nueva animación 2D
+New Drawing Here (blank)§Nuevo dibujo aquí (en blanco)
+New Drawing Here (copy)§Nuevo dibujo aquí (copia)
+Pencil: Draw§Lápiz: dibujar
+Pencil: Erase§Lápiz: borrar
+Pencil: Erase Stroke§Lápiz: borrar trazo
+Pencil: Fill§Lápiz: rellenar
+Ctrl while drawing erases. Two fingers or the right mouse button move the view.§Ctrl mientras dibujas borra. Dos dedos o el botón derecho del ratón mueven la vista.
+Draw on frame 1, move to another frame and draw the next drawing. The faint lines are the onion skin.§Dibuja en el fotograma 1, ve a otro fotograma y dibuja el siguiente dibujo. Las líneas tenues son el papel cebolla.
+Drawing§Dibujo
+Eraser size§Tamaño del borrador
+Line§Línea
+Lock§Bloquear
+New drawings start from the previous one§Los dibujos nuevos empiezan con una copia del anterior
+No drawing yet: draw to start one here§Aún no hay dibujo: dibuja para empezar uno aquí
+Nothing drawn on this frame§No hay nada dibujado en este fotograma
+Onion skin§Papel cebolla
+Pencil§Lápiz
+Place on§Colocar en
+Select a drawing (Add > Drawing) to draw on it§Selecciona un dibujo (Añadir > Dibujo) para dibujar en él
+Select a drawing first§Selecciona primero un dibujo
+Show neighbouring drawings§Mostrar los dibujos vecinos
+Showing the drawing from frame§Se ve el dibujo del fotograma
+Strokes§Trazos
+This frame has its own drawing§Este fotograma tiene su propio dibujo
+This layer is locked§Esta capa está bloqueada
+Erase Stroke§Borrar trazo
+Create Controls (one tap)§Crear controles (un toque)
+Select a character or its skeleton first§Selecciona primero un personaje o su esqueleto
+This skeleton already has its controls§Este esqueleto ya tiene sus controles
+Controls ready§Controles listos
+legs§piernas
+arms§brazos
+shapes§formas
+The bone names said nothing, so the limbs were found from the skeleton's shape: check them in Pose Mode§Los nombres de los huesos no decían nada, así que las extremidades se buscaron por la forma del esqueleto: revísalas en modo Pose
+This model has a skeleton: tap Create Controls (Data tab) to animate it with handles§Este modelo tiene esqueleto: pulsa Crear controles (pestaña Datos) para animarlo con controles
+Adds IK to legs and arms, knee and elbow handles, and shapes you can grab, from the bone names.§Añade IK a piernas y brazos, controles de rodilla y codo, y formas que puedes agarrar, según los nombres de los huesos.
+Create Controls§Crear controles
+This step could not be undone safely.§Este paso no se pudo deshacer con seguridad.
+This step could not be redone safely.§Este paso no se pudo rehacer con seguridad.

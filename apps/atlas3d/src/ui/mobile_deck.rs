@@ -56,6 +56,7 @@ pub enum MobileTask {
     Edit,
     Sculpt,
     Paint,
+    Draw,
     Pose,
     Animate,
     Look,
@@ -70,6 +71,7 @@ impl MobileTask {
             Mode::Edit => Self::Edit,
             Mode::Sculpt => Self::Sculpt,
             Mode::Paint => Self::Paint,
+            Mode::Draw => Self::Draw,
             Mode::Pose => Self::Pose,
             Mode::Object => {
                 if look_mode {
@@ -87,6 +89,7 @@ impl MobileTask {
             Self::Edit => "Edit",
             Self::Sculpt => "Sculpt",
             Self::Paint => "Paint",
+            Self::Draw => "Draw",
             Self::Pose => "Pose",
             Self::Animate => "Animate",
             Self::Look => "Look",
@@ -99,6 +102,7 @@ impl MobileTask {
             Self::Edit => Icon::Edit,
             Self::Sculpt => Icon::BrushDraw,
             Self::Paint => Icon::Brush,
+            Self::Draw => Icon::Curve,
             Self::Pose => Icon::Rig,
             Self::Animate => Icon::Timeline,
             Self::Look => Icon::Material,
@@ -157,6 +161,12 @@ pub(crate) fn switch_mobile_task(
                     app.set_object_mode();
                 }
                 Act::TogglePaintTexture.run(app, ctx);
+            }
+        }
+        MobileTask::Draw => {
+            *timeline_open = false;
+            if app.mode != Mode::Draw {
+                Act::ToggleDraw.run(app, ctx);
             }
         }
         MobileTask::Pose => {
@@ -249,6 +259,11 @@ pub fn show_bottom_deck(
     // Object mode: the tools live in the left rail (Godot layout), so only
     // the [Scene] pill stays at the bottom right.
     if task == MobileTask::Object {
+        // A side panel already open has its own Scene tab and close button:
+        // the pill would only repeat it.
+        if side.is_some() {
+            return 56.0;
+        }
         let rx = (open_safe.right() - content.right()) - 8.0;
         let by = (open_safe.bottom() - content.bottom()) - margin_b;
         let resp = egui::Area::new(egui::Id::unique("mobile_scene_pill"))
@@ -320,7 +335,7 @@ pub fn show_bottom_deck(
                                         }
                                     }
                                     hairline_vsep(ui, 28.0);
-                                    if icon_button_r(
+                                    if side.is_none() && icon_button_r(
                                         ui,
                                         Some(Icon::Sheet),
                                         if wide_enough_for_labels { tr("Scene") } else { "" },
@@ -473,7 +488,7 @@ pub fn show_bottom_deck(
                                         }
                                     }
 
-                                    if icon_button_r(
+                                    if side.is_none() && icon_button_r(
                                         ui,
                                         Some(Icon::Sheet),
                                         if wide_enough_for_labels { tr("Scene") } else { "" },
@@ -555,6 +570,9 @@ pub fn show_bottom_deck(
                                         mobile_menu::toggle(ctx, MenuKind::Brushes);
                                     }
                                 }
+                                MobileTask::Draw => {
+                                    crate::pencil_tool::mobile_tools(app, ui, sq, in_r, wide_enough_for_labels);
+                                }
                                 MobileTask::Paint => {
                                     for brush in [
                                         PaintBrush::Draw,
@@ -633,7 +651,7 @@ pub fn show_bottom_deck(
                                     {
                                         mobile_menu::toggle(ctx, MenuKind::PoseMore);
                                     }
-                                    if icon_button_r(
+                                    if side.is_none() && icon_button_r(
                                         ui,
                                         Some(Icon::Sheet),
                                         if wide_enough_for_labels { tr("Scene") } else { "" },
@@ -683,7 +701,7 @@ pub fn show_bottom_deck(
                                         Act::ViewCamera.run(app, ui.ctx());
                                     }
 
-                                    if icon_button_r(
+                                    if side.is_none() && icon_button_r(
                                         ui,
                                         Some(Icon::Sheet),
                                         if wide_enough_for_labels { tr("Scene") } else { "" },

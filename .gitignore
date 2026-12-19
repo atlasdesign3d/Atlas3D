@@ -3,3 +3,9 @@
 *.atlas.bak
 /renders
 /dist
+
+# Signing keys never belong in the repository (CI gets them from secrets).
+*.keystore
+*.jks
+*.p12
+keystore.b64

@@ -182,10 +182,11 @@ impl Default for Health {
 
 /// Fraction of the view's pixels to draw this frame. It is smaller while the
 /// camera moves (the view comes back to full sharpness right after).
+/// The view is always drawn at the resolution chosen in Preferences: no
+/// automatic drops while animating or moving the camera (they made the
+/// picture look pixelated, which the owner does not want).
 pub fn view_scale(app: &App) -> f32 {
-    let auto = if app.prefs.auto_res { app.health.auto.scale() } else { 1.0 };
-    let moving = if app.camera_moving() && !app.prefs.sharp_moving { app.perf().moving_scale } else { 1.0 };
-    perf::view_scale(app.prefs.view_res * moving, auto)
+    perf::view_scale(app.prefs.view_res, 1.0)
 }
 
 impl App {

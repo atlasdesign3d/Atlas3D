@@ -479,7 +479,7 @@ fn preview(app: &mut App, ui: &mut egui::Ui, m: &Material) {
                     painter.gl(),
                     &desc,
                     [vp.width_px as f32, vp.height_px as f32],
-                    crate::render::PaintOpts { scale: 1.0, dest: [vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px], trim: false, measure: false },
+                    crate::render::PaintOpts { scale: 1.0, dest: [vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px], trim: false, measure: false, smooth: false },
                 );
             }
         })),

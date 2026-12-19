@@ -237,7 +237,7 @@ pub enum Act {
     ParentArmature,
     AddIk,
     AddShapeKey,
-    AddHumanRig, GenerateWalk, ClearWalk, SavePoseSlider,
+    AddHumanRig, AddAnimalRig, CreateControls, GenerateWalk, ClearWalk, SavePoseSlider,
     PaintWeights, WeightAdd, WeightSubtract, WeightSmooth, WeightSet,
     WeightNormalizeAll, WeightLimit4, WeightSmoothAll, WeightMirrorX,
     CopyPose, PastePose, PastePoseMirrored, ResetPose,
@@ -248,6 +248,8 @@ pub enum Act {
     AddLattice,
     AddMetaball,
     ConvertMetaball,
+    AddPencil, New2DAnimation, ToggleDraw, PenDraw, PenFill, PenErase, PenEraseStroke,
+    PencilAddLayer, PencilInsertKey, PencilCopyKey, PencilDeleteKey, PencilClearFrame, PencilToMesh,
     AddEffect(FxPreset),
     AddWater(WaterPreset),
     QuickAnimate(atlas_core::quick_anim::QuickAnim),
@@ -437,10 +439,11 @@ impl Act {
             CopyPose, PastePose, PastePoseMirrored, ResetPose,
             SaveExpression, ApplyExpression, BakeImportedClip,
         ]);
-        v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight, AddHumanRig, GenerateWalk, ClearWalk, SavePoseSlider, AutoRigStart, AutoRigGenerate, RetargetAnimation]);
+        v.extend([TogglePose, AddBone, ExtrudeBone, ParentBone, ParentArmature, AddIk, AddShapeKey, AssignWeight, RemoveWeight, AddHumanRig, AddAnimalRig, CreateControls, GenerateWalk, ClearWalk, SavePoseSlider, AutoRigStart, AutoRigGenerate, RetargetAnimation]);
         v.extend(CurvePreset::ALL.iter().map(|p| AddCurve(*p)));
         v.extend([AddText, ConvertToMesh, CurveAddPoint, CurveRemovePoint]);
         v.extend([AddLight(LightKind::Point), AddLight(LightKind::Sun), AddLight(LightKind::Spot), AddCamera, AddEmpty, AddLattice, AddMetaball, ConvertMetaball]);
+        v.extend([AddPencil, New2DAnimation, ToggleDraw, PenDraw, PenFill, PenErase, PenEraseStroke, PencilAddLayer, PencilInsertKey, PencilCopyKey, PencilDeleteKey, PencilClearFrame, PencilToMesh]);
         v.extend(FxPreset::MENU.iter().map(|p| AddEffect(*p)));
         v.extend(ShakeStyle::ALL.iter().map(|s| CameraShake(*s)));
         v.extend([ShakeOff, LookAtSelected, FollowSelected, ClearLookFollow]);
@@ -716,6 +719,8 @@ impl Act {
             AddIk => "Add IK Constraint",
             AddShapeKey => "Add Shape Key",
             AddHumanRig => "Human Skeleton",
+            CreateControls => "Create Controls (one tap)",
+            AddAnimalRig => "Animal Skeleton (4 legs)",
             GenerateWalk => "Generate Walk",
             ClearWalk => "Clear Walk Keys",
             SavePoseSlider => "Save Pose as Slider",
@@ -743,6 +748,19 @@ impl Act {
             AddLattice => "Lattice",
             AddMetaball => "Metaball",
             ConvertMetaball => "Convert Metaball to Mesh",
+            AddPencil => "Drawing (2D pencil)",
+            New2DAnimation => "New 2D Animation",
+            ToggleDraw => "Draw Mode",
+            PenDraw => "Pencil: Draw",
+            PenFill => "Pencil: Fill",
+            PenErase => "Pencil: Erase",
+            PenEraseStroke => "Pencil: Erase Stroke",
+            PencilAddLayer => "Add Drawing Layer",
+            PencilInsertKey => "New Drawing Here (blank)",
+            PencilCopyKey => "New Drawing Here (copy)",
+            PencilDeleteKey => "Delete Drawing Key",
+            PencilClearFrame => "Clear Drawing",
+            PencilToMesh => "Convert Drawing to Mesh",
             AddEffect(p) => p.name(),
             QuickAnimate(a) => a.name(),
             PhysicsPreset(p) => p.name(),
@@ -1014,6 +1032,8 @@ impl Act {
             AddIk => "🎯",
             AddShapeKey => "◉",
             AddHumanRig => "👤",
+            CreateControls => "🎮",
+            AddAnimalRig => "🐾",
             GenerateWalk => "🚶",
             ClearWalk => "⌧",
             SavePoseSlider => "🎚",
@@ -1023,6 +1043,7 @@ impl Act {
             RemoveWeight => "➖",
             AddLattice => "▦",
             AddMetaball | ConvertMetaball => "◍",
+            AddPencil | New2DAnimation | ToggleDraw | PenDraw | PenFill | PenErase | PenEraseStroke | PencilAddLayer | PencilInsertKey | PencilCopyKey | PencilDeleteKey | PencilClearFrame | PencilToMesh => "✏",
             AddEffect(_) => "◎",
             AddWater(_) => "🌊",
             QuickAnimate(_) => "✨",
@@ -1295,7 +1316,7 @@ impl Act {
         let edit = app.mode == Mode::Edit;
         let pose = app.mode == Mode::Pose;
         // Sculpt and paint modes share the "brush modes" rules below.
-        let sculpt = matches!(app.mode, Mode::Sculpt | Mode::Paint);
+        let sculpt = matches!(app.mode, Mode::Sculpt | Mode::Paint | Mode::Draw);
         let has_sel = !app.selection.is_empty();
         let edit_sel = edit && !app.edit_sel.is_empty();
         let arm_edit = edit && app.active_object().is_some_and(|o| o.armature().is_some());
@@ -1445,6 +1466,8 @@ impl Act {
             CurveRemovePoint => active_curve && app.active_object().is_some_and(|o| matches!(&o.kind, ObjKind::Curve(c) if c.points.len() > 2)),
             AddPrim(_) | AddCurve(_) | AddText | AddLight(_) | AddCamera | AddEmpty | AddArmature | AddMenu | AddLattice | AddMetaball => true,
             ConvertMetaball => !edit && app.active_object().is_some_and(|o| matches!(o.kind, atlas_core::scene::ObjKind::Meta(_))),
+            AddPencil | New2DAnimation => true,
+            ToggleDraw | PenDraw | PenFill | PenErase | PenEraseStroke | PencilAddLayer | PencilInsertKey | PencilCopyKey | PencilDeleteKey | PencilClearFrame | PencilToMesh => !edit && !pose && app.active_pencil().is_some(),
             AddEffect(_) | AddWater(_) | AddTerrain(_) => !edit,
             QuickAnimate(_) | PhysicsPreset(_) => !edit && !app.selection.is_empty(),
             AddJoint(_) | AddForceField(_) => !edit,
@@ -1793,6 +1816,8 @@ impl Act {
             AddIk => app.add_ik(),
             AddShapeKey => app.add_shape_key(),
             AddHumanRig => app.add_human_rig(),
+            CreateControls => app.create_controls(),
+            AddAnimalRig => app.add_animal_rig(),
             AutoRigStart => app.auto_rig_start(),
             AutoRigGenerate => app.auto_rig_generate(),
             RetargetAnimation => app.retarget_animation(),
@@ -1820,6 +1845,19 @@ impl Act {
             AddLattice => app.add_lattice(),
             AddMetaball => app.add_metaball(),
             ConvertMetaball => app.convert_metaball(),
+            AddPencil => app.add_pencil(),
+            New2DAnimation => app.new_2d_animation(),
+            ToggleDraw => app.toggle_draw(),
+            PenDraw => app.set_pen_tool(crate::pencil_tool::PenTool::Draw),
+            PenFill => app.set_pen_tool(crate::pencil_tool::PenTool::Fill),
+            PenErase => app.set_pen_tool(crate::pencil_tool::PenTool::Erase),
+            PenEraseStroke => app.set_pen_tool(crate::pencil_tool::PenTool::EraseStroke),
+            PencilAddLayer => app.pencil_add_layer(),
+            PencilInsertKey => app.pencil_insert_key(false),
+            PencilCopyKey => app.pencil_insert_key(true),
+            PencilDeleteKey => app.pencil_delete_key(),
+            PencilClearFrame => app.pencil_clear_frame(),
+            PencilToMesh => app.pencil_to_mesh(),
             AddEffect(p) => app.add_effect(p),
             QuickAnimate(a) => app.quick_animate(a),
             PhysicsPreset(p) => app.physics_preset(p),
@@ -2039,7 +2077,6 @@ pub fn shortcut_to_combo(s: &Shortcut) -> Combo {
 /// Run shortcuts for this frame (skipped while typing in a text field).
 pub fn handle_shortcuts(app: &mut App, ctx: &eframe::egui::Context) {
     crate::ux::tab_hold_step(app, ctx);
-    if ctx.input(|i| i.key_pressed(Key::Q)) { eprintln!("DBG q: kb={} x={} pal={} blocked={}", ctx.egui_wants_keyboard_input(), app.xform.is_some(), app.ui_state.palette.is_some(), crate::ux::shortcuts_blocked(app, ctx)); }
     if ctx.egui_wants_keyboard_input() || app.xform.is_some() || app.ui_state.palette.is_some() || crate::ux::shortcuts_blocked(app, ctx) {
         return;
     }

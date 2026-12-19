@@ -29,7 +29,8 @@ impl App {
         Some(PostDesc {
             look: look.budgeted(!for_render && quality == Quality::Low),
             quality,
-            msaa: quality.msaa(),
+            // Never jagged edges in the view, even on the lightest quality.
+            msaa: if for_render { quality.msaa() } else { quality.msaa().max(2) },
             post_scale: if for_render { 1.0 } else { perf.view_post_scale(self.prefs.post_scale) },
             world: self.scene.world.color,
             transparent: for_render && self.scene.render.transparent,
@@ -732,7 +733,7 @@ pub fn windows(app: &mut App, ctx: &egui::Context) {
     crate::ui::shell::mobile_constrain_compact_dialog(ctx, win).show(ctx, |ui| {
             ui.label(tr("Name"));
             let r = ui.text_edit_singleline(&mut name);
-            r.request_focus();
+            crate::ui::primitives::keep_focus(&r);
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.horizontal(|ui| {
                 if ui.button(tr("Save")).clicked() || enter {

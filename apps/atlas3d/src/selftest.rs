@@ -501,6 +501,162 @@ pub fn step(app: &mut App, ctx: &egui::Context, frame: u64) {
                     app.set_frame(10.0);
                     app.frame_all();
                 }
+                "pencil" | "pencil-render" => {
+                    use atlas_core::glam::Vec3;
+                    use atlas_core::pencil::{PencilPoint, Stroke};
+                    let cubes: Vec<_> = app.scene.objects.iter().filter(|o| o.mesh().is_some()).map(|o| o.id).collect();
+                    app.scene.remove(&cubes);
+                    app.new_2d_animation();
+                    let id = app.active().unwrap();
+                    let circle = |c: Vec3, r: f32, n: usize| -> Vec<PencilPoint> { (0..n).map(|i| { let a = i as f32 / n as f32 * std::f32::consts::TAU; PencilPoint::new(c + Vec3::new(a.cos() * r, 0.0, a.sin() * r), 0.6 + 0.4 * (a * 3.0).sin().abs()) }).collect() };
+                    if let Some(atlas_core::scene::ObjKind::Pencil(p)) = app.scene.get_mut(id).map(|o| &mut o.kind) {
+                        // Frame 1: a sun with a face; frame 5: the sun moved.
+                        for (f, dx) in [(1.0, 0.0), (5.0, 0.6)] {
+                            let fill = p.layers[0].key_for_drawing(f, false);
+                            let mut body = Stroke::new([0.0, 0.0, 0.0, 0.0], 0.02);
+                            body.points = circle(Vec3::new(dx, 0.0, 0.0), 1.0, 48);
+                            body.cyclic = true;
+                            body.fill = Some([1.0, 0.78, 0.2, 1.0]);
+                            fill.strokes.push(body);
+                            let lines = p.layers[1].key_for_drawing(f, false);
+                            let mut outline = Stroke::new([0.08, 0.05, 0.05, 1.0], 0.035);
+                            outline.points = circle(Vec3::new(dx, 0.0, 0.0), 1.0, 48);
+                            outline.cyclic = true;
+                            lines.strokes.push(outline);
+                            for ex in [-0.35, 0.35] {
+                                let mut eye = Stroke::new([0.08, 0.05, 0.05, 1.0], 0.06);
+                                eye.points = vec![PencilPoint::new(Vec3::new(dx + ex, 0.0, 0.3), 1.0), PencilPoint::new(Vec3::new(dx + ex, 0.0, 0.15), 1.0)];
+                                lines.strokes.push(eye);
+                            }
+                            let mut smile = Stroke::new([0.08, 0.05, 0.05, 1.0], 0.04);
+                            smile.points = (0..=12).map(|i| { let a = std::f32::consts::PI * (1.15 + 0.7 * i as f32 / 12.0); PencilPoint::new(Vec3::new(dx + a.cos() * 0.55, 0.0, a.sin() * 0.55), 0.3 + 0.7 * (std::f32::consts::PI * i as f32 / 12.0).sin()) }).collect();
+                            lines.strokes.push(smile);
+                            for k in 0..8 {
+                                let a = k as f32 / 8.0 * std::f32::consts::TAU;
+                                let mut ray = Stroke::new([0.95, 0.45, 0.1, 1.0], 0.04);
+                                ray.points = vec![PencilPoint::new(Vec3::new(dx + a.cos() * 1.2, 0.0, a.sin() * 1.2), 1.0), PencilPoint::new(Vec3::new(dx + a.cos() * 1.6, 0.0, a.sin() * 1.6), 0.2)];
+                                lines.strokes.push(ray);
+                            }
+                        }
+                        p.onion.before = 1;
+                    }
+                    app.set_frame(5.0);
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    app.frame_selected();
+                    if setup == "pencil-render" {
+                        app.set_object_mode();
+                        app.shading = crate::render::Shading::Material;
+                    }
+                }
+                "skin-move" => {
+                    // A skinned arm: turning the wrist must not leave a
+                    // second (rest) copy of the hand behind.
+                    use atlas_core::glam::Vec3;
+                    let cube = app.scene.objects.iter().find(|o| o.mesh().is_some()).map(|o| o.id).unwrap();
+                    if let Some(o) = app.scene.get_mut(cube) {
+                        o.location = Vec3::new(0.5, 0.0, 1.38);
+                        o.scale = Vec3::new(0.34, 0.05, 0.05);
+                    }
+                    if let Some(m) = app.scene.get_mut(cube).and_then(|o| o.mesh_mut()) {
+                        *m = atlas_core::primitives::uv_sphere(48, 16, 1.0);
+                    }
+                    app.add_human_rig();
+                    let aid = app.active().unwrap();
+                    app.rig_ui.skin_method = crate::ui_rig::SkinMethod::FastDistance;
+                    app.parent_mesh_to_armature(cube, aid);
+                    app.select_only(aid);
+                    app.toggle_pose();
+                    let mut hand = 0;
+                    if let Some(a) = app.scene.get_mut(aid).and_then(|o| o.armature_mut()) {
+                        let lo = a.bones.iter().position(|b| b.name == "LowerArm.L").unwrap();
+                        hand = a.bones.iter().position(|b| b.name == "Hand.L").unwrap();
+                        a.bones[lo].rot = Vec3::new(0.0, 0.0, 50.0);
+                        a.bones[hand].rot = Vec3::new(0.0, 40.0, 0.0);
+                    }
+                    app.active_bone = Some(hand);
+                    app.pose_sel = [hand].into_iter().collect();
+                    app.frame_selected();
+                }
+                "pose-move" => {
+                    // Rotate the left upper arm in Pose Mode: it must show once.
+                    let cubes: Vec<_> = app.scene.objects.iter().filter(|o| o.mesh().is_some()).map(|o| o.id).collect();
+                    app.scene.remove(&cubes);
+                    app.add_human_rig();
+                    let id = app.active().unwrap();
+                    let mut arm = 0;
+                    if let Some(a) = app.scene.get_mut(id).and_then(|o| o.armature_mut()) {
+                        arm = a.bones.iter().position(|b| b.name == "UpperArm.L").unwrap_or(0);
+                        a.bones[arm].loc = atlas_core::glam::Vec3::new(0.0, 0.15, 0.1);
+                    }
+                    app.toggle_pose();
+                    app.active_bone = Some(arm);
+                    app.pose_sel = [arm].into_iter().collect();
+                    app.frame_selected();
+                }
+                "controls" => {
+                    // A bare imported skeleton (Mixamo names, no IK, no shapes).
+                    let cubes: Vec<_> = app.scene.objects.iter().filter(|o| o.mesh().is_some()).map(|o| o.id).collect();
+                    app.scene.remove(&cubes);
+                    app.add_human_rig();
+                    let id = app.active().unwrap();
+                    if let Some(a) = app.scene.get_mut(id).and_then(|o| o.armature_mut()) {
+                        a.ik.clear();
+                        for b in &mut a.bones {
+                            b.shape = atlas_core::rig::BoneShape::Stick;
+                            b.shape_color = None;
+                            let side = if b.name.ends_with(".L") { "Left" } else if b.name.ends_with(".R") { "Right" } else { "" };
+                            let stem = b.name.trim_end_matches(".L").trim_end_matches(".R").replace("UpperLeg", "UpLeg").replace("LowerLeg", "Leg").replace("UpperArm", "Arm").replace("LowerArm", "ForeArm");
+                            b.name = format!("mixamorig:{side}{stem}");
+                        }
+                    }
+                    app.create_controls();
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    app.frame_selected();
+                }
+                "animal-rig" => {
+                    let cubes: Vec<_> = app.scene.objects.iter().filter(|o| o.mesh().is_some()).map(|o| o.id).collect();
+                    app.scene.remove(&cubes);
+                    let mut m = atlas_core::primitives::cube(1.0);
+                    for p in &mut m.verts {
+                        *p = *p * atlas_core::glam::Vec3::new(1.8, 0.45, 0.6) + atlas_core::glam::Vec3::new(0.0, 0.0, 1.0);
+                    }
+                    let id = app.scene.add(atlas_core::scene::Object::new(0, "Body", atlas_core::scene::ObjKind::Mesh(atlas_core::mesh::MeshRef::new(m))));
+                    app.select_only(id);
+                    app.add_animal_rig();
+                    app.toggle_pose();
+                    app.active_bone = Some(0);
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    app.frame_selected();
+                }
+                "bone-shapes" => {
+                    use atlas_core::rig::BoneShape;
+                    let cubes: Vec<_> = app.scene.objects.iter().filter(|o| o.mesh().is_some()).map(|o| o.id).collect();
+                    app.scene.remove(&cubes);
+                    app.add_human_rig();
+                    let id = app.active().unwrap();
+                    if let Some(a) = app.scene.get_mut(id).and_then(|o| o.armature_mut()) {
+                        for b in &mut a.bones {
+                            let n = b.name.to_lowercase();
+                            (b.shape, b.shape_size, b.shape_color) = if n == "hips" {
+                                (BoneShape::Circle, 3.0, Some([1.0, 0.75, 0.2]))
+                            } else if n == "chest" {
+                                (BoneShape::Circle, 2.2, None)
+                            } else if n == "head" {
+                                (BoneShape::Sphere, 1.2, None)
+                            } else if n.starts_with("foot") {
+                                (BoneShape::Box, 1.2, Some([1.0, 0.35, 0.35]))
+                            } else if n.starts_with("hand") {
+                                (BoneShape::Diamond, 1.0, Some([0.35, 0.6, 1.0]))
+                            } else {
+                                (b.shape, b.shape_size, b.shape_color)
+                            };
+                        }
+                    }
+                    app.toggle_pose();
+                    app.active_bone = Some(0);
+                    app.ui_state.props_tab = crate::app::PropsTab::Data;
+                    app.frame_selected();
+                }
                 "rig" => {
                     app.scene.cursor = atlas_core::glam::Vec3::new(3.5, 0.0, 0.0);
                     app.add_armature();

@@ -77,13 +77,30 @@ pub fn show_rail(app: &mut App, ctx: &egui::Context, safe: Rect) -> f32 {
                 Pos2::new(right, safe.bottom() - space::SM),
             );
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::top_down(egui::Align::Min)));
-            egui::ScrollArea::vertical()
+            let out = egui::ScrollArea::vertical()
                 .id_salt("godot_rail_scroll")
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .show(&mut child, |ui| {
                     ui.spacing_mut().item_spacing.y = space::XS;
                     rail_contents(app, ui);
                 });
+            // On a short (landscape) phone the rail does not fit: show that
+            // there are more buttons further down (or up), they were hidden.
+            let (view, top, full) = (out.inner_rect, out.state.clamped_offset().y, out.content_size.y);
+            let fade = if t.dark { Color32::from_rgb(0x16, 0x16, 0x1C) } else { t.bg_panel };
+            let hint = |dir_down: bool| {
+                let y = if dir_down { view.bottom() - 9.0 } else { view.top() + 9.0 };
+                let band = Rect::from_center_size(Pos2::new(panel.center().x, y), Vec2::new(RAIL_W - 2.0, 18.0));
+                ui.painter().rect_filled(band, CornerRadius::ZERO, fade.gamma_multiply(0.92));
+                let icon = if dir_down { Icon::ChevronDown } else { Icon::ChevronUp };
+                icons::paint(ui.painter(), Rect::from_center_size(band.center(), Vec2::splat(16.0)), icon, GODOT_PURPLE.gamma_multiply(1.6));
+            };
+            if top + view.height() < full - 2.0 {
+                hint(true);
+            }
+            if top > 2.0 {
+                hint(false);
+            }
         });
     right
 }
@@ -92,6 +109,11 @@ fn rail_contents(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     if rail_button(ui, Icon::Home, "Home", false) {
         Act::Home.run(app, &ctx);
+    }
+    // «Add» first: on a landscape phone the end of the rail is off screen.
+    let add_open = mobile_menu::is_open(&ctx, MenuKind::Add);
+    if rail_button(ui, Icon::Plus, "Add", add_open || app.place_on_tap) {
+        mobile_menu::toggle(&ctx, MenuKind::Add);
     }
     rail_sep(ui);
     for (tool, icon, act, hint) in [
@@ -121,10 +143,6 @@ fn rail_contents(app: &mut App, ui: &mut egui::Ui) {
         Act::ToggleSnap.run(app, &ctx);
     }
     rail_sep(ui);
-    let add_open = mobile_menu::is_open(&ctx, MenuKind::Add);
-    if rail_button(ui, Icon::Plus, "Add", add_open || app.place_on_tap) {
-        mobile_menu::toggle(&ctx, MenuKind::Add);
-    }
     let any = !app.selection.is_empty();
     for (icon, act, hint) in [(Icon::Duplicate, Act::Duplicate, "Duplicate"), (Icon::Trash, Act::Delete, "Delete")] {
         if ui.add_enabled_ui(any, |ui| rail_button(ui, icon, hint, false)).inner {
@@ -268,9 +286,11 @@ pub fn show_mode_pill(app: &mut App, ctx: &egui::Context, view: Rect, max_w: f32
         Mode::Edit => ("EDIT", Color32::from_rgb(0xC9, 0x8A, 0x2E)),
         Mode::Sculpt => ("SCULPT", Color32::from_rgb(0xC9, 0x8A, 0x2E)),
         Mode::Paint => ("PAINT", Color32::from_rgb(0xC9, 0x8A, 0x2E)),
+        Mode::Draw => ("DRAW", Color32::from_rgb(0xC9, 0x8A, 0x2E)),
         Mode::Pose => ("POSE", t.accent_edge),
     };
     let tool = match app.tool {
+        _ if app.mode == Mode::Draw => tr(app.pencil.tool.label()),
         Tool::Select => tr("Select"),
         Tool::Move => tr("Move"),
         Tool::Rotate => tr("Rotate"),
@@ -302,9 +322,12 @@ pub fn show_mode_pill(app: &mut App, ctx: &egui::Context, view: Rect, max_w: f32
                     ui.add(egui::Label::new(RichText::new(info).size(15.0).color(t.ink_primary)).truncate().selectable(false));
                 });
             });
+            // Its own id: `interact` on the area response reused the area's
+            // id with this frame's rect while the area registers last
+            // frame's, which egui reports as «Double use of widget ID».
+            ui.interact(ui.min_rect(), ui.scope_id().with("tap"), Sense::click())
         });
-    let r = resp.response.interact(Sense::click());
-    if r.clicked() {
+    if resp.inner.clicked() {
         mobile_menu::toggle(ctx, MenuKind::Mode);
     }
     resp.response.rect.bottom()

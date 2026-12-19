@@ -487,6 +487,8 @@ impl Batch {
 pub struct ParticleDraw {
     pub data: Vec<f32>,
     pub additive: bool,
+    /// Drawing strokes: shown even when view effects are off.
+    pub keep: bool,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -708,6 +710,8 @@ pub struct PaintOpts {
     pub trim: bool,
     /// Measure how long the graphics chip takes (the statistics box is open).
     pub measure: bool,
+    /// Draw with smoothed edges even at full size (the window has no MSAA).
+    pub smooth: bool,
 }
 
 const MESH_VS: &str = r#"
@@ -1335,15 +1339,17 @@ float lines(vec2 p, float cell, vec2 fw) {
 void main() {
     vec2 p = v_wpos.xy;
     vec2 fw = max(fwidth(p), vec2(1e-6));
-    // Level of detail from the pixel size: cells never get under ~8 px.
-    float lod = log(max(fw.x, fw.y) * 8.0) / log(10.0);
+    // Level of detail from the pixel size: cells never get under ~28 px,
+    // so the floor stays calm instead of a dense mesh of lines.
+    float lod = log(max(fw.x, fw.y) * 28.0) / log(10.0);
     float lf = floor(lod);
     float t = lod - lf;
     float c0 = pow(10.0, lf);
     float minor = max(lines(p, c0, fw) * (1.0 - t), lines(p, c0 * 10.0, fw));
     float major = max(lines(p, c0 * 100.0, fw) * (1.0 - t), lines(p, c0 * 1000.0, fw));
-    float a = max(minor * 0.8, major);
-    vec3 col = mix(vec3(0.33), vec3(0.42), step(minor * 0.8, major));
+    // Fine lines stay faint; the bigger ones carry the structure.
+    float a = max(minor * 0.38, major * 0.85);
+    vec3 col = mix(vec3(0.34), vec3(0.44), step(minor * 0.38, major * 0.85));
     // X axis (y = 0) red, Y axis (x = 0) green.
     float ax = 1.0 - clamp(abs(p.y) / (fw.y * 1.5), 0.0, 1.0);
     float ay = 1.0 - clamp(abs(p.x) / (fw.x * 1.5), 0.0, 1.0);
@@ -1431,6 +1437,10 @@ void main() {
         a = a * a + clamp(1.0 - r, 0.0, 1.0) * 0.15;
     } else if (t == 5) {
         a = (abs(p.x) < 0.8 && abs(p.y) < 0.5) ? 1.0 : 0.0;
+    } else if (t == 7) {
+        a = 1.0;
+    } else if (t == 8) {
+        a = clamp((1.0 - r) * 24.0, 0.0, 1.0);
     } else {
         a = r < 1.0 ? clamp((r - 0.78) * 6.0, 0.0, 1.0) * clamp((1.0 - r) * 12.0, 0.0, 1.0) + 0.12 : 0.0;
         float hl = clamp(1.0 - length(vec2(p.x + 0.35, p.y - 0.4)) * 5.0, 0.0, 1.0);
@@ -2211,16 +2221,12 @@ impl Renderer {
             }
         }
         unsafe {
-            gl.clear_color(d.background[0], d.background[1], d.background[2], d.background[3]);
-            gl.clear_depth_f32(1.0);
-            gl.clear_stencil(0);
-            gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT | glow::STENCIL_BUFFER_BIT);
-            self.draw_scene(gl, d, vp_px, true, true);
-            self.restore(gl);
-        }
-        unsafe {
             let size = [(vp_px[0] * o.scale).round() as i32, (vp_px[1] * o.scale).round() as i32];
-            let target = if o.scale < 0.999 && size[0] >= 16 && size[1] >= 16 { self.scale_target(gl, size[0], size[1]) } else { None };
+            // Through the smoothed (multisampled) image when the view is
+            // reduced, or when the window itself has no anti-aliasing
+            // (Android): otherwise every edge shows its pixel steps.
+            let offscreen = o.scale < 0.999 || o.smooth;
+            let target = if offscreen && size[0] >= 16 && size[1] >= 16 { self.scale_target(gl, size[0], size[1]) } else { None };
             if let Some((fb, tex, tw, th)) = target {
                 // Draw small (with smoothed edges), then stretch onto the view.
                 let prev_fb = gl.get_parameter_framebuffer(glow::FRAMEBUFFER_BINDING);

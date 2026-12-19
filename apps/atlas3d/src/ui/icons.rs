@@ -134,6 +134,7 @@ impl Icon {
             ObjKind::CollectionInstance(_) => Icon::Instance,
             ObjKind::Lattice(_) => Icon::Lattice,
             ObjKind::Meta(_) => Icon::Metaball,
+            ObjKind::Pencil(_) => Icon::Brush,
         }
     }
 }

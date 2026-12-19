@@ -489,6 +489,7 @@ impl App {
                 let near = |p: Vec3| eye.project(p).is_some_and(|s| s.distance(m) < lim);
                 let on_lattice = match self.scene.get(id).map(|o| &o.kind) {
                     Some(ObjKind::Lattice(l)) => l.points.iter().any(|p| near(w.transform_point3(*p))),
+                    Some(ObjKind::Pencil(_)) => crate::pencil_tool::hit(self.scene.get(id).unwrap(), &w, eye, self.frame, m, lim),
                     _ => false,
                 };
                 if on_lattice || near(pos) {
@@ -1253,6 +1254,20 @@ impl App {
                         }
                     }
                 }
+                ObjKind::Pencil(p) => {
+                    let ghosts = !for_render && Some(id) == active && self.mode == Mode::Draw;
+                    crate::pencil_tool::draw(p, &w, eye, self.frame, ghosts, &mut particles);
+                    if !for_render && selected > 0 && self.mode != Mode::Draw {
+                        if let Some((lo, hi)) = crate::pencil_tool::world_bounds(&o, &w) {
+                            let c = [SELECT[0], SELECT[1], SELECT[2], 0.6];
+                            for i in 0..12usize {
+                                let (a, b) = [(0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7)][i];
+                                let corner = |k: usize| Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+                                extras.line(corner(a), corner(b), c);
+                            }
+                        }
+                    }
+                }
                 ObjKind::Lattice(l) => {
                     if !for_render {
                         let c = if selected > 0 { SELECT } else { [0.0, 0.0, 0.0, 1.0] };
@@ -1531,6 +1546,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     } else if app.mode == Mode::Paint {
         if !pinch_owns_touch {
             crate::paint_tool::viewport_input(app, &ctx, rect, &resp, &eye, size);
+        }
+    } else if app.mode == Mode::Draw {
+        if !pinch_owns_touch {
+            crate::pencil_tool::viewport_input(app, &ctx, rect, &resp, &eye, size);
         }
     } else {
         // The knife owns the entire gesture, including its release frame.
@@ -1855,7 +1874,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let prep = prep_start.elapsed().as_secs_f32() * 1000.0;
     app.health.prep_ms = if app.health.prep_ms == 0.0 { prep } else { app.health.prep_ms * 0.8 + prep * 0.2 };
     if !app.prefs.view_effects {
-        desc.particles.clear();
+        desc.particles.retain(|p| p.keep);
     }
     app.health.drawn = crate::stability::Drawn {
         triangles: desc.items.iter().map(|i| i.mesh.tris.len() / 33).sum(),
@@ -1896,6 +1915,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             dest: [vp.left_px, vp.from_bottom_px, vp.width_px, vp.height_px],
             trim: trim.swap(false, std::sync::atomic::Ordering::Relaxed),
             measure,
+            smooth: crate::platform::startup_window_msaa() < 2,
         };
         r.paint(gl, &desc, [vp.width_px as f32, vp.height_px as f32], opts);
         if let Ok(mut s) = stats_slot.try_lock() {
@@ -1941,7 +1961,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         let f = app.scene.render_format();
         painter.text(Pos2::new(fr.min.x + 4.0, fr.max.y - 3.0), egui::Align2::LEFT_BOTTOM, format!("{}×{}  {}", f.width, f.height, if f.preset == atlas_core::cam_format::AspectPreset::Custom { tr("Custom").to_string() } else { f.preset.label().to_string() }), egui::FontId::proportional(11.0), Color32::from_gray(210));
     }
-    if !matches!(app.mode, Mode::Sculpt | Mode::Paint) && (app.mode == Mode::Object || app.xform.is_none()) {
+    if !matches!(app.mode, Mode::Sculpt | Mode::Paint | Mode::Draw) && (app.mode == Mode::Object || app.xform.is_none()) {
         app.draw_gizmo(&painter, &eye);
     }
     if app.mode == Mode::Sculpt {
@@ -1949,6 +1969,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     if app.mode == Mode::Paint {
         crate::paint_tool::overlay(app, &painter);
+    }
+    if app.mode == Mode::Draw {
+        crate::pencil_tool::overlay(app, &painter, &eye);
     }
     if app.rig_ui.painting {
         crate::ui_rig::weight_overlay(app, &painter);

@@ -6,8 +6,11 @@
 //! the root objects and materials; `content/*.pobject` with objects and
 //! meshes; `res/*.png` textures. Prisma3D works like Unity (left-handed,
 //! Y up); the scene is right-handed Z-up, so (x, y, z) -> (-x, -z, y) and
-//! faces are reversed. Skins, UVs and textures are parsed for #1/#3.
+//! faces are reversed. Skins become an armature with weights (posed like
+//! the project shows them), UVs and textures go on the materials, and the
+//! pieces of each root object stay together under one parent.
 
+use super::rigged::{armature_from_joints, weights_by_name, ImportedGroup, ImportedRig, ImportedScene, Joint};
 use super::{fbx::find_image_bytes, Imported};
 use crate::mesh::Mesh;
 use glam::{Mat4, Vec3};
@@ -27,7 +30,12 @@ fn k_mat() -> Mat4 {
     Mat4::from_cols_array(&[-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
 }
 
-pub fn read(bytes: &[u8], dir: Option<&Path>, _name: &str) -> Result<Vec<Imported>, String> {
+pub fn read(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<Vec<Imported>, String> {
+    Ok(read_rigged(bytes, dir, name)?.meshes)
+}
+
+/// Meshes with materials and textures, plus the skeleton and the groups.
+pub fn read_rigged(bytes: &[u8], dir: Option<&Path>, _name: &str) -> Result<ImportedScene, String> {
     if is_altered_zip(bytes) || is_zip(bytes) {
         let files = unzip(bytes)?;
         return build_mem(files);
@@ -670,46 +678,64 @@ fn unzip(data: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
 struct PrismaScene {
     meshes: Vec<PrismaMesh>,
     mats: Vec<PrismaMat>,
-    #[allow(dead_code)] // TODO(#3): shared texture bytes.
     textures: Vec<PrismaTex>,
+    /// Bones of every root object (keys are `root id/object id`).
+    bones: Vec<PrismaBone>,
+    /// Root objects: name, first mesh index, mesh count.
+    roots: Vec<(String, usize, usize)>,
+}
+
+struct PrismaBone {
+    key: String,
+    name: String,
+    parent: Option<String>,
+    /// Scene-space placement as the project shows it.
+    global: Mat4,
+    /// Index into `roots`.
+    root: usize,
 }
 
 struct PrismaMesh {
     name: String,
     matrix: Mat4,
     subs: Vec<SubMesh>,
-    #[allow(dead_code)] // TODO(#1): joint order (file bone ids) + bind poses.
+    /// Bone keys, in the order the per-vertex joint indices use.
     skin_bones: Vec<String>,
-    #[allow(dead_code)] // TODO(#1): scene-space inverse bind matrices.
+    /// Scene-space inverse bind matrices, parallel to `skin_bones`.
     skin_ibms: Vec<Mat4>,
+    /// `bone global * inverse bind`: mesh-local vertex to scene space.
+    skin_mats: Vec<Mat4>,
 }
 
 struct SubMesh {
     mat: Option<usize>,
     verts: Vec<Vec3>,
     faces: Vec<Vec<u32>>,
-    #[allow(dead_code)] // TODO(#3): per face-corner UVs, flattened.
+    /// Per face-corner UVs, flattened in face order.
     uv: Vec<[f32; 2]>,
-    #[allow(dead_code)] // TODO(#1): per-vertex joints + weights.
+    /// Per-vertex joints (into `skin_bones`) and weights.
     joints: Vec<[u16; 4]>,
-    #[allow(dead_code)] // TODO(#1): see joints.
     weights: Vec<[f32; 4]>,
 }
 
-#[allow(dead_code)] // TODO(#3): texture bytes + material flags.
 struct PrismaTex {
     name: String,
     data: Vec<u8>,
+    /// Pixel-art filtering: ATLAS materials have no such option yet.
+    #[allow(dead_code)]
     nearest: bool,
 }
 
-#[allow(dead_code)] // TODO(#3): texture, alpha mask, double-sided.
 struct PrismaMat {
     name: String,
     color: [f32; 4],
     roughness: f32,
     texture: Option<usize>,
+    /// Not used yet: ATLAS materials have no alpha-mask / double-sided
+    /// switches (the texture alpha still shows).
+    #[allow(dead_code)]
     alpha_mask: bool,
+    #[allow(dead_code)]
     double_sided: bool,
 }
 
@@ -1137,7 +1163,7 @@ fn build_mesh(md: &[Mp], mats: &[Option<usize>], skinned: bool) -> Option<Prisma
     if subs.is_empty() {
         return None;
     }
-    Some(PrismaMesh { name: String::new(), matrix: Mat4::IDENTITY, subs, skin_bones: Vec::new(), skin_ibms: Vec::new() })
+    Some(PrismaMesh { name: String::new(), matrix: Mat4::IDENTITY, subs, skin_bones: Vec::new(), skin_ibms: Vec::new(), skin_mats: Vec::new() })
 }
 
 // ---------------------------------------------------------------- scene
@@ -1170,7 +1196,7 @@ fn is_embedded(e: &[Mp]) -> bool {
     }
 }
 
-fn build_mem(files: Vec<(String, Vec<u8>)>) -> Result<Vec<Imported>, String> {
+fn build_mem(files: Vec<(String, Vec<u8>)>) -> Result<ImportedScene, String> {
     let proj_idx = files
         .iter()
         .enumerate()
@@ -1180,13 +1206,13 @@ fn build_mem(files: Vec<(String, Vec<u8>)>) -> Result<Vec<Imported>, String> {
         .ok_or_else(|| "the .prisma has no project (.proj)".to_string())?;
     let proj = files[proj_idx].1.clone();
     let scene = build_scene(&proj, &PrismaFiles::Mem(files))?;
-    into_imported(scene)
+    into_scene(scene)
 }
 
-fn build_disk(proj_bytes: &[u8], dir: Option<&Path>) -> Result<Vec<Imported>, String> {
+fn build_disk(proj_bytes: &[u8], dir: Option<&Path>) -> Result<ImportedScene, String> {
     let root = dir.map(|p| p.to_path_buf()).unwrap_or_else(|| PathBuf::from("."));
     let scene = build_scene(proj_bytes, &PrismaFiles::Disk { root })?;
-    into_imported(scene)
+    into_scene(scene)
 }
 
 fn build_scene(proj_bytes: &[u8], files: &PrismaFiles) -> Result<PrismaScene, String> {
@@ -1255,7 +1281,7 @@ fn build_scene(proj_bytes: &[u8], files: &PrismaFiles) -> Result<PrismaScene, St
         return Err("the Prisma3D project is corrupt or from an unknown Prisma3D version".into());
     }
     let p = mp_arr(&proj).unwrap();
-    let mut scene = PrismaScene { meshes: Vec::new(), mats: Vec::new(), textures: Vec::new() };
+    let mut scene = PrismaScene { meshes: Vec::new(), mats: Vec::new(), textures: Vec::new(), bones: Vec::new(), roots: Vec::new() };
     let mut tex_cache: HashMap<String, Option<usize>> = HashMap::new();
     let mut materials: HashMap<String, usize> = HashMap::new();
     for md0 in mp_arr(&p[2]).unwrap() {
@@ -1303,6 +1329,10 @@ fn build_scene(proj_bytes: &[u8], files: &PrismaFiles) -> Result<PrismaScene, St
             continue;
         }
         let c = mp_arr(&content).unwrap();
+        let root_index = scene.roots.len();
+        let first_mesh = scene.meshes.len();
+        let key = |id: &str| format!("{cid}/{id}");
+        let mut joint_ids: Vec<String> = Vec::new();
         let mut objs: Vec<&Vec<Mp>> = Vec::new();
         for o0 in mp_arr(&c[1]).unwrap() {
             if let Some(o) = mp_arr(o0) {
@@ -1405,7 +1435,7 @@ fn build_scene(proj_bytes: &[u8], files: &PrismaFiles) -> Result<PrismaScene, St
                     mesh = build_mesh(mdat, &mats, skinned && !skin_ids.is_empty());
                     if let Some(m) = mesh.as_mut() {
                         if skinned && !skin_ids.is_empty() {
-                            m.skin_bones = skin_ids.clone();
+                            m.skin_bones = skin_ids.iter().map(|sb| if node_of.contains_key(sb) { key(sb) } else { key(&id) }).collect();
                             let binds = mdat.get(10).and_then(mp_arr);
                             let k = k_mat();
                             let ki = k.inverse();
@@ -1420,6 +1450,11 @@ fn build_scene(proj_bytes: &[u8], files: &PrismaFiles) -> Result<PrismaScene, St
                                     _ => global(bn, &locals, &parents, &mut glob, 0).inverse() * global(ni, &locals, &parents, &mut glob, 0),
                                 };
                                 m.skin_ibms.push(ibm);
+                                m.skin_mats.push(global(bn, &locals, &parents, &mut glob, 0) * ibm);
+                                let jid = if node_of.contains_key(sb) { sb.clone() } else { id.clone() };
+                                if !joint_ids.contains(&jid) {
+                                    joint_ids.push(jid);
+                                }
                             }
                         }
                     }
@@ -1442,8 +1477,12 @@ fn build_scene(proj_bytes: &[u8], files: &PrismaFiles) -> Result<PrismaScene, St
                     }
                     if bone_ids.contains_key(&pp) {
                         let bn = node_of[&pp];
-                        mesh.skin_bones = vec![pp.clone()];
+                        mesh.skin_bones = vec![key(&pp)];
                         mesh.skin_ibms = vec![global(bn, &locals, &parents, &mut glob, 0).inverse() * mesh.matrix];
+                        mesh.skin_mats = vec![mesh.matrix];
+                        if !joint_ids.contains(&pp) {
+                            joint_ids.push(pp.clone());
+                        }
                         // Every corner fully on the one bone.
                         for sm in &mut mesh.subs {
                             sm.joints = vec![[0u16; 4]; sm.verts.len()];
@@ -1458,6 +1497,40 @@ fn build_scene(proj_bytes: &[u8], files: &PrismaFiles) -> Result<PrismaScene, St
             meshes_made += 1;
             scene.meshes.push(mesh);
         }
+        // Every bone of this root (and any node a skin uses as one), parented
+        // to its nearest bone ancestor, in file order.
+        let is_joint = |i: &str| bone_ids.contains_key(i) || joint_ids.iter().any(|j| j == i);
+        if !joint_ids.is_empty() {
+            for &o in &objs {
+                let id = sid(&o[0]);
+                if !is_joint(&id) || scene.bones.iter().any(|b| b.key == key(&id)) {
+                    continue;
+                }
+                let mut parent = None;
+                let mut pp = if o.len() > 3 { sid(&o[3]) } else { String::new() };
+                for _ in 0..256 {
+                    if pp.is_empty() || pp == id || !by_id.contains_key(&pp) {
+                        break;
+                    }
+                    if is_joint(&pp) {
+                        parent = Some(key(&pp));
+                        break;
+                    }
+                    let po = by_id[&pp];
+                    pp = if po.len() > 3 { sid(&po[3]) } else { String::new() };
+                }
+                let ni = node_of[&id];
+                scene.bones.push(PrismaBone {
+                    key: key(&id),
+                    name: mp_str(&o[1]).unwrap_or("Bone").to_string(),
+                    parent,
+                    global: global(ni, &locals, &parents, &mut glob, 0),
+                    root: root_index,
+                });
+            }
+        }
+        let root_name = mp_str(&root_obj[1]).unwrap_or("Prisma3D").to_string();
+        scene.roots.push((root_name, first_mesh, scene.meshes.len() - first_mesh));
     }
     if meshes_made == 0 {
         if !missing.is_empty() {
@@ -1489,28 +1562,129 @@ fn global(ni: usize, locals: &[Mat4], parents: &[Option<usize>], glob: &mut [Opt
     g
 }
 
-fn into_imported(scene: PrismaScene) -> Result<Vec<Imported>, String> {
-    let mut out = Vec::with_capacity(scene.meshes.len());
-    for mesh in scene.meshes {
+fn prisma_material(mat: &PrismaMat, textures: &[PrismaTex]) -> crate::scene::Material {
+    let mut m = crate::scene::Material { base_color: mat.color, roughness: mat.roughness, ..Default::default() };
+    if let Some(tex) = mat.texture.and_then(|i| textures.get(i)) {
+        let name = if tex.name.is_empty() { "texture.png" } else { tex.name.as_str() };
+        let mut slot = crate::texture::TextureSlot::from_path(name.to_string());
+        slot.embed_force(&tex.data, crate::texture::mime_for_path(name));
+        m.base_tex = slot;
+    }
+    m
+}
+
+/// One vertex's `(bone key, weight)` list.
+type SkinRow = Vec<(String, f32)>;
+
+/// Each sub-mesh becomes one object: UVs and material (with its texture),
+/// skinned vertices placed in the pose the project shows, and one armature
+/// per root object whose bones those skins use.
+fn into_scene(scene: PrismaScene) -> Result<ImportedScene, String> {
+    let mut meshes = Vec::with_capacity(scene.meshes.len());
+    // Per output mesh: (prisma mesh index, per-vertex (bone key, weight)).
+    let mut skinned: Vec<(usize, usize, Vec<SkinRow>)> = Vec::new();
+    let mut first_out = Vec::with_capacity(scene.meshes.len() + 1);
+    for (mi, mesh) in scene.meshes.iter().enumerate() {
+        first_out.push(meshes.len());
         let multi = mesh.subs.len() > 1;
-        for sm in mesh.subs {
+        let skin = !mesh.skin_bones.is_empty() && mesh.skin_mats.len() == mesh.skin_bones.len();
+        let to_local = mesh.matrix.inverse();
+        for sm in &mesh.subs {
             if sm.faces.is_empty() {
                 continue;
             }
-            let m = Mesh { verts: sm.verts, faces: sm.faces, smooth: true, ..Mesh::default() };
-            let (name, color) = match sm.mat.and_then(|i| scene.mats.get(i)) {
-                Some(mat) if multi => (format!("{} [{}]", mesh.name, mat.name), Some(mat.color)),
-                Some(mat) => (mesh.name.clone(), Some(mat.color)),
-                None if multi => (format!("{} [?]", mesh.name), None),
-                None => (mesh.name.clone(), None),
+            let mut m = Mesh { verts: sm.verts.clone(), faces: sm.faces.clone(), smooth: true, ..Mesh::default() };
+            let corners: usize = sm.faces.iter().map(Vec::len).sum();
+            if sm.uv.len() == corners {
+                let mut at = 0;
+                m.uvs = sm
+                    .faces
+                    .iter()
+                    .map(|f| {
+                        let uv = sm.uv[at..at + f.len()].iter().map(|t| glam::Vec2::new(t[0], t[1])).collect();
+                        at += f.len();
+                        uv
+                    })
+                    .collect();
+            }
+            if skin {
+                // Deform to the pose shown in Prisma3D (the bones' current
+                // placement): that pose becomes the armature's rest pose.
+                let has_w = sm.joints.len() == sm.verts.len() && sm.weights.len() == sm.verts.len();
+                let mut rows = Vec::with_capacity(sm.verts.len());
+                for (v, p) in m.verts.iter_mut().enumerate() {
+                    let (jv, wv) = if has_w { (sm.joints[v], sm.weights[v]) } else { ([0; 4], [1.0, 0.0, 0.0, 0.0]) };
+                    let mut world = Vec3::ZERO;
+                    let mut sum = 0.0;
+                    let mut row = Vec::new();
+                    for k in 0..4 {
+                        let (j, w) = (jv[k] as usize, wv[k]);
+                        if w <= 0.0 || j >= mesh.skin_mats.len() {
+                            continue;
+                        }
+                        world += mesh.skin_mats[j].transform_point3(*p) * w;
+                        sum += w;
+                        row.push((mesh.skin_bones[j].clone(), w));
+                    }
+                    let world = if sum > 1e-6 { world / sum } else { mesh.matrix.transform_point3(*p) };
+                    *p = to_local.transform_point3(world);
+                    rows.push(row);
+                }
+                skinned.push((mi, meshes.len(), rows));
+            }
+            let mat = sm.mat.and_then(|i| scene.mats.get(i));
+            let name = match mat {
+                Some(mat) if multi => format!("{} [{}]", mesh.name, mat.name),
+                None if multi => format!("{} [?]", mesh.name),
+                _ => mesh.name.clone(),
             };
-            out.push(Imported { name, mesh: m, matrix: mesh.matrix, color, material: None });
+            meshes.push(Imported {
+                name,
+                mesh: m,
+                matrix: mesh.matrix,
+                color: mat.map(|m| m.color),
+                material: mat.map(|m| prisma_material(m, &scene.textures)),
+            });
         }
     }
-    if out.is_empty() {
+    first_out.push(meshes.len());
+    if meshes.is_empty() {
         return Err("the Prisma3D project has no meshes ATLAS can read".into());
     }
-    Ok(out)
+    let mut rigs = Vec::new();
+    let mut groups = Vec::new();
+    for (ri, (name, first, count)) in scene.roots.iter().enumerate() {
+        let outs: Vec<usize> = (first_out[*first]..first_out[first + count]).collect();
+        let bones: Vec<&PrismaBone> = scene.bones.iter().filter(|b| b.root == ri).collect();
+        let mut rig = None;
+        if !bones.is_empty() && skinned.iter().any(|(mi, ..)| (*first..first + count).contains(mi)) {
+            let joints: Vec<Joint> = bones
+                .iter()
+                .map(|b| Joint {
+                    name: b.name.clone(),
+                    parent: b.parent.as_ref().and_then(|p| bones.iter().position(|x| &x.key == p)),
+                    head: b.global.w_axis.truncate(),
+                })
+                .collect();
+            let armature = armature_from_joints(&joints);
+            let index: HashMap<&str, usize> = bones.iter().enumerate().map(|(i, b)| (b.key.as_str(), i)).collect();
+            let mut skins = Vec::new();
+            for (mi, out, rows) in &skinned {
+                if !(*first..first + count).contains(mi) {
+                    continue;
+                }
+                let per_vertex: Vec<Vec<(usize, f32)>> =
+                    rows.iter().map(|row| row.iter().filter_map(|(k, w)| index.get(k.as_str()).map(|&i| (i, *w))).collect()).collect();
+                skins.push((*out, weights_by_name(&armature, &per_vertex)));
+            }
+            rig = Some(rigs.len());
+            rigs.push(ImportedRig { name: name.clone(), armature, skins });
+        }
+        if outs.len() > 1 || rig.is_some() {
+            groups.push(ImportedGroup { name: name.clone(), meshes: outs, rig });
+        }
+    }
+    Ok(ImportedScene { meshes, rigs, groups })
 }
 
 #[cfg(test)]
@@ -1668,7 +1842,7 @@ fn primitive_mesh(kind: &str, mat: Option<usize>) -> Option<PrismaMesh> {
             sm.uv.push(b.uv[i as usize]);
         }
     }
-    Some(PrismaMesh { name: String::new(), matrix: Mat4::IDENTITY, subs: vec![sm], skin_bones: Vec::new(), skin_ibms: Vec::new() })
+    Some(PrismaMesh { name: String::new(), matrix: Mat4::IDENTITY, subs: vec![sm], skin_bones: Vec::new(), skin_ibms: Vec::new(), skin_mats: Vec::new() })
 }
 
 #[cfg(test)]
@@ -1896,11 +2070,59 @@ mod tests {
         let content = mp_file(mp_arr(vec![mp_str("o1"), mp_arr(vec![bone, obj]), mp_arr(vec![mesh])]));
         let files = vec![("proj/project.proj".to_string(), test_proj()), ("proj/content/o1.pobject".to_string(), content)];
         let scene = build_scene(&test_proj(), &PrismaFiles::Mem(files)).unwrap();
-        assert_eq!(scene.meshes[0].skin_bones, vec!["b1".to_string()]);
+        assert_eq!(scene.meshes[0].skin_bones, vec!["o1/b1".to_string()]);
         assert_eq!(scene.meshes[0].skin_ibms.len(), 1);
         assert_eq!(scene.meshes[0].skin_ibms[0], Mat4::IDENTITY);
         assert_eq!(scene.meshes[0].subs[0].joints, vec![[0, 0, 0, 0], [0, 0, 0, 0], [0, 0, 0, 0]]);
         assert_eq!(scene.meshes[0].subs[0].weights, vec![[1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]);
+    }
+
+    /// A skinned triangle bound at the origin to a bone that now sits 2 m
+    /// up (Unity Z): it imports posed like Prisma3D shows it, with an
+    /// armature, weights, UVs, its material, all in one group.
+    #[test]
+    fn skinned_project_imports_bones_uvs_material_and_group() {
+        let skin_v = || mp_arr(vec![mp_int(0), mp_int(0), mp_int(0), mp_int(0), mp_float(1.0), mp_float(0.0), mp_float(0.0), mp_float(0.0)]);
+        let ident: Vec<Vec<u8>> = (0..16).map(|i| mp_float(if i % 5 == 0 { 1.0 } else { 0.0 })).collect();
+        let bone = mp_arr(vec![
+            mp_str("b1"),
+            mp_str("Spine"),
+            mp_arr(vec![transform_comp(0.0, 0.0, 2.0), mp_arr(vec![mp_str("PBone"), mp_arr(vec![])])]),
+            mp_str("o1"),
+        ]);
+        let obj = mp_arr(vec![
+            mp_str("o1"),
+            mp_str("Body"),
+            mp_arr(vec![transform_comp(0.0, 0.0, 0.0), renderer_comp("mat1", "m1", true, &["b1"])]),
+            mp_str(""),
+        ]);
+        let mut mesh = tri_mesh("m1", vec![skin_v(), skin_v(), skin_v()]);
+        // Bind pose: identity (bone at the origin when skinned).
+        let last = mesh.len();
+        mesh.truncate(last - 1);
+        mesh.extend(mp_arr(vec![mp_arr(ident)]));
+        let content = mp_file(mp_arr(vec![mp_str("o1"), mp_arr(vec![bone, obj]), mp_arr(vec![mesh])]));
+        let files = vec![("proj/project.proj".to_string(), test_proj()), ("proj/content/o1.pobject".to_string(), content)];
+        let out = into_scene(build_scene(&test_proj(), &PrismaFiles::Mem(files)).unwrap()).unwrap();
+        assert_eq!(out.meshes.len(), 1);
+        let m = &out.meshes[0];
+        // Unity (x, y, z) -> (-x, -z, y); the bone moved it 2 m along -Y.
+        let world: Vec<Vec3> = m.mesh.verts.iter().map(|v| m.matrix.transform_point3(*v)).collect();
+        for want in [Vec3::new(0.0, -2.0, 0.0), Vec3::new(-1.0, -2.0, 0.0), Vec3::new(0.0, -2.0, 1.0)] {
+            assert!(world.iter().any(|w| w.abs_diff_eq(want, 1e-5)), "{world:?}");
+        }
+        assert_eq!(m.mesh.uvs.len(), 1, "UVs kept");
+        assert_eq!(m.material.as_ref().unwrap().base_color, [1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(out.rigs.len(), 1);
+        let rig = &out.rigs[0];
+        assert_eq!(rig.armature.bones.len(), 1);
+        assert_eq!(rig.armature.bones[0].name, "Spine");
+        assert!(rig.armature.bones[0].head.abs_diff_eq(Vec3::new(0.0, -2.0, 0.0), 1e-5));
+        assert_eq!(rig.skins.len(), 1);
+        assert_eq!(rig.skins[0].1["Spine"], vec![1.0; 3]);
+        assert_eq!(out.groups.len(), 1);
+        assert_eq!(out.groups[0].rig, Some(0));
+        assert_eq!(out.groups[0].meshes, vec![0]);
     }
 
     #[test]

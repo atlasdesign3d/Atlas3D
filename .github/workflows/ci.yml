@@ -46,12 +46,16 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: ${{ matrix.bin }}
+          # Storage quota: test builds are rebuilt by every push anyway.
+          retention-days: 7
 
-  android:
+  # Internal test build: debuggable, quick to compile, signed with the
+  # runner's throw-away debug key (a different one on every run, so it can
+  # never update an installed copy). It is NOT a release: its file and
+  # artifact say so, and the release workflow refuses it.
+  android-debug:
     needs: test
     runs-on: ubuntu-latest
-    env:
-      ATLAS_SIGN_ANDROID: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -67,36 +71,124 @@ jobs:
           packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;28.2.13676358'
       - name: Install cargo-apk
         run: cargo install cargo-apk --version 0.10.0 --locked
-      - name: Build debug APK (SDK debug key)
+      - name: Build debug APK (internal tests only)
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
           cargo apk build --lib -p atlas3d
-      - name: Release signing config (only with repo secrets)
-        if: env.ATLAS_SIGN_ANDROID == 'true'
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      - name: Verify debug APK
         run: |
-          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/atlas3d.keystore"
-          cat >> apps/atlas3d/Cargo.toml <<EOF
-          [package.metadata.android.signing.release]
-          path = "$RUNNER_TEMP/atlas3d.keystore"
-          keystore_password = "$ANDROID_KEYSTORE_PASSWORD"
-          EOF
-      - name: Build signed release APK (only with repo secrets)
-        if: env.ATLAS_SIGN_ANDROID == 'true'
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          scripts/verify-apk.sh target/debug/apk/atlas3d.apk debug
+          V=$(grep -m1 -oE '^version = "[^"]+' Cargo.toml | cut -d'"' -f2)
+          mkdir -p out && cp target/debug/apk/atlas3d.apk "out/ATLAS3D-$V-DEBUG-interno-NO-DISTRIBUIR.apk"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ATLAS3D-Android-DEBUG-interno
+          path: out/*.apk
+          retention-days: 7
+
+  # Distribution build: release profile (opt-level 3, fat LTO, one codegen
+  # unit, panic=abort, stripped), not debuggable, signed with the official
+  # key from the repository secrets ANDROID_KEYSTORE_BASE64 and
+  # ANDROID_KEYSTORE_PASSWORD. The key reaches cargo-apk through its own
+  # environment variables (CARGO_APK_RELEASE_KEYSTORE[_PASSWORD]): nothing
+  # is written into Cargo.toml and no secret is printed.
+  # Without the secrets the release is still built and checked (with a key
+  # made for this run only and thrown away), but NOTHING is uploaded: a
+  # warning says so and the release workflow will not find an APK to publish.
+  android-release:
+    needs: test
+    runs-on: ubuntu-latest
+    env:
+      HAS_OFFICIAL_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-release
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0 ndk;28.2.13676358'
+      - name: Install cargo-apk
+        run: cargo install cargo-apk --version 0.10.0 --locked
+      - name: Official signing key (repository secrets)
+        if: env.HAS_OFFICIAL_KEY == 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$RUNNER_TEMP/atlas3d-release.keystore"
+          [ -s "$RUNNER_TEMP/atlas3d-release.keystore" ] || { echo "::error::ANDROID_KEYSTORE_BASE64 is not a valid base64 keystore"; exit 1; }
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/atlas3d-release.keystore" >> "$GITHUB_ENV"
+      - name: No official key - verification-only key for this run
+        if: env.HAS_OFFICIAL_KEY != 'true'
+        run: |
+          umask 077
+          PW=$(openssl rand -hex 24)
+          echo "::add-mask::$PW"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/verify-only.keystore" -storepass "$PW" -keypass "$PW" \
+            -alias verify -keyalg RSA -keysize 2048 -validity 1 \
+            -dname "CN=ATLAS 3D CI verification only - NOT FOR DISTRIBUTION" >/dev/null 2>&1
+          echo "KEYSTORE_FILE=$RUNNER_TEMP/verify-only.keystore" >> "$GITHUB_ENV"
+          echo "VERIFY_ONLY_PW=$PW" >> "$GITHUB_ENV"
+          echo "::warning title=Android release NOT signed officially::The secrets ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD are not set. The release APK is built and checked with a throw-away key and is NOT uploaded. See docs/android-release.md."
+      - name: Build release APK
+        env:
+          OFFICIAL_PW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          export CARGO_APK_RELEASE_KEYSTORE="$KEYSTORE_FILE"
+          if [ "$HAS_OFFICIAL_KEY" = true ]; then
+            export CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$OFFICIAL_PW"
+          else
+            export CARGO_APK_RELEASE_KEYSTORE_PASSWORD="$VERIFY_ONLY_PW"
+          fi
           cargo apk build --release --lib -p atlas3d
+      - name: Verify release APK
+        env:
+          EXPECTED_CERT: ${{ vars.ANDROID_RELEASE_CERT_SHA256 }}
+        run: |
+          export ANDROID_HOME="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          if [ "$HAS_OFFICIAL_KEY" = true ]; then
+            scripts/verify-apk.sh target/release/apk/atlas3d.apk release "$EXPECTED_CERT"
+            if [ -z "$EXPECTED_CERT" ]; then
+              echo "::warning title=Pin the official certificate::Set the repository variable ANDROID_RELEASE_CERT_SHA256 to the «certificate SHA-256 digest» line printed above, so a different key can never be published."
+            fi
+          else
+            scripts/verify-apk.sh target/release/apk/atlas3d.apk release
+          fi
+          ls -la target/release/apk/atlas3d.apk target/debug/apk 2>/dev/null || true
+      - name: Name the official APK
+        if: env.HAS_OFFICIAL_KEY == 'true'
+        run: |
+          V=$(grep -m1 -oE '^version = "[^"]+' Cargo.toml | cut -d'"' -f2)
+          mkdir -p out && cp target/release/apk/atlas3d.apk "out/ATLAS3D-$V-Android.apk"
+          (cd out && sha256sum *.apk | tee SHA256SUMS.txt)
       - uses: actions/upload-artifact@v4
-        with:
-          name: ATLAS3D-Android
-          path: target/debug/apk/atlas3d.apk
-      - name: Upload signed release APK
-        if: env.ATLAS_SIGN_ANDROID == 'true'
-        uses: actions/upload-artifact@v4
+        if: env.HAS_OFFICIAL_KEY == 'true'
         with:
           name: ATLAS3D-Android-release
-          path: target/release/apk/atlas3d.apk
+          retention-days: 14
+          path: |
+            out/*.apk
+            out/SHA256SUMS.txt
+      - name: Summary
+        if: always()
+        run: |
+          if [ "$HAS_OFFICIAL_KEY" = true ]; then
+            echo "### Android release: signed with the official key and uploaded as ATLAS3D-Android-release" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### ⚠️ Android release built and verified, but NOT uploaded: the official signing secrets are missing (docs/android-release.md)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Remove key files
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/*.keystore

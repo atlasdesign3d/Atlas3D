@@ -1771,7 +1771,7 @@ mod scene_exchange {
                     lights.push(lj);
                     n["extensions"] = json!({"KHR_lights_punctual": {"light": lights.len() - 1}});
                 }
-                ObjKind::Empty | ObjKind::Emitter(_) | ObjKind::Armature(_) | ObjKind::CollectionInstance(_) | ObjKind::Lattice(_) | ObjKind::Meta(_) => {}
+                ObjKind::Empty | ObjKind::Emitter(_) | ObjKind::Armature(_) | ObjKind::CollectionInstance(_) | ObjKind::Lattice(_) | ObjKind::Meta(_) | ObjKind::Pencil(_) => {}
             }
             nodes.push(n);
         }
@@ -2581,33 +2581,38 @@ mod scene_exchange {
             n.rsplit(" / ").next().unwrap_or(n).to_string()
         };
         let rest_pos = |i: usize| rest_scene.world_matrix(rest_scene.objects[i].id).transform_point3(Vec3::ZERO);
+        // A joint with the same name at the same place as a joint of an
+        // earlier skin is a copy of it, even when the piece only copied part
+        // of the skeleton (a hand with just its wrist and fingers): left as
+        // its own armature, it stayed behind when the main hand was posed
+        // and showed as a second hand or bone.
         let mut canon: HashMap<usize, usize> = HashMap::new();
-        for a in 0..skin_ids.len() {
-            for b in a + 1..skin_ids.len() {
-                let (ja, jb) = (&joint_lists[a], &joint_lists[b]);
-                let copy = ja.len() == jb.len()
-                    && ja.iter().zip(jb).any(|(x, y)| x != y)
-                    && ja.iter().zip(jb).all(|(&x, &y)| x == y || (tail(x) == tail(y) && rest_pos(x).distance(rest_pos(y)) < 1e-3));
-                if copy {
-                    for (&x, &y) in ja.iter().zip(jb) {
-                        if x != y {
-                            let target = canon.get(&x).copied().unwrap_or(x);
-                            canon.entry(y).or_insert(target);
-                        }
-                    }
+        let mut seen: Vec<(String, Vec3, usize, usize)> = Vec::new();
+        for (k, list) in joint_lists.iter().enumerate() {
+            for &x in list {
+                if canon.contains_key(&x) || seen.iter().any(|s| s.2 == x) { continue; }
+                let (name, pos) = (tail(x), rest_pos(x));
+                match seen.iter().find(|s| s.3 != k && s.0 == name && s.1.distance(pos) < 1e-3) {
+                    Some(s) => { canon.insert(x, s.2); }
+                    None => seen.push((name, pos, x, k)),
                 }
             }
         }
         let canon_of = |i: usize| canon.get(&i).copied().unwrap_or(i);
-        // A copied joint's own ancestors («Body / …» groups) stay out of the skeleton.
+        // A copied joint's own ancestors («Body / …» groups) stay out of the
+        // skeleton: the piece uses the original joints and their parents.
         for (k, &si) in skin_ids.iter().enumerate() {
             if joint_lists[k].iter().any(|j| canon.contains_key(j)) {
-                let mapped: BTreeSet<usize> = joint_lists[k].iter().map(|&j| canon_of(j)).collect();
-                let original = (0..k).find(|&a| joint_lists[a].iter().copied().collect::<BTreeSet<_>>() == mapped);
-                if let Some(a) = original {
-                    let set = skin_sets[&skin_ids[a]].clone();
-                    skin_sets.insert(si, set);
+                let mut set = BTreeSet::new();
+                for &j in &joint_lists[k] {
+                    let mut cur = Some(canon_of(j));
+                    for _ in 0..65 {
+                        let Some(i) = cur else { break };
+                        set.insert(i);
+                        cur = objects[i].parent.map(|p| canon_of(p as usize));
+                    }
                 }
+                skin_sets.insert(si, set);
             }
         }
         let joint_sets: Vec<BTreeSet<usize>> = joint_lists.iter().map(|l| l.iter().map(|&j| canon_of(j)).collect()).collect();
@@ -2690,7 +2695,7 @@ mod scene_exchange {
                         let full = &objects[i].name;
                         let name = arm.unique_bone_name(full.rsplit(" / ").next().unwrap_or(full));
                         let mut bone = Bone::new(name, head, head + world.transform_vector3(Vec3::Y) * 0.1);
-                        bone.parent = objects[i].parent.and_then(|p| slots.get(&(p as usize)).copied());
+                        bone.parent = objects[i].parent.and_then(|p| slots.get(&canon_of(p as usize)).copied());
                         bone.rest_matrix = Some(world);
                         arm.bones.push(bone);
                     }
@@ -2839,6 +2844,47 @@ mod scene_exchange {
                 scene.add_strip(id, index, 1.);
             }
             (scene, mesh_id)
+        }
+
+        /// A piece that copies only PART of the skeleton (a hand with just
+        /// its own joints) joins the main armature: left apart it stayed
+        /// behind when the main bone was posed (a «second hand»).
+        #[test]
+        fn piece_with_a_partial_skeleton_copy_joins_the_main_armature() {
+            let mut scene = Scene::default();
+            let root = Bone::new("Hips", Vec3::ZERO, Vec3::Z);
+            let mut neck = Bone::new("Neck", Vec3::Z, Vec3::Z * 2.);
+            neck.parent = Some(0);
+            let rig_id = scene.add(Object::new(0, "Rig", ObjKind::Armature(Armature { bones: vec![root, neck], ik: Vec::new() })));
+            let mut pieces = Vec::new();
+            for (name, bone) in [("Body", "Neck"), ("Hand", "Hips")] {
+                let mesh = crate::primitives::cube(0.2);
+                let n = mesh.verts.len();
+                let mut o = Object::new(0, name, ObjKind::Mesh(MeshRef::new(mesh)));
+                o.location = Vec3::Z * 0.5;
+                o.skin = Some(Skin { armature: rig_id, weights: BTreeMap::from([(bone.into(), vec![1.; n])]).into(), inverse_bind: Vec::new() });
+                pieces.push(scene.add(o));
+            }
+            let bytes = try_export_scene(&scene, &pieces, 1., &GlbOptions::for_scene(&scene), &|_| None).unwrap();
+            let (mut doc, buffers) = gltf::load(&bytes, None).unwrap();
+            // The hand keeps only its copy of the first joint.
+            let hand_skin = doc["nodes"].as_array().unwrap().iter().find(|n| n["name"] == "Hand").unwrap()["skin"].as_u64().unwrap() as usize;
+            let ibm = doc["skins"][hand_skin]["inverseBindMatrices"].as_u64().unwrap() as usize;
+            let first = doc["skins"][hand_skin]["joints"][0].clone();
+            doc["skins"][hand_skin]["joints"] = json!([first]);
+            doc["accessors"][ibm]["count"] = json!(1);
+            doc["buffers"][0]["uri"] = json!(format!("data:application/octet-stream;base64,{}", crate::texture::base64_encode(&buffers[0])));
+            let text = serde_json::to_vec(&doc).unwrap();
+            let imported = read_exchange(&text, None, AnimTiming { fps: 24., frame_start: 1. }).unwrap();
+            let mut back = Scene::default();
+            let ids = imported.append(&mut back, Vec3::ZERO);
+            let arms: Vec<ObjId> = ids.iter().copied().filter(|&id| back.get(id).unwrap().armature().is_some()).collect();
+            assert_eq!(arms.len(), 1, "the hand's partial copy must not make a second skeleton");
+            let names: Vec<String> = back.get(arms[0]).unwrap().armature().unwrap().bones.iter().map(|b| b.name.clone()).collect();
+            for b in ["Hips", "Neck"] { assert_eq!(names.iter().filter(|n| *n == b).count(), 1, "{names:?}"); }
+            let meshes: Vec<ObjId> = ids.iter().copied().filter(|&id| back.get(id).unwrap().skin.is_some()).collect();
+            assert_eq!(meshes.len(), 2);
+            assert!(meshes.iter().all(|&m| back.get(m).unwrap().skin.as_ref().unwrap().armature == arms[0]));
         }
 
         /// A character in pieces (body + head) over one skeleton comes back

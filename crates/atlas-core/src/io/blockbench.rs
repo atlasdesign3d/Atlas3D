@@ -218,10 +218,20 @@ fn read_bbmodel(
             by_uuid.insert(uuid.to_string(), elements.len() - 1);
         }
     }
+    // Blockbench 5 keeps each group's name, pivot and rotation in a
+    // top-level «groups» list; the outliner only has its uuid and children.
+    let group_props: HashMap<&str, &serde_json::Map<String, Value>> = root
+        .get("groups")
+        .and_then(|v| v.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|g| g.as_object())
+        .filter_map(|g| g.get("uuid").and_then(|u| u.as_str()).map(|u| (u, g)))
+        .collect();
     // Groups (bones) from the outliner.
     if let Some(out) = root.get("outliner").and_then(|v| v.as_array()) {
         for n in out {
-            outline(n, None, groups, &by_uuid, elements, 0)?;
+            outline(n, None, groups, &by_uuid, &group_props, elements, 0)?;
         }
     }
     // Textures: inside the project as data: URLs.
@@ -247,6 +257,7 @@ fn outline(
     parent: Option<usize>,
     groups: &mut Vec<Group>,
     by_uuid: &HashMap<String, usize>,
+    group_props: &HashMap<&str, &serde_json::Map<String, Value>>,
     elements: &mut [Element],
     depth: usize,
 ) -> Result<(), String> {
@@ -265,9 +276,14 @@ fn outline(
     if groups.len() >= MAX_GROUPS {
         return Err("the Minecraft model has too many groups".into());
     }
-    let o = vec3(d.get("origin"));
-    let r = vec3(d.get("rotation"));
-    let mut name = str_of(d, "name").to_string();
+    // Blockbench 5: the group's own data is in the top-level «groups» list.
+    let props = match group_props.get(str_of(d, "uuid")) {
+        Some(g) if d.get("origin").is_none() => *g,
+        _ => d,
+    };
+    let o = vec3(props.get("origin"));
+    let r = vec3(props.get("rotation"));
+    let mut name = str_of(props, "name").to_string();
     if name.is_empty() {
         name = "bone".into();
     }
@@ -275,7 +291,7 @@ fn outline(
     let gi = groups.len() - 1;
     if let Some(ch) = d.get("children").and_then(|v| v.as_array()) {
         for c in ch {
-            outline(c, Some(gi), groups, by_uuid, elements, depth + 1)?;
+            outline(c, Some(gi), groups, by_uuid, group_props, elements, depth + 1)?;
         }
     }
     Ok(())
@@ -724,6 +740,25 @@ mod tests {
         assert!((lo - Vec3::new(0.0, -1.0, 0.0)).length() < 1e-5, "{lo}");
         assert!((hi - Vec3::new(1.0, 0.0, 1.0)).length() < 1e-5, "{hi}");
         assert_eq!(out[0].matrix, Mat4::IDENTITY);
+    }
+
+    /// Blockbench 5 writes the group's name, pivot and rotation in a
+    /// top-level «groups» list: the result must match the old layout.
+    #[test]
+    fn bbmodel_v5_groups_list_places_object_like_v4() {
+        let v4 = CUBE.replace(r#""outliner": ["e1"]"#, r#""outliner": [{"name": "arm", "origin": [8, 8, 8], "rotation": [0, 90, 0], "children": ["e1"]}]"#);
+        let v5 = CUBE.replace(
+            r#""outliner": ["e1"]"#,
+            r#""groups": [{"uuid": "g1", "name": "arm", "origin": [8, 8, 8], "rotation": [0, 90, 0]}], "outliner": [{"uuid": "g1", "isOpen": true, "children": ["e1"]}]"#,
+        );
+        let a = read(v4.as_bytes(), None, "steve").unwrap();
+        let b = read(v5.as_bytes(), None, "steve").unwrap();
+        assert_eq!(b.len(), 1);
+        assert_eq!(b[0].name, "arm");
+        let world = |o: &Imported| -> Vec<Vec3> { o.mesh.verts.iter().map(|&v| o.matrix.transform_point3(v)).collect() };
+        for (p, q) in world(&a[0]).iter().zip(world(&b[0]).iter()) {
+            assert!((*p - *q).length() < 1e-5, "{p} vs {q}");
+        }
     }
 
     #[test]

@@ -36,6 +36,44 @@ impl App {
         self.toast(tr("Human skeleton added: open the Data tab for hand sliders, poses and the walk generator"));
     }
 
+    /// Four-legged animal skeleton. With a model selected it is stretched
+    /// to the model's size and turned along its longest side.
+    pub fn add_animal_rig(&mut self) {
+        use atlas_core::glam::Vec3;
+        let meshes: Vec<ObjId> = self.selection.iter().copied().filter(|id| self.scene.get(*id).is_some_and(|o| o.mesh().is_some())).collect();
+        self.set_object_mode();
+        let fit = if meshes.is_empty() { None } else { self.bounds_of(&meshes) };
+        let (size, location, along_x) = match fit {
+            Some((lo, hi)) => {
+                let d = hi - lo;
+                let along_x = d.x > d.y * 1.15;
+                let (w, l) = if along_x { (d.y, d.x) } else { (d.x, d.y) };
+                let size = Vec3::new(w.max(0.05), l.max(0.1), d.z.max(0.1));
+                // The skeleton runs from −0.7 to +0.84 of the default length:
+                // centre it on the model.
+                let shift = 0.07 * size.y / quickchar::QUADRUPED_SIZE.y;
+                let c = (lo + hi) * 0.5;
+                let location = if along_x { Vec3::new(c.x + shift, c.y, lo.z) } else { Vec3::new(c.x, c.y - shift, lo.z) };
+                (size, location, along_x)
+            }
+            None => (quickchar::QUADRUPED_SIZE, self.scene.cursor, false),
+        };
+        let mut o = Object::new(0, "Animal Skeleton", ObjKind::Armature(quickchar::quadruped_armature(size)));
+        o.location = location;
+        if along_x {
+            o.rotation.z = 90.0;
+        }
+        let id = self.scene.add(o);
+        self.select_only(id);
+        self.frame_selected();
+        self.label("Add Animal Skeleton");
+        self.toast(if fit.is_some() {
+            tr("Animal skeleton fitted to the model: adjust the bones in Edit Mode, then parent the model with automatic weights")
+        } else {
+            tr("Animal skeleton added: select a model first to fit it to its size")
+        });
+    }
+
     pub fn generate_walk(&mut self) {
         let Some(id) = self.active_armature_id() else { return };
         let mut p = self.rig_ui.quick.walk;

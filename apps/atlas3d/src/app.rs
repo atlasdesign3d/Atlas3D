@@ -32,6 +32,8 @@ pub enum Mode {
     Sculpt,
     /// Texture paint and vertex paint (see `paint_tool`).
     Paint,
+    /// Drawing strokes on a pencil object (see `pencil_tool`).
+    Draw,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Hash)]
@@ -114,6 +116,11 @@ pub struct Prefs {
     pub fps_cap: u32,
     /// Fraction of the view's pixels drawn (renders ignore it).
     pub view_res: f32,
+    /// The view resolution was put back to 100 % (0.3.37): the light
+    /// profiles drew the view at 55-75 % and stretched it, which looked
+    /// pixelated while animating.
+    #[serde(default)]
+    pub view_res_fixed: bool,
     /// The view gets smaller by itself when it runs under ~24 FPS.
     pub auto_res: bool,
     /// Keep the view sharp (full resolution and detail) while the camera
@@ -189,6 +196,7 @@ impl Default for Prefs {
             quality_auto: true,
             fps_cap: 0,
             view_res: 1.0,
+            view_res_fixed: true,
             auto_res: crate::platform::is_mobile(),
             sharp_moving: true,
             save_battery: true,
@@ -530,6 +538,7 @@ pub struct App {
     pub sculpt_stroke: Option<crate::sculpt_tool::SculptStroke>,
     pub sculpt_ring: Option<(egui::Pos2, f32)>,
     pub paint: crate::paint_tool::PaintState,
+    pub pencil: crate::pencil_tool::PencilUi,
     /// (mesh identity, mask hash, overlay mesh) for the sculpt mask tint.
     pub sculpt_tint: Option<SculptTintCache>,
     frames: u64,
@@ -542,7 +551,11 @@ pub struct App {
 
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        let prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
+        let mut prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, "prefs")).unwrap_or_default();
+        if !prefs.view_res_fixed {
+            prefs.view_res = 1.0;
+            prefs.view_res_fixed = true;
+        }
         i18n::set_lang(prefs.lang);
         crate::actions::set_keymap(&prefs.keymap);
         let view: ViewCam = cc.storage.and_then(|s| eframe::get_value(s, "view")).unwrap_or_default();
@@ -703,6 +716,7 @@ impl App {
             sculpt_stroke: None,
             sculpt_ring: None,
             paint: crate::paint_tool::PaintState::default(),
+            pencil: Default::default(),
             sculpt_tint: None,
             frames: 0,
             health: crate::stability::Health::default(),
@@ -800,7 +814,8 @@ impl App {
         if self.scene != self.last_snapshot {
             let label = self.pending_label.take().unwrap_or_else(|| "Edit".into());
             let prev = std::mem::replace(&mut self.last_snapshot, self.scene.clone());
-            self.history.push(prev, label);
+            // Sculpt / paint strokes keep only the values they changed.
+            self.history.push_change(prev, &self.scene, label);
             self.edit_generation = self.edit_generation.saturating_add(1);
             self.last_commit_at = self.time;
         } else {
@@ -863,12 +878,19 @@ impl App {
         self.commit();
         if let Some((s, l)) = self.history.undo(&self.scene) {
             self.after_history_jump(s, l, true);
+        } else if self.history.can_undo() {
+            self.toast(tr("This step could not be undone safely."));
         }
     }
 
     pub fn redo(&mut self) {
+        // Pending edits are recorded first (and, as a new change, end the
+        // redo list) so a step is never replayed over unrecorded edits.
+        self.commit();
         if let Some((s, l)) = self.history.redo(&self.scene) {
             self.after_history_jump(s, l, false);
+        } else if self.history.can_redo() {
+            self.toast(tr("This step could not be redone safely."));
         }
     }
 
@@ -1671,6 +1693,8 @@ impl App {
                     self.selection = exchange.append(&mut self.scene, cursor);
                     self.label("Import");
                     self.frame_selected();
+                    self.show_imported_textures();
+                self.hint_controls();
                     self.toast(format!("{} {} {}", tr("Imported"), self.selection.len(), tr("objects")));
                 }
                 Err(error) => self.toast(format!("{}: {error}", tr("Could not import"))),
@@ -1699,15 +1723,65 @@ impl App {
                     ids.push(id);
                 }
                 // Skeletons from the file: armature + skinned meshes.
+                let mut arms = Vec::new();
                 for rig in imported.rigs {
-                    self.add_imported_rig(rig, &ids);
+                    arms.push(self.add_imported_rig(rig, &ids));
+                }
+                // Pieces of one model stay together: under its armature, or
+                // under an empty named after the model.
+                let mut roots = Vec::new();
+                for g in imported.groups {
+                    let root = match g.rig.and_then(|r| arms.get(r).copied().flatten()) {
+                        Some(arm) => arm,
+                        None => {
+                            let mut e = Object::new(0, g.name, ObjKind::Empty);
+                            e.location = self.scene.cursor;
+                            self.scene.add(e)
+                        }
+                    };
+                    for i in g.meshes {
+                        if let Some(&id) = ids.get(i) {
+                            if self.scene.get(id).is_some_and(|o| o.parent.is_none()) {
+                                self.scene.set_parent(id, Some(root));
+                            }
+                        }
+                    }
+                    roots.push(root);
                 }
                 self.selection = ids;
+                self.selection.extend(roots);
                 self.label("Import");
                 self.frame_selected();
+                self.show_imported_textures();
+                self.hint_controls();
                 self.toast(format!("{} {n} {}", tr("Imported"), tr("objects")));
             }
             Err(e) => self.toast(format!("{}: {e}", tr("Could not import"))),
+        }
+    }
+
+    /// A just-imported model with textures would look plain grey in Solid
+    /// view (textures are only drawn in Material view), as if they had not
+    /// been imported: switch the viewport to Material so they are seen.
+    /// An imported character with a bare skeleton: point at the one-tap
+    /// controls instead of leaving the user to build IK by hand.
+    fn hint_controls(&mut self) {
+        let Some(id) = self.target_armature_id() else { return };
+        let bare = self.scene.get(id).and_then(|o| o.armature()).is_some_and(|a| a.ik.is_empty() && a.bones.len() > 3);
+        if bare {
+            self.toast(tr("This model has a skeleton: tap Create Controls (Data tab) to animate it with handles"));
+        }
+    }
+
+    fn show_imported_textures(&mut self) {
+        if self.shading != Shading::Solid {
+            return;
+        }
+        let textured = self.selection.iter().filter_map(|id| self.scene.get(*id)).any(|o| {
+            std::iter::once(&o.material).chain(o.extra_materials.iter()).any(|m| !m.base_tex.empty())
+        });
+        if textured {
+            self.shading = Shading::Material;
         }
     }
 
@@ -2059,6 +2133,8 @@ impl App {
             if self.mode == Mode::Paint {
                 crate::paint_tool::leave(self);
             }
+            self.pencil.live = None;
+            self.pencil.erasing = false;
             self.mode = Mode::Object;
             self.knife_active = false;
             self.knife_start = None;
@@ -3621,11 +3697,16 @@ impl App {
         self.view.set_view(yaw, pitch);
     }
 
-    fn bounds_of(&mut self, ids: &[ObjId]) -> Option<(Vec3, Vec3)> {
+    pub(crate) fn bounds_of(&mut self, ids: &[ObjId]) -> Option<(Vec3, Vec3)> {
         let mut lo = Vec3::splat(f32::MAX);
         let mut hi = Vec3::splat(f32::MIN);
         for &id in ids {
             let w = self.scene.world_matrix(id);
+            if let Some((a, b)) = self.scene.get(id).and_then(|o| crate::pencil_tool::world_bounds(o, &w)) {
+                lo = lo.min(a);
+                hi = hi.max(b);
+                continue;
+            }
             match self.eval(id).and_then(|(m, _)| m.bounds()) {
                 Some((a, b)) => {
                     for i in 0..8 {
@@ -3796,7 +3877,7 @@ impl App {
                         let restore = job.restore_frame;
                         self.render_job = None;
                         self.set_frame(restore);
-                        self.toast(format!("{} {}", tr("Video saved to"), path.display()));
+                        self.announce_saved(&path, "Video saved to");
                     }
                     Ok(Err(e)) => {
                         let restore = job.restore_frame;
@@ -4387,6 +4468,7 @@ mod fx_generator_tests {
             sculpt_stroke: None,
             sculpt_ring: None,
             paint: crate::paint_tool::PaintState::default(),
+            pencil: Default::default(),
             sculpt_tint: None,
             frames: 0,
             health: crate::stability::Health::default(),
@@ -4614,5 +4696,131 @@ mod pose_rotate_tests {
         let a = app.scene.get(arm).unwrap().armature().unwrap();
         assert!(a.bones[1].quat().angle_between(Quat::IDENTITY) < 1e-4, "forearm keeps its own pose");
         assert!((a.bones[0].quat().angle_between(Quat::IDENTITY) - 30f32.to_radians()).abs() < 1e-3);
+    }
+}
+
+#[cfg(test)]
+mod shown_pose_tests {
+    use super::*;
+
+    /// On an animated skeleton the bones are drawn in the pose being edited
+    /// (the one the skinned mesh follows), not the keyed one.
+    #[test]
+    fn bones_show_the_pose_being_edited_on_an_animated_rig() {
+        let mut app = test_app_empty();
+        app.add_human_rig();
+        let id = app.active().unwrap();
+        app.toggle_pose();
+        let hand = app.scene.get(id).unwrap().armature().unwrap().bones.iter().position(|b| b.name == "Hand.L").unwrap();
+        app.active_bone = Some(hand);
+        app.pose_sel = [hand].into_iter().collect();
+        app.insert_bone_key();
+        app.set_frame(10.0);
+        app.insert_bone_key();
+        let before = app.bone_world_endpoints(id, false).unwrap()[hand];
+        app.scene.get_mut(id).unwrap().armature_mut().unwrap().bones[hand].rot = glam::Vec3::new(0.0, 0.0, 70.0);
+        let after = app.bone_world_endpoints(id, false).unwrap()[hand];
+        assert!(before.1.distance(after.1) > 0.02, "the drawn hand did not follow the edit");
+        let a = app.scene.get(id).unwrap().armature().unwrap().clone();
+        let w = app.scene.world_matrix(id);
+        let mesh_side = w.transform_point3(a.solved_endpoints()[hand].1);
+        assert!(mesh_side.distance(after.1) < 1e-5, "bones and skinned mesh use the same pose");
+    }
+}
+
+#[cfg(test)]
+mod animal_rig_tests {
+    use super::*;
+
+    fn body(size: glam::Vec3) -> App {
+        let mut app = test_app_empty();
+        let mut m = atlas_core::primitives::cube(1.0);
+        for p in &mut m.verts {
+            *p = *p * size + glam::Vec3::new(0.0, 0.0, size.z * 0.5 + 0.3);
+        }
+        let id = app.scene.add(Object::new(0, "Body", ObjKind::Mesh(atlas_core::mesh::MeshRef::new(m))));
+        app.select_only(id);
+        app
+    }
+
+    fn rig(app: &App) -> &Object {
+        let id = app.active().unwrap();
+        let o = app.scene.get(id).unwrap();
+        assert!(o.armature().is_some(), "the new active object is the skeleton");
+        o
+    }
+
+    #[test]
+    fn the_animal_skeleton_fits_a_model_facing_y() {
+        let mut app = body(glam::Vec3::new(0.4, 2.0, 1.0));
+        app.add_animal_rig();
+        let o = rig(&app);
+        assert_eq!(o.rotation, glam::Vec3::ZERO);
+        assert!((o.location.z - 0.3).abs() < 1e-4, "feet on the model's lowest point");
+        let n = o.armature().unwrap().bones.len();
+        assert!(n > 20, "full animal skeleton, got {n} bones");
+    }
+
+    #[test]
+    fn the_animal_skeleton_turns_along_a_model_lying_on_x() {
+        let mut app = body(glam::Vec3::new(2.0, 0.4, 1.0));
+        app.add_animal_rig();
+        let o = rig(&app);
+        assert!((o.rotation.z - 90.0).abs() < 1e-4);
+        // The skeleton covers the body's length along X.
+        let w = app.scene.world_matrix(o.id);
+        let xs: Vec<f32> = o.armature().unwrap().bones.iter().flat_map(|b| [b.head, b.tail]).map(|p| w.transform_point3(p).x).collect();
+        let (lo, hi) = xs.iter().fold((f32::MAX, f32::MIN), |(a, b), &x| (a.min(x), b.max(x)));
+        assert!(lo < -0.8 && hi > 0.8, "skeleton spans {lo}..{hi}");
+    }
+
+    #[test]
+    fn without_a_model_the_skeleton_uses_the_default_size() {
+        let mut app = test_app_empty();
+        app.add_animal_rig();
+        assert_eq!(rig(&app).location, app.scene.cursor);
+    }
+}
+
+#[cfg(test)]
+mod import_texture_view_tests {
+    use super::*;
+    use atlas_core::io::gltf::{write_glb, ExportObject, ExportTex};
+
+    fn import_glb(textured: bool) -> App {
+        let mut png = Vec::new();
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mat = atlas_core::scene::Material::default();
+        let obj = ExportObject {
+            name: "Cube",
+            mesh: atlas_core::primitives::cube(2.0),
+            world: glam::Mat4::IDENTITY,
+            material: &mat,
+            tex_base: textured.then_some(ExportTex { bytes: &png, mime: "image/png" }),
+            tex_normal: None,
+            tex_emit: None,
+        };
+        let path = std::env::temp_dir().join(format!("atlas_tex_view_{textured}_{}.glb", std::process::id()));
+        std::fs::write(&path, write_glb(&[obj])).unwrap();
+        let mut app = test_app_empty();
+        app.import_path(&path);
+        let _ = std::fs::remove_file(&path);
+        app
+    }
+
+    #[test]
+    fn importing_a_textured_model_shows_its_textures() {
+        let app = import_glb(true);
+        assert!(!app.selection.is_empty(), "the model must be imported");
+        assert_eq!(app.shading, Shading::Material, "textures are only drawn in Material view");
+    }
+
+    #[test]
+    fn importing_an_untextured_model_keeps_the_solid_view() {
+        let app = import_glb(false);
+        assert!(!app.selection.is_empty(), "the model must be imported");
+        assert_eq!(app.shading, Shading::Solid);
     }
 }

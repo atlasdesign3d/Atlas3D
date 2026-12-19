@@ -160,7 +160,7 @@ pub fn elastic_scrub_w(
                 .desired_width(edit_rect.width())
                 .frame(egui::Frame::NONE),
         );
-        r.request_focus();
+        crate::ui::primitives::keep_focus(&r);
         let (c, x) = typing_outcome(ui, &r, edit_rect);
         committed = committed || c;
         cancelled = cancelled || x;
@@ -480,7 +480,7 @@ fn axis_scrub_cell(
                 .desired_width(edit_rect.width())
                 .frame(egui::Frame::NONE),
         );
-        r.request_focus();
+        crate::ui::primitives::keep_focus(&r);
         let (c, x) = typing_outcome(ui, &r, edit_rect);
         committed = committed || c;
         cancelled = cancelled || x;
@@ -861,7 +861,7 @@ pub fn elastic_touch_rail_with_height(
                                     .font(FontId::monospace(type_scale::META))
                                     .desired_width(64.0),
                             );
-                            r.request_focus();
+                            crate::ui::primitives::keep_focus(&r);
                             let (c, x) = typing_outcome(ui, &r, r.rect.expand(40.0));
                             committed = committed || c;
                             cancelled = cancelled || x;

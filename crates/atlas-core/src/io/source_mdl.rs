@@ -35,7 +35,7 @@ pub fn read(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<Vec<Imported
 /// A loose `.mdl` with its skeleton and per-vertex weights (issue #1).
 pub fn read_rigged(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<ImportedScene, String> {
     if bytes.starts_with(b"GMAD") {
-        return Ok(ImportedScene { meshes: read_gma(bytes, name)?, rigs: Vec::new() });
+        return Ok(ImportedScene { meshes: read_gma(bytes, name)?, ..Default::default() });
     }
     let base = name.to_string();
     let load = |ext: &str| -> Option<std::borrow::Cow<'static, [u8]>> { load_beside(dir, &base, ext).map(std::borrow::Cow::Owned) };
@@ -43,7 +43,7 @@ pub fn read_rigged(bytes: &[u8], dir: Option<&Path>, name: &str) -> Result<Impor
     let scene = mdl_scene_cow(bytes, load, &vfs, name)?;
     let parts = scene_to_parts(&scene)?;
     let rig = mdl_rig(&scene, &parts, name);
-    Ok(ImportedScene { meshes: parts.into_iter().map(|p| p.0).collect(), rigs: rig.into_iter().collect() })
+    Ok(ImportedScene { meshes: parts.into_iter().map(|p| p.0).collect(), rigs: rig.into_iter().collect(), ..Default::default() })
 }
 
 /// `{base}.{ext}` next to the model. Phones keep file names but not always

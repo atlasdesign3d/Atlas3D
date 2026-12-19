@@ -695,6 +695,74 @@ pub fn generate_walk(obj: &mut Object, p: &WalkParams) -> Option<usize> {
 
 /// A standard humanoid skeleton ~1.8 units tall, T-pose, facing −Y, with a
 /// left side at +X and five-finger hands.
+/// Size of the default four-legged skeleton (width, length nose-to-tail
+/// tip, height to the top of the head), in metres: a medium dog.
+pub const QUADRUPED_SIZE: Vec3 = Vec3::new(0.3, 1.5, 0.9);
+
+/// A four-legged animal skeleton (dog, cat, horse, lion…) facing −Y like
+/// the human one: root, spine, neck, head, jaw, ears, tail, four legs with
+/// IK on each paw, and rig-control shapes already set. `size` stretches it
+/// to the animal (see [`QUADRUPED_SIZE`]).
+pub fn quadruped_armature(size: Vec3) -> Armature {
+    use crate::rig::{BoneShape, IkChain};
+    let k = size / QUADRUPED_SIZE;
+    let v = |x: f32, y: f32, z: f32| Vec3::new(x * k.x, y * k.y, z * k.z);
+    let mut a = Armature { bones: Vec::new(), ik: Vec::new() };
+    let add = |a: &mut Armature, name: &str, h: Vec3, t: Vec3, parent: Option<usize>| {
+        let i = a.add_bone(h, t, parent);
+        a.bones[i].name = name.to_string();
+        i
+    };
+    let shape = |a: &mut Armature, i: usize, s: BoneShape, size: f32, color: Option<[f32; 3]>| {
+        a.bones[i].shape = s;
+        a.bones[i].shape_size = size;
+        a.bones[i].shape_color = color;
+    };
+    let gold = Some([1.0, 0.78, 0.2]);
+    let root = add(&mut a, "Root", v(0.0, 0.0, 0.0), v(0.0, -0.3, 0.0), None);
+    shape(&mut a, root, BoneShape::Arrows, 2.2, gold);
+    let hips = add(&mut a, "Hips", v(0.0, 0.32, 0.62), v(0.0, 0.14, 0.64), Some(root));
+    shape(&mut a, hips, BoneShape::Circle, 1.6, gold);
+    let spine = add(&mut a, "Spine", v(0.0, 0.14, 0.64), v(0.0, -0.1, 0.66), Some(hips));
+    shape(&mut a, spine, BoneShape::Circle, 1.0, None);
+    let chest = add(&mut a, "Chest", v(0.0, -0.1, 0.66), v(0.0, -0.3, 0.66), Some(spine));
+    shape(&mut a, chest, BoneShape::Circle, 1.4, None);
+    let neck = add(&mut a, "Neck", v(0.0, -0.3, 0.66), v(0.0, -0.44, 0.84), Some(chest));
+    shape(&mut a, neck, BoneShape::Circle, 0.9, None);
+    let head = add(&mut a, "Head", v(0.0, -0.44, 0.84), v(0.0, -0.68, 0.8), Some(neck));
+    shape(&mut a, head, BoneShape::Sphere, 0.8, None);
+    let jaw = add(&mut a, "Jaw", v(0.0, -0.48, 0.78), v(0.0, -0.66, 0.74), Some(head));
+    shape(&mut a, jaw, BoneShape::Diamond, 0.6, None);
+    for (sfx, sx) in [("L", 1.0f32), ("R", -1.0)] {
+        add(&mut a, &format!("Ear.{sfx}"), v(0.06 * sx, -0.46, 0.88), v(0.08 * sx, -0.44, 0.98), Some(head));
+    }
+    let mut parent = hips;
+    let tail = [(0.32, 0.62), (0.46, 0.63), (0.6, 0.6), (0.73, 0.54), (0.84, 0.46)];
+    for (n, w) in tail.windows(2).enumerate() {
+        let b = add(&mut a, &format!("Tail{}", n + 1), v(0.0, w[0].0, w[0].1), v(0.0, w[1].0, w[1].1), Some(parent));
+        shape(&mut a, b, BoneShape::Circle, 0.6, None);
+        parent = b;
+    }
+    let red = Some([1.0, 0.35, 0.35]);
+    let blue = Some([0.35, 0.6, 1.0]);
+    for (sfx, sx) in [("L", 1.0f32), ("R", -1.0)] {
+        let x = 0.11 * sx;
+        // Front legs: elbow bends back, so the pole goes behind (+Y).
+        let up = add(&mut a, &format!("FrontUpperLeg.{sfx}"), v(x, -0.28, 0.6), v(x, -0.24, 0.34), Some(chest));
+        let low = add(&mut a, &format!("FrontLowerLeg.{sfx}"), v(x, -0.24, 0.34), v(x, -0.28, 0.07), Some(up));
+        let paw = add(&mut a, &format!("FrontPaw.{sfx}"), v(x, -0.28, 0.07), v(x, -0.36, 0.0), Some(low));
+        shape(&mut a, paw, BoneShape::Box, 1.3, if sx > 0.0 { blue } else { red });
+        a.ik.push(IkChain { tip: low, target: v(x, -0.28, 0.07), chain_len: 2, pole_target: Some(v(x, 0.1, 0.34)), ..Default::default() });
+        // Hind legs: the knee points forward (−Y), the hock back.
+        let thigh = add(&mut a, &format!("BackUpperLeg.{sfx}"), v(x, 0.3, 0.6), v(x, 0.22, 0.36), Some(hips));
+        let shin = add(&mut a, &format!("BackLowerLeg.{sfx}"), v(x, 0.22, 0.36), v(x, 0.32, 0.08), Some(thigh));
+        let foot = add(&mut a, &format!("BackPaw.{sfx}"), v(x, 0.32, 0.08), v(x, 0.25, 0.0), Some(shin));
+        shape(&mut a, foot, BoneShape::Box, 1.3, if sx > 0.0 { blue } else { red });
+        a.ik.push(IkChain { tip: shin, target: v(x, 0.32, 0.08), chain_len: 2, pole_target: Some(v(x, -0.2, 0.36)), ..Default::default() });
+    }
+    a
+}
+
 pub fn human_armature() -> Armature {
     let mut a = Armature { bones: Vec::new(), ik: Vec::new() };
     let add = |a: &mut Armature, name: &str, h: Vec3, t: Vec3, parent: Option<usize>| {
@@ -997,5 +1065,58 @@ mod tests {
         Face::Neutral.apply(&mut sk);
         assert!(sk.keys[..3].iter().all(|k| k.value == 0.0));
         assert_eq!(sk.keys[3].value, 0.7);
+    }
+}
+
+#[cfg(test)]
+mod quadruped_tests {
+    use super::*;
+
+    fn idx(a: &Armature, name: &str) -> usize {
+        a.bones.iter().position(|b| b.name == name).unwrap_or_else(|| panic!("no bone {name}"))
+    }
+
+    #[test]
+    fn rest_pose_is_not_bent_by_the_leg_ik() {
+        let a = quadruped_armature(QUADRUPED_SIZE);
+        assert_eq!(a.ik.len(), 4, "one IK chain per leg");
+        for ((h, t), b) in a.solved_endpoints().iter().zip(&a.bones) {
+            assert!(h.distance(b.head) < 1e-3 && t.distance(b.tail) < 1e-3, "{} moved at rest", b.name);
+        }
+    }
+
+    #[test]
+    fn lifting_a_paw_bends_each_leg_the_right_way() {
+        let mut a = quadruped_armature(QUADRUPED_SIZE);
+        let front_knee = idx(&a, "FrontLowerLeg.L");
+        let back_knee = idx(&a, "BackLowerLeg.L");
+        let rest = a.solved_endpoints();
+        for c in &mut a.ik {
+            c.target.z += 0.15;
+        }
+        let lifted = a.solved_endpoints();
+        // Front elbow goes back (+Y), hind knee goes forward (−Y).
+        assert!(lifted[front_knee].0.y > rest[front_knee].0.y + 0.01, "front: {} -> {}", rest[front_knee].0, lifted[front_knee].0);
+        assert!(lifted[back_knee].0.y < rest[back_knee].0.y - 0.01, "back: {} -> {}", rest[back_knee].0, lifted[back_knee].0);
+    }
+
+    #[test]
+    fn size_stretches_the_skeleton() {
+        let big = quadruped_armature(QUADRUPED_SIZE * Vec3::new(2.0, 3.0, 4.0));
+        let a = quadruped_armature(QUADRUPED_SIZE);
+        let head = idx(&a, "Head");
+        assert!((big.bones[head].head - a.bones[head].head * Vec3::new(2.0, 3.0, 4.0)).length() < 1e-4);
+    }
+
+    #[test]
+    fn controls_have_shapes_and_unique_names() {
+        let a = quadruped_armature(QUADRUPED_SIZE);
+        for n in ["Root", "Hips", "Chest", "Head", "FrontPaw.L", "BackPaw.R"] {
+            assert_ne!(a.bones[idx(&a, n)].shape, crate::rig::BoneShape::Stick, "{n}");
+        }
+        let mut names: Vec<_> = a.bones.iter().map(|b| b.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), a.bones.len());
     }
 }

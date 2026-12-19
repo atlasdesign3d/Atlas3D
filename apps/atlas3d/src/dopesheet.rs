@@ -332,7 +332,7 @@ fn rename_window(app: &mut App, ctx: &egui::Context) {
     let win = egui::Window::new(tr("Rename Marker")).open(&mut open).collapsible(false).resizable(false);
     crate::ui::shell::mobile_constrain_compact_dialog(ctx, win).show(ctx, |ui| {
         let r = ui.add(egui::TextEdit::singleline(&mut app.scene.markers[i].name).desired_width(180.0));
-        r.request_focus();
+        crate::ui::primitives::keep_focus(&r);
         ui.horizontal(|ui| {
             if ui.button(tr("OK")).clicked() || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                 done = true;

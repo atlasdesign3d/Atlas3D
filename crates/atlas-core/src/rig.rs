@@ -69,6 +69,118 @@ fn two() -> u32 {
     2
 }
 
+fn one() -> f32 {
+    1.0
+}
+
+fn is_one(v: &f32) -> bool {
+    *v == 1.0
+}
+
+// ---------------------------------------------------------------- bone shapes
+
+/// How a bone is drawn outside Edit Mode, like Blender's custom bone shapes:
+/// rig controls (a circle around the waist, a box on a foot, arrows to move
+/// the whole character) are easier to see and to tap than thin sticks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BoneShape {
+    /// The plain bone line.
+    #[default]
+    Stick,
+    Circle,
+    Square,
+    Box,
+    Sphere,
+    Diamond,
+    Arrows,
+}
+
+impl BoneShape {
+    pub const ALL: [BoneShape; 7] =
+        [BoneShape::Stick, BoneShape::Circle, BoneShape::Square, BoneShape::Box, BoneShape::Sphere, BoneShape::Diamond, BoneShape::Arrows];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BoneShape::Stick => "Bone",
+            BoneShape::Circle => "Circle",
+            BoneShape::Square => "Square",
+            BoneShape::Box => "Box",
+            BoneShape::Sphere => "Sphere",
+            BoneShape::Diamond => "Diamond",
+            BoneShape::Arrows => "Arrows",
+        }
+    }
+
+    /// Line segments of the shape in bone space: the bone runs along +Y
+    /// from 0 (head) to 1 (tail), so shapes scale with the bone's length.
+    /// `size` scales the shape around the head.
+    pub fn segments(self, size: f32) -> Vec<(Vec3, Vec3)> {
+        const SEG: usize = 32;
+        let ring = |r: f32, centre: Vec3, axes: (Vec3, Vec3)| -> Vec<(Vec3, Vec3)> {
+            let p = |i: usize| {
+                let a = i as f32 / SEG as f32 * std::f32::consts::TAU;
+                centre + (axes.0 * a.cos() + axes.1 * a.sin()) * r
+            };
+            (0..SEG).map(|i| (p(i), p(i + 1))).collect()
+        };
+        let s = size.max(0.01);
+        match self {
+            BoneShape::Stick => vec![(Vec3::ZERO, Vec3::Y)],
+            BoneShape::Circle => ring(0.5 * s, Vec3::ZERO, (Vec3::X, Vec3::Z)),
+            BoneShape::Square => {
+                let h = 0.5 * s;
+                let c = [Vec3::new(-h, 0.0, -h), Vec3::new(h, 0.0, -h), Vec3::new(h, 0.0, h), Vec3::new(-h, 0.0, h)];
+                (0..4).map(|i| (c[i], c[(i + 1) % 4])).collect()
+            }
+            BoneShape::Box => {
+                let h = 0.5 * s;
+                let (y0, y1) = (0.5 - h, 0.5 + h);
+                let c = |x: f32, y: f32, z: f32| Vec3::new(x * h, y, z * h);
+                let corners = [c(-1.0, y0, -1.0), c(1.0, y0, -1.0), c(1.0, y0, 1.0), c(-1.0, y0, 1.0), c(-1.0, y1, -1.0), c(1.0, y1, -1.0), c(1.0, y1, 1.0), c(-1.0, y1, 1.0)];
+                let mut out = Vec::with_capacity(12);
+                for i in 0..4 {
+                    out.push((corners[i], corners[(i + 1) % 4]));
+                    out.push((corners[4 + i], corners[4 + (i + 1) % 4]));
+                    out.push((corners[i], corners[4 + i]));
+                }
+                out
+            }
+            BoneShape::Sphere => {
+                let r = 0.5 * s;
+                let mut out = ring(r, Vec3::ZERO, (Vec3::X, Vec3::Z));
+                out.extend(ring(r, Vec3::ZERO, (Vec3::X, Vec3::Y)));
+                out.extend(ring(r, Vec3::ZERO, (Vec3::Y, Vec3::Z)));
+                out
+            }
+            BoneShape::Diamond => {
+                let r = 0.3 * s;
+                let tips = [Vec3::X * r, -Vec3::X * r, Vec3::Z * r, -Vec3::Z * r];
+                let (top, bottom) = (Vec3::Y * r, -Vec3::Y * r);
+                let mut out = Vec::with_capacity(12);
+                for (i, t) in tips.iter().enumerate() {
+                    out.push((*t, top));
+                    out.push((*t, bottom));
+                    let next = [2, 3, 1, 0][i];
+                    out.push((*t, tips[next]));
+                }
+                out
+            }
+            BoneShape::Arrows => {
+                let (len, head) = (0.6 * s, 0.15 * s);
+                let mut out = Vec::with_capacity(12);
+                for dir in [Vec3::X, -Vec3::X, Vec3::Z, -Vec3::Z] {
+                    let side = Vec3::new(dir.z, 0.0, -dir.x);
+                    let tip = dir * len;
+                    out.push((Vec3::ZERO, tip));
+                    out.push((tip, tip - dir * head + side * head));
+                    out.push((tip, tip - dir * head - side * head));
+                }
+                out
+            }
+        }
+    }
+}
+
 // ---------------------------------------------------------------- bones
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -92,11 +204,37 @@ pub struct Bone {
     /// Pose scale (animated).
     #[serde(default = "one3")]
     pub scale: Vec3,
+    /// How the bone is drawn outside Edit Mode (rig controls).
+    #[serde(default, skip_serializing_if = "is_stick")]
+    pub shape: BoneShape,
+    /// Size of the shape (1 = the bone's length).
+    #[serde(default = "one", skip_serializing_if = "is_one")]
+    pub shape_size: f32,
+    /// Colour of the shape (theme colour when unset).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_color: Option<[f32; 3]>,
+}
+
+fn is_stick(s: &BoneShape) -> bool {
+    *s == BoneShape::Stick
 }
 
 impl Bone {
     pub fn new(name: impl Into<String>, head: Vec3, tail: Vec3) -> Self {
-        Self { spring: None, name: name.into(), parent: None, head, tail, rest_matrix: None, loc: Vec3::ZERO, rot: Vec3::ZERO, scale: Vec3::ONE }
+        Self {
+            spring: None,
+            name: name.into(),
+            parent: None,
+            head,
+            tail,
+            rest_matrix: None,
+            loc: Vec3::ZERO,
+            rot: Vec3::ZERO,
+            scale: Vec3::ONE,
+            shape: BoneShape::Stick,
+            shape_size: 1.0,
+            shape_color: None,
+        }
     }
 
     pub fn len(&self) -> f32 {
@@ -934,6 +1072,36 @@ impl Armature {
     /// Head and tail in armature space with the IK constraints applied.
     pub fn solved_endpoints(&self) -> Vec<(Vec3, Vec3)> {
         self.endpoints(&self.solved_globals())
+    }
+
+    /// Matrix from bone-shape space (+Y along the bone, 1 = its length) to
+    /// armature space for every bone, following the given pose globals.
+    pub fn shape_frames(&self, globals: &[Mat4]) -> Vec<Mat4> {
+        self.bones
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                let local_tail = match b.rest_matrix {
+                    Some(m) => m.inverse().transform_point3(b.tail),
+                    None => b.tail - b.head,
+                };
+                let len = local_tail.length().max(1e-4);
+                let turn = Quat::from_rotation_arc(Vec3::Y, local_tail / len);
+                globals.get(i).copied().unwrap_or(Mat4::IDENTITY) * Mat4::from_scale_rotation_translation(Vec3::splat(len), turn, Vec3::ZERO)
+            })
+            .collect()
+    }
+
+    /// Line segments of every bone in armature space, posed (with IK): the
+    /// bone line for plain bones, the shape for rig controls.
+    pub fn shape_segments(&self) -> Vec<Vec<(Vec3, Vec3)>> {
+        let globals = self.solved_globals();
+        let frames = self.shape_frames(&globals);
+        self.bones
+            .iter()
+            .zip(frames)
+            .map(|(b, f)| b.shape.segments(b.shape_size).into_iter().map(|(p, q)| (f.transform_point3(p), f.transform_point3(q))).collect())
+            .collect()
     }
 
     fn endpoints(&self, globals: &[Mat4]) -> Vec<(Vec3, Vec3)> {
@@ -2626,5 +2794,72 @@ mod tests {
             }
         }
         assert!(checked_left >= 8 && checked_right >= 8);
+    }
+}
+
+#[cfg(test)]
+mod bone_shape_tests {
+    use super::*;
+
+    fn arm_along_z() -> Armature {
+        let mut a = Armature { bones: vec![Bone::new("Root", Vec3::ZERO, Vec3::new(0.0, 0.0, 2.0))], ik: Vec::new() };
+        a.bones[0].shape = BoneShape::Circle;
+        a
+    }
+
+    #[test]
+    fn stick_shape_is_the_bone_line() {
+        let mut a = arm_along_z();
+        a.bones[0].shape = BoneShape::Stick;
+        let segs = a.shape_segments();
+        let ends = a.solved_endpoints();
+        assert_eq!(segs[0].len(), 1);
+        assert!(segs[0][0].0.distance(ends[0].0) < 1e-5 && segs[0][0].1.distance(ends[0].1) < 1e-5);
+    }
+
+    #[test]
+    fn circle_goes_around_the_bone_at_its_head_and_scales_with_it() {
+        let a = arm_along_z();
+        for (p, q) in &a.shape_segments()[0] {
+            for v in [p, q] {
+                // Radius 0.5 × bone length (2) = 1, in the plane across the bone.
+                assert!((v.truncate().length() - 1.0).abs() < 1e-4, "{v}");
+                assert!(v.z.abs() < 1e-4, "{v}");
+            }
+        }
+    }
+
+    #[test]
+    fn shapes_follow_the_pose() {
+        let mut a = arm_along_z();
+        a.bones[0].loc = Vec3::new(3.0, 0.0, 0.0);
+        let segs = a.shape_segments();
+        let centre = segs[0].iter().fold(Vec3::ZERO, |acc, (p, _)| acc + *p) / segs[0].len() as f32;
+        assert!(centre.distance(Vec3::new(3.0, 0.0, 0.0)) < 1e-3, "{centre}");
+    }
+
+    #[test]
+    fn size_scales_the_shape() {
+        let mut a = arm_along_z();
+        a.bones[0].shape_size = 2.0;
+        let r = a.shape_segments()[0][0].0.truncate().length();
+        assert!((r - 2.0).abs() < 1e-4, "{r}");
+    }
+
+    #[test]
+    fn every_shape_has_lines() {
+        for s in BoneShape::ALL {
+            assert!(!s.segments(1.0).is_empty(), "{s:?}");
+        }
+    }
+
+    #[test]
+    fn old_bones_without_a_shape_still_load() {
+        let json = r#"{"name":"B","head":[0,0,0],"tail":[0,0,1]}"#;
+        let b: Bone = serde_json::from_str(json).unwrap();
+        assert_eq!(b.shape, BoneShape::Stick);
+        assert_eq!(b.shape_size, 1.0);
+        let back: Bone = serde_json::from_str(&serde_json::to_string(&Bone { shape: BoneShape::Box, shape_size: 1.5, shape_color: Some([1.0, 0.0, 0.0]), ..b }).unwrap()).unwrap();
+        assert_eq!((back.shape, back.shape_size, back.shape_color), (BoneShape::Box, 1.5, Some([1.0, 0.0, 0.0])));
     }
 }
