@@ -3877,7 +3877,7 @@ impl App {
                         let restore = job.restore_frame;
                         self.render_job = None;
                         self.set_frame(restore);
-                        self.toast(format!("{} {}", tr("Video saved to"), path.display()));
+                        self.announce_saved(&path, "Video saved to");
                     }
                     Ok(Err(e)) => {
                         let restore = job.restore_frame;

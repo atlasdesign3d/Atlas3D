@@ -220,6 +220,51 @@ pub fn open_url(url: &str) -> Result<(), String> {
     })
 }
 
+/// Copies a finished render into the phone's Gallery (MediaStore), in
+/// `folder` («Movies/ATLAS 3D», «Pictures/ATLAS 3D»), like the earlier
+/// ATLAS did. Android 10+ needs no permission for this; on older phones
+/// it returns `Ok(false)` and the file stays where it was written.
+pub fn add_to_gallery(src: &std::path::Path, mime: &str, folder: &str) -> Result<bool, String> {
+    use jni::objects::{JObject, JValue};
+    use jni::{jni_sig, jni_str, Env};
+    let bytes = std::fs::read(src).map_err(|e| e.to_string())?;
+    let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "ATLAS3D".into());
+    let (mime, folder) = (mime.to_owned(), folder.to_owned());
+    with_activity(move |env: &mut Env<'_>, activity| -> jni::errors::Result<bool> {
+        let sdk = env.get_static_field(jni_str!("android/os/Build$VERSION"), jni_str!("SDK_INT"), jni_sig!("I"))?.i()?;
+        if sdk < 29 {
+            return Ok(false);
+        }
+        let collection = if mime.starts_with("video/") {
+            env.get_static_field(jni_str!("android/provider/MediaStore$Video$Media"), jni_str!("EXTERNAL_CONTENT_URI"), jni_sig!("Landroid/net/Uri;"))?
+        } else {
+            env.get_static_field(jni_str!("android/provider/MediaStore$Images$Media"), jni_str!("EXTERNAL_CONTENT_URI"), jni_sig!("Landroid/net/Uri;"))?
+        }
+        .l()?;
+        let values = env.new_object(jni_str!("android/content/ContentValues"), jni_sig!("()V"), &[])?;
+        for (key, value) in [("_display_name", name.as_str()), ("mime_type", mime.as_str()), ("relative_path", folder.as_str())] {
+            let k = JObject::from(env.new_string(key)?);
+            let v = JObject::from(env.new_string(value)?);
+            env.call_method(&values, jni_str!("put"), jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"), &[JValue::Object(&k), JValue::Object(&v)])?;
+        }
+        let resolver = env.call_method(activity, jni_str!("getContentResolver"), jni_sig!("()Landroid/content/ContentResolver;"), &[])?.l()?;
+        let uri = env
+            .call_method(&resolver, jni_str!("insert"), jni_sig!("(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;"), &[JValue::Object(&collection), JValue::Object(&values)])?
+            .l()?;
+        if uri.is_null() {
+            return Ok(false);
+        }
+        let stream = env.call_method(&resolver, jni_str!("openOutputStream"), jni_sig!("(Landroid/net/Uri;)Ljava/io/OutputStream;"), &[JValue::Object(&uri)])?.l()?;
+        if stream.is_null() {
+            return Ok(false);
+        }
+        let data = env.byte_array_from_slice(&bytes)?;
+        env.call_method(&stream, jni_str!("write"), jni_sig!("([B)V"), &[JValue::Object(&data)])?;
+        env.call_method(&stream, jni_str!("close"), jni_sig!("()V"), &[])?;
+        Ok(true)
+    })
+}
+
 /// App-private files directory. Set during startup, before the UI runs.
 pub fn internal_data_dir() -> Option<PathBuf> {
     INTERNAL_DIR.get().cloned()

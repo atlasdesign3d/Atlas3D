@@ -669,9 +669,12 @@ impl App {
         self.render_gif_to(path);
     }
 
+    /// On the phone the animation goes straight to the Gallery (as in the
+    /// earlier ATLAS), not to a folder picked by hand.
     #[cfg(target_os = "android")]
     pub fn start_render_gif(&mut self) {
-        crate::file_dialog::request_media(self, crate::file_dialog::MediaFile::Gif);
+        let path = crate::platform::renders_dir().join(format!("{}.gif", render_stem(self)));
+        self.render_gif_to(path);
     }
 
     pub(crate) fn render_gif_to(&mut self, mut path: PathBuf) {
@@ -715,7 +718,8 @@ impl App {
             self.toast(tr("Install ffmpeg to export MP4 (ffmpeg.org)"));
             return;
         }
-        crate::file_dialog::request_media(self, crate::file_dialog::MediaFile::Mp4);
+        let path = crate::platform::renders_dir().join(format!("{}.mp4", render_stem(self)));
+        self.render_mp4_to(path);
     }
 
     /// Animation with a see-through background: WebM (VP9 with alpha).
@@ -757,6 +761,31 @@ impl App {
     }
 
     /// Last animation frame rendered: close the GIF, mux the MP4, or toast
+    /// Tells where a finished render went. On Android it is also copied to
+    /// the Gallery (folder «ATLAS 3D»), where people look for it.
+    pub(crate) fn announce_saved(&mut self, path: &Path, what: &str) {
+        #[cfg(target_os = "android")]
+        {
+            let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            let (mime, folder) = match ext.as_str() {
+                "mp4" => ("video/mp4", "Movies/ATLAS 3D"),
+                "webm" => ("video/webm", "Movies/ATLAS 3D"),
+                "gif" => ("image/gif", "Pictures/ATLAS 3D"),
+                "jpg" | "jpeg" => ("image/jpeg", "Pictures/ATLAS 3D"),
+                _ => ("image/png", "Pictures/ATLAS 3D"),
+            };
+            match crate::android::add_to_gallery(path, mime, folder) {
+                Ok(true) => {
+                    self.toast(tr("Saved to the Gallery (ATLAS 3D folder)"));
+                    return;
+                }
+                Ok(false) => {}
+                Err(e) => log::warn!("gallery: {e}"),
+            }
+        }
+        self.toast(format!("{} {}", tr(what), path.display()));
+    }
+
     /// the folder (called from `poll_render`).
     pub fn finish_anim_render(&mut self) {
         let kind = self.render_job.as_ref().map(|j| j.kind).unwrap_or_default();
@@ -773,7 +802,7 @@ impl App {
                 let saved = job.gif.map(|g| g.finish().map(|_| ())).unwrap_or(Ok(()));
                 self.set_frame(job.restore_frame);
                 match saved {
-                    Ok(()) => self.toast(format!("{} {}", tr("Animation saved to"), out.display())),
+                    Ok(()) => self.announce_saved(&out, "Animation saved to"),
                     Err(e) => self.toast(format!("{}: {e}", tr("Could not save"))),
                 }
             }

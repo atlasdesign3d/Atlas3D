@@ -291,6 +291,7 @@ Save here§Guardar aquí
 Save scene§Guardar escena
 Save the position, rotation and scale of the selection on this frame (I)§Guarda la posición, rotación y escala de la selección en este fotograma (I)
 Saved§Guardado
+Saved to the Gallery (ATLAS 3D folder)§Guardado en la Galería (carpeta ATLAS 3D)
 Scale§Escalar
 Scale Tool§Herramienta Escalar
 Scene§Escena
