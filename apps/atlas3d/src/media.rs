@@ -491,7 +491,6 @@ pub(crate) fn store_path(p: &Path, scene_file: Option<&Path>) -> String {
     p.display().to_string()
 }
 
-#[cfg(not(target_os = "android"))]
 fn render_stem(app: &App) -> String {
     app.file.as_ref().and_then(|f| f.file_stem()).and_then(|s| s.to_str()).unwrap_or("scene").to_string()
 }
